@@ -1294,7 +1294,7 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
     //    critical handled APS-secured command (+1 ACK -> 121) — and immediately replay aps_counter=3
     //    as a duplicate: the duplicate ACK must be dropped by the headroom guard (still 121).
     let child_ieee = 0x0015_8D00_2890_0099;
-    host.import_backup_device(0x2899, child_ieee, None);
+    host.import_backup_device(0x2899, child_ieee, Some([0x29; 16]));
     let filler_short = 0x2891;
     let filler_ieee = 0x0015_8D00_2890_0002;
     host.import_backup_device(filler_short, filler_ieee, None);
@@ -1334,7 +1334,7 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
     let upd_cmd = UpdateDeviceCommand {
         device_ieee: child_ieee,
         device_short: 0x2899,
-        status: UpdateDeviceStatus::StandardSecuredRejoin,
+        status: UpdateDeviceStatus::TrustCenterRejoin,
     }
     .encode();
     let aps_upd1 = build_aps_secured_cmd(3, true, 2, dev_ieee, true, &dev_tclk, &upd_cmd);
@@ -1378,7 +1378,7 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
     let drained = host.tick(1_400_000);
     assert_eq!(
         drained.len(),
-        57,
-        "GG11-2: MAX_IMMEDIATE_TX-8 (56) filler ACKs + 1 exempt critical Update-Device ACK = 57; duplicate ACK must be dropped"
+        58,
+        "GG11-2: MAX_IMMEDIATE_TX-8 (56) filler ACKs + 1 Tunnel-Data + 1 exempt critical Update-Device ACK = 58; duplicate ACK must be dropped"
     );
 }

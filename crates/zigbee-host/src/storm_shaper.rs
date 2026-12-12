@@ -978,7 +978,9 @@ impl StormShaper {
         for &m in &new_members {
             self.member_to_groups.entry(m).or_default().push(group_id);
         }
-        self.groups.insert(group_id, new_members);
+        if !new_members.is_empty() {
+            self.groups.insert(group_id, new_members);
+        }
     }
 
     /// Record a light's known On/Off state at `self.last_tick_us` (backwards-compatible wrapper
@@ -1330,7 +1332,9 @@ impl StormShaper {
                 if ((cluster_id == CLUSTER_ON_OFF
                     && matches!(u.cluster_id, CLUSTER_LEVEL_CONTROL | CLUSTER_COLOR_CONTROL))
                     || (cluster_id == CLUSTER_LEVEL_CONTROL
-                        && u.cluster_id == CLUSTER_COLOR_CONTROL))
+                        && u.cluster_id == CLUSTER_COLOR_CONTROL)
+                    || (cluster_id == CLUSTER_COLOR_CONTROL
+                        && u.cluster_id == CLUSTER_LEVEL_CONTROL))
                     && u.payload.len() >= 3
                     && (u.payload[0] & 0x03) == 0x01
                 {
@@ -1481,6 +1485,8 @@ impl StormShaper {
                     blocked_clusters |= 1 << 0;
                     if cbit == (1 << 2) {
                         blocked_clusters |= 1 << 1;
+                    } else if cbit == (1 << 1) {
+                        blocked_clusters |= 1 << 2;
                     }
                 }
             }
@@ -1712,7 +1718,9 @@ impl StormShaper {
                             && Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
                     })
                 } else {
-                    self.unicast_queue.iter().skip(level_barrier).any(|tx| {
+                    let on_level_barrier = level_barrier
+                        .max(self.unicast_barrier_start(short_addr, 1, CLUSTER_ON_OFF));
+                    self.unicast_queue.iter().skip(on_level_barrier).any(|tx| {
                         tx.dst_addr == short_addr
                             && tx.dst_ep == 1
                             && tx.cluster_id == CLUSTER_LEVEL_CONTROL

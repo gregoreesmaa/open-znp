@@ -5064,21 +5064,21 @@ mod tests {
             &valid_aps,
         );
         assert_eq!(
-            host.handle_spinel_rx(&retry_frame, 4_000).unwrap(),
+            host.handle_spinel_rx(&retry_frame, 600_000).unwrap(),
             HostEvent::TclkRequested {
                 src_addr: dev_short,
                 device_ieee: dev_ieee,
             }
         );
-        let retry_tx = host.tick(4_000);
+        let retry_tx = host.tick(600_000);
         assert_eq!(
             retry_tx.len(),
             2,
             "cached-FC Request-Key retry must emit APS ACK and re-send Transport-Key(TCLK)"
         );
         // Drain bounded S12-1 Transport-Key(TCLK) APS retries before step 4b.
-        let _ = host.tick(4_000 + 800_000);
-        let _ = host.tick(4_000 + 1_600_000);
+        let _ = host.tick(600_000 + 800_000);
+        let _ = host.tick(600_000 + 1_600_000);
         // 4b. True replay after dup TTL expires (same aps_fc=20) -> Err(ReplayDetected) and NO APS ACK.
         let replayed_frame = wrap_device_spinel_data(
             pan_id,
@@ -5090,7 +5090,7 @@ mod tests {
             &valid_aps,
         );
         assert_eq!(
-            host.handle_spinel_rx(&replayed_frame, 4_000 + APS_DUP_TTL_US + 1),
+            host.handle_spinel_rx(&replayed_frame, 600_000 + APS_DUP_TTL_US + 1),
             Err(HostError::ApsZcl(ApsZclError::ReplayDetected))
         );
         assert!(
@@ -6844,7 +6844,7 @@ mod tests {
         // 3. Device is factory-reset and rejoins via StandardUnsecuredJoin while permit_join is open.
         // Its stale unique device_link_key must be cleared so it can run TCLK Request-Key under
         // ZIGBEE_ALLIANCE_09_KEY instead of being permanently locked out.
-        host.permit_join(60, 5_000);
+        host.permit_join(60, 1_500_000);
         host.handle_update_device(
             0x2222,
             UpdateDeviceCommand {
@@ -6852,7 +6852,7 @@ mod tests {
                 device_short: 0x3334,
                 status: UpdateDeviceStatus::StandardUnsecuredJoin,
             },
-            5_100,
+            1_500_100,
         )
         .unwrap();
 
@@ -6868,7 +6868,7 @@ mod tests {
             &req_aps_after_reset,
         );
         assert_eq!(
-            host.handle_spinel_rx(&req_rx_after_reset, 5_200).unwrap(),
+            host.handle_spinel_rx(&req_rx_after_reset, 1_500_200).unwrap(),
             HostEvent::TclkRequested {
                 src_addr: 0x3334,
                 device_ieee: dev_ieee,
@@ -18330,7 +18330,7 @@ mod tests {
                 device_short: child_short,
                 status: UpdateDeviceStatus::StandardUnsecuredJoin,
             },
-            4_000,
+            1_500_000,
         )
         .unwrap();
         assert_eq!(

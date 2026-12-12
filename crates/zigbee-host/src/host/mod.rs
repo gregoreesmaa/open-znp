@@ -100,6 +100,11 @@ pub const MAX_PENDING_JOIN_INDIRECT_DEVICES: usize = 8;
 /// starving router-mediated `Update-Device` joins or triggering 64-frame `NWK Leave` bursts.
 pub const MAX_DIRECT_MAC_PENDING_JOINS: usize = 8;
 
+/// Maximum concurrent router-mediated pending-join timeout entries per parent router (`8`),
+/// preventing a single router's `Update-Device(StandardUnsecuredJoin)` flood from saturating
+/// the global `pending_join_timeouts` table (`JJ11-1`).
+pub const MAX_PENDING_JOINS_PER_PARENT: usize = 8;
+
 /// Maximum distinct unknown/denied association IEEE entries allowed simultaneously in
 /// `indirect_tx_queue` (`4`), preventing unauthenticated `AssociationRequest` floods from
 /// exhausting heap or RCP `MacSrcMatch` slots.
@@ -568,6 +573,8 @@ pub(in crate::host) const NWK_STATUS_MAX_PER_SEC: u8 = 8;
 pub(in crate::host) const SECURED_REJOIN_REPLY_MAX_PER_SEC: u8 = 16;
 /// Global per-second rate limit for unassociated APS `Request-Key` replies (`II11-3`).
 pub(in crate::host) const UNASSOC_REQ_KEY_MAX_PER_SEC: u8 = 8;
+/// Global per-second rate limit for `Update-Device(StandardUnsecuredJoin)` processing (`JJ11-1`).
+pub(in crate::host) const UPDATE_DEVICE_JOIN_MAX_PER_SEC: u8 = 16;
 
 /// Pending bounded APS retry for an unACKed TCLK command (`Transport-Key(TCLK)` or `Confirm-Key`).
 ///
@@ -907,6 +914,10 @@ pub struct ZigbeeHost {
     secured_rejoin_reply_window_count: u8,
     unassoc_req_key_window_start_us: u64,
     unassoc_req_key_window_count: u8,
+    update_device_join_window_start_us: u64,
+    update_device_join_window_count: u8,
+    update_device_join_last_us: FxHashMap<u64, u64>,
+    req_key_last_us: FxHashMap<u64, u64>,
     current_rx_mac_src_ok: bool,
     last_failover_mtorr_us: Option<u64>,
     next_mtorr_due_us: Option<u64>,
@@ -1072,6 +1083,10 @@ impl ZigbeeHost {
             secured_rejoin_reply_window_count: 0,
             unassoc_req_key_window_start_us: 0,
             unassoc_req_key_window_count: 0,
+            update_device_join_window_start_us: 0,
+            update_device_join_window_count: 0,
+            update_device_join_last_us: FxHashMap::default(),
+            req_key_last_us: FxHashMap::default(),
             current_rx_mac_src_ok: true,
             last_failover_mtorr_us: None,
             next_mtorr_due_us: None,

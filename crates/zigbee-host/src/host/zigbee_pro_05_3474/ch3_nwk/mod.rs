@@ -219,12 +219,23 @@ impl ZigbeeHost {
                 .is_some_and(|rec| rec.short_opt().is_some() || rec.link_key.is_some())
                 || self.short_to_ieee.get(&nwk_header.src_addr) == Some(&ieee)
         });
-        let is_direct_from_auth_src = mac.prefix.src_addr == Addr::Short(nwk_header.src_addr)
-            || (mac.prefix.src_addr == Addr::Extended(auth_src_ieee)
-                && self
+        let is_pending_join_short = self
+            .pending_join_timeouts
+            .get(&auth_src_ieee)
+            .is_some_and(|p| now_us < p.deadline_us && p.device_short == nwk_header.src_addr);
+        let is_direct_from_auth_src = ((mac.prefix.src_addr == Addr::Short(nwk_header.src_addr)
+            && nwk_header.src_addr != COORDINATOR_SHORT_ADDR
+            && nwk_header.src_addr < 0xFFF8)
+            || mac.prefix.src_addr == Addr::Extended(auth_src_ieee))
+            && self
+                .short_to_ieee
+                .get(&nwk_header.src_addr)
+                .is_none_or(|&e| e == auth_src_ieee)
+            && (is_pending_join_short
+                || self
                     .ieee_to_short(auth_src_ieee)
-                    .is_none_or(|s| s == nwk_header.src_addr)
-                && nwk_header.src_ieee.is_none_or(|e| e == auth_src_ieee));
+                    .is_none_or(|s| s == nwk_header.src_addr))
+            && nwk_header.src_ieee.is_none_or(|e| e == auth_src_ieee);
         let mut deferred_nwk_fc: Option<(u64, u32)> = None;
         let mut is_read_only_node_desc_req = false;
         let mut is_read_only_ed_timeout_req = false;
@@ -1687,11 +1698,34 @@ impl ZigbeeHost {
             ));
         }
         if mac_dst != COORDINATOR_SHORT_ADDR && mac_dst < 0xFFF8 {
-            let is_sleepy_req = (req.capability & (1 << 3)) == 0;
-            let allow_tx = if is_sleepy_req {
+            let is_sleepy_req = !is_ffd && (req.capability & (1 << 3)) == 0;
+            let is_denied = status != MAC_ASSOC_STATUS_SUCCESS;
+            let should_enqueue_denied_sleepy = if is_sleepy_req && is_denied {
+                is_known_device
+                    && (self.indirect_tx_queue.get(&device_ieee).is_some_and(|q| {
+                        q.iter().all(|e| e.is_denied)
+                            && q.iter().filter(|e| e.is_denied).count()
+                                < MAX_DENIED_INDIRECT_TX_PER_DEVICE
+                            && q.len() < MAX_INDIRECT_TX_PER_DEVICE
+                    }) || (!self.indirect_tx_queue.contains_key(&device_ieee)
+                        && self.indirect_tx_queue.len() < MAX_INDIRECT_TX_DEVICES
+                        && self
+                            .indirect_tx_queue
+                            .values()
+                            .filter(|q| q.iter().any(|e| e.is_denied))
+                            .count()
+                            < MAX_DENIED_ASSOC_INDIRECT_DEVICES))
+            } else {
                 true
-            } else if self.immediate_tx.len()
-                >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+            };
+            let needs_immediate_headroom = !is_sleepy_req
+                || self.indirect_tx_len(device_ieee) == 0
+                || is_denied
+                || mac_dst != assigned_short;
+            let allow_tx = if !should_enqueue_denied_sleepy {
+                false
+            } else if needs_immediate_headroom
+                && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
             {
                 false
             } else if self.secured_rejoin_reply_window_count > 0
@@ -1723,41 +1757,24 @@ impl ZigbeeHost {
                         // Both accepted and denied secured Rejoin Responses for SEDs MUST be queued
                         // in indirect_tx_queue (not pushed to immediate_tx).
                         // X11-6: Never queue non-denied indirect TX for denied secured rejoins.
-                        let is_denied = status != MAC_ASSOC_STATUS_SUCCESS;
                         if !is_denied {
                             self.enqueue_indirect_spinel_for_ieee(device_ieee, frame, now_us);
                             if self.indirect_tx_len(device_ieee) > 0 && mac_dst != assigned_short {
                                 self.register_rejoin_poll_alias(mac_dst, device_ieee);
                             }
-                        } else if is_known_device {
-                            let should_enqueue =
-                                self.indirect_tx_queue.get(&device_ieee).is_some_and(|q| {
-                                    q.iter().all(|e| e.is_denied)
-                                        && q.iter().filter(|e| e.is_denied).count()
-                                            < MAX_DENIED_INDIRECT_TX_PER_DEVICE
-                                        && q.len() < MAX_INDIRECT_TX_PER_DEVICE
-                                }) || (!self.indirect_tx_queue.contains_key(&device_ieee)
-                                    && self.indirect_tx_queue.len() < MAX_INDIRECT_TX_DEVICES
-                                    && self
-                                        .indirect_tx_queue
-                                        .values()
-                                        .filter(|q| q.iter().any(|e| e.is_denied))
-                                        .count()
-                                        < MAX_DENIED_ASSOC_INDIRECT_DEVICES);
-                            if should_enqueue {
-                                self.enqueue_indirect_spinel_for_ieee_with_denied(
-                                    device_ieee,
-                                    frame,
-                                    now_us,
-                                    true,
-                                );
-                                if self.indirect_tx_len(device_ieee) > 0 {
-                                    self.register_rejoin_poll_alias(mac_dst, device_ieee);
-                                }
+                        } else {
+                            self.enqueue_indirect_spinel_for_ieee_with_denied(
+                                device_ieee,
+                                frame,
+                                now_us,
+                                true,
+                            );
+                            if self.indirect_tx_len(device_ieee) > 0 {
+                                self.register_rejoin_poll_alias(mac_dst, device_ieee);
                             }
                         }
                     } else {
-                        let reply_dst = if status == MAC_ASSOC_STATUS_SUCCESS {
+                        let reply_dst = if !is_denied {
                             assigned_short
                         } else {
                             mac_dst

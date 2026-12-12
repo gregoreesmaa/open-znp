@@ -143,31 +143,29 @@ fn clear_gp_keys_for_shared_nwk_reconfig(
     let had_individual_replay = gp_replay
         .as_deref()
         .is_some_and(|r| r.has_individual_ep(gp_app_id, dev_id, ep));
-    let keys_before = gp_keys.len();
-    match key_id {
-        GpKeyId::SrcId(src_id) => {
-            gp_keys.retain(|e| e.id != GpKeyId::SrcId(src_id));
-        }
+    let matches_key_id = |e: &GpKeyEntry| match key_id {
+        GpKeyId::SrcId(src_id) => e.id == GpKeyId::SrcId(src_id),
         GpKeyId::Ieee { ieee, endpoint } => {
             if matches!(endpoint, 0x00 | 0xFF) {
-                gp_keys.retain(|e| {
-                    !matches!(e.id, GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
-                });
+                matches!(e.id, GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
             } else {
-                gp_keys.retain(|e| {
-                    !matches!(
-                        e.id,
-                        GpKeyId::Ieee {
-                            ieee: k_ieee,
-                            endpoint: k_ep
-                        } if k_ieee == ieee && (k_ep == endpoint || matches!(k_ep, 0x00 | 0xFF))
-                    )
-                });
+                matches!(
+                    e.id,
+                    GpKeyId::Ieee {
+                        ieee: k_ieee,
+                        endpoint: k_ep
+                    } if k_ieee == ieee && (k_ep == endpoint || matches!(k_ep, 0x00 | 0xFF))
+                )
             }
         }
-    }
+    };
+    let had_different_key = gp_keys.iter().any(|e| {
+        matches_key_id(e) && network_key.is_none_or(|nk| !bool::from(e.key.ct_eq(nk)))
+    });
+    let keys_before = gp_keys.len();
+    gp_keys.retain(|e| !matches_key_id(e));
     let mut mutated = gp_keys.len() != keys_before;
-    if had_individual_key || had_individual_replay {
+    if had_individual_key || had_individual_replay || had_different_key {
         if let Some(replay) = gp_replay.as_deref_mut() {
             let removed = if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
                 replay.remove_all_ep(gp_app_id, dev_id)
@@ -546,6 +544,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             .iter()
                             .filter(|e| {
                                 matches!(e.id, GpKeyId::Ieee { ieee, .. } if ieee == dev_ieee)
+                                    && ((e.sec_key_type & 0x07) == 0
+                                        || gp.security_key
+                                            == is_individual_gp_key_type(
+                                                e.sec_key_type,
+                                                &e.key,
+                                                network_key,
+                                            ))
                             })
                             .find_map(|e| {
                                 decrypt_gp_frame_into(gp_mpdu, &gp, &e.key, &mut plain_buf[..])
@@ -566,16 +571,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     })
                 } else {
                     explicit_entry.as_ref().and_then(|(key, kt)| {
+                        let is_individual = is_individual_gp_key_type(*kt, key, network_key);
+                        if (*kt & 0x07) != 0 && gp.security_key != is_individual {
+                            return None;
+                        }
                         decrypt_gp_frame_into(gp_mpdu, &gp, key, &mut plain_buf[..])
                             .ok()
                             .filter(|&len| len > 0)
-                            .map(|len| {
-                                (
-                                    len,
-                                    *kt,
-                                    is_individual_gp_key_type(*kt, key, network_key),
-                                )
-                            })
+                            .map(|len| (len, *kt, is_individual))
                     })
                 };
                 if let Some((plain_len, kt, is_individual)) = explicit_decrypted {
@@ -1030,6 +1033,9 @@ pub(crate) fn sniff_zcl_gp_pairing(
                 }
                 mutated = true;
             }
+        } else if is_secured && sec_key_type == 1 {
+            mutated |=
+                clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);
         }
     } else if is_shared_nwk_reconfig {
         mutated |= clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);

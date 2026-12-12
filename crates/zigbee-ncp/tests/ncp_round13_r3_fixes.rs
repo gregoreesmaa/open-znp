@@ -530,6 +530,7 @@ fn r3_gp_downgrade_drop_key_type_exit_on_pairing_and_burst_dedup() {
     let _ = ncp.drain_znp_tx();
 
     let sec_gp2 = GpFrame {
+        security_key: false,
         sec_frame_counter: Some(11),
         ..sec_gp
     };

@@ -317,6 +317,7 @@ pub struct ZnpServer<N: NvStore> {
     deleted_virtual_nv: Vec<u64>,
     interpan_channel: Option<u8>,
     interpan_endpoint: Option<u8>,
+    extaddr_needs_reconcile: bool,
 }
 
 impl<N: NvStore> ZnpServer<N> {
@@ -324,16 +325,19 @@ impl<N: NvStore> ZnpServer<N> {
     pub fn new(mut nv: N, ieee_addr: [u8; 8]) -> Self {
         // Seed NV_EXTADDR if not already persisted (single lookup, zero-copy).
         let mut ext_buf = [0u8; 8];
+        let mut extaddr_needs_reconcile = false;
         let persisted_ieee =
             match nv.get_into(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID, &mut ext_buf) {
                 Some(8) => ext_buf,
                 Some(_) => ieee_addr,
                 None => {
-                    if matches!(
-                        nv.try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID),
-                        Ok(None)
-                    ) {
-                        nv.set_osal(NV_EXTADDR, &ieee_addr);
+                    match nv.try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID) {
+                        Ok(None) => {
+                            nv.set_osal(NV_EXTADDR, &ieee_addr);
+                        }
+                        Ok(Some(_)) | Err(()) => {
+                            extaddr_needs_reconcile = true;
+                        }
                     }
                     ieee_addr
                 }
@@ -401,6 +405,7 @@ impl<N: NvStore> ZnpServer<N> {
             deleted_virtual_nv: Vec::new(),
             interpan_channel: None,
             interpan_endpoint: None,
+            extaddr_needs_reconcile,
         };
         if let Some(nib) = server.nv.get_osal(NV_NIB) {
             server.sync_from_osal_nv(NV_NIB, &nib);
@@ -422,6 +427,42 @@ impl<N: NvStore> ZnpServer<N> {
     #[inline]
     pub const fn ieee_addr(&self) -> [u8; 8] {
         self.ieee_addr
+    }
+
+    /// Re-attempt reading `NV_EXTADDR` when boot-time seeding failed closed on a transient NV I/O
+    /// error. Returns `true` when `self.ieee_addr` is reconciled with NV (or no reconcile was
+    /// needed), and `false` if NV is still returning an I/O error.
+    pub fn reconcile_extaddr(&mut self) -> bool {
+        if !self.extaddr_needs_reconcile {
+            return true;
+        }
+        let mut ext_buf = [0u8; 8];
+        match self
+            .nv
+            .get_into(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID, &mut ext_buf)
+        {
+            Some(8) => {
+                self.ieee_addr = ext_buf;
+                self.extaddr_needs_reconcile = false;
+                true
+            }
+            Some(_) => {
+                self.extaddr_needs_reconcile = false;
+                true
+            }
+            None => match self
+                .nv
+                .try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID)
+            {
+                Ok(None) => {
+                    let ieee_addr = self.ieee_addr;
+                    self.nv.set_osal(NV_EXTADDR, &ieee_addr);
+                    self.extaddr_needs_reconcile = false;
+                    true
+                }
+                Ok(Some(_)) | Err(()) => false,
+            },
+        }
     }
 
     /// Current coordinator 16-bit short address.
@@ -636,8 +677,11 @@ impl<N: NvStore> ZnpServer<N> {
         self.interpan_channel = None;
         self.device_state = ZdoDeviceState::ZbCoord;
 
-        let ieee_addr = self.ieee_addr;
-        self.set_osal_if_changed(NV_EXTADDR, &ieee_addr);
+        let _ = self.reconcile_extaddr();
+        if !self.extaddr_needs_reconcile {
+            let ieee_addr = self.ieee_addr;
+            self.set_osal_if_changed(NV_EXTADDR, &ieee_addr);
+        }
         self.set_osal_if_changed(NV_PANID, &pan_id.to_le_bytes());
         self.set_osal_if_changed(NV_EXTENDED_PAN_ID, &extended_pan_id);
         self.set_osal_if_changed(NV_BDBNODEISONANETWORK, &[0x01]);
@@ -665,7 +709,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
         };
-        if !nib_io_err {
+        if !nib_io_err && !self.extaddr_needs_reconcile {
             update_unaligned_nib(
                 &mut nib,
                 self.short_addr,
@@ -1113,6 +1157,7 @@ impl<N: NvStore> ZnpServer<N> {
                 Ok(req) => {
                     let status = if self.set_osal_if_changed(NV_EXTADDR, &req.ext_addr) {
                         self.ieee_addr = req.ext_addr;
+                        self.extaddr_needs_reconcile = false;
                         ZnpStatus::Success.as_u8()
                     } else {
                         ZnpStatus::NvOperFailed.as_u8()
@@ -1129,6 +1174,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             },
             sys_cmd::GET_EXTADDR => {
+                let _ = self.reconcile_extaddr();
                 let addr = self.ieee_addr;
                 on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::GET_EXTADDR, &addr));
             }
@@ -3288,6 +3334,7 @@ impl<N: NvStore> ZnpServer<N> {
         match id {
             NV_EXTADDR if data.len() >= 8 => {
                 self.ieee_addr.copy_from_slice(&data[..8]);
+                self.extaddr_needs_reconcile = false;
             }
             NV_NIB if data.len() >= 61 => {
                 let nib_pan = u16::from_le_bytes([data[33], data[34]]);

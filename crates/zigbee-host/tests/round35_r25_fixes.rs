@@ -340,7 +340,9 @@ fn dd1_2_preserve_verified_existing_does_not_evict_verified_tclk_denied_queue() 
             10,
             &rejoin_cmd,
         );
-        let _ = host.handle_spinel_rx(&rx, t0 + u64::from(i) * 1_000).unwrap();
+        let ts = t0 + u64::from(i / 16) * 1_100_000 + u64::from(i % 16) * 1_000;
+        let _ = host.handle_spinel_rx(&rx, ts).unwrap();
+        let _ = host.tick(ts);
         assert!(
             host.indirect_tx_len(ieee) > 0,
             "sleepy child {i} should have a normal indirect TX queued"
@@ -352,7 +354,7 @@ fn dd1_2_preserve_verified_existing_does_not_evict_verified_tclk_denied_queue() 
     let dev_a_ieee = 0x0015_8D00_DD12_AAA1u64;
     host.import_backup_device(dev_a_short, dev_a_ieee, Some([0xAA; 16]));
     let assoc_a = build_mac_assoc_req_spinel(dev_a_ieee, 0x80, 50);
-    let ev_a = host.handle_spinel_rx(&assoc_a, t0 + 100_000).unwrap();
+    let ev_a = host.handle_spinel_rx(&assoc_a, t0 + 1_200_000).unwrap();
     assert!(matches!(
         ev_a,
         HostEvent::AssociationResponded {
@@ -368,7 +370,7 @@ fn dd1_2_preserve_verified_existing_does_not_evict_verified_tclk_denied_queue() 
     let dev_b_ieee = 0x0015_8D00_DD12_BBB2u64;
     host.import_backup_device(dev_b_short, dev_b_ieee, Some([0xBB; 16]));
     let assoc_b = build_mac_assoc_req_spinel(dev_b_ieee, 0x80, 51);
-    let ev_b = host.handle_spinel_rx(&assoc_b, t0 + 110_000).unwrap();
+    let ev_b = host.handle_spinel_rx(&assoc_b, t0 + 1_210_000).unwrap();
     assert!(
         matches!(
             ev_b,

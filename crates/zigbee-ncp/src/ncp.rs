@@ -1693,6 +1693,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.assoc_device_ieee.clear();
         self.pending_channel_switch = None;
         self.pending_af_confirms.clear();
+        self.persisted_nwk_fc = 0;
+        self.persisted_aps_fc = 0;
+        self.fc_fail_until_us = None;
+        self.snapshot_fail_until_us = None;
+        self.last_saved_snapshot_hash = None;
+        self.snapshot_dirty = false;
+        self.rx_fc_snapshot_dirty = false;
         let server_ch = self.server.channel();
         let channel = if (11..=26).contains(&server_ch) && (channel_mask & (1u32 << server_ch)) != 0
         {
@@ -1701,6 +1708,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             first_channel_from_mask(channel_mask).unwrap_or(server_ch)
         };
         let ext_pan_u64 = u64::from_le_bytes(extended_pan_id);
+        let extaddr_io_err = !self.server.reconcile_extaddr();
         let coord_ieee = u64::from_le_bytes(self.server.ieee_addr());
         self.coordinator_ieee = coord_ieee;
 
@@ -1730,7 +1738,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
         let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
         self.fc_needs_reconcile = fc_io_err;
-        self.snapshot_write_blocked = snapshot_io_err;
+        self.snapshot_write_blocked = snapshot_io_err || extaddr_io_err;
 
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
         // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109].
@@ -2280,7 +2288,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.prune_stale_assoc_and_groups();
         self.boot_mtorr_due_us = Some(now_us.saturating_add(BOOT_MTORR_DELAY_US));
         self.permit_join_was_open = false;
-        if (!restored || channel_changed) && !snapshot_io_err {
+        if (!restored || channel_changed) && !snapshot_io_err && !extaddr_io_err {
             self.save_snapshot_now(now_us);
         }
 

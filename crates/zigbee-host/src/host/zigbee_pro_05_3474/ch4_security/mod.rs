@@ -665,6 +665,7 @@ impl ZigbeeHost {
                 {
                     return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
                 }
+                let upd_status = upd.status;
                 let event = self.handle_update_device_inner(
                     src_addr,
                     upd,
@@ -672,7 +673,15 @@ impl ZigbeeHost {
                     was_relayed,
                     now_us,
                 )?;
-                if aps.security && !matches!(event, HostEvent::IgnoredMacFrame(_)) {
+                let is_critical_update = matches!(
+                    upd_status,
+                    UpdateDeviceStatus::StandardUnsecuredJoin
+                        | UpdateDeviceStatus::TrustCenterRejoin
+                ) && originator_has_unique_key;
+                if aps.security
+                    && is_critical_update
+                    && !matches!(event, HostEvent::IgnoredMacFrame(_))
+                {
                     self.maybe_enqueue_aps_ack_critical(src_addr, aps, now_us);
                 } else {
                     self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
@@ -866,6 +875,53 @@ impl ZigbeeHost {
                         }
                     }
                 }
+                const UPDATE_DEVICE_JOIN_PER_IEEE_COOLDOWN_US: u64 = 1_000_000;
+                const MAX_UPDATE_DEVICE_JOIN_TRACKED: usize = 32;
+                if parent_short != COORDINATOR_SHORT_ADDR
+                    && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+                {
+                    return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
+                }
+                if self
+                    .update_device_join_last_us
+                    .get(&upd.device_ieee)
+                    .is_some_and(|&prev| {
+                        now_us.saturating_sub(prev) < UPDATE_DEVICE_JOIN_PER_IEEE_COOLDOWN_US
+                    })
+                {
+                    return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
+                }
+                if self.update_device_join_window_count > 0
+                    && now_us.saturating_sub(self.update_device_join_window_start_us) < 1_000_000
+                {
+                    if self.update_device_join_window_count
+                        >= crate::host::UPDATE_DEVICE_JOIN_MAX_PER_SEC
+                    {
+                        return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
+                    }
+                    self.update_device_join_window_count =
+                        self.update_device_join_window_count.saturating_add(1);
+                } else {
+                    self.update_device_join_window_start_us = now_us;
+                    self.update_device_join_window_count = 1;
+                }
+                if self.update_device_join_last_us.len() >= MAX_UPDATE_DEVICE_JOIN_TRACKED {
+                    self.update_device_join_last_us.retain(|_, &mut ts| {
+                        now_us.saturating_sub(ts) < UPDATE_DEVICE_JOIN_PER_IEEE_COOLDOWN_US
+                    });
+                    if self.update_device_join_last_us.len() >= MAX_UPDATE_DEVICE_JOIN_TRACKED {
+                        if let Some(oldest) = self
+                            .update_device_join_last_us
+                            .iter()
+                            .min_by_key(|(_, &ts)| ts)
+                            .map(|(&k, _)| k)
+                        {
+                            self.update_device_join_last_us.remove(&oldest);
+                        }
+                    }
+                }
+                self.update_device_join_last_us
+                    .insert(upd.device_ieee, now_us);
                 let child_has_verified_tclk = self
                     .devices
                     .get(&upd.device_ieee)

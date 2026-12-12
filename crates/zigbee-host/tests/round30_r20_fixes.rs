@@ -649,34 +649,38 @@ fn r20_y11_1_y11_2_y11_3_pending_join_cap_and_1hop_annce_guard() {
     let mut host = make_host();
     host.permit_join(120, 1_000);
 
-    // Y11-1: Fill pending_join_timeouts to MAX_PENDING_TCLK (64) via Update-Device(StandardUnsecuredJoin).
+    // Y11-1: Fill pending_join_timeouts to MAX_PENDING_TCLK (64) across 8 parent routers
+    // (respecting JJ11-1's per-parent cap of 8 and 16/s global rate limit).
     for i in 0..MAX_PENDING_TCLK {
+        let parent = 0x1111u16 + (i / 8) as u16;
         let ieee = 0x0015_8D00_0070_0001u64 + i as u64;
         let short = 0x7001u16 + i as u16;
+        let ts = 10_000 + (i / 16) as u64 * 1_100_000 + (i % 16) as u64;
         let ev = host
             .handle_update_device(
-                0x1111,
+                parent,
                 UpdateDeviceCommand {
                     device_ieee: ieee,
                     device_short: short,
                     status: UpdateDeviceStatus::StandardUnsecuredJoin,
                 },
-                10_000 + i as u64,
+                ts,
             )
             .unwrap();
         assert!(matches!(ev, HostEvent::UpdateDevice { .. }));
+        let _ = host.tick(ts);
     }
     // 65th Update-Device(StandardUnsecuredJoin) must be ignored (no eviction of earlier joins).
     let extra_ieee = 0x0015_8D00_0070_9999u64;
     let ev65 = host
         .handle_update_device(
-            0x1111,
+            0x1120,
             UpdateDeviceCommand {
                 device_ieee: extra_ieee,
                 device_short: 0x7999,
                 status: UpdateDeviceStatus::StandardUnsecuredJoin,
             },
-            20_000,
+            5_500_000,
         )
         .unwrap();
     assert_eq!(
@@ -687,7 +691,7 @@ fn r20_y11_1_y11_2_y11_3_pending_join_cap_and_1hop_annce_guard() {
 
     // 65th unsecured NWK rejoin must return PAN_AT_CAPACITY.
     let rejoin65 = build_unsecured_nwk_rejoin_rx(0x7998, extra_ieee, 0x8E, 1);
-    let ev_r65 = host.handle_spinel_rx(&rejoin65, 30_000).unwrap();
+    let ev_r65 = host.handle_spinel_rx(&rejoin65, 5_600_000).unwrap();
     assert_eq!(
         ev_r65,
         HostEvent::RejoinResponded {

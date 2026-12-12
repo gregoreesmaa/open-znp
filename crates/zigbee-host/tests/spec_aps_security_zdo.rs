@@ -1398,14 +1398,14 @@ fn bdb_tclk_retries_not_suppressed_by_aps_dup_table_and_recorded_in_diag() {
     let req_rx2 =
         build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &req_aps);
     assert_eq!(
-        host.handle_spinel_rx(&req_rx2, 500_000)
+        host.handle_spinel_rx(&req_rx2, 700_000)
             .expect("req2 retry"),
         HostEvent::TclkRequested {
             src_addr: dev_short,
             device_ieee: dev_ieee,
         }
     );
-    let tx2 = host.tick(500_000);
+    let tx2 = host.tick(700_000);
     assert_eq!(tx2.len(), 2);
     let (_, tk2_nwk_payload) = decode_outgoing_nwk(&tx2[1]);
     let (_, _, tk2) =
@@ -1572,14 +1572,14 @@ fn bdb_tclk_retries_not_suppressed_by_aps_dup_table_and_recorded_in_diag() {
         &enc_req,
     );
     assert_eq!(
-        host.handle_spinel_rx(&enc_rx2, 2_400_000)
+        host.handle_spinel_rx(&enc_rx2, 2_600_000)
             .expect("enc req2 verbatim retry"),
         HostEvent::TclkRequested {
             src_addr: dev2_short,
             device_ieee: dev2_ieee,
         }
     );
-    let etx2 = host.tick(2_400_000);
+    let etx2 = host.tick(2_600_000);
     assert_eq!(etx2.len(), 2);
 
     // Diagnostic ring must contain our chronological events.

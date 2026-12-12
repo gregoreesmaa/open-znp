@@ -307,7 +307,7 @@ fn gg4_4_update_device_prunes_stale_assoc_on_addr_table_dirty() {
         11,
         &aps_payload2,
     );
-    let _ = ncp.feed_spinel_frame(&rx2, 1_300_000);
+    let _ = ncp.feed_spinel_frame(&rx2, 2_500_000);
     assert!(
         !ncp.server().assoc_devices().contains(&old_child_short),
         "GG4-4: old unbound short address must be pruned from assoc_devices on UpdateDevice addr_table_dirty"
