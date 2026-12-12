@@ -1479,6 +1479,9 @@ impl StormShaper {
                 }
                 if (cbit & ((1 << 1) | (1 << 2))) != 0 && is_cluster_specific {
                     blocked_clusters |= 1 << 0;
+                    if cbit == (1 << 2) {
+                        blocked_clusters |= 1 << 1;
+                    }
                 }
             }
         }

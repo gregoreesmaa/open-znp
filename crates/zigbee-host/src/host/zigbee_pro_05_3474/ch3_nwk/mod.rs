@@ -220,7 +220,11 @@ impl ZigbeeHost {
                 || self.short_to_ieee.get(&nwk_header.src_addr) == Some(&ieee)
         });
         let is_direct_from_auth_src = mac.prefix.src_addr == Addr::Short(nwk_header.src_addr)
-            || mac.prefix.src_addr == Addr::Extended(auth_src_ieee);
+            || (mac.prefix.src_addr == Addr::Extended(auth_src_ieee)
+                && self
+                    .ieee_to_short(auth_src_ieee)
+                    .is_none_or(|s| s == nwk_header.src_addr)
+                && nwk_header.src_ieee.is_none_or(|e| e == auth_src_ieee));
         let mut deferred_nwk_fc: Option<(u64, u32)> = None;
         let mut is_read_only_node_desc_req = false;
         let mut is_read_only_ed_timeout_req = false;
@@ -399,8 +403,7 @@ impl ZigbeeHost {
         // active multi-hop device self-heals immediately.
         if deferred_nwk_fc.is_none()
             && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
-            && mac.prefix.src_addr != Addr::Short(src_addr)
-            && mac.prefix.src_addr != Addr::Extended(auth_src_ieee)
+            && !is_direct_from_auth_src
         {
             if let Some(orig_ieee) = nwk_header
                 .src_ieee
@@ -1346,6 +1349,7 @@ impl ZigbeeHost {
                             if self.indirect_tx_queue.is_empty() {
                                 self.next_indirect_tx_expiry_us = u64::MAX;
                             }
+                            self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
                             pruned_empty = true;
                         }
                     }
@@ -1671,59 +1675,95 @@ impl ZigbeeHost {
                 self.push_immediate_tx(frame);
             }
         }
+        if status != MAC_ASSOC_STATUS_SUCCESS && !is_known_device {
+            return Ok((
+                HostEvent::RejoinResponded {
+                    device_ieee,
+                    assigned_short,
+                    status,
+                    secured: true,
+                },
+                None,
+            ));
+        }
         if mac_dst != COORDINATOR_SHORT_ADDR && mac_dst < 0xFFF8 {
-            if let Ok(frame) = self.build_encrypted_nwk_rejoin_response_spinel(
-                nwk_dst,
-                mac_dst,
-                device_ieee,
-                &rsp_bytes,
-            ) {
-                let is_sleepy_req = (req.capability & (1 << 3)) == 0;
-                if is_sleepy_req {
-                    // 05-3474-23 R23.1 §3.6.1.6.1.2 (p. 347; R21/R22 §3.6.1.4.2):
-                    // Both accepted and denied secured Rejoin Responses for SEDs MUST be queued
-                    // in indirect_tx_queue (not pushed to immediate_tx).
-                    // X11-6: Never queue non-denied indirect TX for denied secured rejoins.
-                    let is_denied = status != MAC_ASSOC_STATUS_SUCCESS;
-                    if !is_denied {
-                        self.enqueue_indirect_spinel_for_ieee(device_ieee, frame, now_us);
-                        if self.indirect_tx_len(device_ieee) > 0 && mac_dst != assigned_short {
-                            self.register_rejoin_poll_alias(mac_dst, device_ieee);
-                        }
-                    } else if is_known_device {
-                        let should_enqueue =
-                            self.indirect_tx_queue.get(&device_ieee).is_some_and(|q| {
-                                q.iter().all(|e| e.is_denied)
-                                    && q.iter().filter(|e| e.is_denied).count()
-                                        < MAX_DENIED_INDIRECT_TX_PER_DEVICE
-                                    && q.len() < MAX_INDIRECT_TX_PER_DEVICE
-                            }) || (!self.indirect_tx_queue.contains_key(&device_ieee)
-                                && self.indirect_tx_queue.len() < MAX_INDIRECT_TX_DEVICES
-                                && self
-                                    .indirect_tx_queue
-                                    .values()
-                                    .filter(|q| q.iter().any(|e| e.is_denied))
-                                    .count()
-                                    < MAX_DENIED_ASSOC_INDIRECT_DEVICES);
-                        if should_enqueue {
-                            self.enqueue_indirect_spinel_for_ieee_with_denied(
-                                device_ieee,
-                                frame,
-                                now_us,
-                                true,
-                            );
-                            if self.indirect_tx_len(device_ieee) > 0 {
+            let is_sleepy_req = (req.capability & (1 << 3)) == 0;
+            let allow_tx = if is_sleepy_req {
+                true
+            } else if self.immediate_tx.len()
+                >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+            {
+                false
+            } else if self.secured_rejoin_reply_window_count > 0
+                && now_us.saturating_sub(self.secured_rejoin_reply_window_start_us) < 1_000_000
+            {
+                if self.secured_rejoin_reply_window_count
+                    >= crate::host::SECURED_REJOIN_REPLY_MAX_PER_SEC
+                {
+                    false
+                } else {
+                    self.secured_rejoin_reply_window_count =
+                        self.secured_rejoin_reply_window_count.saturating_add(1);
+                    true
+                }
+            } else {
+                self.secured_rejoin_reply_window_start_us = now_us;
+                self.secured_rejoin_reply_window_count = 1;
+                true
+            };
+            if allow_tx {
+                if let Ok(frame) = self.build_encrypted_nwk_rejoin_response_spinel(
+                    nwk_dst,
+                    mac_dst,
+                    device_ieee,
+                    &rsp_bytes,
+                ) {
+                    if is_sleepy_req {
+                        // 05-3474-23 R23.1 §3.6.1.6.1.2 (p. 347; R21/R22 §3.6.1.4.2):
+                        // Both accepted and denied secured Rejoin Responses for SEDs MUST be queued
+                        // in indirect_tx_queue (not pushed to immediate_tx).
+                        // X11-6: Never queue non-denied indirect TX for denied secured rejoins.
+                        let is_denied = status != MAC_ASSOC_STATUS_SUCCESS;
+                        if !is_denied {
+                            self.enqueue_indirect_spinel_for_ieee(device_ieee, frame, now_us);
+                            if self.indirect_tx_len(device_ieee) > 0 && mac_dst != assigned_short {
                                 self.register_rejoin_poll_alias(mac_dst, device_ieee);
                             }
+                        } else if is_known_device {
+                            let should_enqueue =
+                                self.indirect_tx_queue.get(&device_ieee).is_some_and(|q| {
+                                    q.iter().all(|e| e.is_denied)
+                                        && q.iter().filter(|e| e.is_denied).count()
+                                            < MAX_DENIED_INDIRECT_TX_PER_DEVICE
+                                        && q.len() < MAX_INDIRECT_TX_PER_DEVICE
+                                }) || (!self.indirect_tx_queue.contains_key(&device_ieee)
+                                    && self.indirect_tx_queue.len() < MAX_INDIRECT_TX_DEVICES
+                                    && self
+                                        .indirect_tx_queue
+                                        .values()
+                                        .filter(|q| q.iter().any(|e| e.is_denied))
+                                        .count()
+                                        < MAX_DENIED_ASSOC_INDIRECT_DEVICES);
+                            if should_enqueue {
+                                self.enqueue_indirect_spinel_for_ieee_with_denied(
+                                    device_ieee,
+                                    frame,
+                                    now_us,
+                                    true,
+                                );
+                                if self.indirect_tx_len(device_ieee) > 0 {
+                                    self.register_rejoin_poll_alias(mac_dst, device_ieee);
+                                }
+                            }
                         }
-                    }
-                } else {
-                    let reply_dst = if status == MAC_ASSOC_STATUS_SUCCESS {
-                        assigned_short
                     } else {
-                        mac_dst
-                    };
-                    self.enqueue_reply_spinel(reply_dst, frame, now_us);
+                        let reply_dst = if status == MAC_ASSOC_STATUS_SUCCESS {
+                            assigned_short
+                        } else {
+                            mac_dst
+                        };
+                        self.enqueue_reply_spinel(reply_dst, frame, now_us);
+                    }
                 }
             }
         }

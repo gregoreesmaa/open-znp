@@ -89,8 +89,76 @@ impl IncomingBtt {
             .iter()
             .filter(|e| e.auth_src_ieee == auth_src_ieee)
             .count();
-        if src_count >= MAX_INCOMING_BTT_PER_SRC || ieee_count >= MAX_INCOMING_BTT_PER_SRC {
-            return false;
+        let need_src_evict = src_count >= MAX_INCOMING_BTT_PER_SRC;
+        let need_ieee_evict = ieee_count >= MAX_INCOMING_BTT_PER_SRC;
+        if need_src_evict || need_ieee_evict {
+            if !trusted {
+                return false;
+            }
+            if need_src_evict && need_ieee_evict {
+                if let Some(both_idx) = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| {
+                        !e.trusted && e.src_addr == src_addr && e.auth_src_ieee == auth_src_ieee
+                    })
+                    .min_by_key(|(_, e)| e.inserted_at_us)
+                    .map(|(idx, _)| idx)
+                {
+                    self.entries.remove(both_idx);
+                } else {
+                    let src_idx = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.trusted && e.src_addr == src_addr)
+                        .min_by_key(|(_, e)| e.inserted_at_us)
+                        .map(|(idx, _)| idx);
+                    let ieee_idx = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.trusted && e.auth_src_ieee == auth_src_ieee)
+                        .min_by_key(|(_, e)| e.inserted_at_us)
+                        .map(|(idx, _)| idx);
+                    match (src_idx, ieee_idx) {
+                        (Some(a), Some(b)) if a != b => {
+                            let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+                            self.entries.remove(hi);
+                            self.entries.remove(lo);
+                        }
+                        (Some(a), Some(_)) => {
+                            self.entries.remove(a);
+                        }
+                        _ => return false,
+                    }
+                }
+            } else if need_src_evict {
+                let Some(idx) = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| !e.trusted && e.src_addr == src_addr)
+                    .min_by_key(|(_, e)| e.inserted_at_us)
+                    .map(|(idx, _)| idx)
+                else {
+                    return false;
+                };
+                self.entries.remove(idx);
+            } else {
+                let Some(idx) = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| !e.trusted && e.auth_src_ieee == auth_src_ieee)
+                    .min_by_key(|(_, e)| e.inserted_at_us)
+                    .map(|(idx, _)| idx)
+                else {
+                    return false;
+                };
+                self.entries.remove(idx);
+            }
         }
         if !trusted {
             let untrusted_count = self.entries.iter().filter(|e| !e.trusted).count();

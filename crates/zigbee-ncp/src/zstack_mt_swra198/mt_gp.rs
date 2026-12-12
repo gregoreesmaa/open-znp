@@ -131,6 +131,60 @@ fn has_individual_gp_key_entry(
     })
 }
 
+fn clear_gp_keys_for_shared_nwk_reconfig(
+    gp_keys: &mut Vec<GpKeyEntry>,
+    gp_replay: &mut Option<Box<GpReplayTable>>,
+    key_id: GpKeyId,
+    network_key: Option<&[u8; 16]>,
+) -> bool {
+    let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
+    let had_individual_key =
+        has_individual_gp_key_entry(gp_keys, gp_app_id, dev_id, ep, network_key);
+    let had_individual_replay = gp_replay
+        .as_deref()
+        .is_some_and(|r| r.has_individual_ep(gp_app_id, dev_id, ep));
+    let keys_before = gp_keys.len();
+    match key_id {
+        GpKeyId::SrcId(src_id) => {
+            gp_keys.retain(|e| e.id != GpKeyId::SrcId(src_id));
+        }
+        GpKeyId::Ieee { ieee, endpoint } => {
+            if matches!(endpoint, 0x00 | 0xFF) {
+                gp_keys.retain(|e| {
+                    !matches!(e.id, GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
+                });
+            } else {
+                gp_keys.retain(|e| {
+                    !matches!(
+                        e.id,
+                        GpKeyId::Ieee {
+                            ieee: k_ieee,
+                            endpoint: k_ep
+                        } if k_ieee == ieee && (k_ep == endpoint || matches!(k_ep, 0x00 | 0xFF))
+                    )
+                });
+            }
+        }
+    }
+    let mut mutated = gp_keys.len() != keys_before;
+    if had_individual_key || had_individual_replay {
+        if let Some(replay) = gp_replay.as_deref_mut() {
+            let removed = if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
+                replay.remove_all_ep(gp_app_id, dev_id)
+            } else {
+                let mut r = replay.remove_ep(gp_app_id, dev_id, ep);
+                if gp_app_id == GpAppId::Ieee {
+                    r |= replay.remove_ep(gp_app_id, dev_id, 0x00);
+                    r |= replay.remove_ep(gp_app_id, dev_id, 0xFF);
+                }
+                r
+            };
+            mutated |= removed;
+        }
+    }
+    mutated
+}
+
 impl<N: NvStore> ZigbeeNcp<N> {
     /// Capture a Green Power device key from `GP_SEC_RSP` (`SWRA198` §3.14.1.2,
     /// `subsys = Gp (0x15)`, `cmd1 = 0x02`).
@@ -276,6 +330,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     }
                     mutated = true;
                 }
+            } else if matches!(sec_level, 2 | 3) && sec_key_type == 1 {
+                mutated |= clear_gp_keys_for_shared_nwk_reconfig(
+                    &mut self.gp_keys,
+                    &mut self.gp_replay,
+                    key_id,
+                    network_key_copy.as_ref(),
+                );
             }
             if matches!(sec_level, 2 | 3) && payload.len() >= 38 {
                 let gpd_sec_fc =
@@ -478,6 +539,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 } else {
                     None
                 };
+                let network_key = self.host.as_ref().map(|h| &h.config().network_key);
                 let explicit_decrypted = if is_wildcard_ieee_ep && !has_wildcard_ieee_key {
                     gp.src_ieee.and_then(|dev_ieee| {
                         self.gp_keys
@@ -489,7 +551,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 decrypt_gp_frame_into(gp_mpdu, &gp, &e.key, &mut plain_buf[..])
                                     .ok()
                                     .filter(|&len| len > 0)
-                                    .map(|len| (len, e.sec_key_type))
+                                    .map(|len| {
+                                        (
+                                            len,
+                                            e.sec_key_type,
+                                            is_individual_gp_key_type(
+                                                e.sec_key_type,
+                                                &e.key,
+                                                network_key,
+                                            ),
+                                        )
+                                    })
                             })
                     })
                 } else {
@@ -497,12 +569,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         decrypt_gp_frame_into(gp_mpdu, &gp, key, &mut plain_buf[..])
                             .ok()
                             .filter(|&len| len > 0)
-                            .map(|len| (len, *kt))
+                            .map(|len| {
+                                (
+                                    len,
+                                    *kt,
+                                    is_individual_gp_key_type(*kt, key, network_key),
+                                )
+                            })
                     })
                 };
-                if let Some((plain_len, kt)) = explicit_decrypted {
-                    verified_for_replay =
-                        Some(matches!(kt & 0x07, 4 | 7) || (kt == 0 && gp.security_key));
+                if let Some((plain_len, kt, is_individual)) = explicit_decrypted {
+                    verified_for_replay = Some(is_individual);
                     matched_sec_key_type = Some(kt);
                     (plain_buf[0], &plain_buf[1..plain_len], false, None)
                 } else if let Some(plain_len) = fallback_nwk_key.and_then(|key| {
@@ -810,12 +887,13 @@ pub(crate) fn sniff_zcl_gp_pairing(
     // bit 14 = GPDsecurityFrameCounterPresent, bit 15 = GPDsecurityKeyPresent.
     let sec_level = ((opts >> 9) & 0x03) as u8;
     let is_secured = matches!(sec_level, 2 | 3);
+    let sec_key_type = ((opts >> 11) & 0x07) as u8;
     let fc_present = (opts & (1 << 14)) != 0;
     let key_present = (opts & (1 << 15)) != 0;
-    if !add_sink || (!key_present && !(fc_present && is_secured)) {
+    let is_shared_nwk_reconfig = is_secured && !key_present && sec_key_type == 1;
+    if !add_sink || (!key_present && !(fc_present && is_secured) && !is_shared_nwk_reconfig) {
         return false;
     }
-    let sec_key_type = ((opts >> 11) & 0x07) as u8;
 
     let comm_mode = ((opts >> 5) & 0x03) as u8;
     let sink_addr_len = match comm_mode {
@@ -826,6 +904,9 @@ pub(crate) fn sniff_zcl_gp_pairing(
     off += sink_addr_len;
     // DeviceID(1) is present whenever AddSink == 1.
     off += 1;
+    if p.len() < off {
+        return false;
+    }
     // GPDsecurityFrameCounter(4) is present when bit 14 is set.
     let gpd_sec_fc = if fc_present {
         if p.len() < off + 4 {
@@ -950,6 +1031,8 @@ pub(crate) fn sniff_zcl_gp_pairing(
                 mutated = true;
             }
         }
+    } else if is_shared_nwk_reconfig {
+        mutated |= clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);
     }
 
     if is_secured {

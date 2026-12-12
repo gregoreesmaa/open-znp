@@ -1101,6 +1101,9 @@ impl GpReplayTable {
         is_individual: bool,
     ) {
         let ep = Self::normalize_endpoint(app_id, endpoint);
+        if !is_individual && self.has_individual_ep(app_id, device_id, ep) {
+            return;
+        }
         let mut first_free: Option<usize> = None;
         let mut oldest_shared: Option<(usize, u64)> = None;
         let mut oldest_any: Option<(usize, u64)> = None;

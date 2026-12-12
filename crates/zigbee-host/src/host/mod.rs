@@ -564,6 +564,10 @@ pub(in crate::host) const AGED_OUT_LEAVE_MAX_PER_SEC: u8 = 2;
 pub(in crate::host) const MAX_INDIRECT_BROADCAST_PER_DEVICE: usize = 4;
 /// Global per-second rate limit for best-effort `NWK_STATUS` failure replies from forwarding.
 pub(in crate::host) const NWK_STATUS_MAX_PER_SEC: u8 = 8;
+/// Global per-second rate limit for non-sleepy secured NWK `Rejoin Response` replies (`II11-1`).
+pub(in crate::host) const SECURED_REJOIN_REPLY_MAX_PER_SEC: u8 = 16;
+/// Global per-second rate limit for unassociated APS `Request-Key` replies (`II11-3`).
+pub(in crate::host) const UNASSOC_REQ_KEY_MAX_PER_SEC: u8 = 8;
 
 /// Pending bounded APS retry for an unACKed TCLK command (`Transport-Key(TCLK)` or `Confirm-Key`).
 ///
@@ -578,6 +582,7 @@ pub(in crate::host) struct PendingTclkCmdRetry {
     pub(in crate::host) retries_left: u8,
     pub(in crate::host) relay_override: [u16; crate::nwk::MAX_SOURCE_ROUTE_HOPS],
     pub(in crate::host) relay_override_len: u8,
+    pub(in crate::host) prioritized: bool,
 }
 
 /// Pending single bounded retry for a multi-hop `APS Tunnel-Data(Transport-Key)` command
@@ -898,6 +903,10 @@ pub struct ZigbeeHost {
     route_reply_window_count: u8,
     nwk_status_tx_window_start_us: u64,
     nwk_status_tx_window_count: u8,
+    secured_rejoin_reply_window_start_us: u64,
+    secured_rejoin_reply_window_count: u8,
+    unassoc_req_key_window_start_us: u64,
+    unassoc_req_key_window_count: u8,
     current_rx_mac_src_ok: bool,
     last_failover_mtorr_us: Option<u64>,
     next_mtorr_due_us: Option<u64>,
@@ -1059,6 +1068,10 @@ impl ZigbeeHost {
             route_reply_window_count: 0,
             nwk_status_tx_window_start_us: 0,
             nwk_status_tx_window_count: 0,
+            secured_rejoin_reply_window_start_us: 0,
+            secured_rejoin_reply_window_count: 0,
+            unassoc_req_key_window_start_us: 0,
+            unassoc_req_key_window_count: 0,
             current_rx_mac_src_ok: true,
             last_failover_mtorr_us: None,
             next_mtorr_due_us: None,
