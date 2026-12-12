@@ -291,13 +291,15 @@ impl ZigbeeHost {
                 self.purge_device_state(entry.device_short, device_ieee);
             } else if entry.device_short != COORDINATOR_SHORT_ADDR && entry.device_short < 0xFFF8 {
                 let is_sleepy = self.is_sleepy_direct_neighbor(entry.device_short);
-                let leave_bytes = build_leave_cmd(&LeaveCmd {
-                    remove_children: false,
-                    request: true,
-                    rejoin: false,
-                });
-                let leave_frame = self
-                    .build_encrypted_nwk_command_spinel_with_options(
+                let leave_frame = if is_sleepy
+                    || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+                {
+                    let leave_bytes = build_leave_cmd(&LeaveCmd {
+                        remove_children: false,
+                        request: true,
+                        rejoin: false,
+                    });
+                    self.build_encrypted_nwk_command_spinel_with_options(
                         entry.device_short,
                         entry.device_short,
                         Some(device_ieee),
@@ -305,7 +307,10 @@ impl ZigbeeHost {
                         1,
                         &leave_bytes,
                     )
-                    .ok();
+                    .ok()
+                } else {
+                    None
+                };
                 self.purge_device_state(entry.device_short, device_ieee);
                 if let Some(frame) = leave_frame {
                     if is_sleepy {
@@ -882,19 +887,19 @@ impl ZigbeeHost {
             }
         }
 
+        if !verified && gate_failure_tx {
+            let has_headroom = self.is_sleepy_reply_target(src_short, now_us)
+                || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8);
+            if !has_headroom || !self.allow_verify_key_fail_reply(cmd.src_ieee, now_us) {
+                return Ok((false, 0, Vec::new(), None));
+            }
+        }
         let confirm = ConfirmKeyCommand {
             status: confirm_status,
             key_type: cmd.key_type,
             dst_ieee: cmd.src_ieee,
         };
         let aps_cnt = self.shaper.alloc_aps_counter();
-        if !verified
-            && gate_failure_tx
-            && !self.is_sleepy_reply_target(src_short, now_us)
-            && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
-        {
-            return Ok((false, aps_cnt, Vec::new(), None));
-        }
         let has_pending_key = self.has_active_pending_tclk(cmd.src_ieee, now_us);
         let encrypt_confirm = verified
             || has_pending_key
@@ -1194,6 +1199,68 @@ impl ZigbeeHost {
         Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None))
     }
 
+    fn allow_verify_key_fail_reply(&mut self, ieee: u64, now_us: u64) -> bool {
+        if !self.current_rx_mac_src_ok {
+            return false;
+        }
+        if self.verify_key_fail_last_us.get(&ieee).is_some_and(|&last| {
+            now_us.saturating_sub(last) < crate::host::VERIFY_KEY_FAIL_PER_IEEE_COOLDOWN_US
+        }) {
+            return false;
+        }
+        if self.verify_key_fail_window_count > 0
+            && now_us.saturating_sub(self.verify_key_fail_window_start_us) < 1_000_000
+        {
+            if self.verify_key_fail_window_count >= crate::host::VERIFY_KEY_FAIL_MAX_PER_SEC {
+                return false;
+            }
+            self.verify_key_fail_window_count =
+                self.verify_key_fail_window_count.saturating_add(1);
+        } else {
+            self.verify_key_fail_window_start_us = now_us;
+            self.verify_key_fail_window_count = 1;
+        }
+        if self.verify_key_fail_last_us.len() >= crate::host::MAX_VERIFY_KEY_FAIL_TRACKED {
+            self.verify_key_fail_last_us.retain(|_, &mut ts| {
+                now_us.saturating_sub(ts) < crate::host::VERIFY_KEY_FAIL_PER_IEEE_COOLDOWN_US
+            });
+            if self.verify_key_fail_last_us.len() >= crate::host::MAX_VERIFY_KEY_FAIL_TRACKED {
+                if let Some(oldest) = self
+                    .verify_key_fail_last_us
+                    .iter()
+                    .min_by_key(|(_, &ts)| ts)
+                    .map(|(&k, _)| k)
+                {
+                    self.verify_key_fail_last_us.remove(&oldest);
+                }
+            }
+        }
+        self.verify_key_fail_last_us.insert(ieee, now_us);
+        true
+    }
+
+    fn enqueue_failed_confirm_key_reply(
+        &mut self,
+        src_addr: u16,
+        confirm_frame: Vec<u8>,
+        now_us: u64,
+    ) {
+        if self.is_sleepy_reply_target(src_addr, now_us) {
+            if let Some(dst_ieee) = self.short_to_ieee.get(&src_addr).copied() {
+                let _ = self.enqueue_direct_pjt_indirect_spinel(
+                    dst_ieee,
+                    confirm_frame,
+                    now_us,
+                    true,
+                );
+                return;
+            }
+        }
+        if self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8) {
+            self.push_immediate_tx(confirm_frame);
+        }
+    }
+
     /// Dispatch an incoming APS `Verify-Key` (`0x0F`) command for BDB TCLK verification
     /// (`13-0402-13` §10.2.5 / §10.3.2 & `05-3474-23` §4.6.3.7.1).
     #[inline(never)]
@@ -1249,8 +1316,9 @@ impl ZigbeeHost {
                 now_us,
             );
             self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
-            if self.is_sleepy_reply_target(src_addr, now_us)
-                || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+            if (self.is_sleepy_reply_target(src_addr, now_us)
+                || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8))
+                && self.allow_verify_key_fail_reply(aps_originator_ieee, now_us)
             {
                 let confirm = ConfirmKeyCommand {
                     status: APS_STATUS_SECURITY_FAIL,
@@ -1268,7 +1336,7 @@ impl ZigbeeHost {
                     true,
                     &aps_buf[..hdr_len + confirm_bytes.len()],
                 )?;
-                self.enqueue_reply_spinel(src_addr, confirm_frame, now_us);
+                self.enqueue_failed_confirm_key_reply(src_addr, confirm_frame, now_us);
             }
             return Ok((
                 HostEvent::TclkVerifyFailed {
@@ -1381,11 +1449,7 @@ impl ZigbeeHost {
                 );
             }
         } else if let Some(confirm_frame) = confirm_frame {
-            if self.is_sleepy_reply_target(src_addr, now_us)
-                || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
-            {
-                self.enqueue_reply_spinel(src_addr, confirm_frame, now_us);
-            }
+            self.enqueue_failed_confirm_key_reply(src_addr, confirm_frame, now_us);
         }
         if verified {
             Ok((

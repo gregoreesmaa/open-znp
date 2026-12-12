@@ -603,7 +603,8 @@ fn route_reply_and_mtorr_populate_ieee_and_path_cost() {
     let rrep = parse_route_reply_cmd(&dec.payload).unwrap();
     assert_eq!(rrep.originator_ieee, Some(orig_ieee));
     assert_eq!(rrep.responder_ieee, Some(COORD_IEEE));
-    assert!(rrep.path_cost >= 1);
+    // Zigbee PRO §3.6.3.5.3 (KK3-1): responder initializes Route Reply path_cost to 0.
+    assert_eq!(rrep.path_cost, 0);
 
     // MTORR sets NWK src_ieee = Some(COORD_IEEE).
     assert!(host.enqueue_mtorr(true));

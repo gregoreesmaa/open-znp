@@ -8940,7 +8940,9 @@ mod tests {
         );
         let event = host.handle_spinel_rx(&rx, 1_000).unwrap();
         assert_eq!(event, HostEvent::IgnoredMacFrame(FrameType::Data));
-        assert!(host
+        // KK2-1: Ignored APS commands roll back `incoming_aps_fc` so an ignored/rejected
+        // frame cannot advance anti-replay state or poison `aps_dup_table`.
+        assert!(!host
             .export_incoming_aps_frame_counters()
             .contains(&(DEVICE_IEEE, 10)));
     }
@@ -14099,6 +14101,7 @@ mod tests {
         let src_short = 0x2222u16;
         let src_ieee = 0x0015_8D00_4402_0001u64;
         let third_party_dst = 0x5555u16;
+        host.import_backup_device(src_short, src_ieee, None);
 
         let aps_data = ApsHeader::unicast_ha(1, 1, CLUSTER_ON_OFF, 7, true).encode();
         let nwk_hdr = NwkHeader {
@@ -16972,6 +16975,7 @@ mod tests {
         let src_ieee = 0x0015_8D00_8004_0001u64;
         let dst_short = 0x4109u16;
         let dst_ieee = 0x0015_8D00_8004_0009u64;
+        host.import_backup_device(src_short, src_ieee, None);
 
         // Install source route for dst_short via [0x2101, 0x2102].
         let _ = dst_ieee;
@@ -17350,6 +17354,7 @@ mod tests {
 
         // 1. Source route with relay_index == 0 and non-empty relays -> forward directly to dst_addr
         //    with source_route stripped.
+        host.import_backup_device(0x2001, 0x0015_8D00_0900_0001, None);
         let rx1 = build_rx(
             0x2001,
             0x3001,

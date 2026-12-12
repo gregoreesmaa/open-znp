@@ -403,9 +403,24 @@ impl ZigbeeHost {
                 now_us,
             ) {
                 Ok(res) => {
-                    if !was_in_devices && matches!(res.0, HostEvent::IgnoredMacFrame(_)) {
-                        self.devices.remove(&aps_originator_ieee);
-                        self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
+                    if matches!(res.0, HostEvent::IgnoredMacFrame(_)) {
+                        if !was_in_devices {
+                            self.devices.remove(&aps_originator_ieee);
+                            self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
+                        } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) =
+                            aps_fc_rollback
+                        {
+                            if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
+                                rec.incoming_aps_fc = prev_aps_fc;
+                                if prev_has_aps_fc {
+                                    rec.flags |= DEV_FLAG_HAS_APS_FC;
+                                } else {
+                                    rec.flags &= !DEV_FLAG_HAS_APS_FC;
+                                }
+                            }
+                            self.rx_fc_dirty = prev_rx_fc_dirty;
+                        }
+                        return Ok(res);
                     }
                     res
                 }
@@ -585,7 +600,8 @@ impl ZigbeeHost {
                     return Err(err);
                 }
             };
-            let skip_dup_insert = cmd_id == APS_CMD_REQUEST_KEY;
+            let skip_dup_insert = cmd_id == APS_CMD_REQUEST_KEY
+                || matches!(res.0, HostEvent::IgnoredMacFrame(_));
             if !skip_dup_insert {
                 self.aps_dup_table
                     .check_and_insert(src_addr, aps.aps_counter, now_us);
@@ -1059,12 +1075,23 @@ impl ZigbeeHost {
                 {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
+                let known_short = self.ieee_to_short(upd.device_ieee);
+                if known_short.is_some_and(|s| {
+                    self.neighbors
+                        .get(s)
+                        .is_some_and(|n| n.device_type == crate::nwk::DeviceType::Router)
+                }) {
+                    return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
+                }
                 let child_has_verified_tclk = self
                     .devices
                     .get(&upd.device_ieee)
                     .and_then(|r| r.link_key)
                     .is_some();
-                if child_has_verified_tclk && !originator_has_unique_key {
+                if child_has_verified_tclk
+                    && (!originator_has_unique_key
+                        || known_short.is_some_and(|old| old != upd.device_short))
+                {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
                 if upd.device_short != COORDINATOR_SHORT_ADDR && upd.device_short < 0xFFF8 {

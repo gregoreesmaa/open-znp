@@ -1718,16 +1718,20 @@ impl StormShaper {
                             && Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
                     })
                 } else {
-                    let on_level_barrier = level_barrier
-                        .max(self.unicast_barrier_start(short_addr, 1, CLUSTER_ON_OFF));
-                    self.unicast_queue.iter().skip(on_level_barrier).any(|tx| {
-                        tx.dst_addr == short_addr
-                            && tx.dst_ep == 1
-                            && tx.cluster_id == CLUSTER_LEVEL_CONTROL
-                            && Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
-                            && tx.payload[2] == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
-                            && tx.payload.get(3) == Some(&0)
-                    })
+                    self.unicast_queue
+                        .iter()
+                        .skip(level_barrier)
+                        .rev()
+                        .find(|tx| {
+                            tx.dst_addr == short_addr
+                                && tx.dst_ep == 1
+                                && tx.cluster_id == CLUSTER_LEVEL_CONTROL
+                        })
+                        .is_some_and(|tx| {
+                            Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
+                                && tx.payload[2] == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
+                                && tx.payload.get(3) == Some(&0)
+                        })
                 }
                 || self.has_supersedeable_queued_unicast(
                     short_addr,
@@ -1861,17 +1865,24 @@ impl StormShaper {
             };
             let has_slot = self.unicast_queue.len() < self.config.max_unicast_queue
                 || (is_level_with_on_off
-                    && self.unicast_queue.iter().skip(on_off_barrier).any(|tx| {
-                        tx.dst_addr == short_addr
-                            && tx.cluster_id == CLUSTER_ON_OFF
-                            && tx.dst_ep == 1
-                            && Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
-                            && if cmd.payload[0] > 0 {
-                                matches!(tx.payload[2], 0x00 | 0x40)
-                            } else {
-                                tx.payload[2] == 0x01
-                            }
-                    }))
+                    && self
+                        .unicast_queue
+                        .iter()
+                        .skip(on_off_barrier)
+                        .rev()
+                        .find(|tx| {
+                            tx.dst_addr == short_addr
+                                && tx.dst_ep == 1
+                                && tx.cluster_id == CLUSTER_ON_OFF
+                        })
+                        .is_some_and(|tx| {
+                            Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
+                                && if cmd.payload[0] > 0 {
+                                    matches!(tx.payload[2], 0x00 | 0x40)
+                                } else {
+                                    tx.payload[2] == 0x01
+                                }
+                        }))
                 || self.has_supersedeable_queued_unicast(
                     short_addr,
                     1,

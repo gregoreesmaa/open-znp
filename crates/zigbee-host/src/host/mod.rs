@@ -567,6 +567,14 @@ pub(in crate::host) const AGED_OUT_LEAVE_COOLDOWN_US: u64 = 30_000_000;
 pub(in crate::host) const AGED_OUT_LEAVE_MAX_PER_SEC: u8 = 2;
 /// Maximum buffered `NWK_BROADCAST_ALL` indirect TX entries per sleepy child.
 pub(in crate::host) const MAX_INDIRECT_BROADCAST_PER_DEVICE: usize = 4;
+/// Maximum buffered third-party forwarded unicast indirect TX entries per sleepy child (`KK11-3`).
+pub(in crate::host) const MAX_INDIRECT_FORWARDED_PER_DEVICE: usize = 4;
+/// Per-IEEE cooldown (500 ms) for failed APS `Verify-Key` `Confirm-Key` replies (`KK11-2`).
+pub(in crate::host) const VERIFY_KEY_FAIL_PER_IEEE_COOLDOWN_US: u64 = 500_000;
+/// Global per-second rate limit for failed APS `Verify-Key` `Confirm-Key` replies (`KK11-2`).
+pub(in crate::host) const VERIFY_KEY_FAIL_MAX_PER_SEC: u8 = 4;
+/// Maximum tracked IEEE entries for failed APS `Verify-Key` cooldown (`KK11-2`).
+pub(in crate::host) const MAX_VERIFY_KEY_FAIL_TRACKED: usize = 32;
 /// Global per-second rate limit for best-effort `NWK_STATUS` failure replies from forwarding.
 pub(in crate::host) const NWK_STATUS_MAX_PER_SEC: u8 = 8;
 /// Global per-second rate limit for non-sleepy secured NWK `Rejoin Response` replies (`II11-1`).
@@ -918,6 +926,9 @@ pub struct ZigbeeHost {
     update_device_join_window_count: u8,
     update_device_join_last_us: FxHashMap<u64, u64>,
     req_key_last_us: FxHashMap<u64, u64>,
+    verify_key_fail_window_start_us: u64,
+    verify_key_fail_window_count: u8,
+    verify_key_fail_last_us: FxHashMap<u64, u64>,
     current_rx_mac_src_ok: bool,
     last_failover_mtorr_us: Option<u64>,
     next_mtorr_due_us: Option<u64>,
@@ -1087,6 +1098,9 @@ impl ZigbeeHost {
             update_device_join_window_count: 0,
             update_device_join_last_us: FxHashMap::default(),
             req_key_last_us: FxHashMap::default(),
+            verify_key_fail_window_start_us: 0,
+            verify_key_fail_window_count: 0,
+            verify_key_fail_last_us: FxHashMap::default(),
             current_rx_mac_src_ok: true,
             last_failover_mtorr_us: None,
             next_mtorr_due_us: None,

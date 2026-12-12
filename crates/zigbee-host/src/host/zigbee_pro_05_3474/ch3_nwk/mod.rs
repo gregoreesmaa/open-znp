@@ -528,6 +528,11 @@ impl ZigbeeHost {
             && nwk_header.dst_addr != COORDINATOR_SHORT_ADDR
             && nwk_header.dst_addr < 0xFFF8
         {
+            if !self.current_rx_mac_src_ok
+                || (!permit_join_open && !auth_src_was_known && !auth_src_was_bound)
+            {
+                return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
+            }
             if nwk_header.frame_ctrl.frame_type == NwkFrameType::Command
                 && nwk_payload.first() == Some(&NWK_CMD_ROUTE_REPLY)
             {
@@ -969,7 +974,7 @@ impl ZigbeeHost {
                         &mut spinel_buf,
                     ) {
                         self.mark_sent_ext_nonce_short(mac_dst);
-                        self.enqueue_reply_spinel_slice(mac_dst, &spinel_buf[..len], now_us);
+                        self.enqueue_forwarded_spinel_slice(mac_dst, &spinel_buf[..len], now_us);
                     }
                 }
                 return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
@@ -1539,6 +1544,9 @@ impl ZigbeeHost {
                 }
             }
         }
+        if removed_indirect && self.indirect_tx_len(device_ieee) == 0 {
+            self.push_src_match_remove_immediate(device_ieee);
+        }
         return Ok((
             HostEvent::RejoinResponded {
                 device_ieee,
@@ -1671,16 +1679,12 @@ impl ZigbeeHost {
             Addr::Short(s) if s != COORDINATOR_SHORT_ADDR && s < 0xFFF8 => s,
             _ => nwk_dst,
         };
+        let mut removed_indirect = false;
         if status == MAC_ASSOC_STATUS_SUCCESS {
             self.mark_sent_ext_nonce_ieee(device_ieee);
-            let removed_indirect = self.indirect_tx_queue.remove(&device_ieee).is_some();
+            removed_indirect = self.indirect_tx_queue.remove(&device_ieee).is_some();
             if removed_indirect && self.indirect_tx_queue.is_empty() {
                 self.next_indirect_tx_expiry_us = u64::MAX;
-            }
-            if removed_indirect && !self.is_sleepy_direct_neighbor(assigned_short) {
-                for frame in self.build_src_match_remove_frames(device_ieee) {
-                    self.push_immediate_tx(frame);
-                }
             }
             for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
                 self.push_immediate_tx(frame);
@@ -1783,6 +1787,9 @@ impl ZigbeeHost {
                     }
                 }
             }
+        }
+        if removed_indirect && self.indirect_tx_len(device_ieee) == 0 {
+            self.push_src_match_remove_immediate(device_ieee);
         }
         return Ok((
             HostEvent::RejoinResponded {

@@ -1700,6 +1700,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.last_saved_snapshot_hash = None;
         self.snapshot_dirty = false;
         self.rx_fc_snapshot_dirty = false;
+        let nwk_cfg_io_err = !self.server.reconcile_nwk_cfg();
         let server_ch = self.server.channel();
         let channel = if (11..=26).contains(&server_ch) && (channel_mask & (1u32 << server_ch)) != 0
         {
@@ -1738,7 +1739,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
         let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
         self.fc_needs_reconcile = fc_io_err;
-        self.snapshot_write_blocked = snapshot_io_err || extaddr_io_err;
+        self.snapshot_write_blocked = snapshot_io_err || extaddr_io_err || nwk_cfg_io_err;
 
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
         // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109].

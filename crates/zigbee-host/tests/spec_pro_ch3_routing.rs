@@ -370,6 +370,7 @@ fn forwarding_failure_emits_source_route_failure_or_link_failure() {
         TEST_CHANNEL,
     ));
     let src_ieee = 0x0015_8D00_DD01_0001u64;
+    host.import_backup_device(0x2001, src_ieee, None);
 
     // 1. Source-routed frame with invalid/unroutable next hop (0xFFFF) -> 0x0B SOURCE_ROUTE_FAILURE.
     let sr_rx = build_secured_nwk_spinel(

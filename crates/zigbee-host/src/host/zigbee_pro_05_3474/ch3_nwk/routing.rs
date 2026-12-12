@@ -495,7 +495,7 @@ impl ZigbeeHost {
                     route_req_id: req.route_req_id,
                     originator_addr: src_addr,
                     responder_addr,
-                    path_cost: link_cost,
+                    path_cost: 0,
                     originator_ieee,
                     responder_ieee: Some(responder_ieee_val),
                 };
