@@ -35,9 +35,11 @@ pub enum ZnpStatus {
     MemError = 0x10,
     BufferFull = 0x11,
     UnsupportedMode = 0x12,
+    ApsSecurityFail = 0xAD,
     ApsNoAck = 0xB7,
     DuplicateEntry = 0xB8,
     NwkNoRoute = 0xCD,
+    MacChannelAccessFailure = 0xE1,
     MacNoAck = 0xE9,
     MacTransactionExpired = 0xF0,
 }

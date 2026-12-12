@@ -290,6 +290,17 @@ pub struct ZnpOutput {
     pub actions: Vec<ZnpAction>,
 }
 
+/// Live per-device telemetry populated by `ZigbeeHost` for `UTIL_ASSOC_FIND_DEVICE` /
+/// `UTIL_ASSOC_GET_WITH_ADDRESS` (`LL9-3` / `LL10-7`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AssocDeviceTelemetry {
+    pub rx_lqi: u8,
+    pub tx_cost: u8,
+    pub age: u8,
+    pub in_frm_cntr: u32,
+    pub device_timeout: u32,
+}
+
 /// Stateful Z-Stack 3.x.0 ZNP protocol server.
 #[derive(Debug, Clone)]
 pub struct ZnpServer<N: NvStore> {
@@ -963,7 +974,11 @@ impl<N: NvStore> ZnpServer<N> {
 
         // Populate EX_NWK_SEC_MATERIAL_TABLE (sys_id=1, item_id=7, sub_id=0, 12 B):
         // FrameCounter (u32 LE) + extendedPanID (8 B).
-        if !sec_mat_io_err && !nwk_key_io_err {
+        if !sec_mat_io_err
+            && !nwk_key_io_err
+            && !self.nwk_cfg_needs_reconcile
+            && !self.extaddr_needs_reconcile
+        {
             let mut sec_mat = [0u8; 12];
             sec_mat[0..4].copy_from_slice(&existing_fc.to_le_bytes());
             sec_mat[4..12].copy_from_slice(&extended_pan_id);
@@ -1091,7 +1106,19 @@ impl<N: NvStore> ZnpServer<N> {
         FR: FnMut(MtFrameRef<'_>),
         FA: FnMut(ZnpActionRef<'_>),
     {
-        self.handle_frame_ref_dyn(frame, &mut on_response, &mut on_action, &|_| None);
+        self.handle_frame_ref_dyn(
+            frame,
+            &mut on_response,
+            &mut on_action,
+            &|_| None,
+            &|_| None,
+        );
+    }
+
+    /// Update the cached radio TX power in dBm (e.g., from MG24 `SpinelProp::PhyTxPower`
+    /// `PropValueIs` after hardware clamping, `LL9-4`).
+    pub fn set_tx_power(&mut self, dbm: i8) {
+        self.tx_power = dbm;
     }
 
     /// Dispatch an incoming [`MtFrameRef`] with an external IEEE-to-short address
@@ -1107,7 +1134,37 @@ impl<N: NvStore> ZnpServer<N> {
         FA: FnMut(ZnpActionRef<'_>),
         FL: Fn(u64) -> Option<u16>,
     {
-        self.handle_frame_ref_dyn(frame, &mut on_response, &mut on_action, &lookup_short);
+        self.handle_frame_ref_dyn(
+            frame,
+            &mut on_response,
+            &mut on_action,
+            &lookup_short,
+            &|_| None,
+        );
+    }
+
+    /// Dispatch an incoming [`MtFrameRef`] with both IEEE-to-short address lookup and live
+    /// per-device telemetry lookup for `UTIL_ASSOC_FIND_DEVICE` / `UTIL_ASSOC_GET_WITH_ADDRESS`.
+    pub fn handle_frame_ref_with_lookups<FR, FA, FL, FT>(
+        &mut self,
+        frame: MtFrameRef<'_>,
+        mut on_response: FR,
+        mut on_action: FA,
+        lookup_short: FL,
+        lookup_assoc: FT,
+    ) where
+        FR: FnMut(MtFrameRef<'_>),
+        FA: FnMut(ZnpActionRef<'_>),
+        FL: Fn(u64) -> Option<u16>,
+        FT: Fn(u16) -> Option<AssocDeviceTelemetry>,
+    {
+        self.handle_frame_ref_dyn(
+            frame,
+            &mut on_response,
+            &mut on_action,
+            &lookup_short,
+            &lookup_assoc,
+        );
     }
 
     #[inline(never)]
@@ -1117,12 +1174,13 @@ impl<N: NvStore> ZnpServer<N> {
         on_response: &mut dyn FnMut(MtFrameRef<'_>),
         on_action: &mut dyn FnMut(ZnpActionRef<'_>),
         lookup_short: &dyn Fn(u64) -> Option<u16>,
+        lookup_assoc: &dyn Fn(u16) -> Option<AssocDeviceTelemetry>,
     ) {
         match frame.subsys {
             MtSubsys::Sys => self.handle_sys_ref(frame, on_response, on_action),
             MtSubsys::Af => self.handle_af_ref(frame, on_response, on_action),
             MtSubsys::Zdo => self.handle_zdo_ref(frame, on_response, on_action),
-            MtSubsys::Util => self.handle_util_ref(frame, on_response, lookup_short),
+            MtSubsys::Util => self.handle_util_ref(frame, on_response, lookup_short, lookup_assoc),
             MtSubsys::AppCnf => self.handle_app_cnf_ref(frame, on_response, on_action),
             MtSubsys::Sapi => self.handle_sapi_ref(frame, on_response),
             MtSubsys::Gp => self.handle_gp_ref(frame, on_response),
@@ -1548,7 +1606,14 @@ impl<N: NvStore> ZnpServer<N> {
                     if req.operation == 0x00 {
                         self.tx_power = req.value;
                     }
-                    let buf = [req.value as u8];
+                    // LL10-6: For op 0x01 (RxOnWhenIdle), value > 1 is a query; Coordinator
+                    // always has RxOnWhenIdle = true (1).
+                    let rsp_val = if req.operation == 0x01 && (req.value as u8) > 1 {
+                        1u8
+                    } else {
+                        req.value as u8
+                    };
+                    let buf = [rsp_val];
                     on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::STACK_TUNE, &buf));
                     if req.operation == 0x00 {
                         on_action(ZnpActionRef::SetTxPower { dbm: req.value });
@@ -2630,6 +2695,7 @@ impl<N: NvStore> ZnpServer<N> {
         frame: MtFrameRef<'_>,
         on_response: &mut dyn FnMut(MtFrameRef<'_>),
         lookup_short: &dyn Fn(u64) -> Option<u16>,
+        lookup_assoc: &dyn Fn(u16) -> Option<AssocDeviceTelemetry>,
     ) {
         match frame.cmd1 {
             util_cmd::GET_DEVICE_INFO => {
@@ -2710,6 +2776,7 @@ impl<N: NvStore> ZnpServer<N> {
                 Ok(req) => {
                     let idx = usize::from(req.number);
                     let rsp = if let Some(&short_addr) = self.assoc_devices.get(idx) {
+                        let tel = lookup_assoc(short_addr).unwrap_or_default();
                         UtilAssocFindDeviceRsp {
                             short_addr,
                             addr_idx: idx as u16,
@@ -2718,6 +2785,11 @@ impl<N: NvStore> ZnpServer<N> {
                                 .get(&short_addr)
                                 .copied()
                                 .unwrap_or(0x02),
+                            age: tel.age,
+                            tx_cost: tel.tx_cost,
+                            rx_lqi: tel.rx_lqi,
+                            in_frm_cntr: tel.in_frm_cntr,
+                            device_timeout: tel.device_timeout,
                             ..UtilAssocFindDeviceRsp::not_found()
                         }
                     } else {
@@ -2759,6 +2831,7 @@ impl<N: NvStore> ZnpServer<N> {
                     };
                     if let Some(s) = short {
                         if let Some(idx) = self.assoc_devices.iter().position(|&a| a == s) {
+                            let tel = lookup_assoc(s).unwrap_or_default();
                             UtilAssocFindDeviceRsp {
                                 short_addr: s,
                                 addr_idx: idx as u16,
@@ -2767,6 +2840,11 @@ impl<N: NvStore> ZnpServer<N> {
                                     .get(&s)
                                     .copied()
                                     .unwrap_or(0x02),
+                                age: tel.age,
+                                tx_cost: tel.tx_cost,
+                                rx_lqi: tel.rx_lqi,
+                                in_frm_cntr: tel.in_frm_cntr,
+                                device_timeout: tel.device_timeout,
                                 ..UtilAssocFindDeviceRsp::not_found()
                             }
                         } else {
@@ -3104,7 +3182,18 @@ impl<N: NvStore> ZnpServer<N> {
         on_response: &mut dyn FnMut(MtFrameRef<'_>),
     ) {
         match frame.cmd1 {
-            gp_cmd::DATA_REQ | gp_cmd::SEC_RSP => {
+            gp_cmd::DATA_REQ => {
+                // LL10-4: Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`.
+                if frame.cmd_type == MtCmdType::Sreq {
+                    emit_status_srsp(
+                        MtSubsys::Gp,
+                        frame.cmd1,
+                        ZnpStatus::BufferFull.as_u8(),
+                        on_response,
+                    );
+                }
+            }
+            gp_cmd::SEC_RSP => {
                 if frame.cmd_type == MtCmdType::Sreq {
                     emit_status_srsp(
                         MtSubsys::Gp,

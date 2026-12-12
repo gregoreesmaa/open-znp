@@ -68,7 +68,13 @@ impl ZigbeeHost {
         let seq_num = mac.prefix.seq_num.unwrap_or(0);
         // 14-0563-19 §A.1.5.1.1 (p. 44), §A.3.6.1.2 (p. 182–183), §A.3.6.1.2.1 (p. 184):
         // Filter duplicate unsecured (SecurityLevel = 0b00) GPDFs within gpDuplicateTimeout (2 s).
-        if self.gp_dup.check_unsecured_frame(&gp, seq_num, now_us) {
+        // LL6-1: Lazily allocate `gp_dup` only when an unsecured GPDF arrives (saves 1,040 B DRAM).
+        if gp.security_level == GpSecurityLevel::NoSecurity
+            && self
+                .gp_dup
+                .get_or_insert_with(Self::new_boxed_gp_dup)
+                .check_unsecured_frame(&gp, seq_num, now_us)
+        {
             return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
         }
         let (src_addr_mode, src_addr) = match mac.prefix.src_addr {

@@ -327,13 +327,9 @@ impl ZigbeeHost {
             if self.indirect_tx_queue.is_empty() {
                 self.next_indirect_tx_expiry_us = u64::MAX;
             }
-            for frame in self.build_src_match_remove_frames(device_ieee) {
-                self.push_immediate_tx(frame);
-            }
+            self.push_src_match_remove_immediate(device_ieee);
         }
-        for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-            self.push_immediate_tx(frame);
-        }
+        self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
         for short in old_short
             .into_iter()
             .chain((old_short != Some(device_short)).then_some(device_short))
@@ -411,9 +407,7 @@ impl ZigbeeHost {
         {
             let already = self.end_device_children.contains(&ieee);
             let had_neighbor = self.neighbors.get(src_addr).is_some();
-            if self.source_routes.get_relays(src_addr).is_some()
-                && !(!had_neighbor && had_pending_tc_rejoin)
-            {
+            if self.source_routes.get_relays(src_addr).is_some() && !had_pending_tc_rejoin {
                 return Ok(());
             }
             if self.config.max_end_device_children > 0
@@ -438,6 +432,9 @@ impl ZigbeeHost {
             }
             if self.end_device_children.contains(&ieee) {
                 self.child_keepalive_received.insert(ieee);
+                if had_pending_tc_rejoin {
+                    self.source_routes.remove(src_addr);
+                }
                 let mut child_state_changed = false;
                 let had_pending_sleepy = self.pending_rejoin_sleepy.remove(&ieee).is_some();
                 if !already && (!had_neighbor || had_pending_sleepy) {

@@ -21,4 +21,4 @@ pub(crate) mod zstack_mt_swra198;
 #[allow(unsafe_code)]
 pub mod ffi;
 
-pub use ncp::ZigbeeNcp;
+pub use ncp::{rssi_to_zigbee_lqi, ZigbeeNcp};

@@ -1005,6 +1005,7 @@ fn a2_zdo_server_handlers_addr_req_match_desc_lqi_rtg_and_parent_annce() {
     .unwrap();
     let _ = host.handle_mac_psdu_rx_raw(&poll_psdu[..poll_len], Some(200), 1_000_000);
 
+    host.import_backup_device(req_short, req_ieee, None);
     let (ev_match, tx_pa) = send_zdo(
         &mut host,
         COORD_SHORT,

@@ -840,8 +840,8 @@ fn ff11_1_route_reply_throttled_by_rate_limit_and_immediate_tx_headroom() {
         }
     }
     assert_eq!(
-        reply_count, 16,
-        "Route Reply must be capped at ROUTE_REPLY_MAX_PER_SEC = 16 per 1 s window"
+        reply_count, 4,
+        "LL7-4: Route Reply from a single src_addr must be capped at 4 per 1 s window"
     );
 
     // After 1 s window rolls over, replies resume.

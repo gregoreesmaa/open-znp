@@ -187,6 +187,7 @@ pub(crate) fn handle_send_af_data(
     non_ep1_overflowed: &mut bool,
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,
+    gp_unverified_dedup: &mut Vec<(zigbee_host::GpAppId, u64, u8, u32, u64)>,
     gp_commissioning_until_us: &mut Option<u64>,
     gp_commissioning_exit_on_pairing: &mut bool,
     spinel_tx: &mut FrameQueue,
@@ -197,11 +198,13 @@ pub(crate) fn handle_send_af_data(
     registered_profile_id: Option<u16>,
     req: AfSendRequestRef<'_>,
     now_us: u64,
-) -> (u8, bool, Option<(u16, u8)>) {
+) -> (u8, bool, Option<(u16, u8)>, Option<u8>) {
     const AF_OPT_ACK_REQUEST: u8 = 0x10;
+    const AF_OPT_EN_SECURITY: u8 = 0x40;
+    const AF_OPT_SKIP_ROUTING: u8 = 0x80;
     let interpan_active = interpan_channel.is_some();
     let Some(host) = host else {
-        return (ZnpStatus::Failure.as_u8(), false, None);
+        return (ZnpStatus::Failure.as_u8(), false, None, None);
     };
 
     // Inter-PAN / Touchlink TX (13-0402 §10.2.1): matches TI Z-Stack's
@@ -221,7 +224,7 @@ pub(crate) fn handle_send_af_data(
             registered_profile_id.unwrap_or(PROFILE_HA)
         };
         let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
-        let status = match host.build_interpan_spinel_into(
+        let (status, emitted_tid) = match host.build_interpan_spinel_into(
             dst_pan_id,
             req.dst_addr_mode,
             req.dst_addr,
@@ -231,21 +234,25 @@ pub(crate) fn handle_send_af_data(
             &mut spinel_buf,
         ) {
             Ok(len) => {
-                push_spinel_tx_with_channel_into(
+                let tid = push_spinel_tx_with_channel_into(
                     spinel_tx,
                     use_ot_stream_raw_meta,
                     interpan_channel.unwrap_or(0),
                     &spinel_buf[..len],
                 );
-                ZnpStatus::Success.as_u8()
+                (ZnpStatus::Success.as_u8(), tid)
             }
-            Err(_) => ZnpStatus::BufferFull.as_u8(),
+            Err(_) => (ZnpStatus::BufferFull.as_u8(), None),
         };
-        return (status, false, None);
+        return (status, false, None, emitted_tid);
     }
 
     if fc_persist_blocked {
-        return (ZnpStatus::Failure.as_u8(), false, None);
+        return (ZnpStatus::Failure.as_u8(), false, None, None);
+    }
+    // LL9-2 / LL10-1: Fail closed on AF_EN_SECURITY (0x40) rather than silently downgrading to plaintext.
+    if (req.options & AF_OPT_EN_SECURITY) != 0 {
+        return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, None);
     }
 
     // Green Power (14-0563 §A.1.1): EP 242 / cluster 0x0021 frames MUST be sent
@@ -269,13 +276,14 @@ pub(crate) fn handle_send_af_data(
         let dst_ieee = u64::from_le_bytes(req.dst_addr);
         match host.ieee_to_short(dst_ieee) {
             Some(short) => short,
-            None => return (ZnpStatus::Failure.as_u8(), false, None),
+            None => return (ZnpStatus::Failure.as_u8(), false, None, None),
         }
     } else {
         req.dst_short_addr()
     };
 
     let mut async_confirm: Option<(u16, u8)> = None;
+    let mut emitted_tid: Option<u8> = None;
     let tx_ok = match req.dst_addr_mode {
         // Groupcast
         0x01 => {
@@ -287,7 +295,7 @@ pub(crate) fn handle_send_af_data(
             let hdr_len = aps.encode_into(&mut aps_buf);
             let total = hdr_len + req.data.len();
             if total > MAX_PSDU_LEN - 37 {
-                return (ZnpStatus::InvalidParam.as_u8(), false, None);
+                return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
             }
             aps_buf[hdr_len..total].copy_from_slice(req.data);
             let ok = host.enqueue_aps_broadcast(
@@ -296,7 +304,12 @@ pub(crate) fn handle_send_af_data(
                 aps_buf[..total].to_vec(),
             );
             if !interpan_active {
-                flush_host_spinel_into(Some(host), spinel_tx, use_ot_stream_raw_meta, now_us);
+                emitted_tid = flush_host_spinel_into(
+                    Some(host),
+                    spinel_tx,
+                    use_ot_stream_raw_meta,
+                    now_us,
+                );
             }
             ok
         }
@@ -327,12 +340,17 @@ pub(crate) fn handle_send_af_data(
             let hdr_len = aps.encode_into(&mut aps_buf);
             let total = hdr_len + req.data.len();
             if total > MAX_PSDU_LEN - 37 {
-                return (ZnpStatus::InvalidParam.as_u8(), false, None);
+                return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
             }
             aps_buf[hdr_len..total].copy_from_slice(req.data);
             let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_buf[..total].to_vec());
             if !interpan_active {
-                flush_host_spinel_into(Some(host), spinel_tx, use_ot_stream_raw_meta, now_us);
+                emitted_tid = flush_host_spinel_into(
+                    Some(host),
+                    spinel_tx,
+                    use_ot_stream_raw_meta,
+                    now_us,
+                );
             }
             ok
         }
@@ -359,29 +377,36 @@ pub(crate) fn handle_send_af_data(
                 let hdr_len = aps.encode_into(&mut aps_buf);
                 let total = hdr_len + req.data.len();
                 if total > MAX_PSDU_LEN - 37 {
-                    return (ZnpStatus::InvalidParam.as_u8(), false, None);
+                    return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
                 }
                 aps_buf[hdr_len..total].copy_from_slice(req.data);
                 let ok =
                     host.enqueue_aps_broadcast(dst_short, req.radius, aps_buf[..total].to_vec());
                 if !interpan_active {
-                    flush_host_spinel_into(Some(host), spinel_tx, use_ot_stream_raw_meta, now_us);
+                    emitted_tid = flush_host_spinel_into(
+                        Some(host),
+                        spinel_tx,
+                        use_ot_stream_raw_meta,
+                        now_us,
+                    );
                 }
                 ok
             } else {
+                let skip_routing = (req.options & AF_OPT_SKIP_ROUTING) != 0;
                 // Seed any caller-provided source route (AF_DATA_REQUEST_SRC_RTG) into
                 // ZigbeeHost's source route cache and fall through into StormShaper so
                 // multi-hop devices get full coalescing and 20 ms MultiPAN pacing.
-                if !req.relay_list.is_empty() {
+                if !skip_routing && !req.relay_list.is_empty() {
                     host.seed_source_route(dst_short, req.relay_list, last_tick_us);
                 }
 
                 if req.data.len() > host.max_unicast_payload_len(dst_short) {
-                    return (ZnpStatus::InvalidParam.as_u8(), false, None);
+                    return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
                 }
 
                 let ack_req = (req.options & AF_OPT_ACK_REQUEST) != 0;
                 let ok = if !ack_req
+                    && !skip_routing
                     && profile_id == PROFILE_HA
                     && effective_src_ep == 1
                     && req.dst_endpoint == 1
@@ -392,13 +417,14 @@ pub(crate) fn handle_send_af_data(
                             // `false` from `command_light_on_off` means state-deduped (not full).
                             let _ = host.command_light_on_off(dst_short, on, now_us);
                             true
-                        } else if let Some(aps_cnt) = host.enqueue_unicast_with_options(
+                        } else if let Some(aps_cnt) = host.enqueue_unicast_with_skip_routing(
                             dst_short,
                             req.dst_endpoint,
                             effective_src_ep,
                             req.cluster_id,
                             profile_id,
                             ack_req,
+                            skip_routing,
                             req.radius,
                             req.data.to_vec(),
                         ) {
@@ -411,13 +437,14 @@ pub(crate) fn handle_send_af_data(
                         }
                     } else if let Some(cmd) = parse_coalesced_light_zcl(req.cluster_id, req.data) {
                         host.command_light_zcl(dst_short, effective_src_ep, cmd, now_us)
-                    } else if let Some(aps_cnt) = host.enqueue_unicast_with_options(
+                    } else if let Some(aps_cnt) = host.enqueue_unicast_with_skip_routing(
                         dst_short,
                         req.dst_endpoint,
                         effective_src_ep,
                         req.cluster_id,
                         profile_id,
                         ack_req,
+                        skip_routing,
                         req.radius,
                         req.data.to_vec(),
                     ) {
@@ -428,13 +455,14 @@ pub(crate) fn handle_send_af_data(
                     } else {
                         false
                     }
-                } else if let Some(aps_cnt) = host.enqueue_unicast_with_options(
+                } else if let Some(aps_cnt) = host.enqueue_unicast_with_skip_routing(
                     dst_short,
                     req.dst_endpoint,
                     effective_src_ep,
                     req.cluster_id,
                     profile_id,
                     ack_req,
+                    skip_routing,
                     req.radius,
                     req.data.to_vec(),
                 ) {
@@ -481,12 +509,17 @@ pub(crate) fn handle_send_af_data(
                 // Y4-2: When `async_confirm` is Some, defer `flush_host_spinel_into` until
                 // `ncp.rs` registers `async_af_confirm` into `pending_af_confirms`.
                 if !interpan_active && async_confirm.is_none() {
-                    flush_host_spinel_into(Some(host), spinel_tx, use_ot_stream_raw_meta, now_us);
+                    emitted_tid = flush_host_spinel_into(
+                        Some(host),
+                        spinel_tx,
+                        use_ot_stream_raw_meta,
+                        now_us,
+                    );
                 }
                 ok
             }
         }
-        _ => return (ZnpStatus::UnsupportedMode.as_u8(), false, None),
+        _ => return (ZnpStatus::UnsupportedMode.as_u8(), false, None, None),
     };
 
     let gp_keys_mutated = if tx_ok
@@ -504,6 +537,7 @@ pub(crate) fn handle_send_af_data(
         sniff_zcl_gp_pairing(
             gp_keys,
             gp_replay,
+            gp_unverified_dedup,
             gp_commissioning_until_us,
             gp_commissioning_exit_on_pairing,
             Some(&host.config().network_key),
@@ -518,5 +552,5 @@ pub(crate) fn handle_send_af_data(
     } else {
         ZnpStatus::BufferFull.as_u8()
     };
-    (status, gp_keys_mutated, async_confirm)
+    (status, gp_keys_mutated, async_confirm, emitted_tid)
 }

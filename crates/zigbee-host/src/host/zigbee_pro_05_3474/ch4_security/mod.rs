@@ -282,6 +282,7 @@ impl ZigbeeHost {
             let was_in_devices = self.devices.contains_key(&aps_originator_ieee);
             let prev_rx_fc_dirty_before_entry = self.rx_fc_dirty;
             let mut aps_fc_rollback: Option<(u32, bool, bool)> = None;
+            let mut unique_key_strictly_fresh = false;
             if used_pending_key {
                 verified_pending_aps_fc = Some(aps_fc);
             } else if !used_initial_join_key {
@@ -302,7 +303,7 @@ impl ZigbeeHost {
                         && aps.ack_request
                         && self
                             .aps_dup_table
-                            .contains(src_addr, aps.aps_counter, now_us)
+                            .contains_with_security(src_addr, aps.aps_counter, true, now_us)
                     {
                         // Never suppress Request-Key / Verify-Key retries: re-dispatch so
                         // Transport-Key(TCLK) or Confirm-Key(SUCCESS) is re-transmitted.
@@ -334,6 +335,7 @@ impl ZigbeeHost {
                         return Err(HostError::ApsZcl(ApsZclError::ReplayDetected));
                     }
                 } else {
+                    unique_key_strictly_fresh = rec.has_aps_fc() && aps_fc > rec.incoming_aps_fc;
                     aps_fc_rollback =
                         Some((rec.incoming_aps_fc, rec.has_aps_fc(), prev_rx_fc_dirty));
                     rec.incoming_aps_fc = aps_fc;
@@ -343,11 +345,13 @@ impl ZigbeeHost {
             }
             // Per Zigbee PRO `05-3474-23` §2.2.8.4.2 (PDF pp. 101-102), reject duplicate
             // APS commands unconditionally (including `ack_request == false`), except TCLK
-            // `Request-Key`/`Verify-Key` retries which must re-dispatch.
+            // `Request-Key`/`Verify-Key` retries which must re-dispatch and unique-key frames
+            // with strictly increasing `aps_fc` (LL2-1).
             if !is_tclk_cmd
+                && !unique_key_strictly_fresh
                 && self
                     .aps_dup_table
-                    .contains(src_addr, aps.aps_counter, now_us)
+                    .contains_with_security(src_addr, aps.aps_counter, true, now_us)
             {
                 if !was_in_devices {
                     self.devices.remove(&aps_originator_ieee);
@@ -404,7 +408,22 @@ impl ZigbeeHost {
             ) {
                 Ok(res) => {
                     if matches!(res.0, HostEvent::IgnoredMacFrame(_)) {
-                        if !was_in_devices {
+                        // LL2-2: If an APS-secured Update-Device from a unique-TCLK router already
+                        // emitted an APS ACK before returning IgnoredMacFrame, keep `incoming_aps_fc`
+                        // advanced and record `(src_addr, aps_counter, true)` in `aps_dup_table`.
+                        let keep_ackd_update_device = cmd_id == APS_CMD_UPDATE_DEVICE
+                            && aps.ack_request
+                            && self
+                                .device_custom_link_key_ref(aps_originator_ieee)
+                                .is_some();
+                        if keep_ackd_update_device {
+                            self.aps_dup_table.check_and_insert_with_security(
+                                src_addr,
+                                aps.aps_counter,
+                                true,
+                                now_us,
+                            );
+                        } else if !was_in_devices {
                             self.devices.remove(&aps_originator_ieee);
                             self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
                         } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) =
@@ -526,8 +545,12 @@ impl ZigbeeHost {
                     self.prev_nwk_incoming_fc.remove(&aps_originator_ieee);
                 }
             }
-            self.aps_dup_table
-                .check_and_insert(src_addr, aps.aps_counter, now_us);
+            self.aps_dup_table.check_and_insert_with_security(
+                src_addr,
+                aps.aps_counter,
+                true,
+                now_us,
+            );
             Ok(res)
         } else {
             let cmd_id = nwk_payload[aps_len..].first().copied().unwrap_or(0xFF);
@@ -546,7 +569,7 @@ impl ZigbeeHost {
             if !bypass_aps_dup
                 && self
                     .aps_dup_table
-                    .contains(src_addr, aps.aps_counter, now_us)
+                    .contains_with_security(src_addr, aps.aps_counter, false, now_us)
             {
                 self.record_tclk_diag(
                     DIAG_APS_CMD_DUP,
@@ -603,8 +626,12 @@ impl ZigbeeHost {
             let skip_dup_insert = cmd_id == APS_CMD_REQUEST_KEY
                 || matches!(res.0, HostEvent::IgnoredMacFrame(_));
             if !skip_dup_insert {
-                self.aps_dup_table
-                    .check_and_insert(src_addr, aps.aps_counter, now_us);
+                self.aps_dup_table.check_and_insert_with_security(
+                    src_addr,
+                    aps.aps_counter,
+                    false,
+                    now_us,
+                );
             }
             Ok(res)
         }
@@ -811,13 +838,9 @@ impl ZigbeeHost {
                         if self.indirect_tx_queue.is_empty() {
                             self.next_indirect_tx_expiry_us = u64::MAX;
                         }
-                        for frame in self.build_src_match_remove_frames(upd.device_ieee) {
-                            self.push_immediate_tx(frame);
-                        }
+                        self.push_src_match_remove_immediate(upd.device_ieee);
                     }
-                    for frame in self.remove_rejoin_poll_aliases_for_ieee(upd.device_ieee) {
-                        self.push_immediate_tx(frame);
-                    }
+                    self.push_remove_rejoin_poll_aliases_immediate(upd.device_ieee);
                     if owns_short {
                         self.source_routes.invalidate_addr(upd.device_short);
                         self.neighbors.remove(upd.device_short);

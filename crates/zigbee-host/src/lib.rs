@@ -11093,10 +11093,11 @@ mod tests {
         assert_eq!(host.tick(3_000_000).len(), 1); // retry #2 -> fails over to backup 0x2001!
         assert_eq!(host.source_routes().get_relays(0x5100), Some(&[0x2001][..]));
 
-        // 3. Bounded 64-entry ApsDupTable caps memory on overflow
+        // 3. Bounded 64-entry ApsDupTable caps memory on overflow (with LL7-3 per-src cap = 8)
         let mut dup = ApsDupTable::new(APS_DUP_TTL_US);
         for i in 0..80u8 {
-            assert!(!dup.check_and_insert(0x6000, i, 1_000 + u64::from(i)));
+            let src = 0x6000 + u16::from(i / 8);
+            assert!(!dup.check_and_insert(src, i, 1_000 + u64::from(i)));
         }
         assert_eq!(dup.len(), crate::aps_zcl::APS_DUP_CAP);
     }
@@ -18970,6 +18971,7 @@ mod tests {
         };
 
         // 1. NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE triggers MTORR even when a backup route exists.
+        host.import_backup_device(router_short, router_ieee, None);
         let ns_mtorr = build_network_status_cmd(&NetworkStatusCmd {
             status_code: NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE,
             target_addr: Some(dst),

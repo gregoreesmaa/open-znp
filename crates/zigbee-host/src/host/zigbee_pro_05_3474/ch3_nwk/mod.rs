@@ -329,6 +329,16 @@ impl ZigbeeHost {
                     // Allow read-only ZDO Node_Desc_req or NWK End_Device_Timeout_Req during an
                     // active factory-reset re-pairing window without re-anchoring `incoming_nwk_fc`
                     // (leaves `pending_tc_rejoin_fc_reset` armed for the subsequent TCLK exchange).
+                    if is_direct_from_auth_src
+                        && pending_reset_entry
+                            .is_some_and(|e| e.is_direct_rejoin && e.is_sleepy_direct_rejoin)
+                        && !self
+                            .neighbors
+                            .get(nwk_header.src_addr)
+                            .is_some_and(|n| n.device_type == DeviceType::Router)
+                    {
+                        self.record_pending_rejoin_sleepy(auth_src_ieee, now_us);
+                    }
                 } else {
                     // Zigbee PRO §4.3.1.2 & AES-CCM* nonce uniqueness: enforce strict
                     // monotonicity under the same key sequence number (reject u32::MAX -> 0 wrap).
@@ -343,11 +353,32 @@ impl ZigbeeHost {
                 if pending_reset_valid {
                     had_pending_tc_rejoin = is_direct_from_auth_src
                         && pending_reset_entry.is_some_and(|e| e.is_direct_rejoin);
+                    if had_pending_tc_rejoin
+                        && pending_reset_entry.is_some_and(|e| e.is_sleepy_direct_rejoin)
+                        && !self
+                            .neighbors
+                            .get(nwk_header.src_addr)
+                            .is_some_and(|n| n.device_type == DeviceType::Router)
+                    {
+                        self.record_pending_rejoin_sleepy(auth_src_ieee, now_us);
+                    }
                     let is_aps_cmd_to_coord = nwk_header.frame_ctrl.frame_type
                         == NwkFrameType::Data
                         && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
                         && ApsHeader::parse(nwk_payload)
                             .is_ok_and(|(aps, _)| aps.frame_type == ApsFrameType::Command);
+                    let is_ed_timeout_req = nwk_header.frame_ctrl.frame_type
+                        == NwkFrameType::Command
+                        && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
+                        && nwk_payload.first() == Some(&NWK_CMD_END_DEVICE_TIMEOUT_REQ);
+                    let is_node_desc_req = nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
+                        && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
+                        && ApsHeader::parse(nwk_payload).is_ok_and(|(aps, _)| {
+                            aps.frame_type == ApsFrameType::Data
+                                && aps.dst_endpoint == Some(0)
+                                && aps.profile_id == Some(PROFILE_ZDO)
+                                && aps.cluster_id == Some(ZDO_NODE_DESC_REQ)
+                        });
                     let is_device_annce_with_tc_rejoin_rebind = pending_reset_entry
                         .is_some_and(|e| e.tc_rejoin_new_short.is_some())
                         && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
@@ -357,7 +388,11 @@ impl ZigbeeHost {
                                 && aps.profile_id == Some(PROFILE_ZDO)
                                 && aps.cluster_id == Some(ZDO_DEVICE_ANNCE)
                         });
-                    if !is_aps_cmd_to_coord && !is_device_annce_with_tc_rejoin_rebind {
+                    if !is_aps_cmd_to_coord
+                        && !is_device_annce_with_tc_rejoin_rebind
+                        && !is_ed_timeout_req
+                        && !is_node_desc_req
+                    {
                         self.pending_tc_rejoin_fc_reset.remove(&auth_src_ieee);
                     }
                 }
@@ -499,6 +534,7 @@ impl ZigbeeHost {
             mac.prefix.src_addr,
             Addr::Short(s) if self.short_to_ieee.get(&s).is_some_and(|&e| e != auth_src_ieee)
         );
+        self.current_rx_auth_known_or_bound = auth_src_was_known || auth_src_was_bound;
 
         if allow_nwk_side_effects
             && self.current_rx_mac_src_ok
@@ -738,7 +774,12 @@ impl ZigbeeHost {
                     )?;
                 }
                 NWK_CMD_NETWORK_STATUS => {
-                    self.handle_nwk_network_status_rx(nwk_payload, now_us)?;
+                    self.handle_nwk_network_status_rx(
+                        mac.prefix.src_addr,
+                        auth_src_ieee,
+                        nwk_payload,
+                        now_us,
+                    )?;
                 }
                 NWK_CMD_LINK_STATUS => {
                     self.handle_nwk_link_status_rx(
@@ -1330,13 +1371,9 @@ impl ZigbeeHost {
                 && !sleepy_rejoin
                 && !self.is_sleepy_direct_neighbor(assigned_short)
             {
-                for frame in self.build_src_match_remove_frames(device_ieee) {
-                    self.push_immediate_tx(frame);
-                }
+                self.push_src_match_remove_immediate(device_ieee);
             }
-            for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-                self.push_immediate_tx(frame);
-            }
+            self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
         }
         let mut enqueued_indirect = false;
         if mac_dst != COORDINATOR_SHORT_ADDR && mac_dst < 0xFFF8 {
@@ -1357,7 +1394,7 @@ impl ZigbeeHost {
                             now_us.saturating_sub(e.enqueued_at_us)
                                 < MAC_TRANSACTION_PERSISTENCE_TIME_US
                         });
-                        if status == MAC_ASSOC_STATUS_SUCCESS && !permit_open {
+                        if status == MAC_ASSOC_STATUS_SUCCESS && (!permit_open || is_known) {
                             q.retain(|e| !e.is_denied);
                         }
                         if q.is_empty() {
@@ -1498,16 +1535,18 @@ impl ZigbeeHost {
                     self.wrap_transport_key_spinel(assigned_short, device_ieee, &aps_bytes)
                 {
                     if has_unique_key || (is_known && permit_open) {
-                        self.record_pending_tc_rejoin_fc_reset_with_policy(
+                        self.record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
                             device_ieee,
                             now_us,
                             true,
+                            sleepy_rejoin,
                         );
                     } else if is_known {
-                        self.record_pending_tc_rejoin_fc_reset_with_policy(
+                        self.record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
                             device_ieee,
                             now_us,
                             false,
+                            sleepy_rejoin,
                         );
                     }
                     if target_is_sleepy {
@@ -1686,9 +1725,7 @@ impl ZigbeeHost {
             if removed_indirect && self.indirect_tx_queue.is_empty() {
                 self.next_indirect_tx_expiry_us = u64::MAX;
             }
-            for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-                self.push_immediate_tx(frame);
-            }
+            self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
         }
         if status != MAC_ASSOC_STATUS_SUCCESS && !is_known_device {
             return Ok((
@@ -1855,13 +1892,9 @@ impl ZigbeeHost {
                 if self.indirect_tx_queue.is_empty() {
                     self.next_indirect_tx_expiry_us = u64::MAX;
                 }
-                for frame in self.build_src_match_remove_frames(device_ieee) {
-                    self.push_immediate_tx(frame);
-                }
+                self.push_src_match_remove_immediate(device_ieee);
             }
-            for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-                self.push_immediate_tx(frame);
-            }
+            self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
             self.neighbors.remove(src_addr);
             self.neighbor_link_costs.remove(&src_addr);
             child_state_changed |= self.sleepy_neighbors.remove(&src_addr);
@@ -1924,11 +1957,12 @@ impl ZigbeeHost {
         self.record_pending_tc_rejoin_fc_reset_full(device_ieee, now_us, true, None, true);
     }
 
-    pub(in crate::host) fn record_pending_tc_rejoin_fc_reset_with_policy(
+    pub(in crate::host) fn record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
         &mut self,
         device_ieee: u64,
         now_us: u64,
         allow_fc_reset: bool,
+        is_sleepy_direct_rejoin: bool,
     ) {
         self.record_pending_tc_rejoin_fc_reset_full(
             device_ieee,
@@ -1937,6 +1971,11 @@ impl ZigbeeHost {
             None,
             true,
         );
+        if is_sleepy_direct_rejoin {
+            if let Some(entry) = self.pending_tc_rejoin_fc_reset.get_mut(&device_ieee) {
+                entry.is_sleepy_direct_rejoin = true;
+            }
+        }
     }
 
     pub(in crate::host) fn record_pending_tc_rejoin_fc_reset_full(
@@ -1977,6 +2016,8 @@ impl ZigbeeHost {
                 tc_rejoin_new_short: tc_rejoin_new_short
                     .or_else(|| existing.and_then(|e| e.tc_rejoin_new_short)),
                 is_direct_rejoin,
+                is_sleepy_direct_rejoin: is_direct_rejoin
+                    && existing.is_some_and(|e| e.is_sleepy_direct_rejoin),
             },
         );
     }

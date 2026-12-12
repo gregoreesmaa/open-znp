@@ -445,6 +445,8 @@ fn dd1_4_preserve_verified_existing_per_device_cap_and_expiry_prune() {
     assert_eq!(host.indirect_tx_len(dev_ieee), 2);
 
     // Open PJ and send MAC AssociationRequest while the 2 denied entries are still unexpired.
+    // LL1-2: Accepted retry for `preserve_verified_existing` evicts stale `is_denied` entries
+    // so retries succeed cleanly instead of returning PAN_AT_CAPACITY.
     host.permit_join(60, t0 + 100_000);
     let assoc1 = build_mac_assoc_req_spinel(dev_ieee, 0x80, 2);
     let ev1 = host.handle_spinel_rx(&assoc1, t0 + 200_000).unwrap();
@@ -452,13 +454,13 @@ fn dd1_4_preserve_verified_existing_per_device_cap_and_expiry_prune() {
         matches!(
             ev1,
             HostEvent::AssociationResponded {
-                status: MAC_ASSOC_STATUS_PAN_AT_CAPACITY,
+                status: MAC_ASSOC_STATUS_SUCCESS,
                 ..
             }
         ),
-        "DD1-4: unexpired per-device denied cap must return PAN_AT_CAPACITY cleanly, got {ev1:?}"
+        "LL1-2: accepted retry for verified existing must evict stale denied entries and succeed, got {ev1:?}"
     );
-    assert!(!host.is_sleepy_reply_target(dev_short, t0 + 200_000));
+    assert_eq!(host.indirect_tx_len(dev_ieee), 1);
 
     // Advance past MAC_TRANSACTION_PERSISTENCE_TIME_US (7.68 s): expired entries are pruned -> SUCCESS!
     let assoc2 = build_mac_assoc_req_spinel(dev_ieee, 0x80, 3);

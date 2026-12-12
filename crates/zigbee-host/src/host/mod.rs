@@ -659,18 +659,29 @@ impl ImmediateTxQueue {
         self.lens.len()
     }
 
-    fn drain_with(&mut self, mut emit: impl FnMut(&[u8])) {
-        while let Some(len) = self.lens.pop_front() {
+    fn drain_up_to(&mut self, max_frames: usize, mut emit: impl FnMut(&[u8])) -> usize {
+        let mut drained = 0usize;
+        while drained < max_frames {
+            let Some(len) = self.lens.pop_front() else {
+                break;
+            };
             let start = self.read_pos;
             let end = start + len;
             self.read_pos = end;
             emit(&self.data[start..end]);
+            drained += 1;
         }
-        self.data.clear();
-        if self.data.capacity() > 2048 {
-            self.data.shrink_to(1024);
+        if self.lens.is_empty() {
+            self.data.clear();
+            if self.data.capacity() > 2048 {
+                self.data.shrink_to(1024);
+            }
+            self.read_pos = 0;
+        } else if self.read_pos >= 1024 {
+            self.data.drain(..self.read_pos);
+            self.read_pos = 0;
         }
-        self.read_pos = 0;
+        drained
     }
 }
 
@@ -696,6 +707,10 @@ pub(in crate::host) struct PendingTcRejoinEntry {
     /// `true` iff this entry was armed by a direct-to-coordinator join/rejoin path
     /// (`parent_short == COORDINATOR_SHORT_ADDR`), rather than a remote router `Update-Device`.
     pub(in crate::host) is_direct_rejoin: bool,
+    /// `true` iff a direct sleepy (`!is_ffd && !rx_on_when_idle`) TC rejoin was accepted, so the
+    /// first authenticated direct NWK frame from this device can promote `pending_rejoin_sleepy`
+    /// even when Permit-Join was closed or a stale `source_routes` entry existed (LL11-3).
+    pub(in crate::host) is_sleepy_direct_rejoin: bool,
 }
 
 /// Relayed NWK broadcast queued for pseudo-random `0..=64_000` us jitter (`05-3474-23` §3.6.6).
@@ -876,7 +891,7 @@ pub struct ZigbeeHost {
     next_indirect_tx_expiry_us: u64,
     next_child_aging_due_us: u64,
     aps_dup_table: Box<ApsDupTable>,
-    gp_dup: Box<crate::green_power::GpDuplicateTable>,
+    gp_dup: Option<Box<crate::green_power::GpDuplicateTable>>,
     end_device_timeouts: FxHashMap<u16, u8>,
     sleepy_neighbors: BTreeSet<u16>,
     install_code_keys: FxHashMap<u64, Zeroizing<[u8; 16]>>,
@@ -916,6 +931,7 @@ pub struct ZigbeeHost {
     zdo_reply_window_count: u8,
     route_reply_window_start_us: u64,
     route_reply_window_count: u8,
+    route_reply_per_src: [(u16, u8); 16],
     nwk_status_tx_window_start_us: u64,
     nwk_status_tx_window_count: u8,
     secured_rejoin_reply_window_start_us: u64,
@@ -930,6 +946,7 @@ pub struct ZigbeeHost {
     verify_key_fail_window_count: u8,
     verify_key_fail_last_us: FxHashMap<u64, u64>,
     current_rx_mac_src_ok: bool,
+    current_rx_auth_known_or_bound: bool,
     last_failover_mtorr_us: Option<u64>,
     next_mtorr_due_us: Option<u64>,
     last_tick_us: u64,
@@ -977,7 +994,7 @@ impl ZigbeeHost {
     }
 
     #[inline(never)]
-    fn new_boxed_gp_dup() -> Box<crate::green_power::GpDuplicateTable> {
+    pub(in crate::host) fn new_boxed_gp_dup() -> Box<crate::green_power::GpDuplicateTable> {
         Box::new(crate::green_power::GpDuplicateTable::new())
     }
 
@@ -1048,7 +1065,7 @@ impl ZigbeeHost {
             next_indirect_tx_expiry_us: u64::MAX,
             next_child_aging_due_us: 0,
             aps_dup_table: Self::new_boxed_aps_dup_table(),
-            gp_dup: Self::new_boxed_gp_dup(),
+            gp_dup: None,
             end_device_timeouts: FxHashMap::default(),
             sleepy_neighbors: BTreeSet::new(),
             install_code_keys: FxHashMap::default(),
@@ -1088,6 +1105,7 @@ impl ZigbeeHost {
             zdo_reply_window_count: 0,
             route_reply_window_start_us: 0,
             route_reply_window_count: 0,
+            route_reply_per_src: [(0, 0); 16],
             nwk_status_tx_window_start_us: 0,
             nwk_status_tx_window_count: 0,
             secured_rejoin_reply_window_start_us: 0,
@@ -1102,6 +1120,7 @@ impl ZigbeeHost {
             verify_key_fail_window_count: 0,
             verify_key_fail_last_us: FxHashMap::default(),
             current_rx_mac_src_ok: true,
+            current_rx_auth_known_or_bound: false,
             last_failover_mtorr_us: None,
             next_mtorr_due_us: None,
             last_tick_us: 0,
@@ -1602,9 +1621,7 @@ impl ZigbeeHost {
                         &old_ieee.to_be_bytes(),
                     );
                     self.push_immediate_tx(rm_ext);
-                    for frame in self.remove_rejoin_poll_aliases_for_ieee(old_ieee) {
-                        self.push_immediate_tx(frame);
-                    }
+                    self.push_remove_rejoin_poll_aliases_immediate(old_ieee);
                 }
             }
         }
@@ -1639,9 +1656,7 @@ impl ZigbeeHost {
                 );
                 self.push_immediate_tx(rm_short);
                 self.push_immediate_tx(rm_ext);
-                for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-                    self.push_immediate_tx(frame);
-                }
+                self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
             }
         }
         true
@@ -1654,6 +1669,19 @@ impl ZigbeeHost {
 
     pub fn in_flight_count(&self) -> usize {
         self.shaper.in_flight_count()
+    }
+
+    /// Cancel an in-flight APS-ACK-requested unicast (e.g., on direct 1-hop `MAC_NO_ACK`, LL11-5).
+    pub fn cancel_in_flight_unicast(&mut self, dst_addr: u16, aps_counter: u8) {
+        self.shaper.abort_in_flight(dst_addr, aps_counter);
+    }
+
+    /// Return the last recorded incoming NWK frame counter for `short_addr` (0 if unknown, LL9-3).
+    pub fn device_incoming_nwk_fc(&self, short_addr: u16) -> u32 {
+        self.short_to_ieee
+            .get(&short_addr)
+            .and_then(|ieee| self.devices.get(ieee))
+            .map_or(0, |r| r.incoming_nwk_fc)
     }
 
     /// Drain `(dst_addr, aps_counter)` pairs for unicasts whose APS ACK retries were exhausted
@@ -1680,6 +1708,17 @@ impl ZigbeeHost {
     /// to `emit`, using a stack `[u8; 3 + MAX_PSDU_LEN]` buffer to avoid per-frame heap
     /// allocations on scheduled TX paths.
     pub fn tick_with(&mut self, now_us: u64, mut emit: impl FnMut(&[u8])) {
+        self.tick_with_burst_cap(now_us, usize::MAX, &mut emit);
+    }
+
+    /// Variant of [`Self::tick_with`] that caps the number of `immediate_tx` frames drained in
+    /// one flush burst (e.g., 12 frames for MG24's 16-slot `zigbee_normal` arbiter queue, LL11-4).
+    pub fn tick_with_burst_cap(
+        &mut self,
+        now_us: u64,
+        max_immediate: usize,
+        mut emit: impl FnMut(&[u8]),
+    ) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.rebase_restored_children(now_us);
         self.tick_tclk_timeouts(now_us);
@@ -1801,7 +1840,8 @@ impl ZigbeeHost {
                 Vec::new()
             };
 
-        self.immediate_tx.drain_with(&mut emit);
+        let drained_first = self.immediate_tx.drain_up_to(max_immediate, &mut emit);
+        let remaining_budget = max_immediate.saturating_sub(drained_first);
         for frame in expired_src_match {
             emit(&frame);
         }
@@ -1835,6 +1875,15 @@ impl ZigbeeHost {
                     }
                 }
                 HostScheduledTx::RouteFailover(dst_addr) => {
+                    let primary_first_hop_asymmetric = self
+                        .source_routes
+                        .get_relays(dst_addr)
+                        .and_then(|r| r.last().copied())
+                        .is_some_and(|first_hop| {
+                            self.neighbors
+                                .get(first_hop)
+                                .is_some_and(|n| n.outgoing_cost == 0)
+                        });
                     let has_backup = if self
                         .neighbors
                         .get(dst_addr)
@@ -1842,7 +1891,8 @@ impl ZigbeeHost {
                     {
                         self.source_routes.failover(dst_addr)
                     } else {
-                        self.source_routes.failover_if_backup(dst_addr)
+                        self.source_routes
+                            .failover_or_drop_dead_sole(dst_addr, primary_first_hop_asymmetric)
                     };
                     if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
                         self.maybe_enqueue_failover_mtorr(now_us);
@@ -1942,7 +1992,7 @@ impl ZigbeeHost {
                 }
             }
         }
-        self.immediate_tx.drain_with(&mut emit);
+        self.immediate_tx.drain_up_to(remaining_budget, &mut emit);
         // Drain jittered NWK broadcast relays (`05-3474-23` §3.6.6 `nwkcMaxBroadcastJitter` = 64 ms).
         let mut r_idx = 0usize;
         while r_idx < self.delayed_broadcast_relays.len() {

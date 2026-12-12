@@ -753,6 +753,7 @@ fn b3_parent_annce_active_chunking_stale_eviction_and_invalid_device_annce() {
         }
         .encode(),
     );
+    host.import_backup_device(router_short, router_ieee, None);
     let sp_pa = build_device_nwk_data_spinel(router_short, router_ieee, COORD_SHORT, 20, &pa_aps);
     assert_eq!(
         host.handle_spinel_rx(&sp_pa, 50_000).unwrap(),

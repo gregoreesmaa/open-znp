@@ -236,6 +236,38 @@ impl Drop for ZeroizedBytes {
 
 /// Pending async `AF_DATA_CONFIRM` (`SWRA198` §3.2.2.1) for a unicast `AF_DATA_REQUEST*`
 /// with `AF_ACK_REQUEST (0x10)` set, resolved on APS ACK (`0x00`) or retry exhaustion (`0xB7`).
+/// Map MG24 RAIL RSSI (dBm) to Zigbee PRO 0..=255 LQI (`-90 dBm -> 0`, `-45 dBm -> 255`),
+/// falling back to `raw_lqi` only when `rssi` is absent/invalid (`i8::MIN` or `127`).
+#[inline]
+pub fn rssi_to_zigbee_lqi(rssi: i8, raw_lqi: u8) -> u8 {
+    if rssi == i8::MIN || rssi == 127 {
+        return raw_lqi;
+    }
+    let r = i32::from(rssi);
+    if r <= -90 {
+        0
+    } else if r >= -45 {
+        255
+    } else {
+        (((r + 90) * 255 + 22) / 45) as u8
+    }
+}
+
+/// Timeout for pending Spinel `PROP_LAST_STATUS` TX confirmations (2 s) so a lost UART status
+/// never stalls Zigbee2MQTT (`LL9-1` / `LL10-3`).
+const SPINEL_TX_CONFIRM_TIMEOUT_US: u64 = 2_000_000;
+
+/// Maximum `immediate_tx` frames drained per flush burst in real RCP mode so bursts never
+/// overflow MG24's 16-slot `zigbee_normal` arbiter queue (`LL11-4`).
+const MAX_SPINEL_TX_BURST: usize = 12;
+
+#[derive(Clone, Copy)]
+struct PendingSpinelTxConfirm {
+    af_confirm: Option<(u8, u8)>,
+    unicast_dst: Option<(u16, Option<u8>)>,
+    enqueued_at_us: u64,
+}
+
 #[derive(Clone, Copy)]
 struct PendingAfConfirm {
     dst_addr: u16,
@@ -287,6 +319,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) gp_commissioning_exit_on_pairing: bool,
     pub(crate) gp_unverified_dedup: Vec<(GpAppId, u64, u8, u32, u64)>,
     pending_af_confirms: Vec<PendingAfConfirm>,
+    pending_spinel_tx: Vec<(u8, PendingSpinelTxConfirm)>,
 }
 
 impl<N: NvStore> Drop for ZigbeeNcp<N> {
@@ -349,6 +382,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             gp_commissioning_exit_on_pairing: false,
             gp_unverified_dedup: Vec::new(),
             pending_af_confirms: Vec::new(),
+            pending_spinel_tx: Vec::new(),
         }
     }
 
@@ -581,6 +615,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
             let mut pending_af_confirm: Option<(u8, u8, u8)> = None;
             let mut async_af_confirm: Option<PendingAfConfirm> = None;
+            let mut deferred_spinel_confirm: Option<(u8, PendingSpinelTxConfirm)> = None;
             let mut local_zdo_rsp: Option<(u8, Vec<u8>)> = None;
             let mut bumped_nwk_update_id: Option<u8> = None;
             let mut scheduled_channel_switch: Option<u8> = None;
@@ -599,6 +634,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 let group_member_ieee = &mut self.group_member_ieee;
                 let gp_keys = &mut self.gp_keys;
                 let gp_replay = &mut self.gp_replay;
+                let gp_unverified_dedup = &mut self.gp_unverified_dedup;
                 let gp_commissioning_until_us = &mut self.gp_commissioning_until_us;
                 let gp_commissioning_exit_on_pairing = &mut self.gp_commissioning_exit_on_pairing;
                 let pending_install_codes = &mut self.pending_install_codes;
@@ -618,7 +654,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         if fc_persist_blocked {
                             ZnpStatus::Failure.as_u8()
                         } else if let Some(h) = host.as_mut() {
-                            h.enqueue_mtorr(true);
+                            let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                            let options = frame.payload.get(2).copied().unwrap_or(0);
+                            let radius = frame.payload.get(3).copied().unwrap_or(30);
+                            // LL10-2: Originate a real unicast NWK Route Request (0x01) for
+                            // unicast targets (< 0xFFF8, != 0x0000); keep MTORR for broadcast/0x0000.
+                            if dst_addr == COORD_SHORT_ADDR || dst_addr >= 0xFFF8 {
+                                h.enqueue_mtorr(true);
+                            } else {
+                                h.enqueue_route_request(dst_addr, options, radius);
+                            }
                             if !interpan_active {
                                 flush_host_spinel_into(Some(h), spinel_tx, use_ot_meta, now_us);
                             }
@@ -631,7 +676,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
                         let has_route = host.as_ref().is_some_and(|h| {
                             dst_addr == COORD_SHORT_ADDR
-                                || h.neighbors().get(dst_addr).is_some()
+                                || h.neighbors()
+                                    .get(dst_addr)
+                                    .is_some_and(|n| n.outgoing_cost > 0)
                                 || h.source_routes().get_relays(dst_addr).is_some()
                         });
                         if has_route {
@@ -646,11 +693,27 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     );
                 } else if frame.subsys == MtSubsys::Util {
                     let host_ref = host.as_deref();
-                    server.handle_frame_ref_with_addr_lookup(
+                    server.handle_frame_ref_with_lookups(
                         frame,
                         |rsp| push_znp_frame_ref_into(znp_tx, rsp),
                         |_| {},
                         |ieee| host_ref.and_then(|h| h.ieee_to_short(ieee)),
+                        |short_addr| {
+                            host_ref.map(|h| {
+                                let nb = h.neighbors().get(short_addr);
+                                zigbee_znp::AssocDeviceTelemetry {
+                                    rx_lqi: nb.map_or(0, |n| n.lqi),
+                                    tx_cost: nb.map_or(0, |n| n.outgoing_cost),
+                                    age: nb.map_or(0, |n| n.age),
+                                    in_frm_cntr: h.device_incoming_nwk_fc(short_addr),
+                                    device_timeout: h
+                                        .end_device_timeout_secs(short_addr)
+                                        .unwrap_or(0)
+                                        .min(u64::from(u32::MAX))
+                                        as u32,
+                                }
+                            })
+                        },
                     );
                 } else {
                     server.handle_frame_ref_with(
@@ -767,24 +830,26 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 }
                             }
                             ZnpActionRef::SendAfData(req) => {
-                                let (status, gp_mutated, deferred_ack) = handle_send_af_data(
-                                    host.as_deref_mut(),
-                                    group_members,
-                                    non_ep1_group_members,
-                                    non_ep1_overflowed,
-                                    gp_keys,
-                                    gp_replay,
-                                    gp_commissioning_until_us,
-                                    gp_commissioning_exit_on_pairing,
-                                    spinel_tx,
-                                    use_ot_meta,
-                                    interpan_channel,
-                                    fc_persist_blocked,
-                                    last_tick_us,
-                                    af_registered_profile_id,
-                                    req,
-                                    now_us,
-                                );
+                                let (status, gp_mutated, deferred_ack, emitted_tid) =
+                                    handle_send_af_data(
+                                        host.as_deref_mut(),
+                                        group_members,
+                                        non_ep1_group_members,
+                                        non_ep1_overflowed,
+                                        gp_keys,
+                                        gp_replay,
+                                        gp_unverified_dedup,
+                                        gp_commissioning_until_us,
+                                        gp_commissioning_exit_on_pairing,
+                                        spinel_tx,
+                                        use_ot_meta,
+                                        interpan_channel,
+                                        fc_persist_blocked,
+                                        last_tick_us,
+                                        af_registered_profile_id,
+                                        req,
+                                        now_us,
+                                    );
                                 if gp_mutated {
                                     gp_keys_mutated = true;
                                 }
@@ -820,6 +885,35 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                         trans_id: req.trans_id,
                                         enqueued_at_us: now_us,
                                     });
+                                } else if status == 0 && use_ot_meta {
+                                    if let Some(tid) = emitted_tid {
+                                        let unicast_dst = if matches!(req.dst_addr_mode, 0x02 | 0x03)
+                                        {
+                                            let s = if req.dst_addr_mode == 0x03 {
+                                                host.as_ref().and_then(|h| {
+                                                    h.ieee_to_short(u64::from_le_bytes(
+                                                        req.dst_addr,
+                                                    ))
+                                                })
+                                            } else {
+                                                Some(req.dst_short_addr())
+                                            };
+                                            s.filter(|&a| a < 0xFFF8).map(|a| (a, None))
+                                        } else {
+                                            None
+                                        };
+                                        deferred_spinel_confirm = Some((
+                                            tid,
+                                            PendingSpinelTxConfirm {
+                                                af_confirm: Some((req.src_endpoint, req.trans_id)),
+                                                unicast_dst,
+                                                enqueued_at_us: now_us,
+                                            },
+                                        ));
+                                    } else {
+                                        pending_af_confirm =
+                                            Some((status, req.src_endpoint, req.trans_id));
+                                    }
                                 } else {
                                     pending_af_confirm =
                                         Some((status, req.src_endpoint, req.trans_id));
@@ -955,8 +1049,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
             // `async_af_confirm` so superseded prior entries resolve cleanly first.
             self.drain_canceled_aps_confirms_to_af_confirms();
 
+            if let Some((tid, entry)) = deferred_spinel_confirm {
+                self.record_pending_spinel_tx(tid, entry);
+            }
+
             let mut flush_after_async_register = false;
+            let mut async_target: Option<(u16, u8)> = None;
             if let Some(entry) = async_af_confirm {
+                async_target = Some((entry.dst_addr, entry.aps_counter));
                 self.resolve_pending_af_confirms(
                     entry.dst_addr,
                     entry.aps_counter,
@@ -975,7 +1075,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
 
             if flush_after_async_register {
-                self.flush_host_spinel(now_us);
+                let emitted_tid = self.flush_host_spinel(now_us);
+                if self.use_ot_stream_raw_meta {
+                    if let (Some(tid), Some((dst_addr, aps_counter))) = (emitted_tid, async_target)
+                    {
+                        self.record_pending_spinel_tx(
+                            tid,
+                            PendingSpinelTxConfirm {
+                                af_confirm: None,
+                                unicast_dst: Some((dst_addr, Some(aps_counter))),
+                                enqueued_at_us: now_us,
+                            },
+                        );
+                    }
+                }
                 self.drain_canceled_aps_confirms_to_af_confirms();
             }
 
@@ -1262,9 +1375,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             return Err(HostError::WrongIid(sp.header.iid));
         }
 
-        // Unsolicited MG24 reset notification (SPINEL_STATUS_RESET_* = 112..=120):
-        // automatically re-initialize IID 1 radio parameters so MG24 reboots
-        // recover seamlessly without tearing down the Zigbee network.
+        // Unsolicited MG24 reset notification (SPINEL_STATUS_RESET_* = 112..=120) or
+        // Spinel TX completion status (`LL9-1` / `LL10-3` / `LL11-5`).
         if sp.cmd == SpinelCmd::PropValueIs && sp.prop == Some(SpinelProp::LastStatus) {
             if let Ok((status, _)) = decode_uint21(sp.payload) {
                 if (SPINEL_STATUS_RESET_MIN..=SPINEL_STATUS_RESET_MAX).contains(&status) {
@@ -1274,6 +1386,18 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         prop: sp.prop,
                     }));
                 }
+                if sp.header.tid != 0 {
+                    self.handle_spinel_tx_status(sp.header.tid, status, now_us);
+                }
+            }
+        }
+
+        // LL9-4: Update ZnpServer's cached TX power when MG24 reports its clamped dBm value.
+        if sp.cmd == SpinelCmd::PropValueIs && sp.prop == Some(SpinelProp::PhyTxPower) {
+            if let Some(&raw_dbm) = sp.payload.first() {
+                let dbm = raw_dbm as i8;
+                self.tx_power_dbm = Some(dbm);
+                self.server.set_tx_power(dbm);
             }
         }
 
@@ -1295,13 +1419,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         {
                             return Ok(None);
                         }
-                        (p, Some(meta.lqi), meta.rssi)
+                        let derived_lqi = rssi_to_zigbee_lqi(meta.rssi, meta.lqi);
+                        (p, Some(derived_lqi), meta.rssi)
                     }
                     _ => (sp.payload, None, 0),
                 }
             } else {
                 (sp.payload, None, 0)
             };
+
+        // LL5-1: Reconcile/gate FC persistence BEFORE feeding RX to `ZigbeeHost` so no
+        // auto-reply is encrypted with an unreconciled or unpersisted frame counter.
+        if self.check_or_retry_fc_persist_blocked(now_us) {
+            return Ok(None);
+        }
 
         let (event, aps_meta) = match self.host.as_mut() {
             Some(host) => host.handle_mac_psdu_rx_raw_zero_alloc(psdu, rx_lqi_opt, now_us)?,
@@ -1436,6 +1567,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.drain_canceled_aps_confirms_to_af_confirms();
         self.expire_pending_af_confirms(now_us);
+        self.expire_pending_spinel_tx(now_us);
         self.maybe_persist_host_fc(now_us);
 
         if self.host.is_some() {
@@ -1455,6 +1587,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.decoder.reset();
         self.znp_tx.clear();
         self.pending_af_confirms.clear();
+        self.pending_spinel_tx.clear();
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();
             if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
@@ -1674,6 +1807,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.gp_commissioning_exit_on_pairing = false;
                 self.gp_unverified_dedup.clear();
                 self.pending_af_confirms.clear();
+                self.pending_spinel_tx.clear();
                 self.push_spinel_soft_reset_iid();
             }
         }
@@ -1693,6 +1827,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.assoc_device_ieee.clear();
         self.pending_channel_switch = None;
         self.pending_af_confirms.clear();
+        self.pending_spinel_tx.clear();
         self.persisted_nwk_fc = 0;
         self.persisted_aps_fc = 0;
         self.fc_fail_until_us = None;
@@ -1701,6 +1836,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.snapshot_dirty = false;
         self.rx_fc_snapshot_dirty = false;
         let nwk_cfg_io_err = !self.server.reconcile_nwk_cfg();
+        // LL5-2: Refresh local pan_id / extended_pan_id / channel after `reconcile_nwk_cfg()`.
+        let pan_id = if !nwk_cfg_io_err {
+            self.server.pan_id()
+        } else {
+            pan_id
+        };
+        let extended_pan_id = if !nwk_cfg_io_err {
+            self.server.extended_pan_id()
+        } else {
+            extended_pan_id
+        };
         let server_ch = self.server.channel();
         let channel = if (11..=26).contains(&server_ch) && (channel_mask & (1u32 << server_ch)) != 0
         {
@@ -1739,36 +1885,78 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
         let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
         self.fc_needs_reconcile = fc_io_err;
-        self.snapshot_write_blocked = snapshot_io_err || extaddr_io_err || nwk_cfg_io_err;
+
+        // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
+        // `snapshot_write_blocked`, and `save_snapshot_now`.
+        let (probed_precfg_key, precfg_io_err) = match self.server.nv().try_len(
+            NV_SYS_ID_OSAL,
+            NV_PRECFGKEY,
+            NV_OSAL_SUB_ID,
+        ) {
+            Err(()) => (None, true),
+            Ok(None) => (None, false),
+            Ok(Some(_)) => {
+                let mut buf = Zeroizing::new([0u8; 16]);
+                match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_PRECFGKEY,
+                    NV_OSAL_SUB_ID,
+                    &mut buf[..],
+                ) {
+                    Some(16) if *buf != [0u8; 16] => (Some(buf), false),
+                    Some(_) => (None, false),
+                    None => (None, true),
+                }
+            }
+        };
+        let (probed_active_key, probed_active_key_seq, active_io_err) =
+            match self.server.nv().try_len(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_OSAL_SUB_ID,
+            ) {
+                Err(()) => (None, None, true),
+                Ok(None) => (None, None, false),
+                Ok(Some(_)) => {
+                    let mut buf = Zeroizing::new([0u8; 17]);
+                    match self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ACTIVE_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                        &mut buf[..],
+                    ) {
+                        Some(n) if n >= 17 => {
+                            let mut k = Zeroizing::new([0u8; 16]);
+                            k.copy_from_slice(&buf[1..17]);
+                            let k_opt = (*k != [0u8; 16]).then_some(k);
+                            (k_opt, Some(buf[0]), false)
+                        }
+                        Some(n) if n >= 1 => (None, Some(buf[0]), false),
+                        Some(_) => (None, None, false),
+                        None => (None, None, true),
+                    }
+                }
+            };
+        let has_precfg_key = probed_precfg_key.is_some();
+        let has_active_key = probed_active_key.is_some();
+        self.snapshot_write_blocked =
+            snapshot_io_err || extaddr_io_err || nwk_cfg_io_err || precfg_io_err || active_io_err;
 
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
         // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109].
-        let network_key_seq_num = {
-            let mut key_info = Zeroizing::new([0u8; 17]);
+        let network_key_seq_num = if let Some(seq) = probed_active_key_seq {
+            seq
+        } else {
+            let mut nwkkey = Zeroizing::new([0u8; 21]);
             if self
                 .server
                 .nv()
-                .get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_NWK_ACTIVE_KEY_INFO,
-                    NV_OSAL_SUB_ID,
-                    &mut key_info[..],
-                )
+                .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
                 .is_some_and(|n| n >= 1)
             {
-                key_info[0]
+                nwkkey[0]
             } else {
-                let mut nwkkey = Zeroizing::new([0u8; 21]);
-                if self
-                    .server
-                    .nv()
-                    .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
-                    .is_some_and(|n| n >= 1)
-                {
-                    nwkkey[0]
-                } else {
-                    0
-                }
+                0
             }
         };
         let nwk_update_id = {
@@ -1785,8 +1973,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
         };
 
-        let key: Zeroizing<[u8; 16]> =
-            network_key.filter(|k| **k != [0u8; 16]).unwrap_or_else(|| {
+        let key: Zeroizing<[u8; 16]> = network_key
+            .filter(|k| **k != [0u8; 16])
+            .or(probed_active_key)
+            .or(probed_precfg_key)
+            .unwrap_or_else(|| {
                 if let Some(ref snap) = persisted_snap {
                     if snap.ext_addr == coord_ieee
                         && snap.pan_id == pan_id
@@ -2289,7 +2480,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.prune_stale_assoc_and_groups();
         self.boot_mtorr_due_us = Some(now_us.saturating_add(BOOT_MTORR_DELAY_US));
         self.permit_join_was_open = false;
-        if (!restored || channel_changed) && !snapshot_io_err && !extaddr_io_err {
+        if (!restored || channel_changed) && !self.snapshot_write_blocked {
             self.save_snapshot_now(now_us);
         }
 
@@ -2297,49 +2488,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // nor NV_NWK_ACTIVE_KEY_INFO[1..17] has a non-zero key, so ZNP backup exports
         // (NV_NWK_ACTIVE_KEY_INFO / NV_NWKKEY) and subsequent boots always observe
         // the real active key rather than `[0u8; 16]`.
-        let precfg_len = self
-            .server
-            .nv()
-            .try_len(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID);
-        let active_len = self.server.nv().try_len(
-            NV_SYS_ID_OSAL,
-            NV_NWK_ACTIVE_KEY_INFO,
-            NV_OSAL_SUB_ID,
-        );
-        let (has_precfg_key, precfg_io_err) = match precfg_len {
-            Err(()) => (false, true),
-            Ok(None) => (false, false),
-            Ok(Some(_)) => {
-                let mut buf = Zeroizing::new([0u8; 16]);
-                match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_PRECFGKEY,
-                    NV_OSAL_SUB_ID,
-                    &mut buf[..],
-                ) {
-                    Some(16) => (*buf != [0u8; 16], false),
-                    Some(_) => (false, false),
-                    None => (false, true),
-                }
-            }
-        };
-        let (has_active_key, active_io_err) = match active_len {
-            Err(()) => (false, true),
-            Ok(None) => (false, false),
-            Ok(Some(_)) => {
-                let mut buf = Zeroizing::new([0u8; 17]);
-                match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_NWK_ACTIVE_KEY_INFO,
-                    NV_OSAL_SUB_ID,
-                    &mut buf[..],
-                ) {
-                    Some(n) if n >= 17 => (buf[1..17] != [0u8; 16], false),
-                    Some(_) => (false, false),
-                    None => (false, true),
-                }
-            }
-        };
         if !precfg_io_err && !active_io_err && !has_precfg_key && !has_active_key {
             let mut active_key_info = Zeroizing::new([0u8; 17]);
             active_key_info[0] = self
@@ -2960,17 +3108,108 @@ impl<N: NvStore> ZigbeeNcp<N> {
         push_spinel_tx_into(&mut self.spinel_tx, self.use_ot_stream_raw_meta, frame);
     }
 
-    fn flush_host_spinel(&mut self, now_us: u64) {
+    fn flush_host_spinel(&mut self, now_us: u64) -> Option<u8> {
         if self.server.interpan_channel().is_some() {
-            return;
+            return None;
         }
-        flush_host_spinel_into(
+        let last_tid = flush_host_spinel_into(
             self.host.as_deref_mut(),
             &mut self.spinel_tx,
             self.use_ot_stream_raw_meta,
             now_us,
         );
         self.drain_aps_tx_failures_to_af_confirms();
+        last_tid
+    }
+
+    fn record_pending_spinel_tx(&mut self, tid: u8, entry: PendingSpinelTxConfirm) {
+        if !(1..=15).contains(&tid) {
+            return;
+        }
+        if let Some(pos) = self.pending_spinel_tx.iter().position(|&(t, _)| t == tid) {
+            let (_, prev) = self.pending_spinel_tx[pos];
+            self.pending_spinel_tx[pos] = (tid, entry);
+            if let Some((ep, trans_id)) = prev.af_confirm {
+                self.push_af_data_confirm(
+                    ZnpStatus::MacChannelAccessFailure.as_u8(),
+                    ep,
+                    trans_id,
+                );
+            }
+        } else {
+            if self.pending_spinel_tx.len() >= 15 {
+                let (_, prev) = self.pending_spinel_tx.remove(0);
+                if let Some((ep, trans_id)) = prev.af_confirm {
+                    self.push_af_data_confirm(
+                        ZnpStatus::MacChannelAccessFailure.as_u8(),
+                        ep,
+                        trans_id,
+                    );
+                }
+            }
+            self.pending_spinel_tx.push((tid, entry));
+        }
+    }
+
+    fn handle_spinel_tx_status(&mut self, tid: u8, status: u32, now_us: u64) {
+        if !(1..=15).contains(&tid) {
+            return;
+        }
+        let Some(pos) = self.pending_spinel_tx.iter().position(|&(t, _)| t == tid) else {
+            return;
+        };
+        let (_, entry) = self.pending_spinel_tx.swap_remove(pos);
+        let znp_status = match status {
+            0 => ZnpStatus::Success,
+            16 => ZnpStatus::MacNoAck,
+            14 | 15 => ZnpStatus::MacChannelAccessFailure,
+            _ => ZnpStatus::Failure,
+        };
+        if let Some((ep, trans_id)) = entry.af_confirm {
+            self.push_af_data_confirm(znp_status.as_u8(), ep, trans_id);
+        }
+        if status == 16 {
+            if let Some((dst_addr, aps_cnt_opt)) = entry.unicast_dst {
+                let mut fast_fail_aps_cnt = None;
+                if let Some(host) = self.host.as_deref_mut() {
+                    host.handle_mac_no_ack_for_dst(dst_addr, now_us);
+                    if let Some(aps_cnt) = aps_cnt_opt {
+                        if host.source_routes().get_relays(dst_addr).is_none()
+                            && !host.is_sleepy_reply_target(dst_addr, now_us)
+                        {
+                            host.cancel_in_flight_unicast(dst_addr, aps_cnt);
+                            fast_fail_aps_cnt = Some(aps_cnt);
+                        }
+                    }
+                }
+                if let Some(aps_cnt) = fast_fail_aps_cnt {
+                    self.resolve_pending_af_confirms(
+                        dst_addr,
+                        aps_cnt,
+                        ZnpStatus::MacNoAck.as_u8(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn expire_pending_spinel_tx(&mut self, now_us: u64) {
+        let mut i = 0;
+        while i < self.pending_spinel_tx.len() {
+            let (_, entry) = self.pending_spinel_tx[i];
+            if now_us.saturating_sub(entry.enqueued_at_us) >= SPINEL_TX_CONFIRM_TIMEOUT_US {
+                self.pending_spinel_tx.swap_remove(i);
+                if let Some((ep, trans_id)) = entry.af_confirm {
+                    self.push_af_data_confirm(
+                        ZnpStatus::MacChannelAccessFailure.as_u8(),
+                        ep,
+                        trans_id,
+                    );
+                }
+            } else {
+                i += 1;
+            }
+        }
     }
 
     fn resolve_pending_af_confirms(&mut self, dst_addr: u16, aps_counter: u8, status: u8) {
@@ -3302,8 +3541,12 @@ fn push_znp_nv_read_with_fc_overlay(
     );
 }
 
-fn push_spinel_tx_into(spinel_tx: &mut FrameQueue, use_ot_stream_raw_meta: bool, frame: &[u8]) {
-    push_spinel_tx_with_channel_into(spinel_tx, use_ot_stream_raw_meta, 0, frame);
+fn push_spinel_tx_into(
+    spinel_tx: &mut FrameQueue,
+    use_ot_stream_raw_meta: bool,
+    frame: &[u8],
+) -> Option<u8> {
+    push_spinel_tx_with_channel_into(spinel_tx, use_ot_stream_raw_meta, 0, frame)
 }
 
 pub(crate) fn push_spinel_tx_with_channel_into(
@@ -3311,7 +3554,7 @@ pub(crate) fn push_spinel_tx_with_channel_into(
     use_ot_stream_raw_meta: bool,
     channel: u8,
     frame: &[u8],
-) {
+) -> Option<u8> {
     if use_ot_stream_raw_meta {
         if let Ok(sp) = decode_spinel_frame(frame) {
             if sp.cmd == SpinelCmd::PropValueSet && sp.prop == Some(SpinelProp::StreamRaw) {
@@ -3321,6 +3564,7 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                         SpinelCmd::PropValueSet.to_u32() < 0x80
                             && SpinelProp::StreamRaw.to_u32() < 0x80
                     );
+                    let tid = sp.header.tid;
                     let ack_req = psdu.first().is_some_and(|b| (b & (1 << 5)) != 0);
                     // Trimmed OpenThread StreamRaw TX metadata written directly into spinel_tx:
                     // - ack_req == true,  channel == 0: [hdr, cmd, prop, psdu_len_le(2), psdu]
@@ -3335,7 +3579,9 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                     };
                     let total_len = 5 + psdu.len() + tail_len;
                     spinel_tx.push_with(total_len, |out| {
-                        out[0] = SpinelHeader::new(Iid::Zigbee, 0).to_byte();
+                        // LL9-1: Preserve ZigbeeHost's non-zero TID (1..=15) so MG24
+                        // returns matching PROP_LAST_STATUS confirmations.
+                        out[0] = SpinelHeader::new(Iid::Zigbee, tid).to_byte();
                         out[1] = SpinelCmd::PropValueSet as u8;
                         out[2] = SpinelProp::StreamRaw.to_u32() as u8;
                         out[3..5].copy_from_slice(&(psdu.len() as u16).to_le_bytes());
@@ -3347,12 +3593,13 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                         }
                         Some(total_len)
                     });
-                    return;
+                    return (tid != 0).then_some(tid);
                 }
             }
         }
     }
     spinel_tx.push_slice(frame);
+    None
 }
 
 pub(crate) fn flush_host_spinel_into(
@@ -3360,13 +3607,20 @@ pub(crate) fn flush_host_spinel_into(
     spinel_tx: &mut FrameQueue,
     use_ot_stream_raw_meta: bool,
     now_us: u64,
-) {
-    let Some(host) = host else {
-        return;
+) -> Option<u8> {
+    let host = host?;
+    let mut last_tid = None;
+    let burst_cap = if use_ot_stream_raw_meta {
+        MAX_SPINEL_TX_BURST
+    } else {
+        usize::MAX
     };
-    host.tick_with(now_us, |frame| {
-        push_spinel_tx_into(spinel_tx, use_ot_stream_raw_meta, frame);
+    host.tick_with_burst_cap(now_us, burst_cap, |frame| {
+        if let Some(tid) = push_spinel_tx_into(spinel_tx, use_ot_stream_raw_meta, frame) {
+            last_tid = Some(tid);
+        }
     });
+    last_tid
 }
 
 fn sync_group_to_host(

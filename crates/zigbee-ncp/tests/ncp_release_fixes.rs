@@ -202,7 +202,8 @@ fn ot_stream_raw_rx_metadata_extracts_lqi_and_actual_dst_endpoint() {
     assert_eq!(decoded.src_addr, 0x2222);
     assert_eq!(decoded.src_endpoint, 2);
     assert_eq!(decoded.dst_endpoint, 11);
-    assert_eq!(decoded.link_quality, 188);
+    // RSSI-derived LQI: -52 dBm -> 215 (linear -90..=-45 dBm -> 0..=255).
+    assert_eq!(decoded.link_quality, 215);
     assert_eq!(decoded.cluster_id, CLUSTER_ON_OFF);
 }
 
@@ -235,9 +236,12 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
     for raw in &spinel_out {
         let sp = decode_spinel_frame(raw).unwrap();
         if sp.prop == Some(SpinelProp::StreamRaw) {
-            assert_eq!(
-                sp.header.tid, 0,
-                "OT StreamRaw TX must use fire-and-forget TID=0"
+            // LL9-1: OT StreamRaw TX preserves ZigbeeHost's non-zero TID (1..=15) for
+            // matching PROP_LAST_STATUS MAC confirmations.
+            assert!(
+                (1..=15).contains(&sp.header.tid),
+                "OT StreamRaw TX must preserve non-zero TID (1..=15), got {}",
+                sp.header.tid
             );
             let (psdu, meta) = decode_stream_raw_tx(sp.payload).expect("valid OT StreamRaw TX");
             assert_eq!(

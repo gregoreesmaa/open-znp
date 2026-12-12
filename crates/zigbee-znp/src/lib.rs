@@ -51,7 +51,8 @@ pub use nv::{
     NV_ZNP_HAS_CONFIGURED_ZSTACK3,
 };
 pub use server::{
-    AfEndpoint, AfSendRequest, AfSendRequestRef, ZnpAction, ZnpActionRef, ZnpOutput, ZnpServer,
+    AfEndpoint, AfSendRequest, AfSendRequestRef, AssocDeviceTelemetry, ZnpAction, ZnpActionRef,
+    ZnpOutput, ZnpServer,
 };
 
 #[cfg(test)]

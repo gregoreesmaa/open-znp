@@ -75,7 +75,7 @@ impl ZigbeeHost {
         now_us: u64,
         encode_body: &mut dyn FnMut(&Self, &mut [u8]) -> Result<usize, ApsZclError>,
     ) -> bool {
-        if src_addr == COORDINATOR_SHORT_ADDR || src_addr >= 0xFFF8 {
+        if !self.current_rx_mac_src_ok || src_addr == COORDINATOR_SHORT_ADDR || src_addr >= 0xFFF8 {
             return false;
         }
         const ZDO_REPLY_WINDOW_US: u64 = 1_000_000;
@@ -393,9 +393,7 @@ impl ZigbeeHost {
                         if self.indirect_tx_queue.is_empty() {
                             self.next_indirect_tx_expiry_us = u64::MAX;
                         }
-                        for frame in self.build_src_match_remove_frames(annce.ieee_addr) {
-                            self.push_immediate_tx(frame);
-                        }
+                        self.push_src_match_remove_immediate(annce.ieee_addr);
                     }
                 }
                 if child_state_changed {
@@ -879,6 +877,9 @@ impl ZigbeeHost {
                 }
             }
             Some(ZDO_PARENT_ANNCE) => {
+                if !self.current_rx_mac_src_ok || !self.current_rx_auth_known_or_bound {
+                    return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
+                }
                 let (tsn, _count, child_bytes) = parse_parent_annce_header(aps_payload)?;
                 let mut chunk_buf = [0u64; 7];
                 let max_chunk = (self.max_unicast_payload_len(src_addr).saturating_sub(3) / 8)

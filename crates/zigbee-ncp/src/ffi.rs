@@ -245,9 +245,6 @@ impl NvStore for FfiNvStore {
                 let full = unsafe { len_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
                 if full >= 0 && (full as usize) > out.len() {
                     let full_usize = full as usize;
-                    if out.is_empty() {
-                        return Some(full_usize);
-                    }
                     let mut data = vec![0u8; full_usize.max(1)];
                     // SAFETY: `data` is valid for `data.len()` writable bytes.
                     let m = unsafe {
@@ -266,14 +263,15 @@ impl NvStore for FfiNvStore {
                     }
                     let written = (m as usize).min(data.len());
                     data.truncate(written);
+                    let copy_len = written.min(out.len());
+                    out[..copy_len].copy_from_slice(&data[..copy_len]);
                     if written <= MAX_CACHED_ITEM_BYTES {
                         self.cache
                             .borrow_mut()
-                            .insert(key, CacheEntry::Present(data.clone()));
+                            .insert(key, CacheEntry::Present(data));
+                    } else {
+                        data.zeroize();
                     }
-                    let copy_len = written.min(out.len());
-                    out[..copy_len].copy_from_slice(&data[..copy_len]);
-                    data.zeroize();
                     return Some(written);
                 }
             } else if out.len() < DEFAULT_NV_READ_CAP {

@@ -880,16 +880,34 @@ pub fn parse_aps_ack(bytes: &[u8]) -> Result<ApsHeader, ApsZclError> {
 /// Fixed capacity of [`ApsDupTable`] (64 slots, strictly bounded SRAM, zero heap allocations).
 pub const APS_DUP_CAP: usize = 64;
 
+/// Maximum number of active [`ApsDupTable`] slots a single `src_addr` may occupy (LL7-3).
+pub const MAX_APS_DUP_PER_SRC: usize = 8;
+
+const APS_DUP_FLAG_OCCUPIED: u8 = 0x01;
+const APS_DUP_FLAG_SECURITY: u8 = 0x02;
+
 #[derive(Clone, Copy, Debug, Default)]
 struct ApsDupSlot {
     src_addr: u16,
     aps_counter: u8,
-    occupied: bool,
+    flags: u8,
     ts_us: u64,
 }
 
-/// Fixed-capacity bounded APS duplicate rejection table keyed by `(src16, aps_counter)` with
-/// zero heap allocations (default TTL = [`APS_DUP_TTL_US`] = 8 s, Zigbee PRO §2.2.8.4.2).
+impl ApsDupSlot {
+    #[inline]
+    const fn occupied(&self) -> bool {
+        (self.flags & APS_DUP_FLAG_OCCUPIED) != 0
+    }
+
+    #[inline]
+    const fn security(&self) -> bool {
+        (self.flags & APS_DUP_FLAG_SECURITY) != 0
+    }
+}
+
+/// Fixed-capacity bounded APS duplicate rejection table keyed by `(src16, aps_counter, security)`
+/// with zero heap allocations (default TTL = [`APS_DUP_TTL_US`] = 8 s, Zigbee PRO §2.2.8.4.2).
 #[derive(Clone, Debug)]
 pub struct ApsDupTable {
     ttl_us: u64,
@@ -913,29 +931,52 @@ impl ApsDupTable {
         }
     }
 
-    /// Check whether `(src_addr, aps_counter)` was already seen within the TTL window.
+    /// Check whether `(src_addr, aps_counter)` (with `security = false`) was already seen within
+    /// the TTL window, inserting it if fresh.
+    pub fn check_and_insert(&mut self, src_addr: u16, aps_counter: u8, now_us: u64) -> bool {
+        self.check_and_insert_with_security(src_addr, aps_counter, false, now_us)
+    }
+
+    /// Check whether `(src_addr, aps_counter, security)` was already seen within the TTL window.
     ///
     /// Returns `true` if the frame is a duplicate (and leaves the entry unchanged),
-    /// or `false` if fresh (inserting `(src_addr, aps_counter)` at `now_us`, evicting
-    /// the oldest entry if all [`APS_DUP_CAP`] slots are occupied).
-    pub fn check_and_insert(&mut self, src_addr: u16, aps_counter: u8, now_us: u64) -> bool {
+    /// or `false` if fresh (inserting `(src_addr, aps_counter, security)` at `now_us`, evicting
+    /// the oldest entry of the same `src_addr` if `src_addr` already holds [`MAX_APS_DUP_PER_SRC`]
+    /// slots, or otherwise the oldest global entry if all [`APS_DUP_CAP`] slots are occupied).
+    pub fn check_and_insert_with_security(
+        &mut self,
+        src_addr: u16,
+        aps_counter: u8,
+        security: bool,
+        now_us: u64,
+    ) -> bool {
         let mut first_free: Option<usize> = None;
         let mut oldest_idx = 0usize;
         let mut oldest_ts = u64::MAX;
+        let mut src_count = 0usize;
+        let mut src_oldest_idx = 0usize;
+        let mut src_oldest_ts = u64::MAX;
         let mut is_dup = false;
 
         for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.occupied {
+            if slot.occupied() {
                 if now_us.saturating_sub(slot.ts_us) >= self.ttl_us {
-                    slot.occupied = false;
+                    slot.flags = 0;
                     self.count -= 1;
                     if first_free.is_none() {
                         first_free = Some(i);
                     }
                     continue;
                 }
-                if slot.src_addr == src_addr && slot.aps_counter == aps_counter {
-                    is_dup = true;
+                if slot.src_addr == src_addr {
+                    src_count += 1;
+                    if slot.ts_us < src_oldest_ts {
+                        src_oldest_ts = slot.ts_us;
+                        src_oldest_idx = i;
+                    }
+                    if slot.aps_counter == aps_counter && slot.security() == security {
+                        is_dup = true;
+                    }
                 }
                 if slot.ts_us < oldest_ts {
                     oldest_ts = slot.ts_us;
@@ -950,29 +991,46 @@ impl ApsDupTable {
             return true;
         }
 
-        let target = first_free.unwrap_or(oldest_idx);
-        if !self.slots[target].occupied {
+        let target = if src_count >= MAX_APS_DUP_PER_SRC {
+            src_oldest_idx
+        } else {
+            first_free.unwrap_or(oldest_idx)
+        };
+        if !self.slots[target].occupied() {
             self.count += 1;
         }
         self.slots[target] = ApsDupSlot {
             src_addr,
             aps_counter,
-            occupied: true,
+            flags: APS_DUP_FLAG_OCCUPIED | if security { APS_DUP_FLAG_SECURITY } else { 0 },
             ts_us: now_us,
         };
         false
     }
 
-    /// Read-only check returning `true` if a non-expired `(src_addr, aps_counter)` entry is
-    /// present in the table at `now_us`.
+    /// Read-only check returning `true` if a non-expired `(src_addr, aps_counter)` entry
+    /// (with `security = false`) is present in the table at `now_us`.
     pub fn contains(&self, src_addr: u16, aps_counter: u8, now_us: u64) -> bool {
+        self.contains_with_security(src_addr, aps_counter, false, now_us)
+    }
+
+    /// Read-only check returning `true` if a non-expired `(src_addr, aps_counter, security)` entry
+    /// is present in the table at `now_us`.
+    pub fn contains_with_security(
+        &self,
+        src_addr: u16,
+        aps_counter: u8,
+        security: bool,
+        now_us: u64,
+    ) -> bool {
         if self.count == 0 {
             return false;
         }
         self.slots.iter().any(|slot| {
-            slot.occupied
+            slot.occupied()
                 && slot.src_addr == src_addr
                 && slot.aps_counter == aps_counter
+                && slot.security() == security
                 && now_us.saturating_sub(slot.ts_us) < self.ttl_us
         })
     }
@@ -983,8 +1041,8 @@ impl ApsDupTable {
             return;
         }
         for slot in &mut self.slots {
-            if slot.occupied && slot.src_addr == src_addr {
-                slot.occupied = false;
+            if slot.occupied() && slot.src_addr == src_addr {
+                slot.flags = 0;
                 self.count -= 1;
             }
         }

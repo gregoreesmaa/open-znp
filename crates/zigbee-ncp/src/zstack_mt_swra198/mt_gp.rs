@@ -183,6 +183,172 @@ fn clear_gp_keys_for_shared_nwk_reconfig(
     mutated
 }
 
+/// Shared GP key upsert + replay-counter seeding helper called by both `handle_mt_gp_sec_rsp`
+/// and `sniff_zcl_gp_pairing` (LL6-2). Returns `true` if `gp_keys` or `gp_replay` was mutated,
+/// and purges matching entries from `gp_unverified_dedup` when mutated.
+#[allow(clippy::too_many_arguments)]
+fn upsert_gp_key_and_seed_replay(
+    gp_keys: &mut Vec<GpKeyEntry>,
+    gp_replay: &mut Option<Box<GpReplayTable>>,
+    gp_unverified_dedup: &mut Vec<(GpAppId, u64, u8, u32, u64)>,
+    key_id: GpKeyId,
+    is_secured: bool,
+    sec_key_type: u8,
+    key_opt: Option<Zeroizing<[u8; 16]>>,
+    gpd_sec_fc: Option<u32>,
+    network_key: Option<&[u8; 16]>,
+) -> bool {
+    let mut mutated = false;
+    let mut key_is_individual_if_legacy = false;
+    if let Some(key) = key_opt {
+        if *key != [0u8; 16] {
+            key_is_individual_if_legacy =
+                network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk)));
+            if let Some(existing) = gp_keys.iter_mut().find(|e| e.id == key_id) {
+                let rotated = if !bool::from(existing.key.ct_eq(&*key)) {
+                    existing.key = key;
+                    existing.sec_key_type = sec_key_type;
+                    true
+                } else if existing.sec_key_type != sec_key_type {
+                    let was_individual = is_individual_gp_key_type(
+                        existing.sec_key_type,
+                        &existing.key,
+                        network_key,
+                    );
+                    let now_individual =
+                        is_individual_gp_key_type(sec_key_type, &existing.key, network_key);
+                    existing.sec_key_type = sec_key_type;
+                    mutated = true;
+                    was_individual && !now_individual
+                } else {
+                    false
+                };
+                if rotated {
+                    if let GpKeyId::Ieee { ieee, endpoint } = key_id {
+                        if matches!(endpoint, 0x00 | 0xFF) {
+                            gp_keys.retain(|e| {
+                                !matches!(
+                                    e.id,
+                                    GpKeyId::Ieee {
+                                        ieee: k_ieee,
+                                        endpoint: k_ep
+                                    } if k_ieee == ieee && k_ep != endpoint
+                                )
+                            });
+                        } else {
+                            gp_keys.retain(|e| {
+                                !matches!(
+                                    e.id,
+                                    GpKeyId::Ieee {
+                                        ieee: k_ieee,
+                                        endpoint: 0x00 | 0xFF
+                                    } if k_ieee == ieee
+                                )
+                            });
+                        }
+                    }
+                    if let Some(replay) = gp_replay.as_deref_mut() {
+                        let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
+                        if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
+                            replay.remove_all_ep(gp_app_id, dev_id);
+                        } else {
+                            replay.remove_ep(gp_app_id, dev_id, ep);
+                            if gp_app_id == GpAppId::Ieee {
+                                replay.remove_ep(gp_app_id, dev_id, 0x00);
+                                replay.remove_ep(gp_app_id, dev_id, 0xFF);
+                            }
+                        }
+                    }
+                    mutated = true;
+                }
+            } else {
+                if let GpKeyId::Ieee { ieee, endpoint } = key_id {
+                    if matches!(endpoint, 0x00 | 0xFF) {
+                        gp_keys.retain(|e| {
+                            !matches!(
+                                e.id,
+                                GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee
+                            )
+                        });
+                    } else {
+                        gp_keys.retain(|e| {
+                            !matches!(
+                                e.id,
+                                GpKeyId::Ieee {
+                                    ieee: k_ieee,
+                                    endpoint: 0x00 | 0xFF
+                                } if k_ieee == ieee
+                            )
+                        });
+                    }
+                }
+                if gp_keys.len() >= MAX_GP_KEYS {
+                    gp_keys.remove(0);
+                }
+                gp_keys.push(GpKeyEntry {
+                    id: key_id,
+                    key,
+                    sec_key_type,
+                });
+                if let Some(replay) = gp_replay.as_deref_mut() {
+                    let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
+                    if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
+                        replay.remove_all_ep(gp_app_id, dev_id);
+                    } else {
+                        replay.remove_ep(gp_app_id, dev_id, ep);
+                        if gp_app_id == GpAppId::Ieee {
+                            replay.remove_ep(gp_app_id, dev_id, 0x00);
+                            replay.remove_ep(gp_app_id, dev_id, 0xFF);
+                        }
+                    }
+                }
+                mutated = true;
+            }
+        } else if is_secured && sec_key_type == 1 {
+            mutated |=
+                clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);
+        }
+    } else if is_secured && sec_key_type == 1 {
+        mutated |= clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);
+    }
+
+    if is_secured {
+        if let Some(fc) = gpd_sec_fc {
+            if fc != u32::MAX {
+                let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
+                let is_individual = matches!(sec_key_type & 0x07, 4 | 7)
+                    || (sec_key_type == 0
+                        && (key_is_individual_if_legacy
+                            || has_individual_gp_key_entry(
+                                gp_keys,
+                                gp_app_id,
+                                dev_id,
+                                ep,
+                                network_key,
+                            )));
+                let prev = gp_replay
+                    .as_deref()
+                    .and_then(|r| r.get_last_fc_ep(gp_app_id, dev_id, ep));
+                gp_replay
+                    .get_or_insert_with(|| Box::new(GpReplayTable::new()))
+                    .seed_last_fc_ep_with_key_type(gp_app_id, dev_id, ep, fc, is_individual);
+                let after = gp_replay
+                    .as_deref()
+                    .and_then(|r| r.get_last_fc_ep(gp_app_id, dev_id, ep));
+                if after != prev {
+                    mutated = true;
+                }
+            }
+        }
+    }
+
+    if mutated {
+        let (app_id, dev_id, _) = key_id.to_app_device_and_ep();
+        gp_unverified_dedup.retain(|&(a, d, _, _, _)| !(a == app_id && d == dev_id));
+    }
+    mutated
+}
+
 impl<N: NvStore> ZigbeeNcp<N> {
     /// Capture a Green Power device key from `GP_SEC_RSP` (`SWRA198` §3.14.1.2,
     /// `subsys = Gp (0x15)`, `cmd1 = 0x02`).
@@ -217,167 +383,22 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let sec_key_type = payload[17] & 0x07;
             let mut key = Zeroizing::new([0u8; 16]);
             key.copy_from_slice(&payload[18..34]);
-            let has_key = *key != [0u8; 16];
+            let gpd_sec_fc = (payload.len() >= 38).then(|| {
+                u32::from_le_bytes([payload[34], payload[35], payload[36], payload[37]])
+            });
             let network_key_copy = self.host.as_ref().map(|h| h.config().network_key);
-            let key_is_individual_if_legacy = has_key
-                && network_key_copy
-                    .as_ref()
-                    .is_none_or(|nk| !bool::from(key.ct_eq(nk)));
-            let mut mutated = false;
-            if has_key {
-                if let Some(existing) = self.gp_keys.iter_mut().find(|e| e.id == key_id) {
-                    let rotated = if !bool::from(existing.key.ct_eq(&*key)) {
-                        existing.key = key;
-                        existing.sec_key_type = sec_key_type;
-                        true
-                    } else if existing.sec_key_type != sec_key_type {
-                        let was_individual = is_individual_gp_key_type(
-                            existing.sec_key_type,
-                            &existing.key,
-                            network_key_copy.as_ref(),
-                        );
-                        let now_individual = is_individual_gp_key_type(
-                            sec_key_type,
-                            &existing.key,
-                            network_key_copy.as_ref(),
-                        );
-                        existing.sec_key_type = sec_key_type;
-                        mutated = true;
-                        was_individual && !now_individual
-                    } else {
-                        false
-                    };
-                    if rotated {
-                        if let GpKeyId::Ieee { ieee, endpoint } = key_id {
-                            if matches!(endpoint, 0x00 | 0xFF) {
-                                self.gp_keys.retain(|e| {
-                                    !matches!(
-                                        e.id,
-                                        GpKeyId::Ieee {
-                                            ieee: k_ieee,
-                                            endpoint: k_ep
-                                        } if k_ieee == ieee && k_ep != endpoint
-                                    )
-                                });
-                            } else {
-                                self.gp_keys.retain(|e| {
-                                    !matches!(
-                                        e.id,
-                                        GpKeyId::Ieee {
-                                            ieee: k_ieee,
-                                            endpoint: 0x00 | 0xFF
-                                        } if k_ieee == ieee
-                                    )
-                                });
-                            }
-                        }
-                        if let Some(replay) = self.gp_replay.as_deref_mut() {
-                            let (app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                            if app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
-                                replay.remove_all_ep(app_id, dev_id);
-                            } else {
-                                replay.remove_ep(app_id, dev_id, ep);
-                                if app_id == GpAppId::Ieee {
-                                    replay.remove_ep(app_id, dev_id, 0x00);
-                                    replay.remove_ep(app_id, dev_id, 0xFF);
-                                }
-                            }
-                        }
-                        mutated = true;
-                    }
-                } else {
-                    if let GpKeyId::Ieee { ieee, endpoint } = key_id {
-                        if matches!(endpoint, 0x00 | 0xFF) {
-                            self.gp_keys.retain(|e| {
-                                !matches!(
-                                    e.id,
-                                    GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee
-                                )
-                            });
-                        } else {
-                            self.gp_keys.retain(|e| {
-                                !matches!(
-                                    e.id,
-                                    GpKeyId::Ieee {
-                                        ieee: k_ieee,
-                                        endpoint: 0x00 | 0xFF
-                                    } if k_ieee == ieee
-                                )
-                            });
-                        }
-                    }
-                    if self.gp_keys.len() >= MAX_GP_KEYS {
-                        self.gp_keys.remove(0);
-                    }
-                    self.gp_keys.push(GpKeyEntry {
-                        id: key_id,
-                        key,
-                        sec_key_type,
-                    });
-                    if let Some(replay) = self.gp_replay.as_deref_mut() {
-                        let (app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                        if app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
-                            replay.remove_all_ep(app_id, dev_id);
-                        } else {
-                            replay.remove_ep(app_id, dev_id, ep);
-                            if app_id == GpAppId::Ieee {
-                                replay.remove_ep(app_id, dev_id, 0x00);
-                                replay.remove_ep(app_id, dev_id, 0xFF);
-                            }
-                        }
-                    }
-                    mutated = true;
-                }
-            } else if matches!(sec_level, 2 | 3) && sec_key_type == 1 {
-                mutated |= clear_gp_keys_for_shared_nwk_reconfig(
-                    &mut self.gp_keys,
-                    &mut self.gp_replay,
-                    key_id,
-                    network_key_copy.as_ref(),
-                );
-            }
-            if matches!(sec_level, 2 | 3) && payload.len() >= 38 {
-                let gpd_sec_fc =
-                    u32::from_le_bytes([payload[34], payload[35], payload[36], payload[37]]);
-                if gpd_sec_fc != u32::MAX {
-                    let (app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                    let network_key = self.host.as_ref().map(|h| &h.config().network_key);
-                    let is_individual = matches!(sec_key_type & 0x07, 4 | 7)
-                        || (sec_key_type == 0
-                            && (key_is_individual_if_legacy
-                                || has_individual_gp_key_entry(
-                                    &self.gp_keys,
-                                    app_id,
-                                    dev_id,
-                                    ep,
-                                    network_key,
-                                )));
-                    let prev = self
-                        .gp_replay
-                        .as_deref()
-                        .and_then(|r| r.get_last_fc_ep(app_id, dev_id, ep));
-                    self.gp_replay
-                        .get_or_insert_with(|| Box::new(GpReplayTable::new()))
-                        .seed_last_fc_ep_with_key_type(
-                            app_id,
-                            dev_id,
-                            ep,
-                            gpd_sec_fc,
-                            is_individual,
-                        );
-                    let after = self
-                        .gp_replay
-                        .as_deref()
-                        .and_then(|r| r.get_last_fc_ep(app_id, dev_id, ep));
-                    if after != prev {
-                        mutated = true;
-                    }
-                }
-            }
+            let mutated = upsert_gp_key_and_seed_replay(
+                &mut self.gp_keys,
+                &mut self.gp_replay,
+                &mut self.gp_unverified_dedup,
+                key_id,
+                matches!(sec_level, 2 | 3),
+                sec_key_type,
+                Some(key),
+                gpd_sec_fc,
+                network_key_copy.as_ref(),
+            );
             if mutated {
-                let (app_id, dev_id, _) = key_id.to_app_device_and_ep();
-                self.gp_unverified_dedup
-                    .retain(|&(a, d, _, _, _)| !(a == app_id && d == dev_id));
                 self.snapshot_dirty = true;
                 if self.host.is_some() {
                     self.save_snapshot_now(now_us);
@@ -788,6 +809,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 pub(crate) fn sniff_zcl_gp_pairing(
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,
+    gp_unverified_dedup: &mut Vec<(GpAppId, u64, u8, u32, u64)>,
     gp_commissioning_until_us: &mut Option<u64>,
     gp_commissioning_exit_on_pairing: &mut bool,
     network_key: Option<&[u8; 16]>,
@@ -922,156 +944,28 @@ pub(crate) fn sniff_zcl_gp_pairing(
         None
     };
 
-    let mut mutated = false;
-    let mut key_is_individual_if_legacy = false;
-    if key_present {
+    let key_opt = if key_present {
         if p.len() < off + 16 {
             return false;
         }
         let mut key = Zeroizing::new([0u8; 16]);
         key.copy_from_slice(&p[off..off + 16]);
-        if *key != [0u8; 16] {
-            key_is_individual_if_legacy =
-                network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk)));
-            if let Some(existing) = gp_keys.iter_mut().find(|e| e.id == key_id) {
-                let rotated = if !bool::from(existing.key.ct_eq(&*key)) {
-                    existing.key = key;
-                    existing.sec_key_type = sec_key_type;
-                    true
-                } else if existing.sec_key_type != sec_key_type {
-                    let was_individual = is_individual_gp_key_type(
-                        existing.sec_key_type,
-                        &existing.key,
-                        network_key,
-                    );
-                    let now_individual =
-                        is_individual_gp_key_type(sec_key_type, &existing.key, network_key);
-                    existing.sec_key_type = sec_key_type;
-                    mutated = true;
-                    was_individual && !now_individual
-                } else {
-                    false
-                };
-                if rotated {
-                    if let GpKeyId::Ieee { ieee, endpoint } = key_id {
-                        if matches!(endpoint, 0x00 | 0xFF) {
-                            gp_keys.retain(|e| {
-                                !matches!(
-                                    e.id,
-                                    GpKeyId::Ieee {
-                                        ieee: k_ieee,
-                                        endpoint: k_ep
-                                    } if k_ieee == ieee && k_ep != endpoint
-                                )
-                            });
-                        } else {
-                            gp_keys.retain(|e| {
-                                !matches!(
-                                    e.id,
-                                    GpKeyId::Ieee {
-                                        ieee: k_ieee,
-                                        endpoint: 0x00 | 0xFF
-                                    } if k_ieee == ieee
-                                )
-                            });
-                        }
-                    }
-                    if let Some(replay) = gp_replay.as_deref_mut() {
-                        let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                        if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
-                            replay.remove_all_ep(gp_app_id, dev_id);
-                        } else {
-                            replay.remove_ep(gp_app_id, dev_id, ep);
-                            if gp_app_id == GpAppId::Ieee {
-                                replay.remove_ep(gp_app_id, dev_id, 0x00);
-                                replay.remove_ep(gp_app_id, dev_id, 0xFF);
-                            }
-                        }
-                    }
-                    mutated = true;
-                }
-            } else {
-                if let GpKeyId::Ieee { ieee, endpoint } = key_id {
-                    if matches!(endpoint, 0x00 | 0xFF) {
-                        gp_keys.retain(|e| {
-                            !matches!(
-                                e.id,
-                                GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee
-                            )
-                        });
-                    } else {
-                        gp_keys.retain(|e| {
-                            !matches!(
-                                e.id,
-                                GpKeyId::Ieee {
-                                    ieee: k_ieee,
-                                    endpoint: 0x00 | 0xFF
-                                } if k_ieee == ieee
-                            )
-                        });
-                    }
-                }
-                if gp_keys.len() >= MAX_GP_KEYS {
-                    gp_keys.remove(0);
-                }
-                gp_keys.push(GpKeyEntry {
-                    id: key_id,
-                    key,
-                    sec_key_type,
-                });
-                if let Some(replay) = gp_replay.as_deref_mut() {
-                    let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                    if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
-                        replay.remove_all_ep(gp_app_id, dev_id);
-                    } else {
-                        replay.remove_ep(gp_app_id, dev_id, ep);
-                        if gp_app_id == GpAppId::Ieee {
-                            replay.remove_ep(gp_app_id, dev_id, 0x00);
-                            replay.remove_ep(gp_app_id, dev_id, 0xFF);
-                        }
-                    }
-                }
-                mutated = true;
-            }
-        } else if is_secured && sec_key_type == 1 {
-            mutated |=
-                clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);
-        }
-    } else if is_shared_nwk_reconfig {
-        mutated |= clear_gp_keys_for_shared_nwk_reconfig(gp_keys, gp_replay, key_id, network_key);
-    }
+        Some(key)
+    } else {
+        None
+    };
 
-    if is_secured {
-        if let Some(fc) = gpd_sec_fc {
-            if fc != u32::MAX {
-                let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                let is_individual = matches!(sec_key_type & 0x07, 4 | 7)
-                    || (sec_key_type == 0
-                        && (key_is_individual_if_legacy
-                            || has_individual_gp_key_entry(
-                                gp_keys,
-                                gp_app_id,
-                                dev_id,
-                                ep,
-                                network_key,
-                            )));
-                let prev = gp_replay
-                    .as_deref()
-                    .and_then(|r| r.get_last_fc_ep(gp_app_id, dev_id, ep));
-                gp_replay
-                    .get_or_insert_with(|| Box::new(GpReplayTable::new()))
-                    .seed_last_fc_ep_with_key_type(gp_app_id, dev_id, ep, fc, is_individual);
-                let after = gp_replay
-                    .as_deref()
-                    .and_then(|r| r.get_last_fc_ep(gp_app_id, dev_id, ep));
-                if after != prev {
-                    mutated = true;
-                }
-            }
-        }
-    }
-
-    mutated
+    upsert_gp_key_and_seed_replay(
+        gp_keys,
+        gp_replay,
+        gp_unverified_dedup,
+        key_id,
+        is_secured,
+        sec_key_type,
+        key_opt,
+        gpd_sec_fc,
+        network_key,
+    )
 }
 
 /// Sniff ZCL Green Power `GP Proxy Commissioning Mode` (`cmd 0x02`, `14-0563-19` §A.3.3.5.3

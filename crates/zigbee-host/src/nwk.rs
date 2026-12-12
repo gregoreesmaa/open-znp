@@ -1283,12 +1283,13 @@ impl NeighborTable {
             .collect();
         if routers.len() > max_entries {
             crate::fxhash::insertion_sort_by_key(&mut routers, |e| {
+                let asymmetric_penalty = if e.outgoing_cost == 0 { 1u8 } else { 0u8 };
                 let cost = if e.incoming_cost == 0 {
                     8
                 } else {
                     e.incoming_cost
                 };
-                (cost, core::cmp::Reverse(e.lqi), e.short_addr)
+                (asymmetric_penalty, cost, core::cmp::Reverse(e.lqi), e.short_addr)
             });
             routers.truncate(max_entries);
         }
@@ -1311,13 +1312,14 @@ impl NeighborTable {
         }
 
         #[inline]
-        fn router_rank(e: &LinkCand) -> (u8, core::cmp::Reverse<u8>, u16) {
+        fn router_rank(e: &LinkCand) -> (u8, u8, core::cmp::Reverse<u8>, u16) {
+            let asymmetric_penalty = if e.outgoing_cost == 0 { 1 } else { 0 };
             let cost = if e.incoming_cost == 0 {
                 8
             } else {
                 e.incoming_cost
             };
-            (cost, core::cmp::Reverse(e.lqi), e.short_addr)
+            (asymmetric_penalty, cost, core::cmp::Reverse(e.lqi), e.short_addr)
         }
 
         let mut selected = [LinkCand {
@@ -1451,6 +1453,7 @@ pub struct SourceRouteEntry {
     pub dst_addr: u16,
     pub relays: InlineRelays,
     pub updated_us: u64,
+    pub(crate) failover_strikes: u8,
 }
 
 /// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
@@ -1496,6 +1499,7 @@ impl SourceRouteCache {
         if let Some(primary) = list.first_mut() {
             if primary.relays.as_slice() == relays {
                 primary.updated_us = now_us;
+                primary.failover_strikes = 0;
                 return;
             }
         }
@@ -1514,8 +1518,42 @@ impl SourceRouteCache {
                 dst_addr,
                 relays: inline,
                 updated_us: now_us,
+                failover_strikes: 0,
             },
         );
+    }
+
+    /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
+    /// primary route (or as primary only if `dst_addr` currently has no cached route) (LL11-2).
+    pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
+        if relays.is_empty() {
+            return;
+        }
+        if !self.routes.contains_key(&dst_addr) {
+            self.insert_slice(dst_addr, relays, now_us);
+            return;
+        }
+        if relays.len() > MAX_SOURCE_ROUTE_HOPS {
+            return;
+        }
+        if let Some(list) = self.routes.get_mut(&dst_addr) {
+            if let Some(existing) = list.iter_mut().find(|e| e.relays.as_slice() == relays) {
+                existing.updated_us = now_us;
+                return;
+            }
+            if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
+                return;
+            }
+            if list.len() == list.capacity() {
+                list.reserve_exact(1);
+            }
+            list.push(SourceRouteEntry {
+                dst_addr,
+                relays: InlineRelays::from_slice(relays),
+                updated_us: now_us,
+                failover_strikes: 0,
+            });
+        }
     }
 
     /// Insert or refresh a source route for `dst_addr`, promoting it to the primary slot (index 0)
@@ -1587,6 +1625,26 @@ impl SourceRouteCache {
         } else {
             false
         }
+    }
+
+    /// Promote a backup route if one exists; if only a sole route remains, either drop it
+    /// immediately when `drop_sole_now` is true (e.g., dead/asymmetric first hop) or after a
+    /// second consecutive failover strike so dead routes are not pounded for 30 minutes (LL11-1).
+    pub fn failover_or_drop_dead_sole(&mut self, dst_addr: u16, drop_sole_now: bool) -> bool {
+        let Some(list) = self.routes.get_mut(&dst_addr) else {
+            return false;
+        };
+        if list.len() > 1 {
+            list.remove(0);
+            return true;
+        }
+        if let Some(sole) = list.first_mut() {
+            sole.failover_strikes = sole.failover_strikes.saturating_add(1);
+            if drop_sole_now || sole.failover_strikes >= 4 {
+                self.routes.remove(&dst_addr);
+            }
+        }
+        false
     }
 
     pub fn remove(&mut self, dst_addr: u16) -> Option<SourceRouteEntry> {

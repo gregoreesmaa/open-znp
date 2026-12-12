@@ -972,7 +972,7 @@ fn hh11_1_rejoin_poll_aliases_strict_1_per_ieee_and_denied_eviction() {
     let _ = host.tick(100_000);
     let ieee_dup = 0x0015_8D00_2911_0001u64;
     host.import_backup_device(0x3000, ieee_dup, Some([0x44; 16]));
-    let mut inserted_shorts = Vec::new();
+    let mut active_shorts = Vec::new();
     for (idx, &old_short) in [0x4101u16, 0x4102u16].iter().enumerate() {
         let rx = build_unsecured_rejoin_req(
             Addr::Short(old_short),
@@ -986,22 +986,23 @@ fn hh11_1_rejoin_poll_aliases_strict_1_per_ieee_and_denied_eviction() {
         let _ = host.handle_spinel_rx(&rx, ts);
         for f in host.tick(ts) {
             if let Ok(sp) = decode_spinel_frame(&f) {
-                if sp.cmd == SpinelCmd::PropValueInsert
-                    && sp.prop == Some(SpinelProp::MacSrcMatchShortEntries)
-                    && sp.payload.len() == 2
-                {
+                if sp.prop == Some(SpinelProp::MacSrcMatchShortEntries) && sp.payload.len() == 2 {
                     let s = u16::from_le_bytes([sp.payload[0], sp.payload[1]]);
                     if matches!(s, 0x4101 | 0x4102) {
-                        inserted_shorts.push(s);
+                        if sp.cmd == SpinelCmd::PropValueInsert && !active_shorts.contains(&s) {
+                            active_shorts.push(s);
+                        } else if sp.cmd == SpinelCmd::PropValueRemove {
+                            active_shorts.retain(|&x| x != s);
+                        }
                     }
                 }
             }
         }
     }
     assert_eq!(
-        inserted_shorts,
-        vec![0x4101],
-        "HH11-1: single device_ieee must hold at most 1 active rejoin_poll_alias"
+        active_shorts.len(),
+        1,
+        "HH11-1: single device_ieee must hold at most 1 active rejoin_poll_alias, got {active_shorts:?}"
     );
 
     // 2. Denied-alias eviction when MAX_REJOIN_POLL_ALIASES (8) is full and a known device rejoins.

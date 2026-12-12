@@ -1864,7 +1864,8 @@ fn zdo_ext_groups_sys_stack_tune_zdo_reqs_and_install_code_key_flag() {
         }
         .to_frame(),
     );
-    assert_eq!(out.responses[0].payload, vec![3u8]);
+    // LL10-6: op 0x01 query (value > 1) returns Coordinator RxOnWhenIdle = 1.
+    assert_eq!(out.responses[0].payload, vec![1u8]);
     assert!(out.actions.is_empty());
 
     // APP_CNF_BDB_SET_JOIN_USES_INSTALL_CODE_KEY -> Status(0x00)
@@ -2725,8 +2726,12 @@ fn gp_subsystem_sreq_and_gp_data_ind_wire_encoding() {
 
     let mut server = new_server();
 
-    // GP_DATA_REQ (0x01) and GP_SEC_RSP (0x02) return Success SRSP (not RPC_ERROR)
-    for cmd1 in [gp_cmd::DATA_REQ, gp_cmd::SEC_RSP] {
+    // GP_DATA_REQ (0x01) returns BufferFull (LL10-4, gpTxQueueFull = 1);
+    // GP_SEC_RSP (0x02) returns Success SRSP (not RPC_ERROR).
+    for (cmd1, expected) in [
+        (gp_cmd::DATA_REQ, ZnpStatus::BufferFull.as_u8()),
+        (gp_cmd::SEC_RSP, ZnpStatus::Success.as_u8()),
+    ] {
         let out = wire_dispatch(
             &mut server,
             MtFrame::sreq(MtSubsys::Gp, cmd1, vec![0x01, 0x02, 0x03]),
@@ -2735,7 +2740,7 @@ fn gp_subsystem_sreq_and_gp_data_ind_wire_encoding() {
         assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
         assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
         assert_eq!(out.responses[0].cmd1, cmd1);
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert_eq!(out.responses[0].payload, vec![expected]);
         assert!(out.actions.is_empty());
     }
 

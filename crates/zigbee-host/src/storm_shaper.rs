@@ -106,6 +106,7 @@ pub struct UnicastTx {
     pub profile_id: u16,
     pub aps_counter: u8,
     pub ack_request: bool,
+    pub skip_routing: bool,
     pub radius: u8,
     pub payload: Vec<u8>,
     pub retries: u8,
@@ -2456,6 +2457,32 @@ impl StormShaper {
         radius: u8,
         payload: Vec<u8>,
     ) -> Option<u8> {
+        self.enqueue_unicast_with_skip_routing(
+            dst_addr,
+            dst_ep,
+            src_ep,
+            cluster_id,
+            profile_id,
+            ack_request,
+            false,
+            radius,
+            payload,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_unicast_with_skip_routing(
+        &mut self,
+        dst_addr: u16,
+        dst_ep: u8,
+        src_ep: u8,
+        cluster_id: u16,
+        profile_id: u16,
+        ack_request: bool,
+        skip_routing: bool,
+        radius: u8,
+        payload: Vec<u8>,
+    ) -> Option<u8> {
         let effective_radius = if radius == 0 { 30 } else { radius };
         let is_zdo = profile_id == PROFILE_ZDO || dst_ep == 0;
         let can_supersede = !is_zdo
@@ -2590,6 +2617,7 @@ impl StormShaper {
             profile_id,
             aps_counter,
             ack_request,
+            skip_routing,
             radius: effective_radius,
             payload,
             retries: 0,
@@ -4194,6 +4222,7 @@ impl StormShaper {
                         profile_id: PROFILE_HA,
                         aps_counter,
                         ack_request: true,
+                        skip_routing: false,
                         radius: 30,
                         payload,
                         retries: 0,

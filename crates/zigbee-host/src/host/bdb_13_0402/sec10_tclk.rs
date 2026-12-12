@@ -809,7 +809,22 @@ impl ZigbeeHost {
                 .neighbors
                 .get(src_short)
                 .is_some_and(|n| n.device_type == DeviceType::Router);
-            if let Some(hint_us) = self.pending_rejoin_sleepy.remove(&cmd.src_ieee) {
+            let direct_sleepy_tc_rejoin = !was_relayed
+                && !is_known_router
+                && self
+                    .pending_tc_rejoin_fc_reset
+                    .get(&cmd.src_ieee)
+                    .is_some_and(|e| {
+                        e.is_direct_rejoin
+                            && e.is_sleepy_direct_rejoin
+                            && now_us.saturating_sub(e.ts_us)
+                                <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                    });
+            let sleepy_hint_us = self
+                .pending_rejoin_sleepy
+                .remove(&cmd.src_ieee)
+                .or_else(|| direct_sleepy_tc_rejoin.then_some(now_us));
+            if let Some(hint_us) = sleepy_hint_us {
                 if !was_relayed
                     && !is_known_router
                     && now_us.saturating_sub(hint_us) <= PENDING_REJOIN_SLEEPY_TTL_US
@@ -818,8 +833,11 @@ impl ZigbeeHost {
                     && src_short < 0xFFF8
                     && self.short_to_ieee.get(&src_short) == Some(&cmd.src_ieee)
                     && self.ieee_to_short(cmd.src_ieee) == Some(src_short)
-                    && self.source_routes.get_relays(src_short).is_none()
+                    && (direct_sleepy_tc_rejoin || self.source_routes.get_relays(src_short).is_none())
                 {
+                    if direct_sleepy_tc_rejoin {
+                        self.source_routes.remove(src_short);
+                    }
                     let mut child_state_changed = false;
                     if self.config.max_end_device_children > 0
                         && (self.end_device_children.contains(&cmd.src_ieee)

@@ -1353,8 +1353,8 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
     let ev_upd1 = host.handle_spinel_rx(&rx_upd1, 1_350_000).unwrap();
     assert!(matches!(ev_upd1, HostEvent::UpdateDevice { .. }));
 
-    // Now replay duplicate APS command (aps_counter=3, aps_fc=3): must NOT enqueue another ACK!
-    let aps_upd_dup = build_aps_secured_cmd(3, true, 3, dev_ieee, true, &dev_tclk, &upd_cmd);
+    // Now replay duplicate APS command (aps_counter=3, same aps_fc=2 per §2.2.8.4.2): must NOT enqueue another ACK!
+    let aps_upd_dup = build_aps_secured_cmd(3, true, 2, dev_ieee, true, &dev_tclk, &upd_cmd);
     let rx_dup = build_nwk_secured_spinel(
         Addr::Short(dev_short),
         Addr::Short(COORD_SHORT),

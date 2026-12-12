@@ -165,6 +165,7 @@ fn network_status_handles_link_failure_legacy_link_failure_and_address_conflict(
     );
 
     // 1a. LINK_FAILURE (0x02) per §3.4.3 Table 3-56 (PDF p. 300): promotes backup route [0x2002].
+    host.import_backup_device(reporter_short, reporter_ieee, None);
     let lf = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_LINK_FAILURE,
         target_addr: Some(target_a),

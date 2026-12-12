@@ -556,7 +556,11 @@ fn multipan_compact_unicast_nonce_and_trimmed_stream_raw_tx_meta() {
         .filter_map(|raw| decode_spinel_frame(raw).ok())
         .find(|s| s.prop == Some(SpinelProp::StreamRaw))
         .expect("missing broadcast StreamRaw frame");
-    assert_eq!(sp.header.tid, 0, "StreamRaw TX must use TID = 0");
+    assert!(
+        (1..=15).contains(&sp.header.tid),
+        "LL9-1: StreamRaw TX must preserve non-zero TID (1..=15), got {}",
+        sp.header.tid
+    );
     let (psdu, meta) = decode_stream_raw_tx(sp.payload).expect("valid trimmed StreamRaw TX");
     assert_eq!(
         sp.payload.len(),

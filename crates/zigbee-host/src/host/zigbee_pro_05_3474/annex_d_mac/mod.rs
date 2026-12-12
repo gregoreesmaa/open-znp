@@ -169,10 +169,10 @@ impl ZigbeeHost {
                                 }
                             }
                             if let Some(q) = self.indirect_tx_queue.get(&device_ieee) {
-                                let denied_count = q.iter().filter(|e| e.is_denied).count();
-                                if denied_count >= MAX_DENIED_INDIRECT_TX_PER_DEVICE
-                                    || q.len() >= MAX_INDIRECT_TX_PER_DEVICE
-                                {
+                                // LL1-2: Stale `is_denied` entries are evicted on accepted retry,
+                                // so only non-denied entries count against queue capacity.
+                                let non_denied_count = q.iter().filter(|e| !e.is_denied).count();
+                                if non_denied_count >= MAX_INDIRECT_TX_PER_DEVICE {
                                     has_indirect_slot = false;
                                 }
                             }
@@ -355,10 +355,14 @@ impl ZigbeeHost {
                     false
                 } else {
                     self.indirect_tx_queue.get(&device_ieee).is_some_and(|q| {
-                        (!is_denied || q.iter().all(|e| e.is_denied))
-                            && q.iter().filter(|e| e.is_denied).count()
-                                < MAX_DENIED_INDIRECT_TX_PER_DEVICE
-                            && q.len() < MAX_INDIRECT_TX_PER_DEVICE
+                        if !is_denied && preserve_verified_existing {
+                            q.iter().filter(|e| !e.is_denied).count() < MAX_INDIRECT_TX_PER_DEVICE
+                        } else {
+                            (!is_denied || q.iter().all(|e| e.is_denied))
+                                && q.iter().filter(|e| e.is_denied).count()
+                                    < MAX_DENIED_INDIRECT_TX_PER_DEVICE
+                                && q.len() < MAX_INDIRECT_TX_PER_DEVICE
+                        }
                     }) || (!self.indirect_tx_queue.contains_key(&device_ieee)
                         && self.indirect_tx_queue.len() < MAX_INDIRECT_TX_DEVICES
                         && self
@@ -381,8 +385,19 @@ impl ZigbeeHost {
                                 self.next_indirect_tx_expiry_us = u64::MAX;
                             }
                         }
-                        for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-                            self.push_immediate_tx(frame);
+                        self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
+                    } else if !is_denied && preserve_verified_existing {
+                        // LL1-2: Evict stale `is_denied` entries on accepted retry while
+                        // preserving all `!is_denied` entries so retries don't fail or reorder.
+                        if let Some(q) = self.indirect_tx_queue.get_mut(&device_ieee) {
+                            q.retain(|e| !e.is_denied);
+                            if q.is_empty() {
+                                self.indirect_tx_queue.remove(&device_ieee);
+                                removed_indirect = true;
+                                if self.indirect_tx_queue.is_empty() {
+                                    self.next_indirect_tx_expiry_us = u64::MAX;
+                                }
+                            }
                         }
                     }
                     let was_empty = self.indirect_tx_len(device_ieee) == 0;
@@ -676,13 +691,9 @@ impl ZigbeeHost {
                         if self.indirect_tx_queue.is_empty() {
                             self.next_indirect_tx_expiry_us = u64::MAX;
                         }
-                        for frame in self.build_src_match_remove_frames(device_ieee) {
-                            self.push_immediate_tx(frame);
-                        }
+                        self.push_src_match_remove_immediate(device_ieee);
                     }
-                    for frame in self.remove_rejoin_poll_aliases_for_ieee(device_ieee) {
-                        self.push_immediate_tx(frame);
-                    }
+                    self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
                     if let Some(s) = short_addr {
                         self.neighbors.remove(s);
                         self.neighbor_link_costs.remove(&s);

@@ -520,7 +520,8 @@ fn green_power_stub_nwk_rx_emits_ep242_zcl_gp_notification() {
     assert_eq!(comm_inc.src_endpoint, ENDPOINT_GREEN_POWER);
     assert_eq!(comm_inc.dst_endpoint, ENDPOINT_GREEN_POWER);
     assert_eq!(comm_inc.cluster_id, CLUSTER_GREEN_POWER);
-    assert_eq!(comm_inc.link_quality, 220);
+    // RSSI-derived LQI: -50 dBm -> 227 (linear -90..=-45 dBm -> 0..=255).
+    assert_eq!(comm_inc.link_quality, 227);
     // Commissioning Notification (0x04): options = RxAfterTx(bit 3) | ProxyInfoPresent(bit 11) = 0x0808
     // gpp_distance: lqi_2bit = (220 >> 6) = 3, rssi_6bit = ((-50 + 110) / 2) = 30 -> (3 << 6) | 30 = 0xDE
     let expected_comm_zcl = vec![
