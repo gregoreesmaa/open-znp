@@ -25,6 +25,7 @@ pub const DEFAULT_SECURITY_LEVEL: u8 = 0x05;
 const MAX_NV_ITEM_LEN: usize = 4096;
 /// Maximum number of ZDO group entries stored in RAM.
 const MAX_GROUPS: usize = 64;
+const MAX_ZDO_CALLBACKS: usize = 64;
 /// Maximum number of associated short addresses tracked in RAM (matches the
 /// maximum capacity of `UTIL_GET_DEVICE_INFO` payload: `(250 - 14) / 2 = 118`).
 const MAX_ASSOC_DEVICES: usize = (MAX_PAYLOAD_LEN - 14) / 2;
@@ -297,8 +298,11 @@ pub struct AssocDeviceTelemetry {
     pub rx_lqi: u8,
     pub tx_cost: u8,
     pub age: u8,
+    pub in_key_seq_num: u8,
     pub in_frm_cntr: u32,
     pub device_timeout: u32,
+    pub timeout_counter: u32,
+    pub keepalive_rcv: u8,
 }
 
 /// Stateful Z-Stack 3.x.0 ZNP protocol server.
@@ -628,6 +632,12 @@ impl<N: NvStore> ZnpServer<N> {
         }
     }
 
+    /// Active primary channel mask (`NV_CHANLIST`).
+    #[inline]
+    pub const fn primary_channel_mask(&self) -> u32 {
+        self.primary_channel_mask
+    }
+
     /// Active Inter-PAN channel if configured via `AF_INTER_PAN_CTL(Set)`.
     #[inline]
     pub const fn interpan_channel(&self) -> Option<u8> {
@@ -673,6 +683,11 @@ impl<N: NvStore> ZnpServer<N> {
     /// Map of currently registered AF endpoints.
     pub fn endpoints(&self) -> &BTreeMap<u8, AfEndpoint> {
         &self.endpoints
+    }
+
+    /// Local endpoint group memberships `(endpoint, group_id, name)`.
+    pub fn groups(&self) -> &[(u8, u16, Vec<u8>)] {
+        &self.groups
     }
 
     /// Set of ZDO cluster IDs registered via `ZDO_MSG_CB_REGISTER`.
@@ -780,26 +795,30 @@ impl<N: NvStore> ZnpServer<N> {
         extended_pan_id: [u8; 8],
         channel: u8,
     ) -> Vec<MtFrame> {
+        let had_unreconciled_extaddr = self.extaddr_needs_reconcile;
+        let had_unreconciled_nwk_cfg = self.nwk_cfg_needs_reconcile;
         let _ = self.reconcile_extaddr();
         let _ = self.reconcile_nwk_cfg();
+        let allow_extaddr_write = !had_unreconciled_extaddr && !self.extaddr_needs_reconcile;
+        let allow_nwk_cfg_write = !had_unreconciled_nwk_cfg && !self.nwk_cfg_needs_reconcile;
         self.pan_id = pan_id;
         self.extended_pan_id = extended_pan_id;
         self.channel = channel;
         if (11..=26).contains(&channel) {
             let mask = 1u32 << channel;
             self.primary_channel_mask = mask;
-            if !self.nwk_cfg_needs_reconcile {
+            if allow_nwk_cfg_write {
                 self.set_osal_if_changed(NV_CHANLIST, &mask.to_le_bytes());
             }
         }
         self.interpan_channel = None;
         self.device_state = ZdoDeviceState::ZbCoord;
 
-        if !self.extaddr_needs_reconcile {
+        if allow_extaddr_write {
             let ieee_addr = self.ieee_addr;
             self.set_osal_if_changed(NV_EXTADDR, &ieee_addr);
         }
-        if !self.nwk_cfg_needs_reconcile {
+        if allow_nwk_cfg_write {
             self.set_osal_if_changed(NV_PANID, &pan_id.to_le_bytes());
             self.set_osal_if_changed(NV_EXTENDED_PAN_ID, &extended_pan_id);
         }
@@ -828,7 +847,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
         };
-        if !nib_io_err && !self.extaddr_needs_reconcile && !self.nwk_cfg_needs_reconcile {
+        if !nib_io_err && allow_extaddr_write && allow_nwk_cfg_write {
             update_unaligned_nib(
                 &mut nib,
                 self.short_addr,
@@ -974,11 +993,7 @@ impl<N: NvStore> ZnpServer<N> {
 
         // Populate EX_NWK_SEC_MATERIAL_TABLE (sys_id=1, item_id=7, sub_id=0, 12 B):
         // FrameCounter (u32 LE) + extendedPanID (8 B).
-        if !sec_mat_io_err
-            && !nwk_key_io_err
-            && !self.nwk_cfg_needs_reconcile
-            && !self.extaddr_needs_reconcile
-        {
+        if !sec_mat_io_err && !nwk_key_io_err && allow_nwk_cfg_write && allow_extaddr_write {
             let mut sec_mat = [0u8; 12];
             sec_mat[0..4].copy_from_slice(&existing_fc.to_le_bytes());
             sec_mat[4..12].copy_from_slice(&extended_pan_id);
@@ -1606,9 +1621,9 @@ impl<N: NvStore> ZnpServer<N> {
                     if req.operation == 0x00 {
                         self.tx_power = req.value;
                     }
-                    // LL10-6: For op 0x01 (RxOnWhenIdle), value > 1 is a query; Coordinator
-                    // always has RxOnWhenIdle = true (1).
-                    let rsp_val = if req.operation == 0x01 && (req.value as u8) > 1 {
+                    // LL10-6 / MM5-5: For op 0x01 (RxOnWhenIdle), Coordinator always has
+                    // RxOnWhenIdle = true (1) regardless of requested value.
+                    let rsp_val = if req.operation == 0x01 {
                         1u8
                     } else {
                         req.value as u8
@@ -2614,13 +2629,15 @@ impl<N: NvStore> ZnpServer<N> {
             }
             zdo_cmd::MSG_CB_REGISTER => match ZdoMsgCbRegisterReq::decode(frame.payload) {
                 Ok(req) => {
-                    self.zdo_callbacks.insert(req.cluster_id);
-                    emit_status_srsp(
-                        MtSubsys::Zdo,
-                        zdo_cmd::MSG_CB_REGISTER,
-                        ZnpStatus::Success.as_u8(),
-                        on_response,
-                    );
+                    let status = if self.zdo_callbacks.contains(&req.cluster_id)
+                        || self.zdo_callbacks.len() < MAX_ZDO_CALLBACKS
+                    {
+                        self.zdo_callbacks.insert(req.cluster_id);
+                        ZnpStatus::Success.as_u8()
+                    } else {
+                        ZnpStatus::MemError.as_u8()
+                    };
+                    emit_status_srsp(MtSubsys::Zdo, zdo_cmd::MSG_CB_REGISTER, status, on_response);
                 }
                 Err(_) => {
                     emit_status_srsp(
@@ -2788,8 +2805,11 @@ impl<N: NvStore> ZnpServer<N> {
                             age: tel.age,
                             tx_cost: tel.tx_cost,
                             rx_lqi: tel.rx_lqi,
+                            in_key_seq_num: tel.in_key_seq_num,
                             in_frm_cntr: tel.in_frm_cntr,
                             device_timeout: tel.device_timeout,
+                            timeout_counter: tel.timeout_counter,
+                            keepalive_rcv: tel.keepalive_rcv,
                             ..UtilAssocFindDeviceRsp::not_found()
                         }
                     } else {
@@ -2818,16 +2838,18 @@ impl<N: NvStore> ZnpServer<N> {
                     let mut ext = [0u8; 8];
                     ext.copy_from_slice(&frame.payload[0..8]);
                     let req_nwk = u16::from_le_bytes([frame.payload[8], frame.payload[9]]);
+                    let fallback_nwk =
+                        (req_nwk != 0x0000 && req_nwk != 0xFFFE && req_nwk != 0xFFFF)
+                            .then_some(req_nwk);
                     let short = if ext != [0u8; 8] {
                         let ext_u64 = u64::from_le_bytes(ext);
                         self.addr_mgr
                             .get(&ext_u64)
                             .copied()
                             .or_else(|| lookup_short(ext_u64))
-                    } else if req_nwk != 0x0000 && req_nwk != 0xFFFE && req_nwk != 0xFFFF {
-                        Some(req_nwk)
+                            .or(fallback_nwk)
                     } else {
-                        None
+                        fallback_nwk
                     };
                     if let Some(s) = short {
                         if let Some(idx) = self.assoc_devices.iter().position(|&a| a == s) {
@@ -2843,8 +2865,11 @@ impl<N: NvStore> ZnpServer<N> {
                                 age: tel.age,
                                 tx_cost: tel.tx_cost,
                                 rx_lqi: tel.rx_lqi,
+                                in_key_seq_num: tel.in_key_seq_num,
                                 in_frm_cntr: tel.in_frm_cntr,
                                 device_timeout: tel.device_timeout,
+                                timeout_counter: tel.timeout_counter,
+                                keepalive_rcv: tel.keepalive_rcv,
                                 ..UtilAssocFindDeviceRsp::not_found()
                             }
                         } else {

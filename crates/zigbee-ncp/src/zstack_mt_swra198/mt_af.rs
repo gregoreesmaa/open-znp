@@ -21,11 +21,12 @@ use zigbee_znp::{
 };
 
 use crate::ncp::{
-    flush_host_spinel_into, is_zcl_remove_all_groups, parse_coalesced_light_zcl,
+    flush_host_spinel_into, is_zcl_remove_all_groups, occupied_tid_mask, parse_coalesced_light_zcl,
     parse_zcl_add_group_id, parse_zcl_on_off_state, parse_zcl_remove_group_id,
-    push_spinel_tx_with_channel_into, register_group_member_ep_in, remove_from_all_groups_ep_in,
-    remove_from_group_ep_in, FrameQueue, ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR,
-    NWK_BROADCAST_RX_ON_IDLE,
+    push_pending_non_ack_af_confirm, push_spinel_tx_with_channel_into,
+    record_pending_spinel_tx_into, register_group_member_ep_in, remove_from_all_groups_ep_in,
+    remove_from_group_ep_in, FrameQueue, PendingNonAckAfConfirm, PendingSpinelTxConfirm,
+    ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE,
 };
 use crate::zstack_mt_swra198::mt_gp::{
     sniff_zcl_gp_commissioning_mode, sniff_zcl_gp_pairing, GpKeyEntry,
@@ -47,6 +48,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let (
             dst_endpoint,
             group_id,
+            was_groupcast,
             was_broadcast,
             trans_seq_num,
             security_use,
@@ -56,6 +58,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             Some(m) => (
                 m.dst_endpoint,
                 m.group_id,
+                m.was_groupcast,
                 u8::from(m.was_broadcast),
                 m.aps_counter,
                 u8::from(m.security_use),
@@ -65,6 +68,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             None => (
                 1,
                 0x0000,
+                false,
                 0,
                 data.get(1).copied().unwrap_or(0),
                 1,
@@ -72,28 +76,47 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 30,
             ),
         };
-        let msg = AfIncomingMsgRef {
-            group_id,
-            cluster_id,
-            src_addr,
-            src_endpoint: src_ep,
-            dst_endpoint,
-            was_broadcast,
-            link_quality,
-            security_use,
-            timestamp: (now_us / 1_000) as u32,
-            trans_seq_num,
-            data,
-            mac_src_addr: Some(mac_src_addr),
-            msg_result_radius: Some(msg_result_radius),
-        };
-        self.push_znp_frame_with(
-            MtCmdType::Areq,
-            MtSubsys::Af,
-            af_cmd::INCOMING_MSG,
-            MAX_PAYLOAD_LEN,
-            |buf| msg.encode_payload_into(buf).ok(),
-        );
+        let mut target_eps: Vec<u8> = Vec::new();
+        if was_groupcast {
+            for &(ep, gid, _) in self.server.groups() {
+                if gid == group_id && !target_eps.contains(&ep) {
+                    target_eps.push(ep);
+                }
+            }
+            if target_eps.is_empty() {
+                target_eps.push(if cluster_id == CLUSTER_GREEN_POWER {
+                    ENDPOINT_GREEN_POWER
+                } else {
+                    1
+                });
+            }
+        } else {
+            target_eps.push(dst_endpoint);
+        }
+        for ep in target_eps {
+            let msg = AfIncomingMsgRef {
+                group_id,
+                cluster_id,
+                src_addr,
+                src_endpoint: src_ep,
+                dst_endpoint: ep,
+                was_broadcast,
+                link_quality,
+                security_use,
+                timestamp: (now_us / 1_000) as u32,
+                trans_seq_num,
+                data,
+                mac_src_addr: Some(mac_src_addr),
+                msg_result_radius: Some(msg_result_radius),
+            };
+            self.push_znp_frame_with(
+                MtCmdType::Areq,
+                MtSubsys::Af,
+                af_cmd::INCOMING_MSG,
+                MAX_PAYLOAD_LEN,
+                |buf| msg.encode_payload_into(buf).ok(),
+            );
+        }
     }
 
     /// Emit an `AF_INCOMING_MSG_EXT` (`SWRA198` §3.2.2.9) AREQ frame for an incoming
@@ -191,6 +214,9 @@ pub(crate) fn handle_send_af_data(
     gp_commissioning_until_us: &mut Option<u64>,
     gp_commissioning_exit_on_pairing: &mut bool,
     spinel_tx: &mut FrameQueue,
+    evicted_confirms: &mut Vec<(u8, u8, u8)>,
+    pending_spinel_tx: &mut Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
     interpan_channel: Option<u8>,
     fc_persist_blocked: bool,
@@ -198,13 +224,13 @@ pub(crate) fn handle_send_af_data(
     registered_profile_id: Option<u16>,
     req: AfSendRequestRef<'_>,
     now_us: u64,
-) -> (u8, bool, Option<(u16, u8)>, Option<u8>) {
+) -> (u8, bool, Option<(u16, u8)>, bool) {
     const AF_OPT_ACK_REQUEST: u8 = 0x10;
     const AF_OPT_EN_SECURITY: u8 = 0x40;
     const AF_OPT_SKIP_ROUTING: u8 = 0x80;
     let interpan_active = interpan_channel.is_some();
     let Some(host) = host else {
-        return (ZnpStatus::Failure.as_u8(), false, None, None);
+        return (ZnpStatus::Failure.as_u8(), false, None, false);
     };
 
     // Inter-PAN / Touchlink TX (13-0402 §10.2.1): matches TI Z-Stack's
@@ -224,7 +250,7 @@ pub(crate) fn handle_send_af_data(
             registered_profile_id.unwrap_or(PROFILE_HA)
         };
         let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
-        let (status, emitted_tid) = match host.build_interpan_spinel_into(
+        let (status, confirm_deferred) = match host.build_interpan_spinel_into(
             dst_pan_id,
             req.dst_addr_mode,
             req.dst_addr,
@@ -234,25 +260,48 @@ pub(crate) fn handle_send_af_data(
             &mut spinel_buf,
         ) {
             Ok(len) => {
+                let occupied = occupied_tid_mask(pending_spinel_tx);
                 let tid = push_spinel_tx_with_channel_into(
                     spinel_tx,
                     use_ot_stream_raw_meta,
-                    interpan_channel.unwrap_or(0),
+                    interpan_channel.unwrap_or(host.config().channel),
+                    occupied,
                     &spinel_buf[..len],
                 );
-                (ZnpStatus::Success.as_u8(), tid)
+                let deferred = if use_ot_stream_raw_meta {
+                    if let Some(tid) = tid {
+                        // MM7-2: `unicast_dst = None` for Inter-PAN TX so foreign-PAN
+                        // Touchlink NO_ACK never touches own-PAN routing.
+                        record_pending_spinel_tx_into(
+                            pending_spinel_tx,
+                            evicted_confirms,
+                            tid,
+                            PendingSpinelTxConfirm {
+                                af_confirm: Some((req.src_endpoint, req.trans_id)),
+                                unicast_dst: None,
+                                enqueued_at_us: now_us,
+                            },
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                (ZnpStatus::Success.as_u8(), deferred)
             }
-            Err(_) => (ZnpStatus::BufferFull.as_u8(), None),
+            Err(_) => (ZnpStatus::BufferFull.as_u8(), false),
         };
-        return (status, false, None, emitted_tid);
+        return (status, false, None, confirm_deferred);
     }
 
     if fc_persist_blocked {
-        return (ZnpStatus::Failure.as_u8(), false, None, None);
+        return (ZnpStatus::Failure.as_u8(), false, None, false);
     }
     // LL9-2 / LL10-1: Fail closed on AF_EN_SECURITY (0x40) rather than silently downgrading to plaintext.
     if (req.options & AF_OPT_EN_SECURITY) != 0 {
-        return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, None);
+        return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
     }
 
     // Green Power (14-0563 §A.1.1): EP 242 / cluster 0x0021 frames MUST be sent
@@ -276,14 +325,14 @@ pub(crate) fn handle_send_af_data(
         let dst_ieee = u64::from_le_bytes(req.dst_addr);
         match host.ieee_to_short(dst_ieee) {
             Some(short) => short,
-            None => return (ZnpStatus::Failure.as_u8(), false, None, None),
+            None => return (ZnpStatus::Failure.as_u8(), false, None, false),
         }
     } else {
         req.dst_short_addr()
     };
 
     let mut async_confirm: Option<(u16, u8)> = None;
-    let mut emitted_tid: Option<u8> = None;
+    let mut confirm_deferred = false;
     let tx_ok = match req.dst_addr_mode {
         // Groupcast
         0x01 => {
@@ -295,7 +344,7 @@ pub(crate) fn handle_send_af_data(
             let hdr_len = aps.encode_into(&mut aps_buf);
             let total = hdr_len + req.data.len();
             if total > MAX_PSDU_LEN - 37 {
-                return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
+                return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
             }
             aps_buf[hdr_len..total].copy_from_slice(req.data);
             let ok = host.enqueue_aps_broadcast(
@@ -303,10 +352,28 @@ pub(crate) fn handle_send_af_data(
                 req.radius,
                 aps_buf[..total].to_vec(),
             );
+            if ok && use_ot_stream_raw_meta {
+                push_pending_non_ack_af_confirm(
+                    pending_non_ack_af_confirms,
+                    evicted_confirms,
+                    PendingNonAckAfConfirm {
+                        is_broadcast: true,
+                        dst_addr: 0,
+                        aps_counter,
+                        src_endpoint: req.src_endpoint,
+                        trans_id: req.trans_id,
+                        enqueued_at_us: now_us,
+                    },
+                );
+                confirm_deferred = true;
+            }
             if !interpan_active {
-                emitted_tid = flush_host_spinel_into(
+                flush_host_spinel_into(
                     Some(host),
                     spinel_tx,
+                    evicted_confirms,
+                    pending_spinel_tx,
+                    pending_non_ack_af_confirms,
                     use_ot_stream_raw_meta,
                     now_us,
                 );
@@ -340,14 +407,32 @@ pub(crate) fn handle_send_af_data(
             let hdr_len = aps.encode_into(&mut aps_buf);
             let total = hdr_len + req.data.len();
             if total > MAX_PSDU_LEN - 37 {
-                return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
+                return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
             }
             aps_buf[hdr_len..total].copy_from_slice(req.data);
             let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_buf[..total].to_vec());
+            if ok && use_ot_stream_raw_meta {
+                push_pending_non_ack_af_confirm(
+                    pending_non_ack_af_confirms,
+                    evicted_confirms,
+                    PendingNonAckAfConfirm {
+                        is_broadcast: true,
+                        dst_addr: 0,
+                        aps_counter,
+                        src_endpoint: req.src_endpoint,
+                        trans_id: req.trans_id,
+                        enqueued_at_us: now_us,
+                    },
+                );
+                confirm_deferred = true;
+            }
             if !interpan_active {
-                emitted_tid = flush_host_spinel_into(
+                flush_host_spinel_into(
                     Some(host),
                     spinel_tx,
+                    evicted_confirms,
+                    pending_spinel_tx,
+                    pending_non_ack_af_confirms,
                     use_ot_stream_raw_meta,
                     now_us,
                 );
@@ -377,15 +462,33 @@ pub(crate) fn handle_send_af_data(
                 let hdr_len = aps.encode_into(&mut aps_buf);
                 let total = hdr_len + req.data.len();
                 if total > MAX_PSDU_LEN - 37 {
-                    return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
+                    return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
                 }
                 aps_buf[hdr_len..total].copy_from_slice(req.data);
                 let ok =
                     host.enqueue_aps_broadcast(dst_short, req.radius, aps_buf[..total].to_vec());
+                if ok && use_ot_stream_raw_meta {
+                    push_pending_non_ack_af_confirm(
+                        pending_non_ack_af_confirms,
+                        evicted_confirms,
+                        PendingNonAckAfConfirm {
+                            is_broadcast: true,
+                            dst_addr: 0,
+                            aps_counter,
+                            src_endpoint: req.src_endpoint,
+                            trans_id: req.trans_id,
+                            enqueued_at_us: now_us,
+                        },
+                    );
+                    confirm_deferred = true;
+                }
                 if !interpan_active {
-                    emitted_tid = flush_host_spinel_into(
+                    flush_host_spinel_into(
                         Some(host),
                         spinel_tx,
+                        evicted_confirms,
+                        pending_spinel_tx,
+                        pending_non_ack_af_confirms,
                         use_ot_stream_raw_meta,
                         now_us,
                     );
@@ -400,11 +503,13 @@ pub(crate) fn handle_send_af_data(
                     host.seed_source_route(dst_short, req.relay_list, last_tick_us);
                 }
 
-                if req.data.len() > host.max_unicast_payload_len(dst_short) {
-                    return (ZnpStatus::InvalidParam.as_u8(), false, None, None);
+                if req.data.len() > host.max_unicast_payload_len_with_options(dst_short, skip_routing)
+                {
+                    return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
                 }
 
                 let ack_req = (req.options & AF_OPT_ACK_REQUEST) != 0;
+                let mut non_ack_aps_cnt: Option<u8> = None;
                 let ok = if !ack_req
                     && !skip_routing
                     && profile_id == PROFILE_HA
@@ -428,9 +533,7 @@ pub(crate) fn handle_send_af_data(
                             req.radius,
                             req.data.to_vec(),
                         ) {
-                            if ack_req {
-                                async_confirm = Some((dst_short, aps_cnt));
-                            }
+                            non_ack_aps_cnt = Some(aps_cnt);
                             true
                         } else {
                             false
@@ -448,9 +551,7 @@ pub(crate) fn handle_send_af_data(
                         req.radius,
                         req.data.to_vec(),
                     ) {
-                        if ack_req {
-                            async_confirm = Some((dst_short, aps_cnt));
-                        }
+                        non_ack_aps_cnt = Some(aps_cnt);
                         true
                     } else {
                         false
@@ -468,11 +569,32 @@ pub(crate) fn handle_send_af_data(
                 ) {
                     if ack_req {
                         async_confirm = Some((dst_short, aps_cnt));
+                    } else {
+                        non_ack_aps_cnt = Some(aps_cnt);
                     }
                     true
                 } else {
                     false
                 };
+                if ok && use_ot_stream_raw_meta {
+                    if let Some(aps_cnt) = non_ack_aps_cnt {
+                        if !host.is_sleepy_reply_target(dst_short, now_us) {
+                            push_pending_non_ack_af_confirm(
+                                pending_non_ack_af_confirms,
+                                evicted_confirms,
+                                PendingNonAckAfConfirm {
+                                    is_broadcast: false,
+                                    dst_addr: dst_short,
+                                    aps_counter: aps_cnt,
+                                    src_endpoint: req.src_endpoint,
+                                    trans_id: req.trans_id,
+                                    enqueued_at_us: now_us,
+                                },
+                            );
+                            confirm_deferred = true;
+                        }
+                    }
+                }
                 // Y4-1: Sniff ZCL Groups commands across ALL dst_endpoint values ONLY AFTER
                 // enqueue succeeds. Any non-EP1 member taints the group in StormShaper so
                 // EP-1-only coalescing never actuates an EP-11 Hue bulb or EP-2 relay.
@@ -509,9 +631,12 @@ pub(crate) fn handle_send_af_data(
                 // Y4-2: When `async_confirm` is Some, defer `flush_host_spinel_into` until
                 // `ncp.rs` registers `async_af_confirm` into `pending_af_confirms`.
                 if !interpan_active && async_confirm.is_none() {
-                    emitted_tid = flush_host_spinel_into(
+                    flush_host_spinel_into(
                         Some(host),
                         spinel_tx,
+                        evicted_confirms,
+                        pending_spinel_tx,
+                        pending_non_ack_af_confirms,
                         use_ot_stream_raw_meta,
                         now_us,
                     );
@@ -519,7 +644,7 @@ pub(crate) fn handle_send_af_data(
                 ok
             }
         }
-        _ => return (ZnpStatus::UnsupportedMode.as_u8(), false, None, None),
+        _ => return (ZnpStatus::UnsupportedMode.as_u8(), false, None, false),
     };
 
     let gp_keys_mutated = if tx_ok
@@ -552,5 +677,5 @@ pub(crate) fn handle_send_af_data(
     } else {
         ZnpStatus::BufferFull.as_u8()
     };
-    (status, gp_keys_mutated, async_confirm, emitted_tid)
+    (status, gp_keys_mutated, async_confirm, confirm_deferred)
 }

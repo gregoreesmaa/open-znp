@@ -323,9 +323,9 @@ fn kk2_1_ignored_aps_command_rolls_back_fc_and_skips_dup_table() {
     let victim_ieee = 0x0015_8D00_3202_0099u64;
     host.import_backup_device(rtr_short, rtr_ieee, Some(rtr_key));
 
-    // 1. APS-secured path: send Update-Device(StandardSecuredRejoin) for unknown device with
-    //    permit_join closed -> returns Ok(IgnoredMacFrame), must roll back incoming_aps_fc
-    //    and NOT poison aps_dup_table for aps_counter = 42.
+    // 1. MM3-1: APS-secured Update-Device from a unique-TCLK router that returns
+    //    IgnoredMacFrame MUST keep `incoming_aps_fc` advanced and record in `aps_dup_table`
+    //    even when `ack_request == false`, so authenticated unique-TCLK frames never roll back FC.
     let upd_unknown = UpdateDeviceCommand {
         device_ieee: victim_ieee,
         device_short: 0x4444,
@@ -349,14 +349,13 @@ fn kk2_1_ignored_aps_command_rolls_back_fc_and_skips_dup_table() {
     let ev1 = host.handle_spinel_rx(&rx_ignored, 1_000).unwrap();
     assert_eq!(ev1, HostEvent::IgnoredMacFrame(FrameType::Data));
     assert!(
-        !host
-            .export_incoming_aps_frame_counters()
+        host.export_incoming_aps_frame_counters()
             .contains(&(rtr_ieee, 10)),
-        "KK2-1: ignored APS-secured command must roll back incoming_aps_fc"
+        "MM3-1: authenticated unique-TCLK Update-Device must NOT roll back incoming_aps_fc"
     );
 
-    // Open permit-join and re-send a valid APS-secured Update-Device with the SAME aps_counter=42
-    // and aps_fc=10: must NOT be rejected as DuplicateApsFrame or APS FC replay!
+    // Open permit-join and re-send a valid APS-secured Update-Device with strictly increased
+    // aps_fc=11 (and fresh aps_counter=43): succeeds!
     host.permit_join(60, 2_000);
     let upd_valid = UpdateDeviceCommand {
         device_ieee: victim_ieee,
@@ -364,7 +363,7 @@ fn kk2_1_ignored_aps_command_rolls_back_fc_and_skips_dup_table() {
         status: UpdateDeviceStatus::StandardUnsecuredJoin,
     }
     .encode();
-    let aps_valid = build_aps_secured_cmd(42, false, 10, rtr_ieee, &rtr_key, &upd_valid);
+    let aps_valid = build_aps_secured_cmd(43, false, 11, rtr_ieee, &rtr_key, &upd_valid);
     let rx_valid = build_secured_nwk_rx(
         Addr::Short(rtr_short),
         Addr::Short(COORD_SHORT),
@@ -381,7 +380,7 @@ fn kk2_1_ignored_aps_command_rolls_back_fc_and_skips_dup_table() {
     let ev2 = host.handle_spinel_rx(&rx_valid, 2_000).unwrap();
     assert!(
         matches!(ev2, HostEvent::UpdateDevice { .. }),
-        "KK2-1: valid APS-secured command reusing aps_counter=42 and aps_fc=10 must succeed, got {ev2:?}"
+        "MM3-1: valid APS-secured Update-Device with incremented aps_fc=11 must succeed, got {ev2:?}"
     );
 
     // 2. APS-unencrypted path: use a non-TCLK router so unencrypted Update-Device is allowed to

@@ -185,7 +185,7 @@ pub use green_power::{
     GP_NWK_FCF_PROTO_VER_MASK, GP_REPLAY_CAP, PROFILE_GP,
 };
 pub use host::{
-    HostError, HostEvent, LocalEndpointDesc, RxApsMeta, ZigbeeHost, ZigbeeHostConfig,
+    HostError, HostEvent, LocalEndpointDesc, RxApsMeta, SpinelTxMeta, ZigbeeHost, ZigbeeHostConfig,
     BEACON_COOLDOWN_CLOSED_US, BEACON_COOLDOWN_OPEN_US, LINK_STATUS_JITTER_US,
     MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS,
     MAC_CMD_ASSOCIATION_REQUEST, MAC_CMD_ASSOCIATION_RESPONSE, MAC_CMD_COORDINATOR_REALIGNMENT,
@@ -2842,6 +2842,7 @@ mod tests {
     fn zdo_coordinator_server_auto_responses_node_desc_active_ep_match_desc() {
         let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15);
         let mut host = ZigbeeHost::new(cfg);
+        host.import_backup_device(0x5555, DEVICE_IEEE, None);
 
         // 1. Node_Desc_req (0x0002) -> auto-replied with Node_Desc_rsp (0x8002, Z3.0 rev 22).
         let mut nd_aps =
@@ -10328,6 +10329,7 @@ mod tests {
             });
         }
         let _ = host.tick(2_000);
+        host.import_backup_device(requester_short, requester_ieee, None);
 
         let mut send_zdo = |cluster: u16, aps_cnt: u8, nwk_fc: u32, payload: &[u8]| -> Vec<u8> {
             let mut zdo_aps =
@@ -12113,6 +12115,7 @@ mod tests {
         assert_eq!(host.local_endpoints().len(), 2);
         assert_eq!(host.local_endpoints()[0].endpoint, 11);
         assert_eq!(host.local_endpoints()[1].endpoint, 242);
+        host.import_backup_device(0x3333, DEVICE_IEEE, None);
 
         // 1. Active_EP_req returns [11, 242]
         let mut aep_aps =
@@ -13184,6 +13187,7 @@ mod tests {
 
         let req_short = 0x1234u16;
         let req_ieee = 0x0015_8D00_9988_7766u64;
+        host.import_backup_device(req_short, req_ieee, None);
         let mut zdo_aps =
             ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_SIMPLE_DESC_REQ, 7, false).encode();
         zdo_aps.extend_from_slice(&build_simple_desc_req(0x55, COORDINATOR_SHORT_ADDR, 2));
@@ -14664,6 +14668,7 @@ mod tests {
         });
 
         // 1. ZDO Match_Desc_req with wildcard profile_id=0xFFFF and nwk_addr=0xFFFF matches ep 1!
+        host.import_backup_device(req_short, req_ieee, None);
         let mut match_aps =
             ApsHeader::zdo(ApsDeliveryMode::Broadcast, ZDO_MATCH_DESC_REQ, 1, false).encode();
         // tsn=0x22, nwk_addr=0xFFFF, profile=0xFFFF, num_in=1 (0x0000), num_out=0
@@ -20164,6 +20169,7 @@ mod tests {
     #[test]
     fn r1_a2_5_mgmt_lqi_unknown_ieee_encodes_u64_max() {
         let mut host = ZigbeeHost::new(ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15));
+        host.import_backup_device(0x4444, DEVICE_IEEE, None);
         host.neighbors_mut().upsert(NeighborEntry {
             short_addr: 0x5555,
             ext_addr: None,

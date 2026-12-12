@@ -140,6 +140,15 @@ impl ZigbeeHost {
     /// Register a pre-derived 16-byte install-code Trust Center Link Key directly for `device_ieee`
     /// (e.g. ZNP `APP_CNF_BDB_ADD_INSTALLCODE` with `format == 0x02`).
     pub fn register_install_code_key(&mut self, device_ieee: u64, mut key: [u8; 16]) {
+        const MAX_INSTALL_CODE_KEYS: usize = 32;
+        if !self.install_code_keys.contains_key(&device_ieee)
+            && self.install_code_keys.len() >= MAX_INSTALL_CODE_KEYS
+        {
+            if let Some(&evict_ieee) = self.install_code_keys.keys().next() {
+                self.install_code_keys.remove(&evict_ieee);
+                self.invalidate_tclk_cipher_cache(evict_ieee);
+            }
+        }
         self.install_code_keys
             .insert(device_ieee, Zeroizing::new(key));
         key.zeroize();

@@ -2555,6 +2555,7 @@ impl StormShaper {
                 }
                 self.unicast_queue[idx].payload = payload;
                 self.unicast_queue[idx].ack_request = ack_request;
+                self.unicast_queue[idx].skip_routing = skip_routing;
                 self.unicast_queue[idx].radius = effective_radius;
                 self.stats.deduped_commands += 1;
                 // If a Full color command superseded both Hue and Saturation in queue, or

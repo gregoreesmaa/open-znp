@@ -1032,7 +1032,11 @@ fn ii11_3_unassoc_request_key_prioritization_and_rate_limit() {
         let ieee = 0x0015_8D00_B302_0001 + i;
         let ic_key = [0xC0u8.wrapping_add(i as u8); 16];
         let staged_key = [0xD0u8.wrapping_add(i as u8); 16];
-        host2.register_install_code_key(ieee, ic_key);
+        if i < 32 {
+            host2.register_install_code_key(ieee, ic_key);
+        } else {
+            host2.import_backup_device(0x7300 + i as u16, ieee, Some(ic_key));
+        }
         host2.register_pending_tclk(ieee, staged_key);
         if i == 0 {
             first_prio_ieee = ieee;

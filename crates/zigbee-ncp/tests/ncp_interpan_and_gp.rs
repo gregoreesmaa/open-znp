@@ -1152,5 +1152,5 @@ fn interpan_touchlink_ot_stream_raw_meta_carries_interpan_channel() {
     assert_eq!(spinel_clr.len(), 1);
     let sp_clr = decode_spinel_frame(&spinel_clr[0]).unwrap();
     let (_, meta_clr) = decode_stream_raw_tx(sp_clr.payload).unwrap();
-    assert_eq!(meta_clr.channel, 0);
+    assert_eq!(meta_clr.channel, 15);
 }

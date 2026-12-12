@@ -329,13 +329,14 @@ impl ZigbeeHost {
                     // Allow read-only ZDO Node_Desc_req or NWK End_Device_Timeout_Req during an
                     // active factory-reset re-pairing window without re-anchoring `incoming_nwk_fc`
                     // (leaves `pending_tc_rejoin_fc_reset` armed for the subsequent TCLK exchange).
+                    let is_awake_direct_neighbor = self
+                        .neighbors
+                        .get(nwk_header.src_addr)
+                        .is_some_and(|_| !self.sleepy_neighbors.contains(&nwk_header.src_addr));
                     if is_direct_from_auth_src
                         && pending_reset_entry
                             .is_some_and(|e| e.is_direct_rejoin && e.is_sleepy_direct_rejoin)
-                        && !self
-                            .neighbors
-                            .get(nwk_header.src_addr)
-                            .is_some_and(|n| n.device_type == DeviceType::Router)
+                        && !is_awake_direct_neighbor
                     {
                         self.record_pending_rejoin_sleepy(auth_src_ieee, now_us);
                     }
@@ -353,12 +354,13 @@ impl ZigbeeHost {
                 if pending_reset_valid {
                     had_pending_tc_rejoin = is_direct_from_auth_src
                         && pending_reset_entry.is_some_and(|e| e.is_direct_rejoin);
+                    let is_awake_direct_neighbor = self
+                        .neighbors
+                        .get(nwk_header.src_addr)
+                        .is_some_and(|_| !self.sleepy_neighbors.contains(&nwk_header.src_addr));
                     if had_pending_tc_rejoin
                         && pending_reset_entry.is_some_and(|e| e.is_sleepy_direct_rejoin)
-                        && !self
-                            .neighbors
-                            .get(nwk_header.src_addr)
-                            .is_some_and(|n| n.device_type == DeviceType::Router)
+                        && !is_awake_direct_neighbor
                     {
                         self.record_pending_rejoin_sleepy(auth_src_ieee, now_us);
                     }
@@ -1534,19 +1536,24 @@ impl ZigbeeHost {
                 if let Ok(tk_frame) =
                     self.wrap_transport_key_spinel(assigned_short, device_ieee, &aps_bytes)
                 {
+                    let is_awake_direct_neighbor = self
+                        .neighbors
+                        .get(assigned_short)
+                        .is_some_and(|_| !self.sleepy_neighbors.contains(&assigned_short));
+                    let effective_sleepy_rejoin = sleepy_rejoin && !is_awake_direct_neighbor;
                     if has_unique_key || (is_known && permit_open) {
                         self.record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
                             device_ieee,
                             now_us,
                             true,
-                            sleepy_rejoin,
+                            effective_sleepy_rejoin,
                         );
                     } else if is_known {
                         self.record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
                             device_ieee,
                             now_us,
                             false,
-                            sleepy_rejoin,
+                            effective_sleepy_rejoin,
                         );
                     }
                     if target_is_sleepy {

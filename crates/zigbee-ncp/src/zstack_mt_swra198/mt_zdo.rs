@@ -16,8 +16,9 @@ use zigbee_znp::{
 };
 
 use crate::ncp::{
-    first_channel_from_mask, flush_host_spinel_into, FrameQueue, ZigbeeNcp, COORD_SHORT_ADDR,
-    MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE, ZDO_DEVICE_ANNCE_CLUSTER,
+    first_channel_from_mask, flush_host_spinel_into, FrameQueue, PendingNonAckAfConfirm,
+    PendingSpinelTxConfirm, ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR,
+    NWK_BROADCAST_RX_ON_IDLE, ZDO_DEVICE_ANNCE_CLUSTER,
 };
 
 impl<N: NvStore> ZigbeeNcp<N> {
@@ -395,6 +396,9 @@ pub(crate) enum SendZdoOutcome {
 pub(crate) fn handle_send_zdo(
     host: Option<&mut ZigbeeHost>,
     spinel_tx: &mut FrameQueue,
+    evicted_confirms: &mut Vec<(u8, u8, u8)>,
+    pending_spinel_tx: &mut Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
     interpan_active: bool,
     fc_persist_blocked: bool,
@@ -560,6 +564,9 @@ pub(crate) fn handle_send_zdo(
                                             flush_host_spinel_into(
                                                 Some(host),
                                                 spinel_tx,
+                                                evicted_confirms,
+                                                pending_spinel_tx,
+                                                pending_non_ack_af_confirms,
                                                 use_ot_stream_raw_meta,
                                                 now_us,
                                             );
@@ -776,7 +783,15 @@ pub(crate) fn handle_send_zdo(
         let _ = host.enqueue_unicast(dst_short, 0, 0, cluster_id, PROFILE_ZDO, ota_zdo);
     }
     if !interpan_active {
-        flush_host_spinel_into(Some(host), spinel_tx, use_ot_stream_raw_meta, now_us);
+        flush_host_spinel_into(
+            Some(host),
+            spinel_tx,
+            evicted_confirms,
+            pending_spinel_tx,
+            pending_non_ack_af_confirms,
+            use_ot_stream_raw_meta,
+            now_us,
+        );
     }
     SendZdoOutcome::SentRf {
         bumped_nwk_update_id,

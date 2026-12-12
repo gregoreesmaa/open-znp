@@ -811,6 +811,7 @@ fn a2_zdo_server_handlers_addr_req_match_desc_lqi_rtg_and_parent_annce() {
     };
 
     // Unicast NWK_addr_req for direct EndDevice child -> SUCCESS
+    host.import_backup_device(req_short, req_ieee, None);
     let (_, tx) = send_zdo(
         &mut host,
         COORD_SHORT,

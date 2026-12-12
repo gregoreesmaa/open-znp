@@ -292,6 +292,9 @@ fn spec_p2_zdo_msg_cb_incoming_for_coordinator_handled_requests() {
     assert_eq!(reg_rsps[0].payload, vec![ZnpStatus::Success.as_u8()]);
 
     // Send another Node_Desc_req (different APS counter=2, tsn=0x22)
+    ncp.host_mut()
+        .unwrap()
+        .import_backup_device(dev_short, dev_ieee, None);
     let mut nd_aps2 = ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_NODE_DESC_REQ, 2, true).encode();
     nd_aps2.extend_from_slice(&[0x22, 0x00, 0x00]);
     let rx2 = build_rf_nwk_spinel(

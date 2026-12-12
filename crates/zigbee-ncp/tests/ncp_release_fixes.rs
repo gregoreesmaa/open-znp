@@ -245,8 +245,8 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
             );
             let (psdu, meta) = decode_stream_raw_tx(sp.payload).expect("valid OT StreamRaw TX");
             assert_eq!(
-                meta.channel, 0,
-                "trimmed TX meta omits channel (defaults to 0)"
+                meta.channel, 15,
+                "MM10-1: OT StreamRaw TX meta always carries active host channel (11..=26)"
             );
             assert_eq!(meta.max_csma_backoffs, 4);
             assert!(meta.csma_ca_enabled);
@@ -255,8 +255,8 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
                 assert_eq!(meta.max_frame_retries, 3);
                 assert_eq!(
                     sp.payload.len(),
-                    2 + psdu.len(),
-                    "ack_req=true must omit all 15 trailing StreamRawTxMeta bytes"
+                    3 + psdu.len(),
+                    "MM10-1: ack_req=true carries 1-byte channel trailer [ch]"
                 );
                 found_unicast = true;
             }

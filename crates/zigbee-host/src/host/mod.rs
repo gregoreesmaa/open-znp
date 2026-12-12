@@ -191,12 +191,28 @@ pub struct LocalEndpointDesc {
 pub struct RxApsMeta {
     pub dst_endpoint: u8,
     pub group_id: u16,
+    pub was_groupcast: bool,
     pub was_broadcast: bool,
     pub aps_counter: u8,
     pub radius: u8,
     pub security_use: bool,
     pub mac_src_addr: u16,
     pub raw_zcl: Vec<u8>,
+}
+
+/// Per-frame TX origin metadata emitted alongside each Spinel frame by
+/// [`ZigbeeHost::tick_with_burst_cap_meta`], enabling exact Spinel TID correlation in
+/// `zigbee-ncp` without fragile single-TID guesses (`MM1-2` / `MM5-2` / `MM9-2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpinelTxMeta {
+    /// APS-ACK-requested unicast (initial transmit or APS retry).
+    InFlightUnicast { dst_addr: u16, aps_counter: u8 },
+    /// Non-APS-ACK unicast emitted from `StormShaper::unicast_queue`.
+    UnicastNoAck { dst_addr: u16, aps_counter: u8 },
+    /// APS broadcast or groupcast emitted from `StormShaper::broadcast_queue`.
+    Broadcast { aps_counter: Option<u8> },
+    /// Control frame, MAC/NWK command, indirect poll reply, or coalesced groupcast.
+    Other,
 }
 
 /// Errors returned by [`ZigbeeHost`] operations.
@@ -1601,6 +1617,9 @@ impl ZigbeeHost {
                 self.clear_aps_frag_slots_for(short_addr, Some(old_ieee));
                 self.shaper.purge_device(short_addr);
                 self.pending_join_timeouts.remove(&old_ieee);
+                self.clear_pending_tunnel_retry(old_ieee);
+                self.pending_rejoin_sleepy.remove(&old_ieee);
+                self.clear_aged_out_child(old_ieee);
                 self.pending_tclk_cmd_retries
                     .retain(|r| r.src_short != short_addr);
                 self.last_confirm_keys.retain(|&(s, _, _)| s != short_addr);
@@ -1718,6 +1737,17 @@ impl ZigbeeHost {
         now_us: u64,
         max_immediate: usize,
         mut emit: impl FnMut(&[u8]),
+    ) {
+        self.tick_with_burst_cap_meta(now_us, max_immediate, |frame, _| emit(frame));
+    }
+
+    /// Variant of [`Self::tick_with_burst_cap`] that provides exact [`SpinelTxMeta`] per emitted
+    /// frame for Spinel TID correlation (`MM1-2` / `MM5-2` / `MM9-2`).
+    pub fn tick_with_burst_cap_meta(
+        &mut self,
+        now_us: u64,
+        max_immediate: usize,
+        mut emit: impl FnMut(&[u8], SpinelTxMeta),
     ) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.rebase_restored_children(now_us);
@@ -1840,10 +1870,12 @@ impl ZigbeeHost {
                 Vec::new()
             };
 
-        let drained_first = self.immediate_tx.drain_up_to(max_immediate, &mut emit);
+        let drained_first = self
+            .immediate_tx
+            .drain_up_to(max_immediate, |f| emit(f, SpinelTxMeta::Other));
         let remaining_budget = max_immediate.saturating_sub(drained_first);
         for frame in expired_src_match {
-            emit(&frame);
+            emit(&frame, SpinelTxMeta::Other);
         }
 
         let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
@@ -1856,7 +1888,7 @@ impl ZigbeeHost {
                         now_us,
                         &mut spinel_buf,
                     ) {
-                        emit(&spinel_buf[..len]);
+                        emit(&spinel_buf[..len], SpinelTxMeta::Other);
                     }
                 }
                 HostScheduledTx::GroupcastZcl {
@@ -1871,7 +1903,7 @@ impl ZigbeeHost {
                         now_us,
                         &mut spinel_buf,
                     ) {
-                        emit(&spinel_buf[..len]);
+                        emit(&spinel_buf[..len], SpinelTxMeta::Other);
                     }
                 }
                 HostScheduledTx::RouteFailover(dst_addr) => {
@@ -1936,7 +1968,13 @@ impl ZigbeeHost {
                                     continue;
                                 }
                             }
-                            emit(&spinel_buf[..len]);
+                            emit(
+                                &spinel_buf[..len],
+                                SpinelTxMeta::InFlightUnicast {
+                                    dst_addr,
+                                    aps_counter,
+                                },
+                            );
                         }
                         Err(
                             HostError::Frame(FrameError::BufferTooSmall)
@@ -1980,19 +2018,33 @@ impl ZigbeeHost {
                                 continue;
                             }
                         }
-                        emit(&spinel_buf[..len]);
+                        emit(
+                            &spinel_buf[..len],
+                            SpinelTxMeta::UnicastNoAck {
+                                dst_addr,
+                                aps_counter,
+                            },
+                        );
                     }
                 }
                 HostScheduledTx::Broadcast(bcast) => {
+                    let aps_counter = if !bcast.is_nwk_command {
+                        ApsHeader::parse(&bcast.payload)
+                            .ok()
+                            .map(|(h, _)| h.aps_counter)
+                    } else {
+                        None
+                    };
                     if let Ok(len) =
                         self.build_broadcast_spinel_into(&bcast, now_us, true, &mut spinel_buf)
                     {
-                        emit(&spinel_buf[..len]);
+                        emit(&spinel_buf[..len], SpinelTxMeta::Broadcast { aps_counter });
                     }
                 }
             }
         }
-        self.immediate_tx.drain_up_to(remaining_budget, &mut emit);
+        self.immediate_tx
+            .drain_up_to(remaining_budget, |f| emit(f, SpinelTxMeta::Other));
         // Drain jittered NWK broadcast relays (`05-3474-23` §3.6.6 `nwkcMaxBroadcastJitter` = 64 ms).
         let mut r_idx = 0usize;
         while r_idx < self.delayed_broadcast_relays.len() {
@@ -2003,7 +2055,7 @@ impl ZigbeeHost {
                     &relay.nwk_payload,
                     &mut spinel_buf,
                 ) {
-                    emit(&spinel_buf[..len]);
+                    emit(&spinel_buf[..len], SpinelTxMeta::Other);
                     if relay.passive_ack {
                         self.register_pending_passive_ack(
                             relay.nwk_hdr,
@@ -2034,7 +2086,7 @@ impl ZigbeeHost {
                     &payload_buf[..payload_len],
                     &mut spinel_buf,
                 ) {
-                    emit(&spinel_buf[..len]);
+                    emit(&spinel_buf[..len], SpinelTxMeta::Other);
                 }
                 self.pending_passive_acks[idx].retries_left = self.pending_passive_acks[idx]
                     .retries_left
@@ -2049,6 +2101,44 @@ impl ZigbeeHost {
             idx += 1;
         }
         self.scheduled_scratch = scheduled;
+    }
+
+    /// Re-emit `MAC_SRC_MATCH_SHORT_ENTRIES` and `MAC_SRC_MATCH_EXT_ENTRIES` insert frames for
+    /// all active `indirect_tx_queue` targets and `rejoin_poll_aliases` after an unsolicited RCP
+    /// reset (`MM1-5` / `MM11-3a` / `MM12-1`).
+    pub fn recovery_src_match_frames(&mut self) -> Vec<Vec<u8>> {
+        let mut short_entries: Vec<u16> = Vec::new();
+        let mut ext_entries: Vec<u64> = Vec::new();
+        for (&ieee, queue) in &self.indirect_tx_queue {
+            if queue.is_empty() {
+                continue;
+            }
+            ext_entries.push(ieee);
+            if let Some(short_addr) = self.ieee_to_short(ieee) {
+                if !short_entries.contains(&short_addr) {
+                    short_entries.push(short_addr);
+                }
+            }
+        }
+        for &alias_short in self.rejoin_poll_aliases.keys() {
+            if !short_entries.contains(&alias_short) {
+                short_entries.push(alias_short);
+            }
+        }
+        let mut frames = Vec::with_capacity(short_entries.len() + ext_entries.len());
+        for short_addr in short_entries {
+            frames.push(self.encode_spinel_insert(
+                SpinelProp::MacSrcMatchShortEntries,
+                &short_addr.to_le_bytes(),
+            ));
+        }
+        for ieee in ext_entries {
+            frames.push(self.encode_spinel_insert(
+                SpinelProp::MacSrcMatchExtEntries,
+                &ieee.to_be_bytes(),
+            ));
+        }
+        frames
     }
 
     /// Configure BDB `bdbTrustCenterRequireKeyExchange` (`13-0402` §10.2.5 / `SWRA198` §3.13.1.8).

@@ -330,7 +330,7 @@ fn upsert_gp_key_and_seed_replay(
                     .as_deref()
                     .and_then(|r| r.get_last_fc_ep(gp_app_id, dev_id, ep));
                 gp_replay
-                    .get_or_insert_with(|| Box::new(GpReplayTable::new()))
+                    .get_or_insert_with(new_boxed_gp_replay)
                     .seed_last_fc_ep_with_key_type(gp_app_id, dev_id, ep, fc, is_individual);
                 let after = gp_replay
                     .as_deref()
@@ -347,6 +347,13 @@ fn upsert_gp_key_and_seed_replay(
         gp_unverified_dedup.retain(|&(a, d, _, _, _)| !(a == app_id && d == dev_id));
     }
     mutated
+}
+
+/// Allocate a boxed [`GpReplayTable`] out-of-line so callers do not inflate their stack frames
+/// (`MM7-3`).
+#[inline(never)]
+pub(crate) fn new_boxed_gp_replay() -> Box<GpReplayTable> {
+    Box::new(GpReplayTable::new())
 }
 
 impl<N: NvStore> ZigbeeNcp<N> {
@@ -677,9 +684,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .push((effective_app_id, dev_id, ep, sec_fc, now_us));
         }
         if let Some(is_individual) = verified_for_replay {
-            let gp_replay = self
-                .gp_replay
-                .get_or_insert_with(|| Box::new(GpReplayTable::new()));
+            let gp_replay = self.gp_replay.get_or_insert_with(new_boxed_gp_replay);
             if gp_replay
                 .check_frame_with_key_type(&gp, is_individual)
                 .is_err()
@@ -784,6 +789,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let gp_meta = RxApsMeta {
             dst_endpoint: ENDPOINT_GREEN_POWER,
             group_id: 0x0000,
+            was_groupcast: false,
             was_broadcast: false,
             aps_counter: zcl_buf[1],
             radius: 30,

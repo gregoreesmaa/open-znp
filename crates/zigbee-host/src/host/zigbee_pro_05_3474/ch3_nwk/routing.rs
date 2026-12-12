@@ -259,20 +259,15 @@ impl ZigbeeHost {
 
     /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
     /// §3.4.1, `ZDO_EXT_ROUTE_DISC` LL10-2).
-    pub fn enqueue_route_request(&mut self, dst_addr: u16, options: u8, radius: u8) -> bool {
+    pub fn enqueue_route_request(&mut self, dst_addr: u16, _options: u8, radius: u8) -> bool {
         let req_id = self.route_req_id;
         self.route_req_id = self.route_req_id.wrapping_add(1);
-        let dst_ieee = if (options & (1 << 5)) != 0 {
-            self.short_to_ieee.get(&dst_addr).copied()
-        } else {
-            None
-        };
         let payload = build_route_request_cmd(&RouteRequestCmd {
-            options: options & !0x18,
+            options: 0,
             route_req_id: req_id,
             dst_addr,
             path_cost: 0,
-            dst_ieee,
+            dst_ieee: None,
         });
         let effective_radius = if radius == 0 { 30 } else { radius };
         self.shaper.enqueue_broadcast(BroadcastTx {
@@ -688,8 +683,20 @@ impl ZigbeeHost {
                     count += 1;
                 }
                 if count > 0 {
-                    self.source_routes
-                        .insert_slice(reply.responder_addr, &relays[..count], now_us);
+                    let first_hop_asymmetric = self
+                        .neighbors
+                        .get(mac_hop)
+                        .is_some_and(|n| n.outgoing_cost == 0);
+                    if first_hop_asymmetric {
+                        self.source_routes.insert_slice_backup_only(
+                            reply.responder_addr,
+                            &relays[..count],
+                            now_us,
+                        );
+                    } else {
+                        self.source_routes
+                            .insert_slice(reply.responder_addr, &relays[..count], now_us);
+                    }
                 }
             } else if self
                 .source_routes
@@ -700,8 +707,20 @@ impl ZigbeeHost {
                     && mac_hop < 0xFFF8
                     && mac_hop != reply.responder_addr
                 {
-                    self.source_routes
-                        .insert_slice(reply.responder_addr, &[mac_hop], now_us);
+                    let first_hop_asymmetric = self
+                        .neighbors
+                        .get(mac_hop)
+                        .is_some_and(|n| n.outgoing_cost == 0);
+                    if first_hop_asymmetric {
+                        self.source_routes.insert_slice_backup_only(
+                            reply.responder_addr,
+                            &[mac_hop],
+                            now_us,
+                        );
+                    } else {
+                        self.source_routes
+                            .insert_slice(reply.responder_addr, &[mac_hop], now_us);
+                    }
                 }
             }
         }

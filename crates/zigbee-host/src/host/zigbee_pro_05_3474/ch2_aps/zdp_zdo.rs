@@ -75,7 +75,13 @@ impl ZigbeeHost {
         now_us: u64,
         encode_body: &mut dyn FnMut(&Self, &mut [u8]) -> Result<usize, ApsZclError>,
     ) -> bool {
-        if !self.current_rx_mac_src_ok || src_addr == COORDINATOR_SHORT_ADDR || src_addr >= 0xFFF8 {
+        if !self.current_rx_mac_src_ok
+            || src_addr == COORDINATOR_SHORT_ADDR
+            || src_addr >= 0xFFF8
+            || !(self.current_rx_auth_known_or_bound
+                || self.is_permit_join_open(now_us)
+                || direct_pjt.is_some())
+        {
             return false;
         }
         const ZDO_REPLY_WINDOW_US: u64 = 1_000_000;
@@ -294,6 +300,14 @@ impl ZigbeeHost {
                             child_state_changed |= self.remove_end_device_child(annce.ieee_addr);
                             self.clear_aged_out_child(annce.ieee_addr);
                             self.pending_rejoin_sleepy.remove(&annce.ieee_addr);
+                        }
+                        if self.indirect_tx_queue.remove(&annce.ieee_addr).is_some() {
+                            if self.indirect_tx_queue.is_empty() {
+                                self.next_indirect_tx_expiry_us = u64::MAX;
+                            }
+                            self.push_src_match_remove_immediate(annce.ieee_addr);
+                        } else {
+                            self.push_remove_rejoin_poll_aliases_immediate(annce.ieee_addr);
                         }
                         self.source_routes.invalidate_addr(old_short);
                     }
@@ -877,7 +891,11 @@ impl ZigbeeHost {
                 }
             }
             Some(ZDO_PARENT_ANNCE) => {
-                if !self.current_rx_mac_src_ok || !self.current_rx_auth_known_or_bound {
+                if !self.current_rx_mac_src_ok
+                    || !self.current_rx_auth_known_or_bound
+                    || src_addr == COORDINATOR_SHORT_ADDR
+                    || src_addr >= 0xFFF8
+                {
                     return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
                 }
                 let (tsn, _count, child_bytes) = parse_parent_annce_header(aps_payload)?;

@@ -77,13 +77,17 @@ fn boot_and_form(ncp: &mut ZigbeeNcp<InMemoryNvStore>) {
 }
 
 fn encode_last_status(tid: u8, status: u32) -> Vec<u8> {
-    let mut payload = [0u8; 4];
+    let mut payload = [0u8; 6];
     let n = encode_uint21(status, &mut payload).unwrap();
+    // OpenThread StreamRaw TX-done PROP_LAST_STATUS carries `i(status)b(framePending)D(ackFrame)`
+    // (>= 3 bytes), distinguishing it from 1-byte control PROP_LAST_STATUS replies (MM1-4).
+    payload[n] = 0;
+    payload[n + 1] = 0;
     let sp = SpinelFrame {
         header: SpinelHeader::new(Iid::Zigbee, tid),
         cmd: SpinelCmd::PropValueIs,
         prop: Some(SpinelProp::LastStatus),
-        payload: &payload[..n],
+        payload: &payload[..n + 2],
     };
     let mut buf = [0u8; 16];
     let len = encode_spinel_frame(&sp, &mut buf).unwrap();
@@ -145,8 +149,8 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
         .expect("missing StreamRaw TX");
     assert!((1..=15).contains(&sp1.header.tid));
 
-    // Feed SPINEL_STATUS_NO_ACK (16) -> AF_DATA_CONFIRM(MacNoAck = 0xE9)!
-    let status_no_ack = encode_last_status(sp1.header.tid, 16);
+    // Feed SPINEL_STATUS_NO_ACK (17) -> AF_DATA_CONFIRM(MacNoAck = 0xE9)!
+    let status_no_ack = encode_last_status(sp1.header.tid, 17);
     ncp.feed_spinel_frame(&status_no_ack, 60_000).unwrap();
     let znp2 = decode_znp_frames(&ncp.drain_znp_tx());
     let cfm = znp2
@@ -157,7 +161,7 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
     assert_eq!(cfm.trans_id, 11);
     assert_eq!(cfm.status, ZnpStatus::MacNoAck.as_u8());
 
-    // 2. APS-ACK-requested direct 1-hop non-sleepy unicast fast-fails on SPINEL_STATUS_NO_ACK (16).
+    // 2. APS-ACK-requested direct 1-hop non-sleepy unicast fast-fails on SPINEL_STATUS_NO_ACK (17).
     let req2 = AfDataRequestExt {
         dst_addr_mode: 0x02,
         dst_addr,
@@ -179,7 +183,7 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
         .filter(|s| s.prop == Some(SpinelProp::StreamRaw))
         .last()
         .expect("missing StreamRaw TX");
-    ncp.feed_spinel_frame(&encode_last_status(sp2.header.tid, 16), 110_000)
+    ncp.feed_spinel_frame(&encode_last_status(sp2.header.tid, 17), 110_000)
         .unwrap();
     let znp3 = decode_znp_frames(&ncp.drain_znp_tx());
     let cfm2 = znp3

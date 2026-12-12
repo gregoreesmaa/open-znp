@@ -408,11 +408,11 @@ impl ZigbeeHost {
             ) {
                 Ok(res) => {
                     if matches!(res.0, HostEvent::IgnoredMacFrame(_)) {
-                        // LL2-2: If an APS-secured Update-Device from a unique-TCLK router already
-                        // emitted an APS ACK before returning IgnoredMacFrame, keep `incoming_aps_fc`
-                        // advanced and record `(src_addr, aps_counter, true)` in `aps_dup_table`.
+                        // LL2-2 / MM3-1: If an APS-secured Update-Device from a unique-TCLK router
+                        // returned IgnoredMacFrame, keep `incoming_aps_fc` advanced and record
+                        // `(src_addr, aps_counter, true)` in `aps_dup_table` regardless of `ack_request`
+                        // so an authenticated frame never rolls back its APS frame counter.
                         let keep_ackd_update_device = cmd_id == APS_CMD_UPDATE_DEVICE
-                            && aps.ack_request
                             && self
                                 .device_custom_link_key_ref(aps_originator_ieee)
                                 .is_some();

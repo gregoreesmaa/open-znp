@@ -565,10 +565,10 @@ fn multipan_compact_unicast_nonce_and_trimmed_stream_raw_tx_meta() {
     assert_eq!(
         sp.payload.len(),
         5 + psdu.len(),
-        "ack_req=false must use 3-byte trimmed trailer [0, 4, 0]"
+        "MM10-1: ack_req=false must use 3-byte trimmed trailer [ch, 4, 0]"
     );
-    assert_eq!(&sp.payload[2 + psdu.len()..], &[0, 4, 0]);
-    assert_eq!(meta.channel, 0);
+    assert_eq!(&sp.payload[2 + psdu.len()..], &[15, 4, 0]);
+    assert_eq!(meta.channel, 15);
     assert_eq!(meta.max_csma_backoffs, 4);
     assert_eq!(meta.max_frame_retries, 0);
     assert!(meta.csma_ca_enabled);
