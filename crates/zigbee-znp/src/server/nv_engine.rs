@@ -1,0 +1,461 @@
+//! Virtual NV overlay and OSAL/extended NV read/write/delete helpers for [ZnpServer].
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::commands::ZnpStatus;
+use crate::frame::{MtFrameRef, MtSubsys};
+use crate::nv::*;
+
+use super::{first_channel_from_mask, ZnpServer, MAX_NV_ITEM_LEN};
+
+impl<N: NvStore> ZnpServer<N> {
+    #[inline]
+    fn is_virtual_nv_deleted(&self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
+        let key = pack_key(sys_id, item_id, sub_id);
+        self.deleted_virtual_nv.contains(&key)
+    }
+
+    #[inline]
+    pub(super) fn clear_virtual_nv_tombstone(&mut self, sys_id: u8, item_id: u16, sub_id: u16) {
+        if !self.deleted_virtual_nv.is_empty() {
+            let key = pack_key(sys_id, item_id, sub_id);
+            if let Some(pos) = self.deleted_virtual_nv.iter().position(|&k| k == key) {
+                self.deleted_virtual_nv.swap_remove(pos);
+            }
+        }
+    }
+
+    pub(super) fn tombstone_virtual_nv(&mut self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
+        if nv_default_len(sys_id, item_id, sub_id).is_none() {
+            return false;
+        }
+        let key = pack_key(sys_id, item_id, sub_id);
+        if self.deleted_virtual_nv.contains(&key) {
+            false
+        } else {
+            self.deleted_virtual_nv.push(key);
+            true
+        }
+    }
+
+    #[inline]
+    pub(super) fn nv_default_len_active(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
+        if self.is_virtual_nv_deleted(sys_id, item_id, sub_id) {
+            None
+        } else {
+            nv_default_len(sys_id, item_id, sub_id)
+        }
+    }
+
+    #[inline]
+    pub(super) fn nv_effective_len(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
+        self.nv_try_effective_len(sys_id, item_id, sub_id)
+            .ok()
+            .flatten()
+    }
+
+    #[inline]
+    pub(super) fn nv_try_effective_len(
+        &self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+    ) -> Result<Option<usize>, ()> {
+        match self.nv.try_len(sys_id, item_id, sub_id)? {
+            Some(len) => Ok(Some(len)),
+            None => Ok(self.nv_default_len_active(sys_id, item_id, sub_id)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(super) fn emit_nv_read_rsp(
+        &self,
+        cmd1: u8,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        offset: usize,
+        max_len: Option<usize>,
+        on_response: &mut dyn FnMut(MtFrameRef<'_>),
+    ) {
+        let mut buf = Zeroizing::new([0u8; 2 + 257]);
+        let total = self.read_nv_slice_into(sys_id, item_id, sub_id, offset, max_len, &mut buf);
+        on_response(MtFrameRef::srsp(MtSubsys::Sys, cmd1, &buf[..total]));
+    }
+
+    /// Slow heap-backed path for [`Self::read_nv_slice_into`] when `offset + take` exceeds
+    /// the inline stack buffer.
+    #[inline(never)]
+    fn read_nv_slice_slow_into(
+        &self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        offset: usize,
+        max_len: Option<usize>,
+        buf: &mut [u8; 2 + 257],
+    ) -> usize {
+        let data_opt = self.nv.get(sys_id, item_id, sub_id).or_else(|| {
+            if !matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
+                return None;
+            }
+            let def_len = self.nv_default_len_active(sys_id, item_id, sub_id)?;
+            let mut d = vec![0u8; def_len];
+            fill_nv_default(sys_id, item_id, sub_id, &mut d)?;
+            Some(d)
+        });
+        match data_opt {
+            Some(mut data) => {
+                if offset > data.len() {
+                    data.as_mut_slice().zeroize();
+                    buf[0] = ZnpStatus::InvalidParam.as_u8();
+                    buf[1] = 0;
+                    return 2;
+                }
+                let avail = &data[offset..];
+                let take = max_len.map_or(avail.len(), |m| m.min(avail.len())).min(248);
+                buf[0] = ZnpStatus::Success.as_u8();
+                buf[1] = take as u8;
+                buf[2..2 + take].copy_from_slice(&avail[..take]);
+                data.as_mut_slice().zeroize();
+                2 + take
+            }
+            None => {
+                buf[0] = ZnpStatus::NvOperFailed.as_u8();
+                buf[1] = 0;
+                2
+            }
+        }
+    }
+
+    /// Read an NV item slice into `buf[2..]` and write the `[status, len]` header
+    /// into `buf[0..2]`, returning the total response payload length (`2 + take`).
+    #[inline(never)]
+    fn read_nv_slice_into(
+        &self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        offset: usize,
+        max_len: Option<usize>,
+        buf: &mut [u8; 2 + 257],
+    ) -> usize {
+        if offset >= buf.len() - 2 {
+            return self.read_nv_slice_slow_into(sys_id, item_id, sub_id, offset, max_len, buf);
+        }
+
+        let fetched = self
+            .nv
+            .get_into(sys_id, item_id, sub_id, &mut buf[2..])
+            .or_else(|| {
+                if !matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
+                    return None;
+                }
+                self.nv_default_len_active(sys_id, item_id, sub_id)?;
+                fill_nv_default(sys_id, item_id, sub_id, &mut buf[2..])
+            });
+
+        match fetched {
+            Some(full_len) => {
+                if offset > full_len {
+                    buf[0] = ZnpStatus::InvalidParam.as_u8();
+                    buf[1] = 0;
+                    return 2;
+                }
+                let avail_len = full_len - offset;
+                let take = max_len.map_or(avail_len, |m| m.min(avail_len)).min(248);
+                if offset + take <= buf.len() - 2 {
+                    if offset > 0 && take > 0 {
+                        buf.copy_within(2 + offset..2 + offset + take, 2);
+                    }
+                    buf[0] = ZnpStatus::Success.as_u8();
+                    buf[1] = take as u8;
+                    2 + take
+                } else {
+                    self.read_nv_slice_slow_into(sys_id, item_id, sub_id, offset, max_len, buf)
+                }
+            }
+            None => {
+                buf[0] = ZnpStatus::NvOperFailed.as_u8();
+                buf[1] = 0;
+                2
+            }
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn set_nv_if_changed(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) -> bool {
+        if value.len() <= 256 {
+            let mut buf = Zeroizing::new([0u8; 257]);
+            if let Some(existing_len) = self.nv.get_into(sys_id, item_id, sub_id, &mut buf[..]) {
+                if existing_len == value.len() && &buf[..existing_len] == value {
+                    self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+                    return true;
+                }
+            }
+        } else if let Some(mut existing) = self.nv.get(sys_id, item_id, sub_id) {
+            let unchanged = existing.as_slice() == value;
+            existing.as_mut_slice().zeroize();
+            if unchanged {
+                self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+                return true;
+            }
+        }
+        if self.nv.try_set(sys_id, item_id, sub_id, value) {
+            self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_osal_if_changed(&mut self, item_id: u16, value: &[u8]) -> bool {
+        self.set_nv_if_changed(NV_SYS_ID_OSAL, item_id, NV_OSAL_SUB_ID, value)
+    }
+
+    #[inline(never)]
+    pub(super) fn write_nv_slice(
+        &mut self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        offset: usize,
+        chunk: &[u8],
+    ) -> u8 {
+        let end = match offset.checked_add(chunk.len()) {
+            Some(e) => e,
+            None => return ZnpStatus::InvalidParam.as_u8(),
+        };
+        if end > MAX_NV_ITEM_LEN {
+            return ZnpStatus::NvBadItemLen.as_u8();
+        }
+        let existing_len = match self.nv.try_len(sys_id, item_id, sub_id) {
+            Ok(len) => len,
+            Err(()) => return ZnpStatus::NvOperFailed.as_u8(),
+        };
+        if end <= 256 {
+            let default_len = if existing_len.is_none() {
+                self.nv_default_len_active(sys_id, item_id, sub_id)
+            } else {
+                None
+            };
+            let cur_len = existing_len.or(default_len).unwrap_or(0);
+            if cur_len <= 256 {
+                let mut stack_buf = Zeroizing::new([0u8; 256]);
+                let populated_len = if existing_len.is_some() {
+                    let Some(n) =
+                        self.nv
+                            .get_into(sys_id, item_id, sub_id, &mut stack_buf[..cur_len])
+                    else {
+                        return ZnpStatus::NvOperFailed.as_u8();
+                    };
+                    n.min(cur_len)
+                } else if let Some(def_len) = default_len {
+                    let _ = fill_nv_default(sys_id, item_id, sub_id, &mut stack_buf[..def_len]);
+                    def_len
+                } else {
+                    0
+                };
+                if (existing_len.is_some() || default_len.is_some())
+                    && end <= populated_len
+                    && &stack_buf[offset..end] == chunk
+                {
+                    if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+                        self.sync_from_osal_nv(item_id, &stack_buf[..populated_len]);
+                    }
+                    return ZnpStatus::Success.as_u8();
+                }
+                let final_len = populated_len.max(end);
+                stack_buf[offset..end].copy_from_slice(chunk);
+                if !self
+                    .nv
+                    .try_set(sys_id, item_id, sub_id, &stack_buf[..final_len])
+                {
+                    return ZnpStatus::NvOperFailed.as_u8();
+                }
+                self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+                if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+                    self.sync_from_osal_nv(item_id, &stack_buf[..final_len]);
+                }
+                return ZnpStatus::Success.as_u8();
+            }
+        }
+        let existing = self.nv.get(sys_id, item_id, sub_id);
+        let mut data = match existing {
+            Some(mut d) => {
+                if end <= d.len() && &d[offset..end] == chunk {
+                    if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+                        self.sync_from_osal_nv(item_id, &d);
+                    }
+                    d.as_mut_slice().zeroize();
+                    return ZnpStatus::Success.as_u8();
+                }
+                d
+            }
+            None if existing_len.is_some() => {
+                return ZnpStatus::NvOperFailed.as_u8();
+            }
+            None => match self.nv_default_len_active(sys_id, item_id, sub_id) {
+                Some(def_len) => {
+                    let mut d = vec![0u8; def_len];
+                    let _ = fill_nv_default(sys_id, item_id, sub_id, &mut d);
+                    if end <= d.len() && &d[offset..end] == chunk {
+                        if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+                            self.sync_from_osal_nv(item_id, &d);
+                        }
+                        d.as_mut_slice().zeroize();
+                        return ZnpStatus::Success.as_u8();
+                    }
+                    d
+                }
+                None => Vec::new(),
+            },
+        };
+        if end > data.len() {
+            data.resize(end, 0);
+        }
+        data[offset..end].copy_from_slice(chunk);
+        if !self.nv.try_set(sys_id, item_id, sub_id, &data) {
+            data.as_mut_slice().zeroize();
+            return ZnpStatus::NvOperFailed.as_u8();
+        }
+        self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+        if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+            self.sync_from_osal_nv(item_id, &data);
+        }
+        data.as_mut_slice().zeroize();
+        ZnpStatus::Success.as_u8()
+    }
+
+    pub(super) fn sync_from_osal_nv(&mut self, id: u16, data: &[u8]) {
+        match id {
+            NV_EXTADDR if data.len() >= 8 => {
+                self.ieee_addr.copy_from_slice(&data[..8]);
+                self.extaddr_needs_reconcile = false;
+            }
+            NV_NIB if data.len() >= 61 => {
+                let nib_pan = u16::from_le_bytes([data[33], data[34]]);
+                if nib_pan != 0 && nib_pan < 0xFFFF {
+                    self.pan_id = nib_pan;
+                }
+                let nib_mask = u32::from_le_bytes([data[36], data[37], data[38], data[39]]);
+                if nib_mask != 0 {
+                    self.primary_channel_mask = nib_mask;
+                }
+                let nib_ch = data[22];
+                if (11..=26).contains(&nib_ch) {
+                    self.channel = nib_ch;
+                    if nib_mask == 0 {
+                        self.primary_channel_mask = 1u32 << nib_ch;
+                    }
+                } else if nib_mask != 0 {
+                    if let Some(ch) = first_channel_from_mask(nib_mask) {
+                        self.channel = ch;
+                    }
+                }
+                if data[53..61] != [0u8; 8] {
+                    self.extended_pan_id.copy_from_slice(&data[53..61]);
+                }
+            }
+            NV_PANID if data.len() >= 2 => {
+                self.pan_id = u16::from_le_bytes([data[0], data[1]]);
+            }
+            NV_EXTENDED_PAN_ID if data.len() >= 8 => {
+                self.extended_pan_id.copy_from_slice(&data[..8]);
+            }
+            NV_CHANLIST if data.len() >= 4 => {
+                let mask = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                self.primary_channel_mask = mask;
+                if let Some(ch) = first_channel_from_mask(mask) {
+                    self.channel = ch;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn read_configured_network_key(&self) -> Option<Zeroizing<[u8; 16]>> {
+        let mut key_buf = Zeroizing::new([0u8; 16]);
+        if let Some(16) = self.nv.get_into(
+            NV_SYS_ID_OSAL,
+            NV_PRECFGKEY,
+            NV_OSAL_SUB_ID,
+            &mut key_buf[..],
+        ) {
+            if *key_buf != [0u8; 16] {
+                return Some(key_buf);
+            }
+        }
+        let mut active_buf = Zeroizing::new([0u8; 17]);
+        if let Some(len) = self.nv.get_into(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ACTIVE_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &mut active_buf[..],
+        ) {
+            if len >= 17 {
+                key_buf.copy_from_slice(&active_buf[1..17]);
+                if *key_buf != [0u8; 16] {
+                    return Some(key_buf);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Normalize Z-Stack 3.x extended legacy ZNP keys `(NV_SYS_ID_ZSTACK, EX_LEGACY_ZNP, sub_id)`
+/// to their canonical legacy OSAL representation `(NV_SYS_ID_OSAL, sub_id, NV_OSAL_SUB_ID)`.
+#[inline]
+pub(super) const fn normalize_nv_key(sys_id: u8, item_id: u16, sub_id: u16) -> (u8, u16, u16) {
+    if sys_id == NV_SYS_ID_ZSTACK && item_id == EX_LEGACY_ZNP {
+        (NV_SYS_ID_OSAL, sub_id, NV_OSAL_SUB_ID)
+    } else {
+        (sys_id, item_id, sub_id)
+    }
+}
+
+/// Zero-flash virtual empty-table lengths for Z-Stack 3.x.0 backup-restore tables.
+///
+/// Returning `None` for `sub_id >= table_cap` ensures `zigbee-herdsman`'s
+/// `readTable` loop terminates cleanly on blank NVS.
+#[inline]
+const fn nv_default_len(sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
+    match (sys_id, item_id, sub_id) {
+        (NV_SYS_ID_OSAL, NV_APS_LINK_KEY_TABLE, NV_OSAL_SUB_ID) => Some(2 + 64 * 5),
+        (NV_SYS_ID_ZSTACK, EX_ADDRMGR, 0..64) => Some(11),
+        (NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0..64) => Some(19),
+        (NV_SYS_ID_ZSTACK, EX_APS_KEY_DATA_TABLE, 0..64) => Some(24),
+        (NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0..2) => Some(12),
+        _ => None,
+    }
+}
+
+/// Populate `out` with the virtual empty-table default for `(sys_id, item_id, sub_id)`,
+/// returning the full default byte length if a virtual default exists.
+pub(super) fn fill_nv_default(sys_id: u8, item_id: u16, sub_id: u16, out: &mut [u8]) -> Option<usize> {
+    let len = nv_default_len(sys_id, item_id, sub_id)?;
+    let n = len.min(out.len());
+    if sys_id == NV_SYS_ID_OSAL && item_id == NV_APS_LINK_KEY_TABLE && sub_id == NV_OSAL_SUB_ID {
+        const EMPTY_APS_LINK_KEY_ENTRY: [u8; 5] = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
+        if n >= 1 {
+            out[0] = 64; // 64 entries (u16 LE low byte)
+        }
+        if n >= 2 {
+            out[1] = 0; // u16 LE high byte
+        }
+        if n > 2 {
+            for (i, slot) in out[2..n].iter_mut().enumerate() {
+                *slot = EMPTY_APS_LINK_KEY_ENTRY[i % 5];
+            }
+        }
+    } else {
+        out[..n].fill(0);
+    }
+    Some(len)
+}

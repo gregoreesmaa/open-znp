@@ -1,0 +1,359 @@
+//! Coordinator snapshot persistence and hot NWK/APS frame counter persistence guards.
+
+use zeroize::{Zeroize, Zeroizing};
+use zigbee_host::{
+    encode_snapshot, GpAppId, GpKeySnapshotEntry, GpReplaySnapshotEntry, SNAPSHOT_FC_SAFETY_JUMP,
+};
+use zigbee_znp::nv::{
+    EX_NWK_SEC_MATERIAL_TABLE, NV_NWKKEY, NV_OSAL_SUB_ID, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
+};
+use zigbee_znp::NvStore;
+
+use crate::zstack_mt_swra198::mt_gp::{GpKeyId, MAX_GP_KEYS};
+use super::{
+    ZigbeeNcp, NV_ITEM_HOST_FC, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_FC, NV_SUB_HOST_SNAPSHOT,
+    NV_SYS_ID_INTERNAL,
+};
+
+/// Step interval for persisting [`NV_ITEM_HOST_FC`] (strictly less than
+/// [`FC_PERSIST_HARD_LIMIT`]).
+const FC_PERSIST_STEP: u32 = 512;
+/// Hard ceiling for unpersisted frame counter delta before blocking TX.
+/// Leaves 64-frame single-tick burst headroom below [`SNAPSHOT_FC_SAFETY_JUMP`] (1024)
+/// so no single-tick burst starting below the block threshold can cross
+/// `persisted_fc + SNAPSHOT_FC_SAFETY_JUMP`.
+const FC_PERSIST_HARD_LIMIT: u32 = SNAPSHOT_FC_SAFETY_JUMP - 64;
+const _: () = assert!(
+    FC_PERSIST_STEP < FC_PERSIST_HARD_LIMIT && FC_PERSIST_HARD_LIMIT < SNAPSHOT_FC_SAFETY_JUMP
+);
+
+/// Minimum cooldown between OTA-triggered snapshot writes (5 seconds); earlier OTA triggers
+/// defer via `snapshot_dirty = true` to avoid flash wear bursts.
+const OTA_SNAPSHOT_COOLDOWN_US: u64 = 5_000_000;
+/// Backoff interval after an NV write failure on snapshot or FC persistence (5 seconds) so
+/// flash errors never hammer NVS on every `tick()`.
+const NV_FAIL_BACKOFF_US: u64 = 5_000_000;
+
+impl<N: NvStore> ZigbeeNcp<N> {
+    // -----------------------------------------------------------------------
+    // Internal Spinel, Persistence & ZNP helpers
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn save_snapshot_ota(&mut self, now_us: u64) {
+        if self.last_saved_snapshot_hash.is_some()
+            && now_us.saturating_sub(self.last_snapshot_save_us) < OTA_SNAPSHOT_COOLDOWN_US
+        {
+            self.snapshot_dirty = true;
+            return;
+        }
+        self.save_snapshot_now(now_us);
+    }
+
+    pub(crate) fn save_snapshot_now(&mut self, now_us: u64) {
+        if self.snapshot_write_blocked {
+            return;
+        }
+        if self
+            .snapshot_fail_until_us
+            .is_some_and(|until| now_us < until)
+        {
+            self.snapshot_dirty = true;
+            return;
+        }
+        if let Some(host) = self.host.as_ref() {
+            let mut snap = host.export_snapshot();
+            snap.gp_keys = self
+                .gp_keys
+                .iter()
+                .take(MAX_GP_KEYS)
+                .map(|entry| {
+                    let (app_id, device_id, endpoint, gp_app_id) = match entry.id {
+                        GpKeyId::SrcId(src_id) => (0x00, u64::from(src_id), 0u8, GpAppId::SrcId),
+                        GpKeyId::Ieee { ieee, endpoint } => (0x02, ieee, endpoint, GpAppId::Ieee),
+                    };
+                    let last_fc = self
+                        .gp_replay
+                        .as_ref()
+                        .and_then(|r| r.get_last_fc_ep(gp_app_id, device_id, endpoint));
+                    GpKeySnapshotEntry {
+                        app_id,
+                        device_id,
+                        endpoint,
+                        key: *entry.key,
+                        last_fc,
+                        sec_key_type: entry.sec_key_type & 0x07,
+                    }
+                })
+                .collect();
+            snap.gp_replay = self
+                .gp_replay
+                .as_ref()
+                .map(|replay| {
+                    replay
+                        .iter_entries_with_ep()
+                        .map(
+                            |(gp_app_id, device_id, endpoint, last_fc)| GpReplaySnapshotEntry {
+                                app_id: match gp_app_id {
+                                    GpAppId::SrcId => 0x00,
+                                    GpAppId::Ieee => 0x02,
+                                },
+                                device_id,
+                                endpoint,
+                                last_fc,
+                            },
+                        )
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut encoded = encode_snapshot(&snap);
+            let snap_hash = fxhash64(&encoded);
+            if self.last_saved_snapshot_hash == Some(snap_hash) {
+                encoded.zeroize();
+                self.snapshot_dirty = false;
+                self.rx_fc_snapshot_dirty = false;
+                self.last_snapshot_save_us = now_us;
+                return;
+            }
+            let persisted = self.server.nv_mut().try_set(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+                &encoded,
+            );
+            encoded.zeroize();
+            if persisted {
+                self.last_saved_snapshot_hash = Some(snap_hash);
+                self.snapshot_fail_until_us = None;
+                self.snapshot_dirty = false;
+                self.rx_fc_snapshot_dirty = false;
+                self.last_snapshot_save_us = now_us;
+            } else {
+                self.snapshot_dirty = true;
+                self.snapshot_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+            }
+        }
+    }
+
+    pub(super) fn read_persisted_fcs(&self) -> (u32, u32, bool) {
+        let nv = self.server.nv();
+        let (fc_nwk, fc_aps, host_fc_err) = match nv.try_len(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_FC,
+            NV_SUB_HOST_FC,
+        ) {
+            Err(()) => (0, 0, true),
+            Ok(None) => (0, 0, false),
+            Ok(Some(8)) => {
+                let mut fc_buf = [0u8; 8];
+                if nv.get_into(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_FC,
+                    NV_SUB_HOST_FC,
+                    &mut fc_buf,
+                ) == Some(8)
+                {
+                    (
+                        u32::from_le_bytes([fc_buf[0], fc_buf[1], fc_buf[2], fc_buf[3]]),
+                        u32::from_le_bytes([fc_buf[4], fc_buf[5], fc_buf[6], fc_buf[7]]),
+                        false,
+                    )
+                } else {
+                    (0, 0, true)
+                }
+            }
+            Ok(Some(_)) => (0, 0, false),
+        };
+        let (sec_mat_fc, sec_mat_err) =
+            match nv.try_len(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0) {
+                Err(()) => (0, true),
+                Ok(None) => (0, false),
+                Ok(Some(len)) if len >= 4 => {
+                    let mut sec_buf = [0u8; 12];
+                    if nv
+                        .get_into(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &mut sec_buf)
+                        .is_some_and(|n| n >= 4)
+                    {
+                        (
+                            u32::from_le_bytes([sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3]]),
+                            false,
+                        )
+                    } else {
+                        (0, true)
+                    }
+                }
+                Ok(Some(_)) => (0, false),
+            };
+        let (nwk_key_fc, nwk_key_err) =
+            match nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID) {
+                Err(()) => (0, true),
+                Ok(None) => (0, false),
+                Ok(Some(len)) if len >= 21 => {
+                    let mut nwkkey = Zeroizing::new([0u8; 21]);
+                    if nv
+                        .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
+                        .is_some_and(|n| n >= 21)
+                    {
+                        (
+                            u32::from_le_bytes([nwkkey[17], nwkkey[18], nwkkey[19], nwkkey[20]]),
+                            false,
+                        )
+                    } else {
+                        (0, true)
+                    }
+                }
+                Ok(Some(_)) => (0, false),
+            };
+        (
+            fc_nwk.max(sec_mat_fc.max(nwk_key_fc)),
+            fc_aps,
+            host_fc_err || sec_mat_err || nwk_key_err,
+        )
+    }
+
+    pub(super) fn persist_host_fc_now(&mut self, mirror_sec_material: bool, now_us: u64) -> bool {
+        if self.fc_fail_until_us.is_some_and(|until| now_us < until) {
+            return false;
+        }
+        if self.fc_needs_reconcile {
+            let (stored_nwk_fc, stored_aps_fc, io_err) = self.read_persisted_fcs();
+            if io_err {
+                self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                return false;
+            }
+            let backup_aps_fc = if self.aps_backup_fc_needs_reconcile {
+                let (max_backup_aps_fc, backup_io_err) = self.read_backup_max_aps_fc();
+                if backup_io_err {
+                    self.fc_needs_reconcile = true;
+                    self.aps_backup_fc_needs_reconcile = true;
+                    self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                    return false;
+                }
+                max_backup_aps_fc
+            } else {
+                0
+            };
+            if let Some(host) = self.host.as_mut() {
+                if stored_nwk_fc > 0 {
+                    host.raise_nwk_frame_counter(
+                        stored_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                    );
+                }
+                let max_aps_fc = stored_aps_fc.max(backup_aps_fc);
+                if max_aps_fc > 0 {
+                    host.raise_aps_frame_counter(
+                        max_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                    );
+                }
+            }
+            self.aps_backup_fc_needs_reconcile = false;
+            self.fc_needs_reconcile = false;
+        }
+        let Some(host) = self.host.as_ref() else {
+            return true;
+        };
+        let nwk_fc = host.nwk_frame_counter();
+        let aps_fc = host.aps_frame_counter();
+        let mut buf = [0u8; 8];
+        buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
+        buf[4..8].copy_from_slice(&aps_fc.to_le_bytes());
+        if !self
+            .server
+            .nv_mut()
+            .try_set(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC, &buf)
+        {
+            self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+            return false;
+        }
+        self.fc_fail_until_us = None;
+        if mirror_sec_material {
+            // Mirror the live NWK frame counter into EX_NWK_SEC_MATERIAL_TABLE[0..4]
+            // on FormNetwork / SoftReset; live SYS_NV_READ queries also overlay the
+            // latest in-RAM FC so hot 512-frame steps only touch NV_ITEM_HOST_FC.
+            let mut sec_buf = [0u8; 12];
+            if self.server.nv().get_into(
+                NV_SYS_ID_ZSTACK,
+                EX_NWK_SEC_MATERIAL_TABLE,
+                0,
+                &mut sec_buf,
+            ) == Some(12)
+            {
+                let prev = u32::from_le_bytes([sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3]]);
+                if nwk_fc > prev {
+                    sec_buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
+                    let _ = self.server.nv_mut().try_set(
+                        NV_SYS_ID_ZSTACK,
+                        EX_NWK_SEC_MATERIAL_TABLE,
+                        0,
+                        &sec_buf,
+                    );
+                }
+            }
+        }
+        self.persisted_nwk_fc = nwk_fc;
+        self.persisted_aps_fc = aps_fc;
+        true
+    }
+
+    fn fc_exceeds_safety_jump(&self) -> bool {
+        match self.host.as_ref() {
+            Some(host) => {
+                self.fc_needs_reconcile
+                    || self.persisted_nwk_fc == 0
+                    || self.persisted_aps_fc == 0
+                    || host
+                        .nwk_frame_counter()
+                        .saturating_sub(self.persisted_nwk_fc)
+                        >= FC_PERSIST_HARD_LIMIT
+                    || host
+                        .aps_frame_counter()
+                        .saturating_sub(self.persisted_aps_fc)
+                        >= FC_PERSIST_HARD_LIMIT
+            }
+            None => false,
+        }
+    }
+
+    pub(super) fn check_or_retry_fc_persist_blocked(&mut self, now_us: u64) -> bool {
+        if self.fc_exceeds_safety_jump() {
+            let _ = self.persist_host_fc_now(true, now_us);
+            self.fc_exceeds_safety_jump()
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn maybe_persist_host_fc(&mut self, now_us: u64) {
+        let needs_persist = match self.host.as_ref() {
+            Some(host) => {
+                host.nwk_frame_counter()
+                    .saturating_sub(self.persisted_nwk_fc)
+                    >= FC_PERSIST_STEP
+                    || host
+                        .aps_frame_counter()
+                        .saturating_sub(self.persisted_aps_fc)
+                        >= FC_PERSIST_STEP
+            }
+            None => false,
+        };
+        if needs_persist {
+            let _ = self.persist_host_fc_now(false, now_us);
+        }
+    }
+}
+
+/// Fast `#![no_std]` 64-bit FxHash for skipping identical NVS snapshot writes.
+fn fxhash64(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut hash: u64 = 0;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+    }
+    for &b in chunks.remainder() {
+        hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+    }
+    hash
+}

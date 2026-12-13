@@ -1,0 +1,750 @@
+//! Zigbee Burst & Storm Shaper:
+//! - Two-Gear 9-second BTT sliding-window NWK broadcast governor (<= 7 multi-hop broadcasts / 9 s)
+//! - Absolute-only semantic APS Groupcast coalescing (Off/On/Level/Color, preserving relative commands)
+//! - Multi-bulb Groupcast Coalescer (collapses e.g. 20-light Siri stampede within 100 ms into 1 APS Groupcast)
+//! - State-aware command deduplication (skips lights already known to be in the target state)
+//! - Paced unicast TX queue with APS ACK tracking, bounded retries (max 3 retries, 1,500 ms timeout), and dedup
+
+mod btt_governor;
+mod groupcast_coalescer;
+mod types;
+mod unicast_queue;
+
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+
+use crate::aps_zcl::{
+    build_zcl_read_attributes, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, ZCL_ATTR_ON_OFF,
+    ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
+};
+use crate::fxhash::FxHashMap;
+
+pub use types::{
+    BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaperConfig,
+    StormShaperStats, UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US,
+    DEFAULT_VERIFICATION_DELAY_US, DEFAULT_VERIFICATION_STAGGER_US,
+    DEFAULT_VERIFICATION_TIMEOUT_US, GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US,
+    INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US,
+    LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
+};
+pub(crate) use types::{HostScheduledTx, PendingOnOffMap, SmallGroupList};
+use types::{
+    record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
+    CoalescedGroupcastPayload, GroupcastKind, PendingVerification, QueuedBroadcast,
+    QueuedGroupcast, ScheduledSink,
+};
+
+/// Zigbee Burst & Storm Shaper.
+#[derive(Clone, Debug)]
+pub struct StormShaper {
+    config: StormShaperConfig,
+    /// Sliding-window timestamps (sorted ascending) of coordinator multi-hop broadcasts
+    /// emitted within the last `BTT_WINDOW_US` (9 s), capped at `BTT_MAX_ACTIVE` (7).
+    btt_tx_us: [u64; BTT_MAX_ACTIVE],
+    btt_tx_len: usize,
+    broadcast_queue: VecDeque<QueuedBroadcast>,
+    /// Coalesced APS Groupcasts awaiting Two-Gear 9 s BTT eligibility.
+    pending_groupcasts: VecDeque<QueuedGroupcast>,
+    /// Monotonic sequence counter ordering `pending_groupcasts` and `broadcast_queue` entries.
+    bcast_seq: u64,
+    /// Timestamp of most recent coordinator multi-hop broadcast (excludes 1-hop `Link Status`).
+    last_multihop_bcast_us: Option<u64>,
+    /// Timestamp of most recent broadcast of any kind (used for 50 ms `Link Status` radio spacing).
+    last_any_bcast_us: Option<u64>,
+    /// Registered Zigbee groups: `group_id -> sorted, deduped member short addresses`.
+    groups: FxHashMap<u16, Vec<u16>>,
+    /// Reverse index: `member short address -> registered group_ids`.
+    member_to_groups: FxHashMap<u16, SmallGroupList>,
+    /// Known light On/Off states `(is_on, updated_at_us)` for TTL-bounded state deduplication.
+    known_light_states: FxHashMap<u16, (bool, u64)>,
+    /// Timestamp of the most recent [`Self::tick_into`] call (used by [`Self::update_light_state`]).
+    last_tick_us: u64,
+    /// Pending `OnOff` commands collected in the current coalescing window.
+    pending_on_off: PendingOnOffMap,
+    /// Pending Level/Color ZCL commands collected in the current coalescing window.
+    pending_zcl: Vec<(u16, u8, CoalescedZclCmd)>,
+    coalesce_window_start_us: Option<u64>,
+    /// Paced unicast queue awaiting initial TX.
+    unicast_queue: VecDeque<UnicastTx>,
+    last_unicast_tx_us: Option<u64>,
+    /// In-flight unicasts awaiting APS ACK, keyed by `(dst_addr, aps_counter)`.
+    in_flight: FxHashMap<(u16, u8), UnicastTx>,
+    /// Earliest timeout timestamp across `in_flight` (`u64::MAX` when empty) for O(1) idle ticks.
+    next_in_flight_timeout_us: u64,
+    /// Optional post-Groupcast staggered unicast verification probes.
+    pending_verifications: Vec<PendingVerification>,
+    /// Count of `pending_verifications` entries with `!probe_sent`.
+    unsent_verifications: usize,
+    /// Earliest `due_at_us` across unsent `pending_verifications` (`u64::MAX` when none).
+    next_verification_due_us: u64,
+    /// Earliest expiry timestamp across ACKed `pending_verifications` (`u64::MAX` when none).
+    next_verification_expiry_us: u64,
+    next_aps_counter: u8,
+    next_zcl_tsn: u8,
+    stats: StormShaperStats,
+    /// Reusable scratch buffer for `Off` target short addresses during `flush_coalescer`.
+    targets_off_scratch: Vec<u16>,
+    /// Reusable scratch buffer for `On` target short addresses during `flush_coalescer`.
+    targets_on_scratch: Vec<u16>,
+    /// Reusable sorted scratch buffer for `(group_id, matched_count)` during `flush_coalescer`.
+    cand_scratch: Vec<(u16, usize)>,
+    /// Unified queue of superseded, purged, buffered, or failed TX confirms (both
+    /// `ack_request == true` unicasts and non-ACK unicasts / APS broadcasts) awaiting
+    /// host-side `AF_DATA_CONFIRM` resolution.
+    canceled_tx_confirms: Vec<CanceledTxConfirm>,
+}
+
+impl StormShaper {
+    pub fn new(config: StormShaperConfig) -> Self {
+        Self {
+            config,
+            btt_tx_us: [0; BTT_MAX_ACTIVE],
+            btt_tx_len: 0,
+            broadcast_queue: VecDeque::new(),
+            pending_groupcasts: VecDeque::new(),
+            bcast_seq: 0,
+            last_multihop_bcast_us: None,
+            last_any_bcast_us: None,
+            groups: FxHashMap::default(),
+            member_to_groups: FxHashMap::default(),
+            known_light_states: FxHashMap::default(),
+            last_tick_us: 0,
+            pending_on_off: PendingOnOffMap::default(),
+            pending_zcl: Vec::new(),
+            coalesce_window_start_us: None,
+            unicast_queue: VecDeque::new(),
+            last_unicast_tx_us: None,
+            in_flight: FxHashMap::default(),
+            next_in_flight_timeout_us: u64::MAX,
+            pending_verifications: Vec::new(),
+            unsent_verifications: 0,
+            next_verification_due_us: u64::MAX,
+            next_verification_expiry_us: u64::MAX,
+            next_aps_counter: 1,
+            next_zcl_tsn: 1,
+            stats: StormShaperStats::default(),
+            targets_off_scratch: Vec::new(),
+            targets_on_scratch: Vec::new(),
+            cand_scratch: Vec::new(),
+            canceled_tx_confirms: Vec::new(),
+        }
+    }
+
+
+    /// Record a canceled, superseded, buffered, or failed TX confirm.
+    pub fn record_canceled_tx_confirm(&mut self, entry: CanceledTxConfirm) {
+        record_canceled_tx_confirm(&mut self.canceled_tx_confirms, entry);
+    }
+
+
+    /// Drain all pending [`CanceledTxConfirm`] notifications so callers (e.g. ZNP
+    /// `PendingAfConfirm` / `PendingNonAckAfConfirm`) can resolve them immediately.
+    pub fn take_canceled_tx_confirms(&mut self) -> Vec<CanceledTxConfirm> {
+        core::mem::take(&mut self.canceled_tx_confirms)
+    }
+
+
+    pub fn config(&self) -> &StormShaperConfig {
+        &self.config
+    }
+
+
+    pub fn stats(&self) -> StormShaperStats {
+        self.stats
+    }
+
+
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.len()
+    }
+
+
+    pub fn queued_broadcast_count(&self) -> usize {
+        self.broadcast_queue.len()
+    }
+
+
+    pub fn queued_unicast_count(&self) -> usize {
+        self.unicast_queue.len()
+    }
+
+
+    /// Purge all buffered, in-flight, coalescing, verification, and cached-state entries
+    /// associated with `short_addr` (e.g., when a device leaves or its short address is reassigned).
+    pub fn purge_device(&mut self, short_addr: u16) {
+        if let Some(gids) = self.member_to_groups.remove(&short_addr) {
+            for &gid in gids.as_slice() {
+                let mut remove_group = false;
+                if let Some(members) = self.groups.get_mut(&gid) {
+                    if let Ok(pos) = members.binary_search(&short_addr) {
+                        members.remove(pos);
+                    }
+                    remove_group = members.is_empty();
+                }
+                if remove_group {
+                    self.groups.remove(&gid);
+                }
+            }
+        }
+        self.known_light_states.remove(&short_addr);
+        self.pending_on_off.remove(short_addr);
+        if !self.pending_zcl.is_empty() {
+            self.pending_zcl.retain(|(addr, _, _)| *addr != short_addr);
+        }
+        if self.pending_on_off.is_empty() && self.pending_zcl.is_empty() {
+            self.coalesce_window_start_us = None;
+        }
+        if !self.unicast_queue.is_empty() {
+            let canceled = &mut self.canceled_tx_confirms;
+            self.unicast_queue.retain(|tx| {
+                let remove = tx.dst_addr == short_addr;
+                if remove {
+                    record_canceled_tx_confirm(
+                        canceled,
+                        CanceledTxConfirm {
+                            is_ack: tx.ack_request,
+                            is_broadcast: false,
+                            dst_addr: tx.dst_addr,
+                            aps_counter: tx.aps_counter,
+                            is_superseded: false,
+                        },
+                    );
+                }
+                !remove
+            });
+        }
+        remove_in_flight_for_addr(
+            &mut self.in_flight,
+            &mut self.next_in_flight_timeout_us,
+            &mut self.canceled_tx_confirms,
+            false,
+            short_addr,
+            |_| true,
+        );
+        self.recompute_next_in_flight_timeout(self.last_tick_us);
+        if !self.pending_verifications.is_empty() {
+            let before = self.pending_verifications.len();
+            self.pending_verifications
+                .retain(|v| v.dst_addr != short_addr);
+            if self.pending_verifications.len() != before {
+                self.refresh_verification_wakeup();
+            }
+        }
+    }
+
+
+    /// Return the exact next timestamp (in microseconds) when [`Self::tick`] will have
+    /// scheduled work to perform (broadcast eligibility, coalescing flush, unicast pacing,
+    /// in-flight retry timeout, or verification probe/expiry), or `None` when completely idle.
+    pub fn next_wakeup_us(&self, now_us: u64) -> Option<u64> {
+        let mut earliest: Option<u64> = None;
+        let mut consider = |ts: u64| {
+            earliest = Some(match earliest {
+                Some(cur) => cur.min(ts),
+                None => ts,
+            });
+        };
+
+        if let Some(start) = self.coalesce_window_start_us {
+            consider(start.saturating_add(self.config.coalesce_window_us));
+        }
+        for item in &self.pending_groupcasts {
+            let blocked_by_barrier = self
+                .broadcast_queue
+                .iter()
+                .any(|q| q.is_group_barrier_for(item.group_id) && q.seq < item.seq);
+            if !blocked_by_barrier {
+                consider(self.btt_eligible_at_us(item.class, Some(item.enqueued_at_us), now_us));
+            }
+        }
+        for (idx, item) in self.broadcast_queue.iter().enumerate() {
+            let blocked_by_barrier = item.groupcast.is_some_and(|sem| {
+                self.broadcast_queue
+                    .iter()
+                    .take(idx)
+                    .any(|q| q.is_group_barrier_for(sem.group_id))
+            }) || item.group_barrier_id().is_some_and(|gid| {
+                self.pending_groupcasts
+                    .iter()
+                    .any(|pg| pg.group_id == gid && pg.seq < item.seq)
+                    || self.broadcast_queue.iter().take(idx).any(|q| {
+                        q.groupcast.is_some_and(|sem| sem.group_id == gid)
+                            || q.is_group_barrier_for(gid)
+                    })
+            });
+            if !blocked_by_barrier {
+                consider(self.broadcast_item_eligible_at_us(item, now_us));
+            }
+        }
+        if !self.unicast_queue.is_empty() {
+            let unicast_at = self.last_unicast_tx_us.map_or(now_us, |last| {
+                last.saturating_add(self.config.unicast_pacing_us)
+            });
+            consider(unicast_at);
+        }
+        if self.next_in_flight_timeout_us != u64::MAX {
+            consider(self.next_in_flight_timeout_us);
+        }
+        if self.unsent_verifications > 0 && self.next_verification_due_us != u64::MAX {
+            let unicast_at = self
+                .last_unicast_tx_us
+                .map_or(0, |last| last.saturating_add(self.config.unicast_pacing_us));
+            consider(self.next_verification_due_us.max(unicast_at));
+        }
+        if self.next_verification_expiry_us != u64::MAX {
+            consider(self.next_verification_expiry_us);
+        }
+
+        earliest.map(|ts| ts.max(now_us))
+    }
+
+
+    /// Advance the shaper to `now_us` and append all frames ready for transmission into `out`.
+    pub fn tick_into(&mut self, now_us: u64, out: &mut Vec<ScheduledTx>) {
+        self.tick_core(now_us, out);
+    }
+
+
+    /// Zero-clone tick path for [`crate::ZigbeeHost::tick`].
+    pub(crate) fn tick_host_into(&mut self, now_us: u64, out: &mut Vec<HostScheduledTx>) {
+        self.tick_core(now_us, out);
+    }
+
+
+    fn tick_core<S: ScheduledSink>(&mut self, now_us: u64, out: &mut S) {
+        self.last_tick_us = now_us;
+
+        // 0. Expire stale post-Groupcast PendingVerification entries whose APS ACK arrived
+        //    but whose ZCL ReadAttributesResponse was lost over the air (> 2 s), so they never
+        //    permanently block `group_safe_two_pointer`. Gated in O(1) on `next_verification_expiry_us`.
+        if now_us >= self.next_verification_expiry_us {
+            let mut next_expiry = u64::MAX;
+            self.pending_verifications.retain(|v| {
+                if v.probe_sent && v.probe_aps_counter.is_none() {
+                    if now_us.saturating_sub(v.probe_sent_at_us) >= DEFAULT_VERIFICATION_TIMEOUT_US
+                    {
+                        return false;
+                    }
+                    next_expiry = next_expiry.min(
+                        v.probe_sent_at_us
+                            .saturating_add(DEFAULT_VERIFICATION_TIMEOUT_US),
+                    );
+                }
+                true
+            });
+            self.next_verification_expiry_us = next_expiry;
+        }
+
+        // 1. Flush multi-bulb coalescing window if elapsed (before retry timeout checks so
+        //    any superseded CLUSTER_ON_OFF in-flight unicast is cancelled before retrying).
+        if let Some(start) = self.coalesce_window_start_us {
+            if now_us.saturating_sub(start) >= self.config.coalesce_window_us {
+                self.flush_coalescer(now_us);
+            }
+        }
+
+        // 2. Check in-flight APS unicasts for retry timeouts in a single pass (O(1) gated),
+        //    pacing retries via `can_send_unicast` (at most 1 retry per tick) so bursts never
+        //    starve concurrent Thread CSL windows.
+        let mut can_send_unicast = match self.last_unicast_tx_us {
+            None => true,
+            Some(last) => now_us.saturating_sub(last) >= self.config.unicast_pacing_us,
+        };
+        if !self.in_flight.is_empty() && now_us >= self.next_in_flight_timeout_us {
+            let ack_timeout_us = self.config.aps_ack_timeout_us;
+            let unicast_pacing_us = self.config.unicast_pacing_us;
+            let max_retries = self.config.max_aps_retries;
+            let stats = &mut self.stats;
+            let pending_verifications = &mut self.pending_verifications;
+            let last_unicast_tx_us = &mut self.last_unicast_tx_us;
+            let mut next_timeout = u64::MAX;
+            self.in_flight.retain(|_, tx| {
+                if now_us.saturating_sub(tx.last_tx_us) >= ack_timeout_us {
+                    if tx.retries < max_retries {
+                        if can_send_unicast {
+                            tx.retries += 1;
+                            tx.last_tx_us = now_us;
+                            *last_unicast_tx_us = Some(now_us);
+                            can_send_unicast = false;
+                            next_timeout = next_timeout.min(now_us.saturating_add(ack_timeout_us));
+                            stats.aps_retries_sent += 1;
+                            if tx.retries >= 2 {
+                                out.on_route_failover(tx.dst_addr);
+                            }
+                            out.push_unicast_retry(tx);
+                        } else {
+                            let retry_ready_at = (*last_unicast_tx_us)
+                                .map_or(now_us, |last| last.saturating_add(unicast_pacing_us));
+                            next_timeout = next_timeout.min(retry_ready_at);
+                        }
+                        true
+                    } else {
+                        stats.aps_tx_failures += 1;
+                        out.on_route_failover(tx.dst_addr);
+                        out.on_aps_tx_failed(tx.dst_addr, tx.aps_counter);
+                        if tx.cluster_id == CLUSTER_ON_OFF
+                            && tx.dst_ep == 1
+                            && !pending_verifications.is_empty()
+                        {
+                            let dst = tx.dst_addr;
+                            let cnt = tx.aps_counter;
+                            pending_verifications.retain(|v| {
+                                !(v.dst_addr == dst && v.probe_aps_counter == Some(cnt))
+                            });
+                        }
+                        false
+                    }
+                } else {
+                    next_timeout = next_timeout.min(tx.last_tx_us.saturating_add(ack_timeout_us));
+                    true
+                }
+            });
+            self.next_in_flight_timeout_us = next_timeout;
+        }
+
+        // 2.5 & 3. Arbitrate BTT-governed coalesced APS Groupcasts (`pending_groupcasts`) and
+        //          NWK broadcasts (`broadcast_queue`) under the Two-Gear 9-second BTT governor
+        //          so a `Priority` (`Off`/`On`) item in `broadcast_queue` is never preempted by
+        //          an `Interactive` (`Level`/`Color`) item in `pending_groupcasts`.
+        if !self.pending_groupcasts.is_empty() || !self.broadcast_queue.is_empty() {
+            self.prune_btt(now_us);
+            for item in &mut self.broadcast_queue {
+                if item.enqueued_at_us.is_none() {
+                    item.enqueued_at_us = Some(now_us);
+                }
+            }
+            #[inline]
+            fn class_rank(class: BroadcastClass) -> u8 {
+                match class {
+                    BroadcastClass::Priority => 0,
+                    BroadcastClass::Interactive => 1,
+                    BroadcastClass::General => 2,
+                    BroadcastClass::LinkStatus1Hop => 3,
+                }
+            }
+
+            let pg_eligible = self.pending_groupcasts.iter().position(|item| {
+                let blocked_by_barrier = self
+                    .broadcast_queue
+                    .iter()
+                    .any(|q| q.is_group_barrier_for(item.group_id) && q.seq < item.seq);
+                !blocked_by_barrier
+                    && self.btt_eligible_at_us(item.class, Some(item.enqueued_at_us), now_us)
+                        <= now_us
+            });
+            let mut bq_eligible: Option<(usize, u8)> = None;
+            for (idx, item) in self.broadcast_queue.iter().enumerate() {
+                let blocked_by_barrier = item.groupcast.is_some_and(|sem| {
+                    self.broadcast_queue
+                        .iter()
+                        .take(idx)
+                        .any(|q| q.is_group_barrier_for(sem.group_id))
+                }) || item.group_barrier_id().is_some_and(|gid| {
+                    self.pending_groupcasts
+                        .iter()
+                        .any(|pg| pg.group_id == gid && pg.seq < item.seq)
+                        || self.broadcast_queue.iter().take(idx).any(|q| {
+                            q.groupcast.is_some_and(|sem| sem.group_id == gid)
+                                || q.is_group_barrier_for(gid)
+                        })
+                });
+                if !blocked_by_barrier && self.broadcast_item_eligible_at_us(item, now_us) <= now_us
+                {
+                    let rank = class_rank(item.class);
+                    if bq_eligible.is_none_or(|(_, best_rank)| rank < best_rank) {
+                        bq_eligible = Some((idx, rank));
+                        if rank == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let bq_eligible = bq_eligible.map(|(idx, _)| idx);
+
+            let pick_bq = match (pg_eligible, bq_eligible) {
+                (Some(pi), Some(bi)) => {
+                    let bq_rank = class_rank(self.broadcast_queue[bi].class);
+                    let pg_rank = class_rank(self.pending_groupcasts[pi].class);
+                    bq_rank < pg_rank
+                        || (bq_rank == pg_rank
+                            && self.broadcast_queue[bi].seq < self.pending_groupcasts[pi].seq)
+                }
+                (None, Some(_)) => true,
+                _ => false,
+            };
+
+            if pick_bq {
+                if let Some(bi) = bq_eligible {
+                    if let Some(item) = self.broadcast_queue.remove(bi) {
+                        if item.class == BroadcastClass::LinkStatus1Hop {
+                            self.last_any_bcast_us = Some(now_us);
+                        } else {
+                            self.record_multihop_bcast(now_us);
+                        }
+                        if let Some(sem) = item.groupcast {
+                            let target_on = match sem.kind {
+                                GroupcastKind::Off => Some(false),
+                                GroupcastKind::On | GroupcastKind::Level { with_on_off: true } => {
+                                    Some(true)
+                                }
+                                GroupcastKind::Level { with_on_off: false }
+                                | GroupcastKind::Color(_) => None,
+                            };
+                            if let Some(expected_on) = target_on {
+                                if let Some(members) = self.groups.get(&sem.group_id) {
+                                    for &member in members {
+                                        if matches!(
+                                            self.known_light_states.get(&member),
+                                            Some(&(st, _)) if st != expected_on
+                                        ) {
+                                            self.known_light_states.remove(&member);
+                                        }
+                                    }
+                                }
+                                self.cancel_group_verifications_if(sem.group_id, |v| {
+                                    v.expected_on != expected_on
+                                });
+                            }
+                        } else if let Some((group_id, expected_on_opt)) = item.group_state_mutation
+                        {
+                            if let Some(expected_on) = expected_on_opt {
+                                if let Some(members) = self.groups.get(&group_id) {
+                                    for &member in members {
+                                        if matches!(
+                                            self.known_light_states.get(&member),
+                                            Some(&(st, _)) if st != expected_on
+                                        ) {
+                                            self.known_light_states.remove(&member);
+                                        }
+                                    }
+                                }
+                                self.cancel_group_verifications_if(group_id, |v| {
+                                    v.expected_on != expected_on
+                                });
+                            } else {
+                                if let Some(members) = self.groups.get(&group_id) {
+                                    for &member in members {
+                                        self.known_light_states.remove(&member);
+                                    }
+                                }
+                                self.cancel_group_verifications_if(group_id, |_| true);
+                            }
+                        }
+                        self.stats.broadcasts_sent += 1;
+                        out.push_broadcast(item.tx);
+                    }
+                }
+            } else if let Some(pi) = pg_eligible {
+                if let Some(item) = self.pending_groupcasts.remove(pi) {
+                    self.record_multihop_bcast(now_us);
+                    match item.payload {
+                        CoalescedGroupcastPayload::OnOff { on } => {
+                            if let Some(members) = self.groups.get(&item.group_id) {
+                                for &member in members {
+                                    if matches!(
+                                        self.known_light_states.get(&member),
+                                        Some(&(st, _)) if st != on
+                                    ) {
+                                        self.known_light_states.remove(&member);
+                                    }
+                                }
+                            }
+                            out.push_groupcast(item.group_id, on);
+                            self.schedule_group_verifications(item.group_id, on, now_us);
+                        }
+                        CoalescedGroupcastPayload::Zcl { src_ep, cmd } => {
+                            if cmd.cluster_id == CLUSTER_LEVEL_CONTROL
+                                && cmd.cmd_id == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
+                                && cmd.payload_len >= 1
+                            {
+                                let expected_on = cmd.payload[0] > 0;
+                                self.cancel_group_verifications_if(item.group_id, |v| {
+                                    v.expected_on != expected_on
+                                });
+                                if let Some(members) = self.groups.get(&item.group_id) {
+                                    for &member in members {
+                                        if matches!(
+                                            self.known_light_states.get(&member),
+                                            Some(&(st, _)) if st != expected_on
+                                        ) {
+                                            self.known_light_states.remove(&member);
+                                        }
+                                    }
+                                }
+                            }
+                            out.push_groupcast_zcl(item.group_id, src_ep, cmd);
+                        }
+                    }
+                }
+            } else {
+                for idx in 0..self.pending_groupcasts.len() {
+                    let throttled = !self.pending_groupcasts[idx].throttled_counted
+                        && self.is_btt_throttled(self.pending_groupcasts[idx].class, now_us);
+                    if throttled {
+                        self.pending_groupcasts[idx].throttled_counted = true;
+                        self.stats.broadcasts_throttled += 1;
+                    }
+                }
+                for idx in 0..self.broadcast_queue.len() {
+                    let throttled = !self.broadcast_queue[idx].throttled_counted
+                        && self.is_broadcast_btt_throttled(&self.broadcast_queue[idx], now_us);
+                    if throttled {
+                        self.broadcast_queue[idx].throttled_counted = true;
+                        self.stats.broadcasts_throttled += 1;
+                    }
+                }
+            }
+        }
+
+        // 4. Drain paced unicast queue (or emit a due post-Groupcast verification probe).
+        let has_due_verification =
+            self.unsent_verifications > 0 && now_us >= self.next_verification_due_us;
+        if can_send_unicast && (!self.unicast_queue.is_empty() || has_due_verification) {
+            if let Some(mut tx) = self.unicast_queue.pop_front() {
+                if tx.dst_ep == 1 && tx.payload.len() >= 3 && (tx.payload[0] & 0x0F) == 0x01 {
+                    let cmd_id = tx.payload[2];
+                    let invalidate = match tx.cluster_id {
+                        CLUSTER_ON_OFF => match cmd_id {
+                            0x00 | 0x40 => matches!(
+                                self.known_light_states.get(&tx.dst_addr),
+                                Some(&(true, _))
+                            ),
+                            0x01 | 0x41 | 0x42 => matches!(
+                                self.known_light_states.get(&tx.dst_addr),
+                                Some(&(false, _))
+                            ),
+                            0x02 => true,
+                            _ => false,
+                        },
+                        CLUSTER_LEVEL_CONTROL if cmd_id == 0x04 => {
+                            if let Some(target_on) = tx.payload.get(3).map(|&lvl| lvl > 0) {
+                                matches!(
+                                    self.known_light_states.get(&tx.dst_addr),
+                                    Some(&(st, _)) if st != target_on
+                                )
+                            } else {
+                                false
+                            }
+                        }
+                        CLUSTER_LEVEL_CONTROL if matches!(cmd_id, 0x05 | 0x06) => true,
+                        _ => false,
+                    };
+                    if invalidate {
+                        self.known_light_states.remove(&tx.dst_addr);
+                    }
+                    if Self::is_state_mutating_on_off_or_level(
+                        tx.cluster_id,
+                        tx.dst_ep,
+                        &tx.payload,
+                    ) {
+                        self.cancel_pending_verifications_for(tx.dst_addr, |_| true);
+                    }
+                }
+                tx.last_tx_us = now_us;
+                self.last_unicast_tx_us = Some(now_us);
+                self.stats.unicasts_sent += 1;
+                if tx.ack_request {
+                    self.next_in_flight_timeout_us = self
+                        .next_in_flight_timeout_us
+                        .min(now_us.saturating_add(self.config.aps_ack_timeout_us));
+                    out.insert_and_push_unicast(&mut self.in_flight, tx);
+                } else {
+                    out.push_unicast_no_ack(tx);
+                }
+            } else if has_due_verification {
+                let mut best_idx: Option<usize> = None;
+                for (i, v) in self.pending_verifications.iter().enumerate() {
+                    if !v.probe_sent && now_us >= v.due_at_us {
+                        match best_idx {
+                            None => best_idx = Some(i),
+                            Some(bi) if v.due_at_us < self.pending_verifications[bi].due_at_us => {
+                                best_idx = Some(i);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some(idx) = best_idx {
+                    let dst_addr = self.pending_verifications[idx].dst_addr;
+                    let tsn = self.alloc_zcl_tsn();
+                    let aps_counter = self.alloc_aps_counter_for(dst_addr);
+                    self.pending_verifications[idx].probe_sent = true;
+                    self.pending_verifications[idx].probe_sent_at_us = now_us;
+                    self.pending_verifications[idx].probe_aps_counter = Some(aps_counter);
+                    self.unsent_verifications = self.unsent_verifications.saturating_sub(1);
+                    if self.unsent_verifications == 0 {
+                        self.next_verification_due_us = u64::MAX;
+                    } else {
+                        self.refresh_verification_wakeup();
+                    }
+                    let payload = build_zcl_read_attributes(tsn, &[ZCL_ATTR_ON_OFF]);
+                    let tx = UnicastTx {
+                        dst_addr,
+                        dst_ep: 1,
+                        src_ep: 1,
+                        cluster_id: CLUSTER_ON_OFF,
+                        profile_id: PROFILE_HA,
+                        aps_counter,
+                        ack_request: true,
+                        skip_routing: false,
+                        radius: 30,
+                        payload,
+                        retries: 0,
+                        last_tx_us: now_us,
+                    };
+                    self.last_unicast_tx_us = Some(now_us);
+                    self.stats.unicasts_sent += 1;
+                    self.stats.verification_probes_sent += 1;
+                    self.next_in_flight_timeout_us = self
+                        .next_in_flight_timeout_us
+                        .min(now_us.saturating_add(self.config.aps_ack_timeout_us));
+                    out.insert_and_push_unicast(&mut self.in_flight, tx);
+                }
+            }
+        }
+    }
+
+
+    /// Advance the shaper to `now_us` and return all frames ready for transmission.
+    pub fn tick(&mut self, now_us: u64) -> Vec<ScheduledTx> {
+        let mut out = Vec::new();
+        self.tick_into(now_us, &mut out);
+        out
+    }
+
+
+    /// Allocate the next monotonic APS counter.
+    pub fn alloc_aps_counter(&mut self) -> u8 {
+        let c = self.next_aps_counter;
+        self.next_aps_counter = self.next_aps_counter.wrapping_add(1);
+        c
+    }
+
+
+    /// Allocate an APS counter for `dst_addr` that does not collide with any currently
+    /// in-flight or queued unicast to `dst_addr` (probing up to 256 values).
+    fn alloc_aps_counter_for(&mut self, dst_addr: u16) -> u8 {
+        for _ in 0..256 {
+            let c = self.next_aps_counter;
+            self.next_aps_counter = self.next_aps_counter.wrapping_add(1);
+            let busy = self.in_flight.contains_key(&(dst_addr, c))
+                || self
+                    .unicast_queue
+                    .iter()
+                    .any(|u| u.dst_addr == dst_addr && u.aps_counter == c);
+            if !busy {
+                return c;
+            }
+        }
+        self.alloc_aps_counter()
+    }
+
+
+    /// Allocate the next monotonic ZCL transaction sequence number.
+    pub fn alloc_zcl_tsn(&mut self) -> u8 {
+        let t = self.next_zcl_tsn;
+        self.next_zcl_tsn = self.next_zcl_tsn.wrapping_add(1);
+        t
+    }
+
+}

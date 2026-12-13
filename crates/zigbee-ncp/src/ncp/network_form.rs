@@ -1,0 +1,990 @@
+//! Coordinator network formation (`handle_form_network`), Z-Stack backup NV restore,
+//! and backup APS frame counter scanning.
+
+use ieee802154_core::spinel::SpinelProp;
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
+use zigbee_host::{
+    decode_snapshot, derive_domain_key, GpAppId, LocalEndpointDesc, ZigbeeHost, ZigbeeHostConfig,
+    LINK_STATUS_JITTER_US, SNAPSHOT_FC_SAFETY_JUMP,
+};
+use zigbee_znp::nv::{
+    EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_TCLK_TABLE, NV_APS_LINK_KEY_TABLE,
+    NV_NIB, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, NV_PRECFGKEY, NV_SYS_ID_OSAL,
+    NV_SYS_ID_ZSTACK, NV_TCLK_SEED,
+};
+use zigbee_znp::{NvStore, UtilAssocFindDeviceRsp};
+
+use crate::zstack_mt_swra198::mt_gp::{new_boxed_gp_replay, GpKeyEntry, GpKeyId, MAX_GP_KEYS};
+use super::{
+    ZigbeeNcp, COORD_SHORT_ADDR, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
+};
+
+/// Default fallback 128-bit Zigbee network key when the host forms a network
+/// without first writing `NV_PRECFGKEY` and no `tclk_seed` was supplied.
+const FALLBACK_NETWORK_KEY: [u8; 16] = [
+    0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0D,
+];
+
+/// Delay after coordinator network start before sending the one-shot post-boot Many-to-One
+/// Route Request (`MTORR`) so routers report their `Route Record`s (2 seconds).
+const BOOT_MTORR_DELAY_US: u64 = 2_000_000;
+
+impl<N: NvStore> ZigbeeNcp<N> {
+    #[cold]
+    #[inline(never)]
+    pub(super) fn handle_form_network(
+        &mut self,
+        channel_mask: u32,
+        pan_id: u16,
+        extended_pan_id: [u8; 8],
+        network_key: Option<Zeroizing<[u8; 16]>>,
+        now_us: u64,
+    ) {
+        self.server.clear_assoc_devices();
+        self.assoc_device_ieee.clear();
+        self.pending_channel_switch = None;
+        self.pending_af_confirms.clear();
+        self.pending_spinel_tx.clear();
+        self.pending_non_ack_af_confirms.clear();
+        // MM12-3: Always clear prior Green Power state before forming/restoring a network.
+        self.gp_replay = None;
+        self.gp_keys.clear();
+        self.gp_commissioning_until_us = None;
+        self.gp_commissioning_exit_on_pairing = false;
+        self.gp_unverified_dedup.clear();
+        self.persisted_nwk_fc = 0;
+        self.persisted_aps_fc = 0;
+        self.fc_fail_until_us = None;
+        self.snapshot_fail_until_us = None;
+        self.last_saved_snapshot_hash = None;
+        self.snapshot_dirty = false;
+        self.rx_fc_snapshot_dirty = false;
+        let nwk_cfg_io_err = !self.server.reconcile_nwk_cfg();
+        // LL5-2 / MM6-1: Refresh local pan_id / extended_pan_id / channel_mask after `reconcile_nwk_cfg()`.
+        let channel_mask = if !nwk_cfg_io_err {
+            self.server.primary_channel_mask()
+        } else {
+            channel_mask
+        };
+        let pan_id = if !nwk_cfg_io_err {
+            self.server.pan_id()
+        } else {
+            pan_id
+        };
+        let extended_pan_id = if !nwk_cfg_io_err {
+            self.server.extended_pan_id()
+        } else {
+            extended_pan_id
+        };
+        let server_ch = self.server.channel();
+        let channel = if (11..=26).contains(&server_ch) && (channel_mask & (1u32 << server_ch)) != 0
+        {
+            server_ch
+        } else {
+            first_channel_from_mask(channel_mask).unwrap_or(server_ch)
+        };
+        let ext_pan_u64 = u64::from_le_bytes(extended_pan_id);
+        let extaddr_io_err = !self.server.reconcile_extaddr();
+        let coord_ieee = u64::from_le_bytes(self.server.ieee_addr());
+        self.coordinator_ieee = coord_ieee;
+
+        // Load any persisted CoordinatorSnapshot from internal NV storage (zeroizing raw key bytes).
+        let (persisted_snap, snapshot_io_err) = match self.server.nv().try_len(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT,
+        ) {
+            Err(()) => (None, true),
+            Ok(None) => (None, false),
+            Ok(Some(_)) => match self.server.nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+            ) {
+                Some(mut raw) => {
+                    let decoded = decode_snapshot(&raw).ok();
+                    raw.zeroize();
+                    (decoded, false)
+                }
+                None => (None, true),
+            },
+        };
+
+        // Load any persisted hot NWK/APS frame counters from NV_ITEM_HOST_FC,
+        // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
+        let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
+        self.fc_needs_reconcile = fc_io_err;
+        self.aps_backup_fc_needs_reconcile = false;
+
+        // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
+        // `snapshot_write_blocked`, and `save_snapshot_now`.
+        let (probed_precfg_key, precfg_io_err) = match self.server.nv().try_len(
+            NV_SYS_ID_OSAL,
+            NV_PRECFGKEY,
+            NV_OSAL_SUB_ID,
+        ) {
+            Err(()) => (None, true),
+            Ok(None) => (None, false),
+            Ok(Some(_)) => {
+                let mut buf = Zeroizing::new([0u8; 16]);
+                match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_PRECFGKEY,
+                    NV_OSAL_SUB_ID,
+                    &mut buf[..],
+                ) {
+                    Some(16) if *buf != [0u8; 16] => (Some(buf), false),
+                    Some(_) => (None, false),
+                    None => (None, true),
+                }
+            }
+        };
+        let (probed_active_key, probed_active_key_seq, active_io_err) =
+            match self.server.nv().try_len(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_OSAL_SUB_ID,
+            ) {
+                Err(()) => (None, None, true),
+                Ok(None) => (None, None, false),
+                Ok(Some(_)) => {
+                    let mut buf = Zeroizing::new([0u8; 17]);
+                    match self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ACTIVE_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                        &mut buf[..],
+                    ) {
+                        Some(n) if n >= 17 => {
+                            let mut k = Zeroizing::new([0u8; 16]);
+                            k.copy_from_slice(&buf[1..17]);
+                            let k_opt = (*k != [0u8; 16]).then_some(k);
+                            (k_opt, Some(buf[0]), false)
+                        }
+                        Some(n) if n >= 1 => (None, Some(buf[0]), false),
+                        Some(_) => (None, None, false),
+                        None => (None, None, true),
+                    }
+                }
+            };
+        let has_precfg_key = probed_precfg_key.is_some();
+        let has_active_key = probed_active_key.is_some();
+        self.snapshot_write_blocked =
+            snapshot_io_err || extaddr_io_err || nwk_cfg_io_err || precfg_io_err || active_io_err;
+
+        // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
+        // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109].
+        let network_key_seq_num = if let Some(seq) = probed_active_key_seq {
+            seq
+        } else {
+            let mut nwkkey = Zeroizing::new([0u8; 21]);
+            if self
+                .server
+                .nv()
+                .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
+                .is_some_and(|n| n >= 1)
+            {
+                nwkkey[0]
+            } else {
+                0
+            }
+        };
+        let nwk_update_id = {
+            let mut nib_buf = [0u8; 110];
+            if self
+                .server
+                .nv()
+                .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib_buf)
+                == Some(110)
+            {
+                nib_buf[109]
+            } else {
+                0
+            }
+        };
+
+        let key: Zeroizing<[u8; 16]> = network_key
+            .filter(|k| **k != [0u8; 16])
+            .or(probed_active_key)
+            .or(probed_precfg_key)
+            .unwrap_or_else(|| {
+                if let Some(ref snap) = persisted_snap {
+                    if snap.ext_addr == coord_ieee
+                        && snap.pan_id == pan_id
+                        && (ext_pan_u64 == 0 || snap.extended_pan_id == ext_pan_u64)
+                        && snap.network_key != [0u8; 16]
+                    {
+                        return Zeroizing::new(snap.network_key);
+                    }
+                }
+                Zeroizing::new(self.derive_default_network_key())
+            });
+
+        let safe_persisted_nwk_fc = if persisted_nwk_fc > 0 {
+            persisted_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP)
+        } else {
+            0
+        };
+        let safe_persisted_aps_fc = if fc_aps > 0 {
+            fc_aps.saturating_add(SNAPSHOT_FC_SAFETY_JUMP)
+        } else {
+            0
+        };
+
+        let mut cfg = ZigbeeHostConfig::new(pan_id, coord_ieee, *key, channel);
+        if ext_pan_u64 != 0 {
+            cfg.extended_pan_id = ext_pan_u64;
+        }
+        cfg.network_key_seq_num = network_key_seq_num;
+        cfg.nwk_update_id = nwk_update_id;
+        cfg.tclk_rng_seed = self.tclk_seed;
+        // Zigbee PRO (05-3474-22 §4.3.1.1): NWK-layer secured frames SHALL set
+        // ExtendedNonce = 1 (only APS security permits ExtendedNonce = 0).
+        cfg.compact_unicast_nonce = false;
+        cfg.initial_nwk_frame_counter = self.init_nwk_fc.max(safe_persisted_nwk_fc).max(1);
+        cfg.initial_aps_frame_counter = self.init_aps_fc.max(safe_persisted_aps_fc).max(1);
+        cfg.tc_require_key_exchange = self.server.tc_require_key_exchange();
+        cfg.allow_rejoins_with_well_known_key = !self.server.tc_require_key_exchange();
+        cfg.mtorr_period_us = Some(120_000_000);
+        cfg.passive_ack_retries = 2;
+
+        let mut host = ZigbeeHost::new_boxed(cfg);
+        // Disable StormShaper's cached On/Off state-dedup TTL in NCP mode so explicit Z2M
+        // `On`/`Off` commands are never silently suppressed by stale cached state.
+        host.set_state_ttl_us(0);
+        host.set_next_mtorr_due_us(now_us.saturating_add(120_000_000));
+        host.set_periodic_link_status(true);
+        host.set_link_status_jitter_us(LINK_STATUS_JITTER_US);
+        host.set_join_uses_install_code_key(self.server.join_uses_install_code_key());
+
+        // Restore persisted devices, link keys, and frame counters (ZigbeeHost::restore_snapshot
+        // applies the +1024 FC safety jump) when resuming the same network.
+        let mut restored = false;
+        let mut channel_changed = false;
+        if let Some(mut snap) = persisted_snap {
+            if snap.ext_addr == coord_ieee
+                && snap.pan_id == pan_id
+                && (ext_pan_u64 == 0 || snap.extended_pan_id == ext_pan_u64)
+                && bool::from(snap.network_key.ct_eq(&*key))
+            {
+                channel_changed = snap.channel != channel;
+                snap.channel = channel;
+                snap.nwk_update_id = snap.nwk_update_id.max(nwk_update_id);
+                snap.network_key_seq_num = snap.network_key_seq_num.max(network_key_seq_num);
+                snap.outgoing_nwk_fc = snap
+                    .outgoing_nwk_fc
+                    .max(persisted_nwk_fc)
+                    .max(self.init_nwk_fc);
+                snap.outgoing_aps_fc = snap.outgoing_aps_fc.max(fc_aps).max(self.init_aps_fc);
+                host.restore_snapshot(&snap);
+                let _ = host.take_addr_table_dirty();
+                let _ = host.take_rx_fc_dirty();
+                for dev in &snap.devices {
+                    if dev.short_addr != COORD_SHORT_ADDR && dev.short_addr < 0xFFF8 {
+                        let before_first = self.server.assoc_devices().first().copied();
+                        self.server
+                            .register_device_addr(dev.ieee_addr.to_le_bytes(), dev.short_addr);
+                        self.assoc_device_ieee.insert(dev.short_addr, dev.ieee_addr);
+                        if let Some(evicted) = before_first {
+                            if evicted != dev.short_addr
+                                && !self.server.assoc_devices().contains(&evicted)
+                            {
+                                self.assoc_device_ieee.remove(&evicted);
+                            }
+                        }
+                        let rel = if !dev.is_end_device {
+                            0x05
+                        } else if dev.rx_on_when_idle {
+                            0x02
+                        } else {
+                            0x01
+                        };
+                        self.server.set_assoc_node_relation(dev.short_addr, rel);
+                    }
+                }
+                self.gp_keys.clear();
+                self.gp_replay = None;
+                self.gp_commissioning_until_us = None;
+                self.gp_commissioning_exit_on_pairing = false;
+                self.gp_unverified_dedup.clear();
+                for entry in snap.gp_keys.iter().take(MAX_GP_KEYS) {
+                    let key_id = match entry.app_id {
+                        0x00 if entry.device_id != 0 && entry.device_id <= u64::from(u32::MAX) => {
+                            Some(GpKeyId::SrcId(entry.device_id as u32))
+                        }
+                        0x02 if entry.device_id != 0 => Some(GpKeyId::Ieee {
+                            ieee: entry.device_id,
+                            endpoint: entry.endpoint,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(key_id) = key_id {
+                        if entry.key != [0u8; 16] {
+                            let restored_key_type = if (entry.sec_key_type & 0x07) != 0 {
+                                entry.sec_key_type & 0x07
+                            } else if bool::from(entry.key.ct_eq(&key[..])) {
+                                1
+                            } else {
+                                4
+                            };
+                            if let Some(existing) = self.gp_keys.iter_mut().find(|e| e.id == key_id)
+                            {
+                                *existing.key = entry.key;
+                                existing.sec_key_type = restored_key_type;
+                            } else {
+                                self.gp_keys.push(GpKeyEntry {
+                                    id: key_id,
+                                    key: Zeroizing::new(entry.key),
+                                    sec_key_type: restored_key_type,
+                                });
+                            }
+                            if let Some(last_fc) = entry.last_fc {
+                                let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
+                                let is_individual = matches!(restored_key_type & 0x07, 4 | 7)
+                                    || (restored_key_type == 0
+                                        && !bool::from(entry.key.ct_eq(&key[..])));
+                                self.gp_replay
+                                    .get_or_insert_with(new_boxed_gp_replay)
+                                    .seed_last_fc_ep_with_key_type(
+                                        gp_app_id,
+                                        dev_id,
+                                        ep,
+                                        last_fc,
+                                        is_individual,
+                                    );
+                            }
+                        }
+                    }
+                }
+                for entry in &snap.gp_replay {
+                    let gp_app_id = match entry.app_id {
+                        0x00 if entry.device_id != 0 && entry.device_id <= u64::from(u32::MAX) => {
+                            Some(GpAppId::SrcId)
+                        }
+                        0x02 if entry.device_id != 0 => Some(GpAppId::Ieee),
+                        _ => None,
+                    };
+                    if let Some(gp_app_id) = gp_app_id {
+                        let is_individual = self.gp_keys.iter().any(|k| {
+                            let key_is_individual = matches!(k.sec_key_type & 0x07, 4 | 7)
+                                || (k.sec_key_type == 0 && !bool::from(k.key.ct_eq(&key[..])));
+                            key_is_individual
+                                && match (&k.id, gp_app_id) {
+                                    (GpKeyId::SrcId(src_id), GpAppId::SrcId) => {
+                                        u64::from(*src_id) == entry.device_id
+                                    }
+                                    (GpKeyId::Ieee { ieee, endpoint }, GpAppId::Ieee) => {
+                                        *ieee == entry.device_id
+                                            && (*endpoint == entry.endpoint
+                                                || *endpoint == 0x00
+                                                || *endpoint == 0xFF
+                                                || entry.endpoint == 0x00
+                                                || entry.endpoint == 0xFF)
+                                    }
+                                    _ => false,
+                                }
+                        });
+                        self.gp_replay
+                            .get_or_insert_with(new_boxed_gp_replay)
+                            .seed_last_fc_ep_with_key_type(
+                                gp_app_id,
+                                entry.device_id,
+                                entry.endpoint,
+                                entry.last_fc,
+                                is_individual,
+                            );
+                    }
+                }
+                restored = true;
+            }
+        }
+
+        // If no internal CoordinatorSnapshot matched (e.g. fresh Z-Stack 3.x backup restore
+        // from zigbee-herdsman / zigpy-znp), import paired devices from EX_ADDRMGR
+        // (and any per-device APS link keys from EX_TCLK_TABLE / EX_APS_KEY_DATA_TABLE).
+        if !restored {
+            for sub_id in 0u16..256 {
+                match self
+                    .server
+                    .nv()
+                    .try_len(NV_SYS_ID_ZSTACK, EX_ADDRMGR, sub_id)
+                {
+                    Err(()) => {
+                        self.snapshot_write_blocked = true;
+                        continue;
+                    }
+                    Ok(None) => continue,
+                    Ok(Some(_)) => {}
+                }
+                let mut buf = [0u8; 11];
+                match self
+                    .server
+                    .nv()
+                    .get_into(NV_SYS_ID_ZSTACK, EX_ADDRMGR, sub_id, &mut buf)
+                {
+                    None => {
+                        self.snapshot_write_blocked = true;
+                    }
+                    Some(n) if n >= 11 => {
+                        let user = buf[0];
+                        let short_addr = u16::from_le_bytes([buf[1], buf[2]]);
+                        let ext_addr = u64::from_le_bytes([
+                            buf[3], buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10],
+                        ]);
+                        if user != 0
+                            && ext_addr != 0
+                            && ext_addr != u64::MAX
+                            && short_addr != COORD_SHORT_ADDR
+                            && short_addr < 0xFFF8
+                        {
+                            host.import_backup_device(short_addr, ext_addr, None);
+                            let before_first = self.server.assoc_devices().first().copied();
+                            self.server
+                                .register_device_addr(ext_addr.to_le_bytes(), short_addr);
+                            self.assoc_device_ieee.insert(short_addr, ext_addr);
+                            if let Some(evicted) = before_first {
+                                if evicted != short_addr
+                                    && !self.server.assoc_devices().contains(&evicted)
+                                {
+                                    self.assoc_device_ieee.remove(&evicted);
+                                }
+                            }
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            // Path A (Z-Stack 3.x seed-derived TCLK): scan EX_TCLK_TABLE[0..256] once to
+            // collect `backup_max_aps_fc` (txFrmCntr at [8..12]) and, when `NV_TCLK_SEED`
+            // is present, derive per-device TCLKs for verified entries (keyAttr == 0x02).
+            let mut backup_max_aps_fc: u32 = 0;
+            let mut tclk_seed = Zeroizing::new([0u8; 16]);
+            let has_tclk_seed = match self.server.nv().try_len(
+                NV_SYS_ID_OSAL,
+                NV_TCLK_SEED,
+                NV_OSAL_SUB_ID,
+            ) {
+                Err(()) => {
+                    self.snapshot_write_blocked = true;
+                    self.fc_needs_reconcile = true;
+                    false
+                }
+                Ok(None) => false,
+                Ok(Some(_)) => match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_TCLK_SEED,
+                    NV_OSAL_SUB_ID,
+                    &mut tclk_seed[..],
+                ) {
+                    Some(n) => n >= 16 && *tclk_seed != [0u8; 16],
+                    None => {
+                        self.snapshot_write_blocked = true;
+                        self.fc_needs_reconcile = true;
+                        false
+                    }
+                },
+            };
+            for sub_id in 0u16..256 {
+                match self
+                    .server
+                    .nv()
+                    .try_len(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, sub_id)
+                {
+                    Err(()) => {
+                        self.snapshot_write_blocked = true;
+                        self.fc_needs_reconcile = true;
+                        self.aps_backup_fc_needs_reconcile = true;
+                        continue;
+                    }
+                    Ok(None) => continue,
+                    Ok(Some(_)) => {}
+                }
+                let mut tclk_buf = [0u8; 19];
+                let Some(n) = self.server.nv().get_into(
+                    NV_SYS_ID_ZSTACK,
+                    EX_TCLK_TABLE,
+                    sub_id,
+                    &mut tclk_buf,
+                ) else {
+                    self.snapshot_write_blocked = true;
+                    self.fc_needs_reconcile = true;
+                    self.aps_backup_fc_needs_reconcile = true;
+                    continue;
+                };
+                if n < 12 {
+                    continue;
+                }
+                let ext_addr = u64::from_le_bytes([
+                    tclk_buf[0],
+                    tclk_buf[1],
+                    tclk_buf[2],
+                    tclk_buf[3],
+                    tclk_buf[4],
+                    tclk_buf[5],
+                    tclk_buf[6],
+                    tclk_buf[7],
+                ]);
+                if ext_addr == 0 || ext_addr == u64::MAX {
+                    continue;
+                }
+                let tx_fc =
+                    u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
+                backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
+                // 0x02 = ZDSecMgr TCLK verified key (seed-derived).
+                if has_tclk_seed && n >= 19 && tclk_buf[16] == 0x02 {
+                    let seed_shift = usize::from(tclk_buf[18]) % 16;
+                    let short_addr = host.ieee_to_short(ext_addr).unwrap_or(0xFFFE);
+                    let ext_le = ext_addr.to_le_bytes();
+                    let mut derived = Zeroizing::new([0u8; 16]);
+                    for j in 0..16 {
+                        derived[j] = tclk_seed[(j + seed_shift) % 16] ^ ext_le[j % 8];
+                    }
+                    if *derived != [0u8; 16] {
+                        host.import_backup_device(short_addr, ext_addr, Some(*derived));
+                    }
+                }
+            }
+
+            // Path B (explicit APS link key): walk `NV_APS_LINK_KEY_TABLE` 5-byte entries
+            // `[ami: u16 LE, keyNvId: u16 LE, authOpt: u8]` starting at offset 2, tracking
+            // `EX_APS_KEY_DATA_TABLE[keyNvId][16..20]` (`txFrmCntr`) and resolving
+            // `EX_ADDRMGR[ami]` -> `extAddr` + `EX_APS_KEY_DATA_TABLE[keyNvId][0..16]`.
+            let aps_link_key_table_opt = match self.server.nv().try_len(
+                NV_SYS_ID_OSAL,
+                NV_APS_LINK_KEY_TABLE,
+                NV_OSAL_SUB_ID,
+            ) {
+                Err(()) => {
+                    self.snapshot_write_blocked = true;
+                    self.fc_needs_reconcile = true;
+                    self.aps_backup_fc_needs_reconcile = true;
+                    None
+                }
+                Ok(None) => None,
+                Ok(Some(_)) => match self.server.nv().get_osal(NV_APS_LINK_KEY_TABLE) {
+                    Some(t) => Some(t),
+                    None => {
+                        self.snapshot_write_blocked = true;
+                        self.fc_needs_reconcile = true;
+                        self.aps_backup_fc_needs_reconcile = true;
+                        None
+                    }
+                },
+            };
+            if let Some(table) = aps_link_key_table_opt {
+                if table.len() >= 2 {
+                    let entry_count = usize::from(u16::from_le_bytes([table[0], table[1]]));
+                    for chunk in table[2..].as_chunks::<5>().0.iter().take(entry_count) {
+                        let ami = u16::from_le_bytes([chunk[0], chunk[1]]);
+                        let key_nv_id = u16::from_le_bytes([chunk[2], chunk[3]]);
+                        if ami == 0xFFFE || ami == 0xFFFF || key_nv_id == 0xFFFF {
+                            continue;
+                        }
+                        match self.server.nv().try_len(
+                            NV_SYS_ID_ZSTACK,
+                            EX_APS_KEY_DATA_TABLE,
+                            key_nv_id,
+                        ) {
+                            Err(()) => {
+                                self.snapshot_write_blocked = true;
+                                self.fc_needs_reconcile = true;
+                                self.aps_backup_fc_needs_reconcile = true;
+                                continue;
+                            }
+                            Ok(None) => continue,
+                            Ok(Some(_)) => {}
+                        }
+                        let mut key_data = Zeroizing::new([0u8; 24]);
+                        let Some(key_len) = self.server.nv().get_into(
+                            NV_SYS_ID_ZSTACK,
+                            EX_APS_KEY_DATA_TABLE,
+                            key_nv_id,
+                            &mut key_data[..],
+                        ) else {
+                            self.snapshot_write_blocked = true;
+                            self.fc_needs_reconcile = true;
+                            self.aps_backup_fc_needs_reconcile = true;
+                            continue;
+                        };
+                        if key_len >= 20 {
+                            let tx_fc = u32::from_le_bytes([
+                                key_data[16],
+                                key_data[17],
+                                key_data[18],
+                                key_data[19],
+                            ]);
+                            backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
+                        }
+                        if key_len < 16 {
+                            continue;
+                        }
+                        match self
+                            .server
+                            .nv()
+                            .try_len(NV_SYS_ID_ZSTACK, EX_ADDRMGR, ami)
+                        {
+                            Err(()) => {
+                                self.snapshot_write_blocked = true;
+                                continue;
+                            }
+                            Ok(None) => continue,
+                            Ok(Some(_)) => {}
+                        }
+                        let mut addr_buf = [0u8; 11];
+                        let Some(addr_len) = self.server.nv().get_into(
+                            NV_SYS_ID_ZSTACK,
+                            EX_ADDRMGR,
+                            ami,
+                            &mut addr_buf,
+                        ) else {
+                            self.snapshot_write_blocked = true;
+                            continue;
+                        };
+                        if addr_len < 11 {
+                            continue;
+                        }
+                        let user = addr_buf[0];
+                        let addr_short = u16::from_le_bytes([addr_buf[1], addr_buf[2]]);
+                        let ext_addr = u64::from_le_bytes([
+                            addr_buf[3],
+                            addr_buf[4],
+                            addr_buf[5],
+                            addr_buf[6],
+                            addr_buf[7],
+                            addr_buf[8],
+                            addr_buf[9],
+                            addr_buf[10],
+                        ]);
+                        if user == 0 || ext_addr == 0 || ext_addr == u64::MAX {
+                            continue;
+                        }
+                        let short_addr = host.ieee_to_short(ext_addr).unwrap_or(addr_short);
+                        if short_addr == COORD_SHORT_ADDR {
+                            continue;
+                        }
+                        let mut key = Zeroizing::new([0u8; 16]);
+                        key.copy_from_slice(&key_data[0..16]);
+                        if *key != [0u8; 16] {
+                            host.import_backup_device(short_addr, ext_addr, Some(*key));
+                            if short_addr < 0xFFF8 {
+                                let before_first = self.server.assoc_devices().first().copied();
+                                self.server
+                                    .register_device_addr(ext_addr.to_le_bytes(), short_addr);
+                                self.assoc_device_ieee.insert(short_addr, ext_addr);
+                                if let Some(evicted) = before_first {
+                                    if evicted != short_addr
+                                        && !self.server.assoc_devices().contains(&evicted)
+                                    {
+                                        self.assoc_device_ieee.remove(&evicted);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if backup_max_aps_fc > 0 {
+                host.raise_aps_frame_counter(
+                    backup_max_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                );
+            }
+            // Restore direct end-device child / sleepy state from EX_DEVICE_LIST
+            // (`associated_devices_t`: shortAddr u16 LE [0..2], addrIdx u16 LE [2..4],
+            // nodeRelation u8 [4] where CHILD_RFD = 1, CHILD_RFD_RX_IDLE = 2).
+            for sub_id in 0u16..256 {
+                match self
+                    .server
+                    .nv()
+                    .try_len(NV_SYS_ID_ZSTACK, EX_DEVICE_LIST, sub_id)
+                {
+                    Err(()) => {
+                        self.snapshot_write_blocked = true;
+                        continue;
+                    }
+                    Ok(None) => continue,
+                    Ok(Some(_)) => {}
+                }
+                let mut dev_buf = [0u8; UtilAssocFindDeviceRsp::WIRE_LEN];
+                match self
+                    .server
+                    .nv()
+                    .get_into(NV_SYS_ID_ZSTACK, EX_DEVICE_LIST, sub_id, &mut dev_buf)
+                {
+                    None => {
+                        self.snapshot_write_blocked = true;
+                    }
+                    Some(n) if n >= 5 => {
+                        let short_addr = u16::from_le_bytes([dev_buf[0], dev_buf[1]]);
+                        let node_relation = dev_buf[4];
+                        if node_relation <= 0x05 {
+                            self.server
+                                .set_assoc_node_relation(short_addr, node_relation);
+                        }
+                        if short_addr != COORD_SHORT_ADDR && short_addr < 0xFFF8 {
+                            if node_relation == 0x01 {
+                                host.mark_backup_end_device(short_addr, false);
+                            } else if node_relation == 0x02 {
+                                host.mark_backup_end_device(short_addr, true);
+                            }
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        // Sync any AF endpoints already registered in ZnpServer into ZigbeeHost so OTA
+        // Active_EP_req / Simple_Desc_req / Match_Desc_req reflect Z2M's real endpoints.
+        for ep in self.server.endpoints().values() {
+            host.register_local_endpoint(LocalEndpointDesc {
+                endpoint: ep.endpoint,
+                profile_id: ep.app_prof_id,
+                device_id: ep.app_device_id,
+                device_version: ep.app_dev_ver,
+                in_clusters: ep.in_clusters.clone(),
+                out_clusters: ep.out_clusters.clone(),
+            });
+        }
+
+        // Apply any install codes registered prior to network formation.
+        let pending = core::mem::take(&mut self.pending_install_codes);
+        for (format, ieee, code) in pending {
+            match format {
+                0x01 => {
+                    let _ = host.register_install_code(ieee, &code.0);
+                }
+                0x02 => {
+                    if let Ok(key) = <[u8; 16]>::try_from(code.0.as_slice()) {
+                        host.register_install_code_key(ieee, key);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Apply any previously registered StormShaper groups (excluding tainted non-EP1 groups),
+        // pruning members whose short address is unbound or reassigned to a different IEEE.
+        let group_member_ieee_prev = core::mem::take(&mut self.group_member_ieee);
+        let member_valid = |m: u16| -> Option<u64> {
+            let cur_ieee = host.short_to_ieee(m)?;
+            if group_member_ieee_prev
+                .get(&m)
+                .is_some_and(|&prev| prev != cur_ieee)
+            {
+                return None;
+            }
+            Some(cur_ieee)
+        };
+        self.group_members.retain(|_, members| {
+            members.retain(|&m| {
+                if let Some(ieee) = member_valid(m) {
+                    self.group_member_ieee.insert(m, ieee);
+                    true
+                } else {
+                    false
+                }
+            });
+            !members.is_empty()
+        });
+        self.non_ep1_group_members.retain(|_, members| {
+            members.retain(|&(m, _)| {
+                if let Some(ieee) = member_valid(m) {
+                    self.group_member_ieee.insert(m, ieee);
+                    true
+                } else {
+                    false
+                }
+            });
+            !members.is_empty()
+        });
+        if host.export_device_count() == 0 {
+            self.non_ep1_overflowed = false;
+        }
+        for (&group_id, members) in &self.group_members {
+            if !members.is_empty() && !self.non_ep1_group_members.contains_key(&group_id) {
+                host.register_group(group_id, members.clone());
+            }
+        }
+
+        // Emit Spinel IID 1 radio setup:
+        // PhyChan, Mac154PanId, Mac154Saddr, Mac154Laddr, MaxChildren,
+        // PhyEnabled, MacRawStreamEnabled.
+        let init_frames = host.init_spinel_frames();
+        for f in init_frames {
+            self.push_spinel_tx(&f);
+        }
+        if let Some(dbm) = self.tx_power_dbm {
+            self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
+        }
+        self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
+        self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
+
+        self.host = Some(host);
+        self.prune_stale_assoc_and_groups();
+        self.boot_mtorr_due_us = Some(now_us.saturating_add(BOOT_MTORR_DELAY_US));
+        self.permit_join_was_open = false;
+        if (!restored || channel_changed) && !self.snapshot_write_blocked {
+            self.save_snapshot_now(now_us);
+        }
+
+        // Ensure NV_NWK_ACTIVE_KEY_INFO holds the active key when neither NV_PRECFGKEY
+        // nor NV_NWK_ACTIVE_KEY_INFO[1..17] has a non-zero key, so ZNP backup exports
+        // (NV_NWK_ACTIVE_KEY_INFO / NV_NWKKEY) and subsequent boots always observe
+        // the real active key rather than `[0u8; 16]`.
+        if !precfg_io_err && !active_io_err && !has_precfg_key && !has_active_key {
+            let mut active_key_info = Zeroizing::new([0u8; 17]);
+            active_key_info[0] = self
+                .host
+                .as_ref()
+                .map_or(network_key_seq_num, |h| h.config().network_key_seq_num);
+            active_key_info[1..17].copy_from_slice(&*key);
+            self.server
+                .nv_mut()
+                .set_osal(NV_NWK_ACTIVE_KEY_INFO, &active_key_info[..]);
+        }
+
+        // Notify ZnpServer -> emits ZDO_STATE_CHANGE_IND(0x09) +
+        // APP_CNF_BDB_COMMISSIONING_NOTIFICATION(SUCCESS) and initializes
+        // EX_NWK_SEC_MATERIAL_TABLE on first boot.
+        let effective_ext_pan_id = self.host.as_ref().map_or(extended_pan_id, |h| {
+            h.config().extended_pan_id.to_le_bytes()
+        });
+        let formed_inds = self
+            .server
+            .set_network_formed(pan_id, effective_ext_pan_id, channel);
+        for ind in formed_inds {
+            self.push_znp_frame(&ind);
+        }
+
+        // Commit the restored (+1024) or initial frame counters immediately and mirror
+        // into EX_NWK_SEC_MATERIAL_TABLE[0..4] after `set_network_formed`.
+        if !self.fc_needs_reconcile {
+            self.persist_host_fc_now(true, now_us);
+        }
+    }
+
+    pub(super) fn read_backup_max_aps_fc(&self) -> (u32, bool) {
+        let mut backup_max_aps_fc: u32 = 0;
+        let mut io_err = false;
+        for sub_id in 0u16..256 {
+            match self
+                .server
+                .nv()
+                .try_len(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, sub_id)
+            {
+                Err(()) => {
+                    io_err = true;
+                    continue;
+                }
+                Ok(None) => continue,
+                Ok(Some(_)) => {}
+            }
+            let mut tclk_buf = [0u8; 19];
+            let Some(n) = self.server.nv().get_into(
+                NV_SYS_ID_ZSTACK,
+                EX_TCLK_TABLE,
+                sub_id,
+                &mut tclk_buf,
+            ) else {
+                io_err = true;
+                continue;
+            };
+            if n < 12 {
+                continue;
+            }
+            let ext_addr = u64::from_le_bytes([
+                tclk_buf[0],
+                tclk_buf[1],
+                tclk_buf[2],
+                tclk_buf[3],
+                tclk_buf[4],
+                tclk_buf[5],
+                tclk_buf[6],
+                tclk_buf[7],
+            ]);
+            if ext_addr == 0 || ext_addr == u64::MAX {
+                continue;
+            }
+            let tx_fc = u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
+            backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
+        }
+        let aps_link_key_table_opt = match self.server.nv().try_len(
+            NV_SYS_ID_OSAL,
+            NV_APS_LINK_KEY_TABLE,
+            NV_OSAL_SUB_ID,
+        ) {
+            Err(()) => {
+                io_err = true;
+                None
+            }
+            Ok(None) => None,
+            Ok(Some(_)) => match self.server.nv().get_osal(NV_APS_LINK_KEY_TABLE) {
+                Some(t) => Some(t),
+                None => {
+                    io_err = true;
+                    None
+                }
+            },
+        };
+        if let Some(table) = aps_link_key_table_opt {
+            if table.len() >= 2 {
+                let entry_count = usize::from(u16::from_le_bytes([table[0], table[1]]));
+                for chunk in table[2..].as_chunks::<5>().0.iter().take(entry_count) {
+                    let ami = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    let key_nv_id = u16::from_le_bytes([chunk[2], chunk[3]]);
+                    if ami == 0xFFFE || ami == 0xFFFF || key_nv_id == 0xFFFF {
+                        continue;
+                    }
+                    match self.server.nv().try_len(
+                        NV_SYS_ID_ZSTACK,
+                        EX_APS_KEY_DATA_TABLE,
+                        key_nv_id,
+                    ) {
+                        Err(()) => {
+                            io_err = true;
+                            continue;
+                        }
+                        Ok(None) => continue,
+                        Ok(Some(_)) => {}
+                    }
+                    let mut key_data = Zeroizing::new([0u8; 24]);
+                    let Some(key_len) = self.server.nv().get_into(
+                        NV_SYS_ID_ZSTACK,
+                        EX_APS_KEY_DATA_TABLE,
+                        key_nv_id,
+                        &mut key_data[..],
+                    ) else {
+                        io_err = true;
+                        continue;
+                    };
+                    if key_len >= 20 {
+                        let tx_fc = u32::from_le_bytes([
+                            key_data[16],
+                            key_data[17],
+                            key_data[18],
+                            key_data[19],
+                        ]);
+                        backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
+                    }
+                }
+            }
+        }
+        (backup_max_aps_fc, io_err)
+    }
+
+    fn derive_default_network_key(&self) -> [u8; 16] {
+        if let Some(ref seed) = self.tclk_seed {
+            let key = derive_domain_key(b"ZIGBEE_NWK_KEY_V1", seed, self.coordinator_ieee);
+            if key != [0u8; 16] {
+                return key;
+            }
+        }
+        FALLBACK_NETWORK_KEY
+    }
+}
+
+/// Extract the lowest IEEE 802.15.4 channel (11..=26) set in `mask`.
+pub(crate) fn first_channel_from_mask(mask: u32) -> Option<u8> {
+    (11u8..=26u8).find(|&ch| (mask & (1u32 << ch)) != 0)
+}

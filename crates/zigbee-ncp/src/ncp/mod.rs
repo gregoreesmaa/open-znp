@@ -1,0 +1,507 @@
+//! Core `ZigbeeNcp<N: NvStore>` state machine wiring `ZnpServer` ↔ `ZigbeeHost`.
+//!
+//! Submodules:
+//! - `znp_ingress`: ZNP MT byte ingress, live NV overlay, deferred server actions, ZCL sniffers
+//! - `network_form`: `handle_form_network`, Z-Stack backup restore, `read_backup_max_aps_fc`
+//! - `host_events`: `handle_host_event`, device/group synchronization helpers
+//! - `persistence`: snapshot save/restore, frame counter persistence & recovery guards
+//! - `spinel_af_bridge`: Spinel TX/RX, TID tracking, `AF_DATA_CONFIRM` bridge, LQI mapping
+//!
+//! Z-Stack MT (`SWRA198` §3) subsystem handlers live under [`crate::zstack_mt_swra198`]:
+//! - `mt_af` (§3.2 `MT_AF`)
+//! - `mt_zdo` (§3.12 `MT_ZDO`)
+//! - `mt_gp` (§3.14 `MT_GREENPOWER`)
+
+mod host_events;
+mod network_form;
+mod persistence;
+mod spinel_af_bridge;
+mod znp_ingress;
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
+use ieee802154_core::spinel::SpinelProp;
+use zeroize::Zeroize;
+use zigbee_host::green_power::GpReplayTable;
+use zigbee_host::{GpAppId, ZigbeeHost};
+use zigbee_znp::{
+    MtCmdType, MtFrame, MtFrameDecoder, MtFrameRef, MtSubsys, NvStore, ZnpServer, MAX_PAYLOAD_LEN,
+};
+
+use crate::zstack_mt_swra198::mt_gp::GpKeyEntry;
+
+use spinel_af_bridge::PendingAfConfirm;
+
+pub(crate) use host_events::{
+    register_group_member_ep_in, remove_from_all_groups_ep_in, remove_from_group_ep_in,
+};
+pub(crate) use network_form::first_channel_from_mask;
+pub use spinel_af_bridge::rssi_to_zigbee_lqi;
+pub(crate) use spinel_af_bridge::{
+    flush_host_spinel_into, occupied_tid_mask, push_pending_non_ack_af_confirm,
+    push_spinel_tx_with_channel_into, record_pending_spinel_tx_into, PendingNonAckAfConfirm,
+    PendingSpinelTxConfirm,
+};
+pub(crate) use znp_ingress::{
+    is_zcl_remove_all_groups, parse_coalesced_light_zcl, parse_zcl_add_group_id,
+    parse_zcl_on_off_state, parse_zcl_remove_group_id,
+};
+
+/// Coordinator short address (`0x0000`).
+pub(crate) const COORD_SHORT_ADDR: u16 = 0x0000;
+/// IEEE 802.15.4 MAC broadcast short address (`0xFFFF`).
+pub(crate) const MAC_BROADCAST_ADDR: u16 = 0xFFFF;
+/// Zigbee NWK broadcast to all rx-on-when-idle devices (`0xFFFD`).
+pub(crate) const NWK_BROADCAST_RX_ON_IDLE: u16 = 0xFFFD;
+/// Zigbee ZDO Device_annce cluster ID (`0x0013`).
+pub(crate) const ZDO_DEVICE_ANNCE_CLUSTER: u16 = 0x0013;
+
+/// Internal NV storage key for persisting [`CoordinatorSnapshot`].
+const NV_SYS_ID_INTERNAL: u8 = 0xFE;
+const NV_ITEM_HOST_SNAPSHOT: u16 = 0x0001;
+const NV_SUB_HOST_SNAPSHOT: u16 = 0x0000;
+/// Internal NV item ID for persisting hot NWK/APS outgoing frame counters (8 bytes:
+/// `outgoing_nwk_fc: u32 LE || outgoing_aps_fc: u32 LE`) under `NV_SYS_ID_INTERNAL = 0xFE`,
+/// `sub_id = 0x0000`.
+pub const NV_ITEM_HOST_FC: u16 = 0x0003;
+const NV_SUB_HOST_FC: u16 = 0x0000;
+
+/// Periodic dirty-snapshot flush interval in [`ZigbeeNcp::tick`] (60 seconds).
+const SNAPSHOT_FLUSH_INTERVAL_US: u64 = 60_000_000;
+/// Periodic RX frame-counter-only snapshot flush interval in [`ZigbeeNcp::tick`] (30 minutes).
+const RX_FC_SNAPSHOT_FLUSH_INTERVAL_US: u64 = 1_800_000_000;
+
+/// Maximum number of Zigbee groups tracked in `group_members`.
+const MAX_GROUPS: usize = 64;
+
+/// Flat byte-arena queue storing variable-length frames with zero per-frame heap allocations
+/// in steady state.
+pub(crate) struct FrameQueue {
+    buf: Vec<u8>,
+    lens: Vec<u16>,
+}
+
+impl FrameQueue {
+    const fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            lens: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buf.as_mut_slice().zeroize();
+        self.buf.clear();
+        self.lens.clear();
+    }
+
+    fn push_slice(&mut self, slice: &[u8]) {
+        if let Ok(len) = u16::try_from(slice.len()) {
+            self.buf.extend_from_slice(slice);
+            self.lens.push(len);
+        }
+    }
+
+    fn push_with(&mut self, max_len: usize, f: impl FnOnce(&mut [u8]) -> Option<usize>) {
+        struct TruncateGuard<'a> {
+            buf: &'a mut Vec<u8>,
+            target: usize,
+        }
+        impl Drop for TruncateGuard<'_> {
+            fn drop(&mut self) {
+                self.buf.truncate(self.target);
+            }
+        }
+
+        let start = self.buf.len();
+        self.buf.resize(start + max_len, 0);
+        let mut guard = TruncateGuard {
+            buf: &mut self.buf,
+            target: start,
+        };
+        if let Some(written) = f(&mut guard.buf[start..start + max_len]) {
+            let clamped = written.min(max_len);
+            if let Ok(len_u16) = u16::try_from(clamped) {
+                guard.target = start + clamped;
+                drop(guard);
+                self.lens.push(len_u16);
+                return;
+            }
+        }
+        drop(guard);
+    }
+
+    fn drain_with(&mut self, mut f: impl FnMut(&[u8])) {
+        struct ClearGuard<'a>(&'a mut FrameQueue);
+        impl Drop for ClearGuard<'_> {
+            fn drop(&mut self) {
+                self.0.clear();
+            }
+        }
+
+        let guard = ClearGuard(self);
+        let mut offset = 0usize;
+        for &len in &guard.0.lens {
+            let end = offset + usize::from(len);
+            f(&guard.0.buf[offset..end]);
+            offset = end;
+        }
+        drop(guard);
+    }
+
+    fn drain_to_vecs(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.lens.len());
+        self.drain_with(|frame| out.push(frame.to_vec()));
+        out
+    }
+}
+
+impl Drop for FrameQueue {
+    fn drop(&mut self) {
+        self.buf.as_mut_slice().zeroize();
+    }
+}
+
+/// Owned byte buffer whose contents are zeroized on drop (`no_std` + `alloc`
+/// compatible without requiring the `zeroize/alloc` feature).
+struct ZeroizedBytes(Vec<u8>);
+
+impl Drop for ZeroizedBytes {
+    fn drop(&mut self) {
+        self.0.as_mut_slice().zeroize();
+    }
+}
+
+/// Complete onboard Zigbee 3.0 Network Co-Processor bridging Z-Stack 3.x.0 ZNP
+/// serial MT frames to OpenThread Multi-IID Spinel (`IID 1`) radio frames.
+pub struct ZigbeeNcp<N: NvStore> {
+    pub(crate) server: ZnpServer<N>,
+    decoder: MtFrameDecoder,
+    pub(crate) host: Option<Box<ZigbeeHost>>,
+    coordinator_ieee: u64,
+    tclk_seed: Option<[u8; 32]>,
+    znp_tx: FrameQueue,
+    spinel_tx: FrameQueue,
+    permit_join_was_open: bool,
+    pending_install_codes: Vec<(u8, u64, ZeroizedBytes)>,
+    use_ot_stream_raw_meta: bool,
+    tx_power_dbm: Option<i8>,
+    pub(crate) snapshot_dirty: bool,
+    pub(crate) rx_fc_snapshot_dirty: bool,
+    last_snapshot_save_us: u64,
+    last_saved_snapshot_hash: Option<u64>,
+    snapshot_fail_until_us: Option<u64>,
+    snapshot_write_blocked: bool,
+    fc_fail_until_us: Option<u64>,
+    fc_needs_reconcile: bool,
+    aps_backup_fc_needs_reconcile: bool,
+    last_tick_us: u64,
+    boot_mtorr_due_us: Option<u64>,
+    pending_channel_switch: Option<(u8, u64)>,
+    persisted_nwk_fc: u32,
+    persisted_aps_fc: u32,
+    assoc_device_ieee: BTreeMap<u16, u64>,
+    group_members: BTreeMap<u16, Vec<u16>>,
+    non_ep1_group_members: BTreeMap<u16, Vec<(u16, u8)>>,
+    non_ep1_overflowed: bool,
+    group_member_ieee: BTreeMap<u16, u64>,
+    zdo_tsn: u8,
+    init_nwk_fc: u32,
+    init_aps_fc: u32,
+    pub(crate) gp_replay: Option<Box<GpReplayTable>>,
+    pub(crate) gp_keys: Vec<GpKeyEntry>,
+    pub(crate) gp_commissioning_until_us: Option<u64>,
+    pub(crate) gp_commissioning_exit_on_pairing: bool,
+    pub(crate) gp_unverified_dedup: Vec<(GpAppId, u64, u8, u32, u64)>,
+    pending_af_confirms: Vec<PendingAfConfirm>,
+    pending_spinel_tx: Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_non_ack_af_confirms: Vec<PendingNonAckAfConfirm>,
+}
+
+impl<N: NvStore> Drop for ZigbeeNcp<N> {
+    fn drop(&mut self) {
+        if let Some(ref mut seed) = self.tclk_seed {
+            seed.zeroize();
+        }
+    }
+}
+
+impl<N: NvStore> ZigbeeNcp<N> {
+    /// Construct a heap-allocated [`ZigbeeNcp`] to minimize stack usage on embedded targets.
+    #[inline(never)]
+    pub fn new_boxed(nv: N, coordinator_ieee: u64, tclk_seed: Option<[u8; 32]>) -> Box<Self> {
+        Box::new(Self::new(nv, coordinator_ieee, tclk_seed))
+    }
+
+    /// Construct a new `ZigbeeNcp` with the given NV backend, coordinator 64-bit
+    /// IEEE address, and optional 32-byte CSPRNG seed for per-device TCLKs.
+    pub fn new(nv: N, coordinator_ieee: u64, tclk_seed: Option<[u8; 32]>) -> Self {
+        let mut server = ZnpServer::new(nv, coordinator_ieee.to_le_bytes());
+        server.set_use_external_addr_mgr(true);
+        Self {
+            server,
+            decoder: MtFrameDecoder::new(),
+            host: None,
+            coordinator_ieee,
+            tclk_seed,
+            znp_tx: FrameQueue::new(),
+            spinel_tx: FrameQueue::new(),
+            permit_join_was_open: false,
+            pending_install_codes: Vec::new(),
+            use_ot_stream_raw_meta: false,
+            tx_power_dbm: None,
+            snapshot_dirty: false,
+            rx_fc_snapshot_dirty: false,
+            last_snapshot_save_us: 0,
+            last_saved_snapshot_hash: None,
+            snapshot_fail_until_us: None,
+            snapshot_write_blocked: false,
+            fc_fail_until_us: None,
+            fc_needs_reconcile: false,
+            aps_backup_fc_needs_reconcile: false,
+            last_tick_us: 0,
+            boot_mtorr_due_us: None,
+            pending_channel_switch: None,
+            persisted_nwk_fc: 0,
+            persisted_aps_fc: 0,
+            assoc_device_ieee: BTreeMap::new(),
+            group_members: BTreeMap::new(),
+            non_ep1_group_members: BTreeMap::new(),
+            non_ep1_overflowed: false,
+            group_member_ieee: BTreeMap::new(),
+            zdo_tsn: 1,
+            init_nwk_fc: 1,
+            init_aps_fc: 1,
+            gp_replay: None,
+            gp_keys: Vec::new(),
+            gp_commissioning_until_us: None,
+            gp_commissioning_exit_on_pairing: false,
+            gp_unverified_dedup: Vec::new(),
+            pending_af_confirms: Vec::new(),
+            pending_spinel_tx: Vec::new(),
+            pending_non_ack_af_confirms: Vec::new(),
+        }
+    }
+
+    /// Flush dirty snapshot and monotonic NWK/APS frame counters to NV storage.
+    pub fn flush_persistence(&mut self, now_us: u64) {
+        if let Some(host) = self.host.as_mut() {
+            if host.take_addr_table_dirty() {
+                self.snapshot_dirty = true;
+            }
+            if host.take_rx_fc_dirty() {
+                self.rx_fc_snapshot_dirty = true;
+            }
+            if self.snapshot_dirty || self.rx_fc_snapshot_dirty {
+                self.save_snapshot_now(now_us);
+            }
+            let _ = self.persist_host_fc_now(true, now_us);
+        }
+    }
+
+    /// Set minimum initial outgoing NWK and APS security frame counters used when
+    /// forming or restoring a network (e.g. when migrating from another coordinator
+    /// stack so existing devices do not reject frames as replays).
+    pub fn set_initial_frame_counters(&mut self, nwk_fc: u32, aps_fc: u32) {
+        self.init_nwk_fc = nwk_fc.max(1);
+        self.init_aps_fc = aps_fc.max(1);
+    }
+
+    /// Enable or disable OpenThread `StreamRaw` TX metadata framing
+    /// (`u16 LE psdu_len || psdu || StreamRawTxMeta`) on outbound `StreamRaw` frames.
+    ///
+    /// Default is `false` (bare PSDU) for backwards compatibility with unit tests.
+    /// Set to `true` when speaking to live `multipan-rcp` over Spinel `IID 1`.
+    pub fn set_ot_stream_raw_meta(&mut self, enabled: bool) {
+        self.use_ot_stream_raw_meta = enabled;
+    }
+
+    /// Return whether outbound `StreamRaw` TX frames use OpenThread metadata framing.
+    pub fn ot_stream_raw_meta(&self) -> bool {
+        self.use_ot_stream_raw_meta
+    }
+
+    /// Borrow the inner [`ZnpServer`].
+    pub fn server(&self) -> &ZnpServer<N> {
+        &self.server
+    }
+
+    /// Mutably borrow the inner [`ZnpServer`].
+    pub fn server_mut(&mut self) -> &mut ZnpServer<N> {
+        &mut self.server
+    }
+
+    /// Borrow the inner [`ZigbeeHost`], if the network has been formed.
+    pub fn host(&self) -> Option<&ZigbeeHost> {
+        self.host.as_deref()
+    }
+
+    /// Mutably borrow the inner [`ZigbeeHost`], if the network has been formed.
+    pub fn host_mut(&mut self) -> Option<&mut ZigbeeHost> {
+        self.host.as_deref_mut()
+    }
+
+    /// Look up the 16-bit short address associated with a 64-bit IEEE address.
+    pub fn short_for_ieee(&self, ieee: u64) -> Option<u16> {
+        self.host.as_ref()?.ieee_to_short(ieee)
+    }
+
+    /// Advance periodic timers to `now_us`:
+    /// - Detects Permit-Join expiry and emits `ZDO_PERMIT_JOIN_IND(0)`
+    /// - Ticks `ZigbeeHost::tick(now_us)` (15 s Link Status, StormShaper
+    ///   coalescing/pacing/retries, indirect TX persistence expiration)
+    /// - Persists stepped frame counters (`NV_ITEM_HOST_FC`) when threshold reached
+    /// - Periodically flushes dirty [`CoordinatorSnapshot`] state to NV storage.
+    pub fn tick(&mut self, now_us: u64) {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        let expired_permit_join = if let Some(host) = self.host.as_ref() {
+            self.permit_join_was_open && !host.is_permit_join_open(now_us)
+        } else {
+            false
+        };
+
+        if expired_permit_join {
+            self.permit_join_was_open = false;
+            self.push_zdo_permit_join_ind(0);
+        }
+
+        if let Some((new_ch, due_us)) = self.pending_channel_switch {
+            if now_us >= due_us {
+                self.pending_channel_switch = None;
+                if let Some(host) = self.host.as_mut() {
+                    host.set_channel(new_ch);
+                }
+                self.server.set_channel(new_ch);
+                self.snapshot_dirty = true;
+                if self.host.is_some() {
+                    self.save_snapshot_now(now_us);
+                }
+                if self.server.interpan_channel().is_none() {
+                    self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
+                }
+            }
+        }
+
+        if !self.check_or_retry_fc_persist_blocked(now_us) {
+            if let Some(due_us) = self.boot_mtorr_due_us {
+                if now_us >= due_us {
+                    if let Some(host) = self.host.as_mut() {
+                        if host.enqueue_mtorr(true) {
+                            self.boot_mtorr_due_us = None;
+                        }
+                    } else {
+                        self.boot_mtorr_due_us = None;
+                    }
+                }
+            }
+            self.flush_host_spinel(now_us);
+            let addr_table_dirty = self
+                .host
+                .as_deref_mut()
+                .is_some_and(ZigbeeHost::take_addr_table_dirty);
+            if addr_table_dirty {
+                self.prune_stale_assoc_and_groups();
+                self.snapshot_dirty = true;
+            }
+        }
+        self.drain_canceled_aps_confirms_to_af_confirms();
+        self.expire_pending_af_confirms(now_us);
+        self.expire_pending_spinel_tx(now_us);
+        self.maybe_persist_host_fc(now_us);
+
+        if self.host.is_some() {
+            let elapsed = now_us.saturating_sub(self.last_snapshot_save_us);
+            if (self.snapshot_dirty && elapsed >= SNAPSHOT_FLUSH_INTERVAL_US)
+                || (self.rx_fc_snapshot_dirty && elapsed >= RX_FC_SNAPSHOT_FLUSH_INTERVAL_US)
+            {
+                self.save_snapshot_now(now_us);
+            }
+        }
+    }
+
+    /// Handle USB/serial host disconnect without tearing down the Zigbee network
+    /// or Spinel `IID 1` radio state. Restores the network channel if the host
+    /// disconnected mid-Inter-PAN scan.
+    pub fn on_host_disconnect(&mut self) {
+        self.decoder.reset();
+        self.znp_tx.clear();
+        self.pending_af_confirms.clear();
+        self.pending_spinel_tx.clear();
+        self.pending_non_ack_af_confirms.clear();
+        if self.server.interpan_channel().is_some() {
+            self.server.clear_interpan_channel();
+            if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
+                self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
+            }
+        }
+    }
+
+    /// Drain all queued outbound ZNP MT wire frames (ready to write to host serial/USB).
+    pub fn drain_znp_tx(&mut self) -> Vec<Vec<u8>> {
+        self.znp_tx.drain_to_vecs()
+    }
+
+    /// Drain all queued outbound ZNP MT wire frames through `f`, preserving queue capacity.
+    pub fn drain_znp_tx_with(&mut self, f: impl FnMut(&[u8])) {
+        self.znp_tx.drain_with(f);
+    }
+
+    /// Drain all queued outbound Spinel `IID 1` frames (ready to send to MG24 RCP).
+    pub fn drain_spinel_tx(&mut self) -> Vec<Vec<u8>> {
+        self.spinel_tx.drain_to_vecs()
+    }
+
+    /// Drain all queued outbound Spinel `IID 1` frames through `f`, preserving queue capacity.
+    pub fn drain_spinel_tx_with(&mut self, f: impl FnMut(&[u8])) {
+        self.spinel_tx.drain_with(f);
+    }
+
+    pub(crate) fn push_znp_frame(&mut self, frame: &MtFrame) {
+        self.push_znp_frame_ref(frame.as_ref());
+    }
+
+    pub(crate) fn push_znp_frame_ref(&mut self, frame: MtFrameRef<'_>) {
+        push_znp_frame_ref_into(&mut self.znp_tx, frame);
+    }
+
+    pub(crate) fn push_znp_frame_with(
+        &mut self,
+        cmd_type: MtCmdType,
+        subsys: MtSubsys,
+        cmd1: u8,
+        max_payload_len: usize,
+        encode: impl FnOnce(&mut [u8]) -> Option<usize>,
+    ) {
+        let max_p = max_payload_len.min(MAX_PAYLOAD_LEN);
+        let cmd0 = MtFrameRef::new(cmd_type, subsys, cmd1, &[]).cmd0();
+        self.znp_tx.push_with(max_p + 5, |buf| {
+            let payload_len = encode(&mut buf[4..4 + max_p])?;
+            if payload_len > max_p {
+                return None;
+            }
+            buf[0] = zigbee_znp::frame::SOF;
+            buf[1] = payload_len as u8;
+            buf[2] = cmd0;
+            buf[3] = cmd1;
+            let mut fcs = buf[1] ^ buf[2] ^ buf[3];
+            for &b in &buf[4..4 + payload_len] {
+                fcs ^= b;
+            }
+            buf[4 + payload_len] = fcs;
+            Some(5 + payload_len)
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free helpers (split-borrow friendly & stack-isolated)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn push_znp_frame_ref_into(znp_tx: &mut FrameQueue, frame: MtFrameRef<'_>) {
+    if frame.payload.len() > MAX_PAYLOAD_LEN {
+        return;
+    }
+    znp_tx.push_with(frame.encoded_len(), |buf| frame.encode_into(buf).ok());
+}

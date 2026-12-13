@@ -1,0 +1,1309 @@
+//! Stateful Z-Stack 3.x.0 ZNP server handling MT requests locally against
+//! [NvStore] and emitting high-level [ZnpAction] events for the Zigbee host.
+
+mod mt_af_gp;
+mod mt_sys;
+mod mt_util_appcnf_sapi;
+mod mt_zdo;
+mod nv_engine;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec;
+use alloc::vec::Vec;
+
+use zeroize::Zeroizing;
+
+use crate::commands::*;
+use crate::frame::{MtCmdType, MtFrame, MtFrameRef, MtSubsys, MAX_PAYLOAD_LEN};
+use crate::nv::*;
+
+/// Default IEEE 802.15.4 channel (channel 15 = `1 << 15`).
+pub const DEFAULT_CHANNEL: u8 = 15;
+/// Default channel mask (channel 15).
+pub const DEFAULT_CHANNEL_MASK: u32 = 1u32 << DEFAULT_CHANNEL;
+/// Default PAN ID (`0x1A62`, matching standard Zigbee coordinator defaults).
+pub const DEFAULT_PAN_ID: u16 = 0x1A62;
+/// Default TX power in dBm.
+pub const DEFAULT_TX_POWER_DBM: i8 = 5;
+/// Default security level (5 = ENC-MIC-32).
+pub const DEFAULT_SECURITY_LEVEL: u8 = 0x05;
+/// Maximum permitted NV item length in bytes (prevents OOM from malformed host requests).
+const MAX_NV_ITEM_LEN: usize = 4096;
+/// Maximum number of ZDO group entries stored in RAM.
+const MAX_GROUPS: usize = 64;
+const MAX_ZDO_CALLBACKS: usize = 64;
+/// Maximum number of associated short addresses tracked in RAM (matches the
+/// maximum capacity of `UTIL_GET_DEVICE_INFO` payload: `(250 - 14) / 2 = 118`).
+const MAX_ASSOC_DEVICES: usize = (MAX_PAYLOAD_LEN - 14) / 2;
+
+/// Registered Application Framework (AF) endpoint descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfEndpoint {
+    pub endpoint: u8,
+    pub app_prof_id: u16,
+    pub app_device_id: u16,
+    pub app_dev_ver: u8,
+    pub latency_req: u8,
+    pub in_clusters: Vec<u16>,
+    pub out_clusters: Vec<u16>,
+}
+
+/// Unified outgoing AF data request emitted to the host stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfSendRequest {
+    /// Destination address mode (`0x01` group, `0x02` short, `0x03` IEEE, `0x0F` broadcast).
+    pub dst_addr_mode: u8,
+    /// Destination address (for short/group modes, lower 2 bytes are LE `u16`).
+    pub dst_addr: [u8; 8],
+    pub dst_endpoint: u8,
+    pub dst_pan_id: u16,
+    pub src_endpoint: u8,
+    pub cluster_id: u16,
+    pub trans_id: u8,
+    pub options: u8,
+    pub radius: u8,
+    /// Optional source-routing relay list (populated by `AF_DATA_REQUEST_SRC_RTG`).
+    pub relay_list: Vec<u16>,
+    pub data: Vec<u8>,
+}
+
+impl AfSendRequest {
+    /// Convenience accessor for the 16-bit short/group destination address.
+    #[inline]
+    pub const fn dst_short_addr(&self) -> u16 {
+        u16::from_le_bytes([self.dst_addr[0], self.dst_addr[1]])
+    }
+}
+
+/// Borrowed outgoing AF data request emitted to the host stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AfSendRequestRef<'a> {
+    /// Destination address mode (`0x01` group, `0x02` short, `0x03` IEEE, `0x0F` broadcast).
+    pub dst_addr_mode: u8,
+    /// Destination address (for short/group modes, lower 2 bytes are LE `u16`).
+    pub dst_addr: [u8; 8],
+    pub dst_endpoint: u8,
+    pub dst_pan_id: u16,
+    pub src_endpoint: u8,
+    pub cluster_id: u16,
+    pub trans_id: u8,
+    pub options: u8,
+    pub radius: u8,
+    /// Optional source-routing relay list (populated by `AF_DATA_REQUEST_SRC_RTG`).
+    pub relay_list: &'a [u16],
+    pub data: &'a [u8],
+}
+
+impl<'a> AfSendRequestRef<'a> {
+    /// Convenience accessor for the 16-bit short/group destination address.
+    #[inline]
+    pub const fn dst_short_addr(&self) -> u16 {
+        u16::from_le_bytes([self.dst_addr[0], self.dst_addr[1]])
+    }
+
+    /// Allocate an owned [`AfSendRequest`] copy of this request.
+    pub fn to_owned(&self) -> AfSendRequest {
+        AfSendRequest {
+            dst_addr_mode: self.dst_addr_mode,
+            dst_addr: self.dst_addr,
+            dst_endpoint: self.dst_endpoint,
+            dst_pan_id: self.dst_pan_id,
+            src_endpoint: self.src_endpoint,
+            cluster_id: self.cluster_id,
+            trans_id: self.trans_id,
+            options: self.options,
+            radius: self.radius,
+            relay_list: self.relay_list.to_vec(),
+            data: self.data.to_vec(),
+        }
+    }
+}
+
+/// Borrowed high-level action emitted by [`ZnpServer`] for the Zigbee host runtime to execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZnpActionRef<'a> {
+    /// Host requested a soft or hard coordinator reset.
+    SoftReset {
+        reset_type: u8,
+        clear_config: bool,
+        clear_state: bool,
+    },
+    /// Form or restore the Zigbee coordinator network.
+    FormNetwork {
+        channel_mask: u32,
+        pan_id: u16,
+        extended_pan_id: [u8; 8],
+        network_key: Option<Zeroizing<[u8; 16]>>,
+    },
+    /// Open/start BDB network steering.
+    StartNetworkSteering,
+    /// Permit or close joining on coordinator or remote router.
+    PermitJoin {
+        addr_mode: u8,
+        dst_addr: u16,
+        duration: u8,
+        tc_significance: u8,
+    },
+    /// Transmit an APS/AF data frame.
+    SendAfData(AfSendRequestRef<'a>),
+    /// Transmit a ZDO request payload (if bridged directly).
+    SendZdo { cluster_id: u16, payload: &'a [u8] },
+    /// Install a device-specific Trust Center link key / install code.
+    AddInstallCode {
+        format: u8,
+        ieee_addr: [u8; 8],
+        code: &'a [u8],
+    },
+    /// Update radio transmit power in dBm.
+    SetTxPower { dbm: i8 },
+    /// Inter-PAN control (`AF_INTER_PAN_CTL`: Clr/Set/Reg).
+    InterPanCtl {
+        cmd: u8,
+        channel: Option<u8>,
+        endpoint: Option<u8>,
+    },
+    /// Enable or disable BDB `bdbJoinUsesInstallCodeKey` enforcement.
+    SetJoinUsesInstallCodeKey(bool),
+    /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
+    SetTcRequireKeyExchange(bool),
+}
+
+impl<'a> ZnpActionRef<'a> {
+    /// Allocate an owned [`ZnpAction`] copy of this action.
+    pub fn to_owned(&self) -> ZnpAction {
+        match self {
+            Self::SoftReset {
+                reset_type,
+                clear_config,
+                clear_state,
+            } => ZnpAction::SoftReset {
+                reset_type: *reset_type,
+                clear_config: *clear_config,
+                clear_state: *clear_state,
+            },
+            Self::FormNetwork {
+                channel_mask,
+                pan_id,
+                extended_pan_id,
+                network_key,
+            } => ZnpAction::FormNetwork {
+                channel_mask: *channel_mask,
+                pan_id: *pan_id,
+                extended_pan_id: *extended_pan_id,
+                network_key: network_key.clone(),
+            },
+            Self::StartNetworkSteering => ZnpAction::StartNetworkSteering,
+            Self::PermitJoin {
+                addr_mode,
+                dst_addr,
+                duration,
+                tc_significance,
+            } => ZnpAction::PermitJoin {
+                addr_mode: *addr_mode,
+                dst_addr: *dst_addr,
+                duration: *duration,
+                tc_significance: *tc_significance,
+            },
+            Self::SendAfData(req) => ZnpAction::SendAfData(req.to_owned()),
+            Self::SendZdo {
+                cluster_id,
+                payload,
+            } => ZnpAction::SendZdo {
+                cluster_id: *cluster_id,
+                payload: payload.to_vec(),
+            },
+            Self::AddInstallCode {
+                format,
+                ieee_addr,
+                code,
+            } => ZnpAction::AddInstallCode {
+                format: *format,
+                ieee_addr: *ieee_addr,
+                code: code.to_vec(),
+            },
+            Self::SetTxPower { dbm } => ZnpAction::SetTxPower { dbm: *dbm },
+            Self::InterPanCtl {
+                cmd,
+                channel,
+                endpoint,
+            } => ZnpAction::InterPanCtl {
+                cmd: *cmd,
+                channel: *channel,
+                endpoint: *endpoint,
+            },
+            Self::SetJoinUsesInstallCodeKey(enabled) => {
+                ZnpAction::SetJoinUsesInstallCodeKey(*enabled)
+            }
+            Self::SetTcRequireKeyExchange(require) => ZnpAction::SetTcRequireKeyExchange(*require),
+        }
+    }
+}
+
+/// High-level action emitted by [`ZnpServer`] for the Zigbee host runtime to execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZnpAction {
+    /// Host requested a soft or hard coordinator reset.
+    SoftReset {
+        reset_type: u8,
+        clear_config: bool,
+        clear_state: bool,
+    },
+    /// Form or restore the Zigbee coordinator network.
+    FormNetwork {
+        channel_mask: u32,
+        pan_id: u16,
+        extended_pan_id: [u8; 8],
+        network_key: Option<Zeroizing<[u8; 16]>>,
+    },
+    /// Open/start BDB network steering.
+    StartNetworkSteering,
+    /// Permit or close joining on coordinator or remote router.
+    PermitJoin {
+        addr_mode: u8,
+        dst_addr: u16,
+        duration: u8,
+        tc_significance: u8,
+    },
+    /// Transmit an APS/AF data frame.
+    SendAfData(AfSendRequest),
+    /// Transmit a ZDO request payload (if bridged directly).
+    SendZdo { cluster_id: u16, payload: Vec<u8> },
+    /// Install a device-specific Trust Center link key / install code.
+    AddInstallCode {
+        format: u8,
+        ieee_addr: [u8; 8],
+        code: Vec<u8>,
+    },
+    /// Update radio transmit power in dBm.
+    SetTxPower { dbm: i8 },
+    /// Inter-PAN control (`AF_INTER_PAN_CTL`: Clr/Set/Reg).
+    InterPanCtl {
+        cmd: u8,
+        channel: Option<u8>,
+        endpoint: Option<u8>,
+    },
+    /// Enable or disable BDB `bdbJoinUsesInstallCodeKey` enforcement.
+    SetJoinUsesInstallCodeKey(bool),
+    /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
+    SetTcRequireKeyExchange(bool),
+}
+
+/// Result of handling one incoming [`MtFrame`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZnpOutput {
+    /// Outgoing MT `SRSP` and/or `AREQ` frames to send back over serial.
+    pub responses: Vec<MtFrame>,
+    /// High-level actions for the host Zigbee stack to execute.
+    pub actions: Vec<ZnpAction>,
+}
+
+/// Live per-device telemetry populated by `ZigbeeHost` for `UTIL_ASSOC_FIND_DEVICE` /
+/// `UTIL_ASSOC_GET_WITH_ADDRESS` (`LL9-3` / `LL10-7`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AssocDeviceTelemetry {
+    pub rx_lqi: u8,
+    pub tx_cost: u8,
+    pub age: u8,
+    pub in_key_seq_num: u8,
+    pub in_frm_cntr: u32,
+    pub device_timeout: u32,
+    pub timeout_counter: u32,
+    pub keepalive_rcv: u8,
+}
+
+/// Stateful Z-Stack 3.x.0 ZNP protocol server.
+#[derive(Debug, Clone)]
+pub struct ZnpServer<N: NvStore> {
+    nv: N,
+    ieee_addr: [u8; 8],
+    short_addr: u16,
+    pan_id: u16,
+    extended_pan_id: [u8; 8],
+    channel: u8,
+    primary_channel_mask: u32,
+    secondary_channel_mask: u32,
+    device_state: ZdoDeviceState,
+    tx_power: i8,
+    tc_require_key_exchange: bool,
+    join_uses_install_code_key: bool,
+    version: SysVersionRsp,
+    capabilities: u16,
+    endpoints: BTreeMap<u8, AfEndpoint>,
+    zdo_callbacks: BTreeSet<u16>,
+    addr_mgr: BTreeMap<u64, u16>,
+    use_external_addr_mgr: bool,
+    assoc_devices: Vec<u16>,
+    assoc_relations: BTreeMap<u16, u8>,
+    groups: Vec<(u8, u16, Vec<u8>)>,
+    deleted_virtual_nv: Vec<u64>,
+    interpan_channel: Option<u8>,
+    interpan_endpoint: Option<u8>,
+    extaddr_needs_reconcile: bool,
+    nwk_cfg_needs_reconcile: bool,
+}
+
+impl<N: NvStore> ZnpServer<N> {
+    /// Construct a new `ZnpServer` with the given NV backend and coordinator IEEE address.
+    pub fn new(mut nv: N, ieee_addr: [u8; 8]) -> Self {
+        // Seed NV_EXTADDR if not already persisted (single lookup, zero-copy).
+        let mut ext_buf = [0u8; 8];
+        let mut extaddr_needs_reconcile = false;
+        let persisted_ieee =
+            match nv.get_into(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID, &mut ext_buf) {
+                Some(8) => ext_buf,
+                Some(_) => ieee_addr,
+                None => {
+                    match nv.try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID) {
+                        Ok(None) => {
+                            nv.set_osal(NV_EXTADDR, &ieee_addr);
+                        }
+                        Ok(Some(_)) | Err(()) => {
+                            extaddr_needs_reconcile = true;
+                        }
+                    }
+                    ieee_addr
+                }
+            };
+        // Pre-seed NV_NWKKEY (0x0082, 21 zero bytes) so Z2M AdapterNvMemory.init()
+        // detects unaligned Z-Stack 3.x NV struct layout.
+        if matches!(
+            nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID),
+            Ok(None)
+        ) {
+            nv.set_osal(NV_NWKKEY, &[0u8; 21]);
+        }
+
+        let mut nwk_cfg_needs_reconcile = false;
+        let pan_id = match nv.try_len(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID) {
+            Ok(None) => DEFAULT_PAN_ID,
+            Err(()) => {
+                nwk_cfg_needs_reconcile = true;
+                DEFAULT_PAN_ID
+            }
+            Ok(Some(_)) => match nv.get_osal(NV_PANID) {
+                Some(v) if v.len() >= 2 => u16::from_le_bytes([v[0], v[1]]),
+                Some(_) => DEFAULT_PAN_ID,
+                None => {
+                    nwk_cfg_needs_reconcile = true;
+                    DEFAULT_PAN_ID
+                }
+            },
+        };
+
+        let extended_pan_id = match nv.try_len(NV_SYS_ID_OSAL, NV_EXTENDED_PAN_ID, NV_OSAL_SUB_ID) {
+            Ok(None) => persisted_ieee,
+            Err(()) => {
+                nwk_cfg_needs_reconcile = true;
+                persisted_ieee
+            }
+            Ok(Some(_)) => match nv.get_osal(NV_EXTENDED_PAN_ID) {
+                Some(v) => <[u8; 8]>::try_from(v.as_slice()).unwrap_or(persisted_ieee),
+                None => {
+                    nwk_cfg_needs_reconcile = true;
+                    persisted_ieee
+                }
+            },
+        };
+
+        let primary_channel_mask = match nv.try_len(NV_SYS_ID_OSAL, NV_CHANLIST, NV_OSAL_SUB_ID) {
+            Ok(None) => DEFAULT_CHANNEL_MASK,
+            Err(()) => {
+                nwk_cfg_needs_reconcile = true;
+                DEFAULT_CHANNEL_MASK
+            }
+            Ok(Some(_)) => match nv.get_osal(NV_CHANLIST) {
+                Some(v) if v.len() >= 4 => u32::from_le_bytes([v[0], v[1], v[2], v[3]]),
+                Some(_) => DEFAULT_CHANNEL_MASK,
+                None => {
+                    nwk_cfg_needs_reconcile = true;
+                    DEFAULT_CHANNEL_MASK
+                }
+            },
+        };
+
+        let channel = first_channel_from_mask(primary_channel_mask).unwrap_or(DEFAULT_CHANNEL);
+
+        let mut server = Self {
+            nv,
+            ieee_addr: persisted_ieee,
+            short_addr: 0x0000,
+            pan_id,
+            extended_pan_id,
+            channel,
+            primary_channel_mask,
+            secondary_channel_mask: 0,
+            device_state: ZdoDeviceState::Hold,
+            tx_power: DEFAULT_TX_POWER_DBM,
+            tc_require_key_exchange: true,
+            join_uses_install_code_key: false,
+            version: SysVersionRsp::zstack_3x0_default(),
+            capabilities: mt_cap::DEFAULT,
+            endpoints: BTreeMap::new(),
+            zdo_callbacks: BTreeSet::new(),
+            addr_mgr: BTreeMap::new(),
+            use_external_addr_mgr: false,
+            assoc_devices: Vec::new(),
+            assoc_relations: BTreeMap::new(),
+            groups: Vec::new(),
+            deleted_virtual_nv: Vec::new(),
+            interpan_channel: None,
+            interpan_endpoint: None,
+            extaddr_needs_reconcile,
+            nwk_cfg_needs_reconcile,
+        };
+        match server.nv.try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID) {
+            Ok(None) => {}
+            Err(()) => {
+                server.nwk_cfg_needs_reconcile = true;
+            }
+            Ok(Some(_)) => {
+                if let Some(nib) = server.nv.get_osal(NV_NIB) {
+                    server.sync_from_osal_nv(NV_NIB, &nib);
+                } else {
+                    server.nwk_cfg_needs_reconcile = true;
+                }
+            }
+        }
+        server
+    }
+
+    /// Borrow the underlying NV store.
+    pub fn nv(&self) -> &N {
+        &self.nv
+    }
+
+    /// Mutably borrow the underlying NV store.
+    pub fn nv_mut(&mut self) -> &mut N {
+        &mut self.nv
+    }
+
+    /// Current coordinator 64-bit IEEE address.
+    #[inline]
+    pub const fn ieee_addr(&self) -> [u8; 8] {
+        self.ieee_addr
+    }
+
+    /// Re-attempt reading `NV_EXTADDR` when boot-time seeding failed closed on a transient NV I/O
+    /// error. Returns `true` when `self.ieee_addr` is reconciled with NV (or no reconcile was
+    /// needed), and `false` if NV is still returning an I/O error.
+    pub fn reconcile_extaddr(&mut self) -> bool {
+        if !self.extaddr_needs_reconcile {
+            return true;
+        }
+        let mut ext_buf = [0u8; 8];
+        match self
+            .nv
+            .get_into(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID, &mut ext_buf)
+        {
+            Some(8) => {
+                self.ieee_addr = ext_buf;
+                self.extaddr_needs_reconcile = false;
+                true
+            }
+            Some(_) => {
+                self.extaddr_needs_reconcile = false;
+                true
+            }
+            None => match self
+                .nv
+                .try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID)
+            {
+                Ok(None) => {
+                    let ieee_addr = self.ieee_addr;
+                    self.nv.set_osal(NV_EXTADDR, &ieee_addr);
+                    self.extaddr_needs_reconcile = false;
+                    true
+                }
+                Ok(Some(_)) | Err(()) => false,
+            },
+        }
+    }
+
+    /// Re-attempt reading `NV_PANID`, `NV_EXTENDED_PAN_ID`, `NV_CHANLIST`, and `NV_NIB` when
+    /// boot-time initialization failed closed on a transient NV I/O error (`KK8-1`).
+    /// Returns `true` when all four items are reconciled with NV (or no reconcile was needed),
+    /// and `false` if any item is still returning an I/O error.
+    pub fn reconcile_nwk_cfg(&mut self) -> bool {
+        if !self.nwk_cfg_needs_reconcile {
+            return true;
+        }
+        let mut any_err = false;
+        match self.nv.try_len(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID) {
+            Ok(None) => {}
+            Err(()) => any_err = true,
+            Ok(Some(_)) => match self.nv.get_osal(NV_PANID) {
+                Some(v) => {
+                    if v.len() >= 2 {
+                        self.pan_id = u16::from_le_bytes([v[0], v[1]]);
+                    }
+                }
+                None => any_err = true,
+            },
+        }
+        match self
+            .nv
+            .try_len(NV_SYS_ID_OSAL, NV_EXTENDED_PAN_ID, NV_OSAL_SUB_ID)
+        {
+            Ok(None) => {}
+            Err(()) => any_err = true,
+            Ok(Some(_)) => match self.nv.get_osal(NV_EXTENDED_PAN_ID) {
+                Some(v) => {
+                    if let Ok(arr) = <[u8; 8]>::try_from(v.as_slice()) {
+                        self.extended_pan_id = arr;
+                    }
+                }
+                None => any_err = true,
+            },
+        }
+        match self.nv.try_len(NV_SYS_ID_OSAL, NV_CHANLIST, NV_OSAL_SUB_ID) {
+            Ok(None) => {}
+            Err(()) => any_err = true,
+            Ok(Some(_)) => match self.nv.get_osal(NV_CHANLIST) {
+                Some(v) => {
+                    if v.len() >= 4 {
+                        let mask = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                        self.primary_channel_mask = mask;
+                        if let Some(ch) = first_channel_from_mask(mask) {
+                            self.channel = ch;
+                        }
+                    }
+                }
+                None => any_err = true,
+            },
+        }
+        match self.nv.try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID) {
+            Ok(None) => {}
+            Err(()) => any_err = true,
+            Ok(Some(_)) => match self.nv.get_osal(NV_NIB) {
+                Some(nib) => {
+                    self.sync_from_osal_nv(NV_NIB, &nib);
+                }
+                None => any_err = true,
+            },
+        }
+        if !any_err {
+            self.nwk_cfg_needs_reconcile = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Current coordinator 16-bit short address.
+    #[inline]
+    pub const fn short_addr(&self) -> u16 {
+        self.short_addr
+    }
+
+    /// Current PAN ID.
+    #[inline]
+    pub const fn pan_id(&self) -> u16 {
+        self.pan_id
+    }
+
+    /// Current 64-bit Extended PAN ID.
+    #[inline]
+    pub const fn extended_pan_id(&self) -> [u8; 8] {
+        self.extended_pan_id
+    }
+
+    /// Active IEEE 802.15.4 channel (11..=26).
+    #[inline]
+    pub const fn channel(&self) -> u8 {
+        self.channel
+    }
+
+    /// Update the active IEEE 802.15.4 channel (11..=26) and synchronize `NV_CHANLIST` and `NV_NIB[22]`.
+    pub fn set_channel(&mut self, channel: u8) {
+        if !(11..=26).contains(&channel) {
+            return;
+        }
+        let mask = 1u32 << channel;
+        self.channel = channel;
+        self.primary_channel_mask = mask;
+        self.set_osal_if_changed(NV_CHANLIST, &mask.to_le_bytes());
+        let mut nib = [0u8; 110];
+        let mask_bytes = mask.to_le_bytes();
+        if self
+            .nv
+            .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib)
+            == Some(110)
+            && (nib[22] != channel || nib[36..40] != mask_bytes)
+        {
+            nib[22] = channel;
+            nib[36..40].copy_from_slice(&mask_bytes);
+            let _ = self
+                .nv
+                .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib);
+        }
+    }
+
+    /// Active primary channel mask (`NV_CHANLIST`).
+    #[inline]
+    pub const fn primary_channel_mask(&self) -> u32 {
+        self.primary_channel_mask
+    }
+
+    /// Active Inter-PAN channel if configured via `AF_INTER_PAN_CTL(Set)`.
+    #[inline]
+    pub const fn interpan_channel(&self) -> Option<u8> {
+        self.interpan_channel
+    }
+
+    /// Clear any active Inter-PAN channel override (e.g. after restoring the home channel).
+    #[inline]
+    pub fn clear_interpan_channel(&mut self) {
+        self.interpan_channel = None;
+    }
+
+    /// Registered Inter-PAN endpoint if configured via `AF_INTER_PAN_CTL(Reg)`.
+    #[inline]
+    pub const fn interpan_endpoint(&self) -> Option<u8> {
+        self.interpan_endpoint
+    }
+
+    /// Current ZDO device state.
+    #[inline]
+    pub const fn device_state(&self) -> ZdoDeviceState {
+        self.device_state
+    }
+
+    /// Current TX power in dBm.
+    #[inline]
+    pub const fn tx_power(&self) -> i8 {
+        self.tx_power
+    }
+
+    /// Whether Trust Center link key exchange is required.
+    #[inline]
+    pub const fn tc_require_key_exchange(&self) -> bool {
+        self.tc_require_key_exchange
+    }
+
+    /// Whether Zigbee 3.0 BDB `bdbJoinUsesInstallCodeKey` enforcement is active.
+    #[inline]
+    pub const fn join_uses_install_code_key(&self) -> bool {
+        self.join_uses_install_code_key
+    }
+
+    /// Map of currently registered AF endpoints.
+    pub fn endpoints(&self) -> &BTreeMap<u8, AfEndpoint> {
+        &self.endpoints
+    }
+
+    /// Local endpoint group memberships `(endpoint, group_id, name)`.
+    pub fn groups(&self) -> &[(u8, u16, Vec<u8>)] {
+        &self.groups
+    }
+
+    /// Set of ZDO cluster IDs registered via `ZDO_MSG_CB_REGISTER`.
+    pub fn zdo_callbacks(&self) -> &BTreeSet<u16> {
+        &self.zdo_callbacks
+    }
+
+    /// Return `true` if the host registered a ZDO callback for `cluster_id`
+    /// (or wildcard `0xFFFF`).
+    #[inline]
+    pub fn has_zdo_callback(&self, cluster_id: u16) -> bool {
+        self.zdo_callbacks.contains(&cluster_id) || self.zdo_callbacks.contains(&0xFFFF)
+    }
+
+    /// Override the reported `SYS_VERSION` response.
+    pub fn set_version(&mut self, version: SysVersionRsp) {
+        self.version = version;
+    }
+
+    /// Configure whether IEEE <-> short address mappings are maintained externally.
+    ///
+    /// When `enabled` is `true`, [`Self::register_device_addr`] updates `assoc_devices`
+    /// without populating the internal `addr_mgr` map, avoiding a duplicate `BTreeMap`
+    /// when the host resolves lookups via [`Self::handle_frame_ref_with_addr_lookup`].
+    #[inline]
+    pub fn set_use_external_addr_mgr(&mut self, enabled: bool) {
+        self.use_external_addr_mgr = enabled;
+    }
+
+    /// Record or update an IEEE <-> short address mapping for `UTIL_ADDRMGR_EXT_ADDR_LOOKUP`.
+    pub fn register_device_addr(&mut self, ieee_addr: [u8; 8], short_addr: u16) {
+        if short_addr == 0x0000 || short_addr >= 0xFFF8 {
+            return;
+        }
+        if !self.use_external_addr_mgr {
+            let ieee_u64 = u64::from_le_bytes(ieee_addr);
+            let mut displaced_other = false;
+            self.addr_mgr.retain(|&k, &mut v| {
+                if k != ieee_u64 && v == short_addr {
+                    displaced_other = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if displaced_other {
+                self.assoc_relations.remove(&short_addr);
+            }
+            if let Some(old_short) = self.addr_mgr.insert(ieee_u64, short_addr) {
+                if old_short != short_addr && !self.addr_mgr.values().any(|&v| v == old_short) {
+                    self.assoc_devices.retain(|&a| a != old_short);
+                    self.assoc_relations.remove(&old_short);
+                }
+            }
+        }
+        if !self.assoc_devices.contains(&short_addr) {
+            if self.assoc_devices.len() >= MAX_ASSOC_DEVICES {
+                let evicted = self.assoc_devices.remove(0);
+                self.assoc_relations.remove(&evicted);
+                if !self.use_external_addr_mgr {
+                    self.addr_mgr.retain(|_, &mut s| s != evicted);
+                }
+            }
+            self.assoc_devices.push(short_addr);
+        }
+    }
+
+    /// Record the Z-Stack `nodeRelation` (`0x00`=parent, `0x01`=child_rfd, `0x02`=child_rfd_rx_idle,
+    /// `0x03`=child_ffd, `0x04`=child_ffd_rx_idle, `0x05`=neighbor) for an associated device.
+    pub fn set_assoc_node_relation(&mut self, short_addr: u16, node_relation: u8) {
+        if short_addr != 0x0000 && self.assoc_devices.contains(&short_addr) {
+            self.assoc_relations.insert(short_addr, node_relation);
+        }
+    }
+
+    /// Associated device short addresses currently tracked by the ZNP server.
+    #[inline]
+    pub fn assoc_devices(&self) -> &[u16] {
+        &self.assoc_devices
+    }
+
+    /// Remove a short address from the associated device list.
+    ///
+    /// Used when [`Self::set_use_external_addr_mgr`] is enabled and an external
+    /// address manager replaces or evicts an existing device's short address.
+    pub fn remove_assoc_short_addr(&mut self, short_addr: u16) {
+        self.assoc_devices.retain(|&a| a != short_addr);
+        self.assoc_relations.remove(&short_addr);
+    }
+
+    /// Clear all tracked associated device entries and their node relations.
+    pub fn clear_assoc_devices(&mut self) {
+        self.assoc_devices.clear();
+        self.assoc_relations.clear();
+    }
+
+    /// Notify the ZNP server that the host stack has formed/restored the network.
+    ///
+    /// Transitions device state to [`ZdoDeviceState::ZbCoord`] and returns the
+    /// `ZDO_STATE_CHANGE_IND(0x09)` and `APP_CNF_BDB_COMMISSIONING_NOTIFICATION`
+    /// indication frames to send to the host.
+    pub fn set_network_formed(
+        &mut self,
+        pan_id: u16,
+        extended_pan_id: [u8; 8],
+        channel: u8,
+    ) -> Vec<MtFrame> {
+        let had_unreconciled_extaddr = self.extaddr_needs_reconcile;
+        let had_unreconciled_nwk_cfg = self.nwk_cfg_needs_reconcile;
+        let _ = self.reconcile_extaddr();
+        if !had_unreconciled_nwk_cfg {
+            let _ = self.reconcile_nwk_cfg();
+        }
+        let allow_extaddr_write = !had_unreconciled_extaddr && !self.extaddr_needs_reconcile;
+        let allow_nwk_cfg_write = !had_unreconciled_nwk_cfg && !self.nwk_cfg_needs_reconcile;
+        self.pan_id = pan_id;
+        self.extended_pan_id = extended_pan_id;
+        self.channel = channel;
+        if (11..=26).contains(&channel) {
+            let mask = 1u32 << channel;
+            self.primary_channel_mask = mask;
+            if allow_nwk_cfg_write {
+                self.set_osal_if_changed(NV_CHANLIST, &mask.to_le_bytes());
+            }
+        }
+        self.interpan_channel = None;
+        self.device_state = ZdoDeviceState::ZbCoord;
+
+        if allow_extaddr_write {
+            let ieee_addr = self.ieee_addr;
+            self.set_osal_if_changed(NV_EXTADDR, &ieee_addr);
+        }
+        if allow_nwk_cfg_write {
+            self.set_osal_if_changed(NV_PANID, &pan_id.to_le_bytes());
+            self.set_osal_if_changed(NV_EXTENDED_PAN_ID, &extended_pan_id);
+        }
+        self.set_osal_if_changed(NV_BDBNODEISONANETWORK, &[0x01]);
+
+        let security_level = self
+            .nv
+            .get_osal(NV_SECURITY_LEVEL)
+            .and_then(|v| v.first().copied())
+            .unwrap_or(DEFAULT_SECURITY_LEVEL);
+
+        // Populate NV_NIB (0x0021) — 110-byte unaligned Z-Stack 3.x NIB.
+        // Preserve restored fields (e.g., nwkUpdateId, nwkManagerAddr) when a full
+        // 110-byte NIB is already present in NV; fail closed on transient NV read errors.
+        let mut nib = NIB_TEMPLATE;
+        let nib_io_err = match self.nv.try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID) {
+            Err(()) => true,
+            Ok(None) => false,
+            Ok(Some(len)) => {
+                if len == nib.len() {
+                    self.nv
+                        .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib)
+                        != Some(nib.len())
+                } else {
+                    false
+                }
+            }
+        };
+        if !nib_io_err && allow_extaddr_write && allow_nwk_cfg_write {
+            update_unaligned_nib(
+                &mut nib,
+                self.short_addr,
+                self.ieee_addr,
+                pan_id,
+                extended_pan_id,
+                channel,
+                security_level,
+            );
+            self.set_osal_if_changed(NV_NIB, &nib);
+        }
+
+        // Populate NV_NWK_ACTIVE_KEY_INFO (0x003A, 17 B) and NV_NWKKEY (0x0082, 21 B),
+        // preserving any existing keySeqNum from NV_NWK_ACTIVE_KEY_INFO[0] or NV_NWKKEY[0],
+        // and failing closed on any transient NV read error.
+        let (precfg_key, precfg_io_err) =
+            match self
+                .nv
+                .try_len(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID)
+            {
+                Err(()) => (None, true),
+                Ok(None) => (None, false),
+                Ok(Some(_)) => {
+                    let mut key_buf = Zeroizing::new([0u8; 16]);
+                    match self.nv.get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_PRECFGKEY,
+                        NV_OSAL_SUB_ID,
+                        &mut key_buf[..],
+                    ) {
+                        Some(16) if *key_buf != [0u8; 16] => (Some(key_buf), false),
+                        Some(_) => (None, false),
+                        None => (None, true),
+                    }
+                }
+            };
+        let (active_info_seq, active_info_key, active_info_io_err) = match self.nv.try_len(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ACTIVE_KEY_INFO,
+            NV_OSAL_SUB_ID,
+        ) {
+            Err(()) => (None, None, true),
+            Ok(None) => (None, None, false),
+            Ok(Some(_)) => {
+                let mut active_buf = Zeroizing::new([0u8; 17]);
+                match self.nv.get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_NWK_ACTIVE_KEY_INFO,
+                    NV_OSAL_SUB_ID,
+                    &mut active_buf[..],
+                ) {
+                    Some(n) => {
+                        let seq = (n >= 1).then_some(active_buf[0]);
+                        let key = if n >= 17 && active_buf[1..17] != [0u8; 16] {
+                            let mut k = Zeroizing::new([0u8; 16]);
+                            k.copy_from_slice(&active_buf[1..17]);
+                            Some(k)
+                        } else {
+                            None
+                        };
+                        (seq, key, false)
+                    }
+                    None => (None, None, true),
+                }
+            }
+        };
+        let (nwk_key_seq, nwk_key_fc, nwk_key_io_err) =
+            match self.nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID) {
+                Err(()) => (None, 0u32, true),
+                Ok(None) => (None, 0u32, false),
+                Ok(Some(_)) => {
+                    let mut nwk_key_read_buf = Zeroizing::new([0u8; 21]);
+                    match self.nv.get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWKKEY,
+                        NV_OSAL_SUB_ID,
+                        &mut nwk_key_read_buf[..],
+                    ) {
+                        Some(n) => {
+                            let seq = (n >= 1).then_some(nwk_key_read_buf[0]);
+                            let fc = if n >= 21 {
+                                u32::from_le_bytes([
+                                    nwk_key_read_buf[17],
+                                    nwk_key_read_buf[18],
+                                    nwk_key_read_buf[19],
+                                    nwk_key_read_buf[20],
+                                ])
+                            } else {
+                                0
+                            };
+                            (seq, fc, false)
+                        }
+                        None => (None, 0u32, true),
+                    }
+                }
+            };
+        let (sec_mat_fc, sec_mat_io_err) = match self.nv.try_len(
+            NV_SYS_ID_ZSTACK,
+            EX_NWK_SEC_MATERIAL_TABLE,
+            0,
+        ) {
+            Err(()) => (0u32, true),
+            Ok(None) => (0u32, false),
+            Ok(Some(_)) => match self
+                .nv
+                .get(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0)
+            {
+                Some(v) if v.len() >= 4 => (u32::from_le_bytes([v[0], v[1], v[2], v[3]]), false),
+                Some(_) => (0u32, false),
+                None => (0u32, true),
+            },
+        };
+
+        let key_seq_num = active_info_seq.or(nwk_key_seq).unwrap_or(0x00);
+        let active_key = precfg_key
+            .or(active_info_key)
+            .unwrap_or_else(|| Zeroizing::new([0u8; 16]));
+        let key_material_io_err = precfg_io_err || active_info_io_err;
+        let active_info_write_ok =
+            !key_material_io_err && (active_info_seq.is_some() || !nwk_key_io_err);
+        let mut active_key_info = Zeroizing::new([0u8; 17]);
+        active_key_info[0] = key_seq_num;
+        active_key_info[1..17].copy_from_slice(&active_key[..]);
+        if active_info_write_ok {
+            self.set_osal_if_changed(NV_NWK_ACTIVE_KEY_INFO, &active_key_info[..]);
+            if matches!(
+                self.nv
+                    .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
+                Ok(None)
+            ) {
+                self.set_osal_if_changed(NV_NWK_ALTERN_KEY_INFO, &active_key_info[..]);
+            }
+        }
+
+        let existing_fc = sec_mat_fc.max(nwk_key_fc);
+        if !key_material_io_err && !nwk_key_io_err && !sec_mat_io_err {
+            let mut nwk_key = Zeroizing::new([0u8; 21]);
+            nwk_key[0] = key_seq_num;
+            nwk_key[1..17].copy_from_slice(&active_key[..]);
+            nwk_key[17..21].copy_from_slice(&existing_fc.to_le_bytes());
+            self.set_osal_if_changed(NV_NWKKEY, &nwk_key[..]);
+        }
+
+        // Populate EX_NWK_SEC_MATERIAL_TABLE (sys_id=1, item_id=7, sub_id=0, 12 B):
+        // FrameCounter (u32 LE) + extendedPanID (8 B).
+        if !sec_mat_io_err && !nwk_key_io_err && allow_nwk_cfg_write && allow_extaddr_write {
+            let mut sec_mat = [0u8; 12];
+            sec_mat[0..4].copy_from_slice(&existing_fc.to_le_bytes());
+            sec_mat[4..12].copy_from_slice(&extended_pan_id);
+            self.set_nv_if_changed(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat);
+        }
+
+        vec![
+            ZdoStateChangeInd {
+                state: ZdoDeviceState::ZbCoord.as_u8(),
+            }
+            .to_frame(),
+            AppCnfBdbCommissioningNotification {
+                status: ZnpStatus::Success.as_u8(),
+                commissioning_mode: bdb_notif_mode::FORMATION,
+                remaining_commissioning_modes: 0,
+            }
+            .to_frame(),
+        ]
+    }
+
+    /// Build `AF_DATA_CONFIRM` indication frame.
+    pub fn build_af_data_confirm(&self, status: u8, endpoint: u8, trans_id: u8) -> MtFrame {
+        AfDataConfirm {
+            status,
+            endpoint,
+            trans_id,
+        }
+        .to_frame()
+    }
+
+    /// Build `AF_INCOMING_MSG` indication frame.
+    pub fn build_af_incoming_msg(&self, msg: &AfIncomingMsg) -> MtFrame {
+        msg.to_frame()
+    }
+
+    /// Build `AF_INCOMING_MSG_EXT` indication frame.
+    pub fn build_af_incoming_msg_ext(&self, msg: &AfIncomingMsgExt) -> MtFrame {
+        msg.to_frame()
+    }
+
+    /// Update state and build `ZDO_STATE_CHANGE_IND` indication frame.
+    pub fn build_zdo_state_change_ind(&mut self, state: ZdoDeviceState) -> MtFrame {
+        self.device_state = state;
+        ZdoStateChangeInd {
+            state: state.as_u8(),
+        }
+        .to_frame()
+    }
+
+    /// Record device address and build `ZDO_END_DEVICE_ANNCE_IND` frame.
+    pub fn build_zdo_end_device_annce_ind(&mut self, ind: &ZdoEndDeviceAnnceInd) -> MtFrame {
+        self.register_device_addr(ind.ieee_addr, ind.nwk_addr);
+        ind.to_frame()
+    }
+
+    /// Record device address and build `ZDO_TC_DEV_IND` frame.
+    pub fn build_zdo_tc_dev_ind(&mut self, ind: &ZdoTcDevInd) -> MtFrame {
+        self.register_device_addr(ind.ext_addr, ind.src_nwk_addr);
+        ind.to_frame()
+    }
+
+    /// Build `ZDO_LEAVE_IND` frame.
+    pub fn build_zdo_leave_ind(&mut self, ind: &ZdoLeaveInd) -> MtFrame {
+        if ind.rejoin == 0 && !self.use_external_addr_mgr {
+            let ieee = u64::from_le_bytes(ind.ext_addr);
+            let old_short = self.addr_mgr.remove(&ieee);
+            if let Some(s) = old_short {
+                if !self.addr_mgr.values().any(|&v| v == s) {
+                    self.assoc_devices.retain(|&a| a != s);
+                    self.assoc_relations.remove(&s);
+                }
+            }
+            if !self.addr_mgr.values().any(|&v| v == ind.src_addr) {
+                self.assoc_devices.retain(|&a| a != ind.src_addr);
+                self.assoc_relations.remove(&ind.src_addr);
+            }
+        }
+        ind.to_frame()
+    }
+
+    /// Build `ZDO_PERMIT_JOIN_IND` frame.
+    pub fn build_zdo_permit_join_ind(&self, duration: u8) -> MtFrame {
+        ZdoPermitJoinInd { duration }.to_frame()
+    }
+
+    /// Build `ZDO_MGMT_PERMIT_JOIN_RSP` frame.
+    pub fn build_zdo_mgmt_permit_join_rsp(&self, src_addr: u16, status: u8) -> MtFrame {
+        ZdoMgmtPermitJoinRsp { src_addr, status }.to_frame()
+    }
+
+    /// Build `ZDO_SRC_RTG_IND` frame.
+    pub fn build_zdo_src_rtg_ind(&self, ind: &ZdoSrcRtgInd) -> MtFrame {
+        ind.to_frame()
+    }
+
+    /// Build `ZDO_MSG_CB_INCOMING` frame if the host registered for `msg.cluster_id`
+    /// (or wildcard `0xFFFF`).
+    pub fn build_zdo_msg_cb_incoming(&self, msg: &ZdoMsgCbIncoming) -> Option<MtFrame> {
+        if self.has_zdo_callback(msg.cluster_id) {
+            Some(msg.to_frame())
+        } else {
+            None
+        }
+    }
+
+    /// Dispatch an incoming [`MtFrame`] and produce outgoing frames and host actions.
+    pub fn handle_frame(&mut self, frame: &MtFrame) -> ZnpOutput {
+        let mut out = ZnpOutput::default();
+        self.handle_frame_ref_with(
+            frame.as_ref(),
+            |rsp| out.responses.push(rsp.to_owned()),
+            |act| out.actions.push(act.to_owned()),
+        );
+        out
+    }
+
+    /// Dispatch an incoming [`MtFrameRef`], emitting borrowed responses and actions
+    /// directly to caller-supplied callbacks without intermediate heap allocations.
+    pub fn handle_frame_ref_with<FR, FA>(
+        &mut self,
+        frame: MtFrameRef<'_>,
+        mut on_response: FR,
+        mut on_action: FA,
+    ) where
+        FR: FnMut(MtFrameRef<'_>),
+        FA: FnMut(ZnpActionRef<'_>),
+    {
+        self.handle_frame_ref_dyn(
+            frame,
+            &mut on_response,
+            &mut on_action,
+            &|_| None,
+            &|_| None,
+        );
+    }
+
+    /// Update the cached radio TX power in dBm (e.g., from MG24 `SpinelProp::PhyTxPower`
+    /// `PropValueIs` after hardware clamping, `LL9-4`).
+    pub fn set_tx_power(&mut self, dbm: i8) {
+        self.tx_power = dbm;
+    }
+
+    /// Dispatch an incoming [`MtFrameRef`] with an external IEEE-to-short address
+    /// lookup fallback for `UTIL_ADDRMGR_EXT_ADDR_LOOKUP` and `UTIL_ASSOC_GET_WITH_ADDRESS`.
+    pub fn handle_frame_ref_with_addr_lookup<FR, FA, FL>(
+        &mut self,
+        frame: MtFrameRef<'_>,
+        mut on_response: FR,
+        mut on_action: FA,
+        lookup_short: FL,
+    ) where
+        FR: FnMut(MtFrameRef<'_>),
+        FA: FnMut(ZnpActionRef<'_>),
+        FL: Fn(u64) -> Option<u16>,
+    {
+        self.handle_frame_ref_dyn(
+            frame,
+            &mut on_response,
+            &mut on_action,
+            &lookup_short,
+            &|_| None,
+        );
+    }
+
+    /// Dispatch an incoming [`MtFrameRef`] with both IEEE-to-short address lookup and live
+    /// per-device telemetry lookup for `UTIL_ASSOC_FIND_DEVICE` / `UTIL_ASSOC_GET_WITH_ADDRESS`.
+    pub fn handle_frame_ref_with_lookups<FR, FA, FL, FT>(
+        &mut self,
+        frame: MtFrameRef<'_>,
+        mut on_response: FR,
+        mut on_action: FA,
+        lookup_short: FL,
+        lookup_assoc: FT,
+    ) where
+        FR: FnMut(MtFrameRef<'_>),
+        FA: FnMut(ZnpActionRef<'_>),
+        FL: Fn(u64) -> Option<u16>,
+        FT: Fn(u16) -> Option<AssocDeviceTelemetry>,
+    {
+        self.handle_frame_ref_dyn(
+            frame,
+            &mut on_response,
+            &mut on_action,
+            &lookup_short,
+            &lookup_assoc,
+        );
+    }
+
+    #[inline(never)]
+    fn handle_frame_ref_dyn(
+        &mut self,
+        frame: MtFrameRef<'_>,
+        on_response: &mut dyn FnMut(MtFrameRef<'_>),
+        on_action: &mut dyn FnMut(ZnpActionRef<'_>),
+        lookup_short: &dyn Fn(u64) -> Option<u16>,
+        lookup_assoc: &dyn Fn(u16) -> Option<AssocDeviceTelemetry>,
+    ) {
+        match frame.subsys {
+            MtSubsys::Sys => self.handle_sys_ref(frame, on_response, on_action),
+            MtSubsys::Af => self.handle_af_ref(frame, on_response, on_action),
+            MtSubsys::Zdo => self.handle_zdo_ref(frame, on_response, on_action),
+            MtSubsys::Util => self.handle_util_ref(frame, on_response, lookup_short, lookup_assoc),
+            MtSubsys::AppCnf => self.handle_app_cnf_ref(frame, on_response, on_action),
+            MtSubsys::Sapi => self.handle_sapi_ref(frame, on_response),
+            MtSubsys::Gp => self.handle_gp_ref(frame, on_response),
+            _ => {
+                if frame.cmd_type == MtCmdType::Sreq {
+                    emit_rpc_error(rpc_err::SUBSYSTEM_NOT_SUPPORTED, frame, on_response);
+                }
+            }
+        }
+    }
+
+    fn build_form_network_action_ref(&self) -> ZnpActionRef<'static> {
+        let network_key = self.read_configured_network_key();
+        ZnpActionRef::FormNetwork {
+            channel_mask: self.primary_channel_mask,
+            pan_id: self.pan_id,
+            extended_pan_id: self.extended_pan_id,
+            network_key,
+        }
+    }
+}
+
+#[inline]
+fn emit_status_srsp(
+    subsys: MtSubsys,
+    cmd1: u8,
+    status: u8,
+    on_response: &mut dyn FnMut(MtFrameRef<'_>),
+) {
+    let buf = [status];
+    on_response(MtFrameRef::srsp(subsys, cmd1, &buf));
+}
+
+#[inline]
+fn emit_rpc_error(err_code: u8, req: MtFrameRef<'_>, on_response: &mut dyn FnMut(MtFrameRef<'_>)) {
+    let buf = [err_code, req.cmd0(), req.cmd1];
+    on_response(MtFrameRef::srsp(MtSubsys::RpcError, 0x00, &buf));
+}
+
+/// Extract the lowest IEEE 802.15.4 channel (11..=26) set in `mask`.
+fn first_channel_from_mask(mask: u32) -> Option<u8> {
+    (11u8..=26u8).find(|&ch| (mask & (1u32 << ch)) != 0)
+}
+
+/// Static 110-byte unaligned Z-Stack 3.x NIB template with fixed default fields.
+const NIB_TEMPLATE: [u8; 110] = {
+    let mut nib = [0u8; 110];
+    nib[1] = 5; // PassiveAckTimeout
+    nib[2] = 2; // MaxBroadcastRetries
+    nib[3] = 20; // MaxChildren
+    nib[4] = 20; // MaxDepth
+    nib[5] = 6; // MaxRouters
+    nib[7] = 30; // BroadcastDeliveryTime
+    nib[9] = 3; // RouteDiscRetries
+    nib[11] = 1; // SecureAllFrames
+    nib[13] = 1; // SymLink
+    nib[14] = 0x8F; // CapabilityFlags (Coordinator, FFD, mains, rxOnWhenIdle, allocAddr)
+    nib[15] = 0xF4; // TransactionPersistenceTime (0x01F4 LE)
+    nib[16] = 0x01;
+    nib[17] = 2; // nwkProtocolVersion (Zigbee PRO)
+    nib[18] = 13; // RouteDiscoveryTime
+    nib[19] = 30; // RouteExpiryTime
+    nib[35] = 8; // nwkState (NWK_ROUTER)
+    nib[40] = 15; // beaconOrder
+    nib[41] = 15; // superFrameOrder
+    nib[42] = 5; // scanDuration
+    nib[44] = 1; // allocatedRouterAddresses (1u32 LE)
+    nib[48] = 1; // allocatedEndDeviceAddresses (1u32 LE)
+    nib[61] = 1; // nwkKeyLoaded
+    nib[98] = 15; // nwkLinkStatusPeriod
+    nib[99] = 3; // nwkRouterAgeLimit
+    nib[101] = 1; // nwkIsConcentrator
+    nib[103] = 10; // nwkConcentratorRadius
+    nib[104] = 1; // nwkAllFresh
+    nib
+};
+
+/// Update live runtime fields in a 110-byte unaligned Z-Stack 3.x Network Information Base
+/// (`NV_NIB` = `0x0021`) in-place, preserving restored fields such as `nwkUpdateId` and
+/// `nwkManagerAddr`.
+fn update_unaligned_nib(
+    nib: &mut [u8; 110],
+    short_addr: u16,
+    coord_ieee: [u8; 8],
+    pan_id: u16,
+    extended_pan_id: [u8; 8],
+    channel: u8,
+    security_level: u8,
+) {
+    nib[12] = security_level; // SecurityLevel
+    nib[20..22].copy_from_slice(&short_addr.to_le_bytes()); // nwkDevAddress
+    nib[22] = channel; // nwkLogicalChannel
+    nib[25..33].copy_from_slice(&coord_ieee); // nwkCoordExtAddress
+    nib[33..35].copy_from_slice(&pan_id.to_le_bytes()); // nwkPanId
+    let chan_mask = if (11..=26).contains(&channel) {
+        1u32 << channel
+    } else {
+        DEFAULT_CHANNEL_MASK
+    };
+    nib[36..40].copy_from_slice(&chan_mask.to_le_bytes()); // channelList
+    nib[53..61].copy_from_slice(&extended_pan_id); // extendedPANID
+    nib[61] = 1; // nwkKeyLoaded
+}
