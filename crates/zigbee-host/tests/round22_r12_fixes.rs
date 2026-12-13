@@ -680,6 +680,8 @@ fn s11_1_ffd_not_sleepy_and_verify_key_enforces_ttl_direct_hop_and_child_cap() {
         .handle_spinel_rx(&build_mac_assoc_request(sed_ieee, 0x80, 1), 1_000_000)
         .unwrap();
     let _ = host_exp.tick(1_000_000);
+    // Advance past the 30 s pending_rejoin_sleepy TTL before staging the fresh TCLK for Request-Key at 32 s.
+    let _ = host_exp.tick(32_000_000);
     host_exp.register_pending_tclk(sed_ieee, new_tclk);
     let rk_aps = encrypt_aps_cmd(
         1,

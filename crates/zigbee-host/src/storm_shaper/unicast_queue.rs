@@ -11,13 +11,13 @@ use crate::fxhash::FxHashMap;
 
 use super::types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, CanceledTxConfirm, ColorSubKind,
-    UnicastTx, DEFAULT_VERIFICATION_TIMEOUT_US,
+    QueuedUnicast, UnicastTx, DEFAULT_VERIFICATION_TIMEOUT_US,
 };
 use super::StormShaper;
 
 impl StormShaper {
     fn unicast_barrier_start_in(
-        unicast_queue: &VecDeque<UnicastTx>,
+        unicast_queue: &VecDeque<QueuedUnicast>,
         dst_addr: u16,
         dst_ep: u8,
         cluster_id: u16,
@@ -70,7 +70,7 @@ impl StormShaper {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cancel_actuator_unicasts_in(
-        unicast_queue: &mut VecDeque<UnicastTx>,
+        unicast_queue: &mut VecDeque<QueuedUnicast>,
         in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
         next_in_flight_timeout_us: &mut u64,
         canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
@@ -129,7 +129,7 @@ impl StormShaper {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cancel_actuator_unicasts_multi_in(
-        unicast_queue: &mut VecDeque<UnicastTx>,
+        unicast_queue: &mut VecDeque<QueuedUnicast>,
         in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
         next_in_flight_timeout_us: &mut u64,
         canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
@@ -293,7 +293,7 @@ impl StormShaper {
         incoming_cmd_id: u8,
     ) -> bool {
         if profile_id == PROFILE_ZDO
-            || dst_ep == 0
+            || dst_ep != 1
             || !Self::is_coalesceable_actuator_cmd(cluster_id, incoming_cmd_id)
         {
             return false;
@@ -383,6 +383,7 @@ impl StormShaper {
         let effective_radius = if radius == 0 { 30 } else { radius };
         let is_zdo = profile_id == PROFILE_ZDO || dst_ep == 0;
         let can_supersede = !is_zdo
+            && dst_ep == 1
             && payload.len() >= 3
             && (payload[0] & 0x0F) == 0x01
             && Self::is_coalesceable_actuator_cmd(cluster_id, payload[2]);
@@ -455,6 +456,7 @@ impl StormShaper {
                 self.unicast_queue[idx].ack_request = ack_request;
                 self.unicast_queue[idx].skip_routing = skip_routing;
                 self.unicast_queue[idx].radius = effective_radius;
+                self.unicast_queue[idx].seq = self.next_bcast_seq();
                 self.stats.deduped_commands += 1;
                 // If a Full color command superseded both Hue and Saturation in queue, or
                 // MoveToLevelWithOnOff superseded both WithOnOff and non-WithOnOff level
@@ -493,7 +495,13 @@ impl StormShaper {
                         }
                     }
                 }
-                return Some(self.unicast_queue[idx].aps_counter);
+                let updated_counter = self.unicast_queue[idx].aps_counter;
+                if idx + 1 < self.unicast_queue.len() {
+                    if let Some(updated) = self.unicast_queue.remove(idx) {
+                        self.unicast_queue.push_back(updated);
+                    }
+                }
+                return Some(updated_counter);
             }
         }
 
@@ -510,19 +518,23 @@ impl StormShaper {
             self.cancel_pending_verifications_for(dst_addr, |_| true);
         }
         let aps_counter = self.alloc_aps_counter_for(dst_addr);
-        self.unicast_queue.push_back(UnicastTx {
-            dst_addr,
-            dst_ep,
-            src_ep,
-            cluster_id,
-            profile_id,
-            aps_counter,
-            ack_request,
-            skip_routing,
-            radius: effective_radius,
-            payload,
-            retries: 0,
-            last_tx_us: 0,
+        let seq = self.next_bcast_seq();
+        self.unicast_queue.push_back(QueuedUnicast {
+            tx: UnicastTx {
+                dst_addr,
+                dst_ep,
+                src_ep,
+                cluster_id,
+                profile_id,
+                aps_counter,
+                ack_request,
+                skip_routing,
+                radius: effective_radius,
+                payload,
+                retries: 0,
+                last_tx_us: 0,
+            },
+            seq,
         });
         Some(aps_counter)
     }

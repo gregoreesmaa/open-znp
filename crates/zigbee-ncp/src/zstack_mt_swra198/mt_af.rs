@@ -314,7 +314,7 @@ pub(crate) fn handle_send_af_data(
         return (status, false, None, confirm_deferred);
     }
 
-    if fc_persist_blocked {
+    if fc_persist_blocked || host.nwk_frame_counter() == u32::MAX {
         return (ZnpStatus::Failure.as_u8(), false, None, false);
     }
     // LL9-2 / LL10-1: Fail closed on AF_EN_SECURITY (0x40) rather than silently downgrading to plaintext.

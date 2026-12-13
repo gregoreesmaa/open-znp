@@ -1479,6 +1479,12 @@ impl ZigbeeHost {
         self.shaper.stats()
     }
 
+    /// Purge queued/in-flight unicasts and cached state for `short_addr` while preserving
+    /// registered group membership (e.g., on `Mgmt_Leave_req(rejoin=true)`).
+    pub fn purge_device_queues_keep_groups(&mut self, short_addr: u16) {
+        self.shaper.purge_device_queues_keep_groups(short_addr);
+    }
+
     pub fn neighbors(&self) -> &NeighborTable {
         &self.neighbors
     }

@@ -1070,7 +1070,17 @@ impl ZigbeeHost {
             {
                 return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
             }
-            let was_staged = self.pending_tclk_keys.contains_key(&aps_originator_ieee);
+            if self
+                .pending_tclk_keys
+                .get(&aps_originator_ieee)
+                .is_some_and(|&(_, exp, _)| exp != 0 && now_us >= exp)
+            {
+                self.pending_tclk_keys.remove(&aps_originator_ieee);
+            }
+            let was_staged = self
+                .pending_tclk_keys
+                .get(&aps_originator_ieee)
+                .is_some_and(|&(_, exp, _)| exp == 0 || now_us < exp);
             let has_custom = self
                 .device_custom_link_key_ref(aps_originator_ieee)
                 .is_some();
@@ -1111,7 +1121,11 @@ impl ZigbeeHost {
                 }
             }
             let new_tclk = Zeroizing::new(
-                if let Some((_, _, staged)) = self.pending_tclk_keys.get(&aps_originator_ieee) {
+                if let Some((_, _, staged)) = self
+                    .pending_tclk_keys
+                    .get(&aps_originator_ieee)
+                    .filter(|(_, exp, _)| *exp == 0 || now_us < *exp)
+                {
                     **staged
                 } else if let Some(generated) = self.generate_tclk(aps_originator_ieee) {
                     generated

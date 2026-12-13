@@ -297,8 +297,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
             {
                 channel_changed = snap.channel != channel;
                 snap.channel = channel;
-                snap.nwk_update_id = snap.nwk_update_id.max(nwk_update_id);
-                snap.network_key_seq_num = snap.network_key_seq_num.max(network_key_seq_num);
+                #[inline]
+                fn modular_u8_max(a: u8, b: u8) -> u8 {
+                    if b.wrapping_sub(a).wrapping_sub(1) < 127 {
+                        b
+                    } else {
+                        a
+                    }
+                }
+                snap.nwk_update_id = modular_u8_max(snap.nwk_update_id, nwk_update_id);
+                snap.network_key_seq_num =
+                    modular_u8_max(snap.network_key_seq_num, network_key_seq_num);
                 snap.outgoing_nwk_fc = snap
                     .outgoing_nwk_fc
                     .max(persisted_nwk_fc)

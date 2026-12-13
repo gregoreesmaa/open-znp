@@ -108,6 +108,30 @@ pub struct UnicastTx {
     pub last_tx_us: u64,
 }
 
+/// Internal wrapper pairing a queued [`UnicastTx`] with its monotonic `bcast_seq`
+/// so newer unicasts never overtake older BTT-delayed APS groupcasts for the same bulb.
+#[derive(Clone, Debug)]
+pub(super) struct QueuedUnicast {
+    pub(super) tx: UnicastTx,
+    pub(super) seq: u64,
+}
+
+impl core::ops::Deref for QueuedUnicast {
+    type Target = UnicastTx;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+impl core::ops::DerefMut for QueuedUnicast {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.tx
+    }
+}
+
 /// A queued NWK broadcast payload (e.g., MTORR, Device_annce, or APS broadcast).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BroadcastTx {
@@ -456,6 +480,13 @@ impl QueuedBroadcast {
         self.group_state_mutation
             .is_some_and(|(gid, _)| gid == target_gid)
             || self.non_coalesceable_group_id == Some(target_gid)
+    }
+
+    #[inline]
+    pub(super) fn target_group_id(&self) -> Option<u16> {
+        self.groupcast
+            .map(|sem| sem.group_id)
+            .or_else(|| self.group_barrier_id())
     }
 }
 

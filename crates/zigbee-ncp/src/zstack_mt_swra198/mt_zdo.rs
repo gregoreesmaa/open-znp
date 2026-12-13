@@ -608,6 +608,7 @@ pub(crate) fn handle_send_zdo(
                                                 device_ieee,
                                             };
                                         }
+                                        host.purge_device_queues_keep_groups(child_short);
                                         host.enqueue_indirect_or_immediate_for_ieee(
                                             device_ieee,
                                             child_short,

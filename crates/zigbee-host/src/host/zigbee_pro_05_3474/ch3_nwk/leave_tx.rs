@@ -80,6 +80,8 @@ impl ZigbeeHost {
             self.pending_join_timeouts.remove(&device_ieee);
             if !leave.rejoin {
                 self.shaper.purge_device(src_addr);
+            } else {
+                self.shaper.purge_device_queues_keep_groups(src_addr);
             }
             if child_state_changed {
                 self.addr_table_dirty = true;
