@@ -216,7 +216,9 @@ pub(crate) fn handle_send_af_data(
 
     // P0-6: Endpoint 0 is always ZDO (`PROFILE_ZDO = 0x0000`) — must be checked BEFORE
     // Green Power because ZDO `Bind_req` shares cluster ID `0x0021` with `CLUSTER_GREEN_POWER`.
-    let is_zdo = req.dst_endpoint == 0 || req.src_endpoint == 0;
+    // Groupcasts (`dst_addr_mode == 0x01`) have no destination endpoint (zigpy-znp sets
+    // `dst_endpoint = 0`), so they are NEVER ZDO.
+    let is_zdo = req.dst_addr_mode != 0x01 && (req.dst_endpoint == 0 || req.src_endpoint == 0);
     // Green Power (14-0563 §A.1.1): EP 242 / cluster 0x0021 frames MUST be sent
     // with `profile_id = PROFILE_GP (0xA1E0)` and `src_endpoint = 242` even when
     // the host (e.g. zigbee-herdsman) submits `AF_DATA_REQUEST` from EP 1
@@ -714,7 +716,7 @@ fn enqueue_af_broadcast_or_groupcast(
     aps_frame.extend_from_slice(&hdr_buf[..hdr_len]);
     aps_frame.extend_from_slice(req.data);
     let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_frame);
-    let is_zdo = req.dst_endpoint == 0 || req.src_endpoint == 0;
+    let is_zdo = req.dst_addr_mode != 0x01 && (req.dst_endpoint == 0 || req.src_endpoint == 0);
     if ok && use_ot_stream_raw_meta && !is_zdo {
         push_pending_non_ack_af_confirm(
             pending_non_ack_af_confirms,

@@ -929,3 +929,83 @@ fn p1_7_af_incoming_msg_ext_includes_3_byte_trailer() {
     let decoded = AfIncomingMsgExt::decode(&frame.payload).unwrap();
     assert_eq!(decoded, msg);
 }
+
+// ===========================================================================
+// P0-8: Groupcast (DstAddrMode=0x01) with dst_endpoint=0 is NOT ZDO:
+//       MUST transmit OTA with PROFILE_HA (0x0104) and emit AF.DataConfirm
+// ===========================================================================
+
+#[test]
+fn p0_8_groupcast_with_dst_ep_0_uses_profile_ha_and_emits_data_confirm() {
+    let mut ncp = new_formed_ncp(1_000);
+    let _ = send_znp(
+        &mut ncp,
+        &AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: PROFILE_HA,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![0x0000, 0x0006, 0x0008],
+            out_clusters: vec![0x0006, 0x0008],
+        }
+        .to_frame(),
+        1_100,
+    );
+    let _ = ncp.drain_spinel_tx();
+
+    let group_id = 0x0002u16;
+    let mut dst_addr = [0u8; 8];
+    dst_addr[0..2].copy_from_slice(&group_id.to_le_bytes());
+
+    let group_req = AfDataRequestExt {
+        dst_addr_mode: 0x01, // AddrMode.Group
+        dst_addr,
+        dst_endpoint: 0, // zigpy-znp sends dst_ep or 0 for groupcasts
+        dst_pan_id: 0,
+        src_endpoint: 1,
+        cluster_id: 0x0006, // OnOff
+        trans_id: 0x33,
+        options: 0x00,
+        radius: 30,
+        data: vec![0x01, 0x05, 0x01], // ZCL OnOff On
+    };
+    let rsps = send_znp(&mut ncp, &group_req.to_frame(), 2_000);
+
+    // Must return SRSP(SUCCESS) AND AF.DataConfirm(status=0, ep=1, trans_id=0x33)
+    assert!(
+        rsps.iter().any(|f| f.cmd_type == MtCmdType::Srsp
+            && f.subsys == MtSubsys::Af
+            && f.payload == vec![ZnpStatus::Success.as_u8()]),
+        "missing AF.DataRequestExt SRSP(SUCCESS)"
+    );
+    let confirm_frame = rsps
+        .iter()
+        .find(|f| {
+            f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+        })
+        .expect("groupcast MUST emit AF.DataConfirm");
+    let confirm = AfDataConfirm::decode(&confirm_frame.payload).unwrap();
+    assert_eq!(confirm.status, ZnpStatus::Success.as_u8());
+    assert_eq!(confirm.endpoint, 1);
+    assert_eq!(confirm.trans_id, 0x33);
+
+    // OTA APS frame must use PROFILE_HA (0x0104), Group delivery mode, and group_id
+    let sp = ncp.drain_spinel_tx();
+    let (_, aps, payload) = sp
+        .iter()
+        .find_map(|f| extract_ota_aps(f, &TEST_NWK_KEY))
+        .expect("OTA groupcast frame");
+    assert_eq!(
+        aps.profile_id,
+        Some(PROFILE_HA),
+        "groupcast MUST use PROFILE_HA (0x0104), not PROFILE_ZDO"
+    );
+    assert_eq!(aps.delivery_mode, ApsDeliveryMode::Group);
+    assert_eq!(aps.group_id, Some(group_id));
+    assert_eq!(aps.src_endpoint, Some(1));
+    assert_eq!(aps.cluster_id, Some(0x0006));
+    assert_eq!(payload, vec![0x01, 0x05, 0x01]);
+}

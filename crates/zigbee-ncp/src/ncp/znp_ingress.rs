@@ -466,7 +466,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                             group_member_ieee,
                                         );
                                     }
-                                    let is_zdo_ep = req.dst_endpoint == 0 || req.src_endpoint == 0;
+                                    let is_zdo_ep = req.dst_addr_mode != 0x01
+                                        && (req.dst_endpoint == 0 || req.src_endpoint == 0);
                                     if !is_zdo_ep {
                                         if let Some((dst_addr, aps_counter)) = deferred_ack {
                                             async_af_confirm = Some(PendingAfConfirm {

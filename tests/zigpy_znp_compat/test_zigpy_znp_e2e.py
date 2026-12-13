@@ -1047,3 +1047,72 @@ async def test_t7_z2m_zigbee_herdsman_wire_protocol_regression(tmp_path: Path) -
             assert len(txp_rsp) >= 1
         finally:
             await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T8: ZHA (zigpy-znp) Groupcast (AddrMode.Group, dst_ep=None/0) -> PROFILE_HA + AF.DataConfirm
+# ---------------------------------------------------------------------------
+
+
+async def test_t8_zigpy_znp_groupcast_uses_profile_ha_and_emits_data_confirm(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t8_nv.bin"
+    db_path = tmp_path / "t8_zigbee.db"
+
+    async with NcpHostHarness(nv_file) as h:
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+            h.rcp.tx_frames.clear()
+
+            group_id = 0x0002
+            zcl_payload = b"\x01\x44\x01"  # ZCL OnOff On
+            packet = zigpy_t.ZigbeePacket(
+                src=zigpy_t.AddrModeAddress(addr_mode=zigpy_t.AddrMode.NWK, address=0x0000),
+                src_ep=1,
+                dst=zigpy_t.AddrModeAddress(addr_mode=zigpy_t.AddrMode.Group, address=group_id),
+                dst_ep=None,
+                tsn=0x44,
+                profile_id=0x0104,
+                cluster_id=0x0006,
+                data=zigpy_t.SerializableBytes(zcl_payload),
+            )
+            # zigpy-znp sends AF.DataRequestExt(DstAddrMode=Group, DstEndpoint=0) with
+            # background=True for AF.DataConfirm. Explicitly capture AF.DataConfirm as
+            # well so we verify it arrives without TimeoutError.
+            confirm_future = app._znp.wait_for_response(
+                c.AF.DataConfirm.Callback(partial=True, TSN=0x44)
+            )
+            await asyncio.wait_for(app.send_packet(packet), timeout=5.0)
+            confirm = await asyncio.wait_for(confirm_future, timeout=5.0)
+            assert confirm.Status == t.Status.SUCCESS
+            assert confirm.Endpoint == 1
+            assert confirm.TSN == 0x44
+
+            deadline = asyncio.get_running_loop().time() + 3.0
+            group_frames: list[dict[str, Any]] = []
+            while asyncio.get_running_loop().time() < deadline:
+                group_frames = [
+                    f for f in h.rcp.tx_frames
+                    if (f.get("aps") or {}).get("delivery_mode") == 3
+                    and (f.get("aps") or {}).get("group_addr") == group_id
+                    and (f.get("aps") or {}).get("cluster_id") == 0x0006
+                ]
+                if group_frames:
+                    break
+                await asyncio.sleep(0.05)
+
+            assert len(group_frames) >= 1, (
+                f"Expected at least 1 OTA groupcast frame, got tx_frames={h.rcp.tx_frames}"
+            )
+            aps = group_frames[0]["aps"]
+            assert aps["profile_id"] == 0x0104, (
+                f"Groupcast must use PROFILE_HA (0x0104), got {aps['profile_id']:#06x}"
+            )
+            assert aps["src_ep"] == 1
+            assert aps["payload"] == zcl_payload
+        finally:
+            await app.shutdown()
