@@ -52,14 +52,15 @@ use zigbee_host::{
     ED_TIMEOUT_PARENT_END_DEVICE_TIMEOUT_REQ_KEEPALIVE, ED_TIMEOUT_PARENT_MAC_DATA_POLL_KEEPALIVE,
     ED_TIMEOUT_STATUS_INCORRECT_VALUE, ED_TIMEOUT_STATUS_SUCCESS,
     ED_TIMEOUT_STATUS_UNSUPPORTED_FEATURE, LINK_STATUS_MAX_ENTRIES, LINK_STATUS_MAX_MISSED,
-    MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_SUCCESS, MAC_CMD_DATA_REQUEST, MAX_SOURCE_ROUTE_HOPS,
-    NWK_CMD_END_DEVICE_TIMEOUT_REQ, NWK_CMD_END_DEVICE_TIMEOUT_RSP, NWK_CMD_LEAVE,
-    NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_STATUS, NWK_CMD_REJOIN_REQUEST, NWK_CMD_REJOIN_RESPONSE,
-    NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST, NWK_INTERPAN_FCF,
-    NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LEGACY_LINK_FAILURE, NWK_STATUS_LINK_FAILURE,
-    NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE, NWK_STATUS_NETWORK_ADDRESS_UPDATE,
-    NWK_STATUS_NO_ROUTE_AVAILABLE, NWK_STATUS_PAN_ID_CONFLICT_REPORT, NWK_STATUS_PAN_ID_UPDATE,
-    NWK_STATUS_SOURCE_ROUTE_FAILURE, NWK_STATUS_UNKNOWN_COMMAND,
+    MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_SUCCESS, MAC_CMD_DATA_REQUEST,
+    MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ, NWK_CMD_END_DEVICE_TIMEOUT_RSP,
+    NWK_CMD_LEAVE, NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_STATUS, NWK_CMD_REJOIN_REQUEST,
+    NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
+    NWK_INTERPAN_FCF, NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LEGACY_LINK_FAILURE,
+    NWK_STATUS_LINK_FAILURE, NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE,
+    NWK_STATUS_NETWORK_ADDRESS_UPDATE, NWK_STATUS_NO_ROUTE_AVAILABLE,
+    NWK_STATUS_PAN_ID_CONFLICT_REPORT, NWK_STATUS_PAN_ID_UPDATE, NWK_STATUS_SOURCE_ROUTE_FAILURE,
+    NWK_STATUS_UNKNOWN_COMMAND,
 };
 
 const TEST_PAN_ID: u16 = 0x2B44;
@@ -433,7 +434,10 @@ fn ch3_3_1_header_try_encode_into_exact_buffer_size_and_one_byte_short() {
     let expected = 8 + 8 + 8 + 1 + 2 + 4;
     assert_eq!(hdr.encoded_len(), expected);
     let mut short_buf = vec![0u8; expected - 1];
-    assert_eq!(hdr.try_encode_into(&mut short_buf), Err(NwkError::BufferTooSmall));
+    assert_eq!(
+        hdr.try_encode_into(&mut short_buf),
+        Err(NwkError::BufferTooSmall)
+    );
     let mut exact_buf = vec![0u8; expected];
     assert_eq!(hdr.try_encode_into(&mut exact_buf), Ok(expected));
     let (parsed, consumed) = NwkHeader::parse(&exact_buf).expect("roundtrips");
@@ -525,7 +529,10 @@ fn ch3_3_1_source_route_subframe_wire_layout_0_1_6_12_and_255_relays() {
         }),
     };
     let mut buf = vec![0u8; 600];
-    assert_eq!(too_many.try_encode_into(&mut buf), Err(NwkError::BufferTooSmall));
+    assert_eq!(
+        too_many.try_encode_into(&mut buf),
+        Err(NwkError::BufferTooSmall)
+    );
 }
 
 #[test]
@@ -671,11 +678,13 @@ fn ch3_6_7_beacon_payload_end_device_capacity_boundary_zero_partial_full() {
 #[test]
 fn ch3_6_7_beacon_payload_rejects_short_buffers_and_nonzero_protocol_id() {
     // 05-3474-23 §3.6.7: <15 bytes -> TooShort; byte 0 != 0x00 -> UnsupportedProtocolVersion.
-    let valid = encode_zigbee_beacon_payload(&ZigbeeBeaconPayload::for_coordinator(
-        COORD_IEEE, 0, 0, 0,
-    ));
+    let valid =
+        encode_zigbee_beacon_payload(&ZigbeeBeaconPayload::for_coordinator(COORD_IEEE, 0, 0, 0));
     for cut in 0..15 {
-        assert_eq!(parse_zigbee_beacon_payload(&valid[..cut]), Err(NwkError::TooShort));
+        assert_eq!(
+            parse_zigbee_beacon_payload(&valid[..cut]),
+            Err(NwkError::TooShort)
+        );
     }
     for proto_id in [0x01u8, 0x02, 0xFF] {
         let mut bad = valid;
@@ -761,12 +770,18 @@ fn ch3_4_1_rreq_cmd_truncation_every_byte_and_wrong_cmd_id() {
         dst_ieee: Some(0x1122_3344_5566_7788),
     });
     for cut in 0..full.len() {
-        assert_eq!(parse_route_request_cmd(&full[..cut]), Err(NwkError::TooShort));
+        assert_eq!(
+            parse_route_request_cmd(&full[..cut]),
+            Err(NwkError::TooShort)
+        );
     }
     for bad_id in [0x00u8, 0x02, 0x0C, 0x0D, 0xFF] {
         let mut buf = full.clone();
         buf[0] = bad_id;
-        assert_eq!(parse_route_request_cmd(&buf), Err(NwkError::InvalidCommand(bad_id)));
+        assert_eq!(
+            parse_route_request_cmd(&buf),
+            Err(NwkError::InvalidCommand(bad_id))
+        );
     }
 }
 
@@ -817,7 +832,10 @@ fn ch3_4_2_rrep_cmd_all_4_ieee_combinations_wire_layout_and_truncation() {
         assert_eq!(parsed.originator_ieee, orig);
         assert_eq!(parsed.responder_ieee, resp);
         for cut in 0..expected_len {
-            assert_eq!(parse_route_reply_cmd(&bytes[..cut]), Err(NwkError::TooShort));
+            assert_eq!(
+                parse_route_reply_cmd(&bytes[..cut]),
+                Err(NwkError::TooShort)
+            );
         }
     }
 }
@@ -839,7 +857,10 @@ fn ch3_4_2_rrep_cmd_wrong_cmd_id_all_other_255_values_rejected() {
         }
         let mut buf = base.clone();
         buf[0] = id;
-        assert_eq!(parse_route_reply_cmd(&buf), Err(NwkError::InvalidCommand(id)));
+        assert_eq!(
+            parse_route_reply_cmd(&buf),
+            Err(NwkError::InvalidCommand(id))
+        );
     }
 }
 
@@ -899,7 +920,10 @@ fn ch3_4_4_leave_cmd_all_8_flag_combos_and_reserved_bits_0_to_4() {
     // 05-3474-23 §3.4.4 Fig 3-15: bit 5=rejoin, bit 6=request, bit 7=remove_children, bits 0..4 reserved.
     assert_eq!(parse_leave_cmd(&[]), Err(NwkError::TooShort));
     assert_eq!(parse_leave_cmd(&[0x04]), Err(NwkError::TooShort));
-    assert_eq!(parse_leave_cmd(&[0x05, 0x00]), Err(NwkError::InvalidCommand(0x05)));
+    assert_eq!(
+        parse_leave_cmd(&[0x05, 0x00]),
+        Err(NwkError::InvalidCommand(0x05))
+    );
 
     for bits in 0u8..8 {
         let cmd = LeaveCmd {
@@ -945,13 +969,19 @@ fn ch3_4_5_route_record_cmd_0_to_12_relays_and_13_to_255_rejected() {
 fn ch3_4_5_route_record_cmd_truncation_and_wrong_cmd_id() {
     assert_eq!(parse_route_record_cmd(&[]), Err(NwkError::TooShort));
     assert_eq!(parse_route_record_cmd(&[0x05]), Err(NwkError::TooShort));
-    assert_eq!(parse_route_record_cmd(&[0x06, 0x00]), Err(NwkError::InvalidCommand(0x06)));
+    assert_eq!(
+        parse_route_record_cmd(&[0x06, 0x00]),
+        Err(NwkError::InvalidCommand(0x06))
+    );
     let mut wire = vec![NWK_CMD_ROUTE_RECORD, 3];
     wire.extend_from_slice(&0x1001u16.to_le_bytes());
     wire.extend_from_slice(&0x1002u16.to_le_bytes());
     wire.extend_from_slice(&0x1003u16.to_le_bytes());
     for cut in 0..wire.len() {
-        assert_eq!(parse_route_record_cmd(&wire[..cut]), Err(NwkError::TooShort));
+        assert_eq!(
+            parse_route_record_cmd(&wire[..cut]),
+            Err(NwkError::TooShort)
+        );
     }
 }
 
@@ -978,7 +1008,10 @@ fn ch3_4_7_rejoin_rsp_cmd_all_status_values_and_truncation_0_to_3() {
     // 05-3474-23 §3.4.7 Fig 3-18: 4 bytes [0x07, addr_lo, addr_hi, status].
     for cut in 0..4 {
         let raw = [0x07, 0x34, 0x12, 0x00];
-        assert_eq!(parse_rejoin_response_cmd(&raw[..cut]), Err(NwkError::TooShort));
+        assert_eq!(
+            parse_rejoin_response_cmd(&raw[..cut]),
+            Err(NwkError::TooShort)
+        );
     }
     assert_eq!(
         parse_rejoin_response_cmd(&[0x08, 0x34, 0x12, 0x00]),
@@ -1077,7 +1110,10 @@ fn ch3_4_9_network_report_cmd_0_to_31_pan_ids_report_types_and_truncation() {
         assert_eq!(wire.len(), 10 + count * 2);
         assert_eq!(parse_network_report_cmd(&wire), Ok(cmd));
         for cut in 0..wire.len() {
-            assert_eq!(parse_network_report_cmd(&wire[..cut]), Err(NwkError::TooShort));
+            assert_eq!(
+                parse_network_report_cmd(&wire[..cut]),
+                Err(NwkError::TooShort)
+            );
         }
     }
     // Non-zero report types 1..=7 roundtrip in bits 5..7.
@@ -1115,16 +1151,25 @@ fn ch3_4_10_network_update_cmd_wire_layout_count_zero_and_truncation() {
     assert_eq!(parse_network_update_cmd(&wire), Ok(cmd));
 
     for cut in 0..13 {
-        assert_eq!(parse_network_update_cmd(&wire[..cut]), Err(NwkError::TooShort));
+        assert_eq!(
+            parse_network_update_cmd(&wire[..cut]),
+            Err(NwkError::TooShort)
+        );
     }
     // count == 0 -> TooShort.
     let mut zero_count = wire.clone();
     zero_count[1] = 0x00;
-    assert_eq!(parse_network_update_cmd(&zero_count), Err(NwkError::TooShort));
+    assert_eq!(
+        parse_network_update_cmd(&zero_count),
+        Err(NwkError::TooShort)
+    );
     // Wrong cmd ID -> InvalidCommand.
     let mut wrong_id = wire;
     wrong_id[0] = 0x09;
-    assert_eq!(parse_network_update_cmd(&wrong_id), Err(NwkError::InvalidCommand(0x09)));
+    assert_eq!(
+        parse_network_update_cmd(&wrong_id),
+        Err(NwkError::InvalidCommand(0x09))
+    );
 }
 
 #[test]
@@ -1522,7 +1567,8 @@ fn ch3_4_3_status_0x0d_address_conflict_invalidates_dst_and_relayed_routes() {
 }
 
 #[test]
-fn ch3_4_3_status_0x0d_address_conflict_on_direct_sed_child_reallocates_and_sends_unsolicited_rejoin_rsp() {
+fn ch3_4_3_status_0x0d_address_conflict_on_direct_sed_child_reallocates_and_sends_unsolicited_rejoin_rsp(
+) {
     // 05-3474-23 §3.6.1.10.5 (p. 363): if conflicting address belongs to a direct End Device child,
     // coordinator allocates a new short address and sends unsolicited NWK-encrypted Rejoin Response (0x07).
     let mut host = new_host(4);
@@ -1576,7 +1622,10 @@ fn ch3_4_3_status_0x0d_address_conflict_on_direct_sed_child_reallocates_and_send
             false
         }
     });
-    assert!(rsp_found, "unsolicited Rejoin Response (0x07) with new short must be delivered on poll");
+    assert!(
+        rsp_found,
+        "unsolicited Rejoin Response (0x07) with new short must be delivered on poll"
+    );
 }
 
 #[test]
@@ -1663,7 +1712,9 @@ fn ch3_4_3_status_0x0d_address_conflict_ignoring_coordinator_0x0000_and_broadcas
             Some(rtr_ieee),
             &payload,
         );
-        let _ = host.handle_spinel_rx(&sp, 2_000_000 + (idx as u64) * 100_000).unwrap();
+        let _ = host
+            .handle_spinel_rx(&sp, 2_000_000 + (idx as u64) * 100_000)
+            .unwrap();
     }
     assert_eq!(host.source_routes().get_relays(0x4011), Some(&[rtr][..]));
 }
@@ -1733,7 +1784,10 @@ fn ch3_4_3_status_0x15_to_0xff_reserved_codes_silently_ignored_by_coordinator() 
     host.seed_source_route(0x4013, &[rtr], 1_000_000);
     let _ = host.tick(1_000_100);
 
-    for (idx, code) in [0x15u8, 0x20, 0x7F, 0x80, 0xFE, 0xFF].into_iter().enumerate() {
+    for (idx, code) in [0x15u8, 0x20, 0x7F, 0x80, 0xFE, 0xFF]
+        .into_iter()
+        .enumerate()
+    {
         let fc = 10 + idx as u32;
         let payload = vec![NWK_CMD_NETWORK_STATUS, code];
         let sp = build_secured_nwk_spinel(
@@ -1856,7 +1910,9 @@ fn ch3_4_11_timeout_req_all_15_valid_indices_accepted_with_exact_parent_info_bit
         let tx = only_stream_raw(host.tick(now_us + 100));
         let rsp = tx
             .iter()
-            .find_map(|raw| parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok())
+            .find_map(|raw| {
+                parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok()
+            })
             .expect("End Device Timeout Response emitted");
         assert_eq!(rsp.status, ED_TIMEOUT_STATUS_SUCCESS);
         assert_eq!(
@@ -1900,7 +1956,9 @@ fn ch3_4_11_timeout_req_invalid_indices_15_16_127_255_return_incorrect_value_0x0
         let tx = only_stream_raw(host.tick(now_us + 100));
         let rsp = tx
             .iter()
-            .find_map(|raw| parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok())
+            .find_map(|raw| {
+                parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok()
+            })
             .expect("response emitted");
         assert_eq!(rsp.status, ED_TIMEOUT_STATUS_INCORRECT_VALUE);
         assert_eq!(rsp.parent_info, 0);
@@ -1944,9 +2002,14 @@ fn ch3_4_11_timeout_req_nonzero_config_all_single_bit_and_0xff_return_unsupporte
         let tx = only_stream_raw(host.tick(now_us + 100));
         let rsp = tx
             .iter()
-            .find_map(|raw| parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok())
+            .find_map(|raw| {
+                parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok()
+            })
             .expect("response emitted");
-        assert_eq!(rsp.status, ED_TIMEOUT_STATUS_UNSUPPORTED_FEATURE, "cfg=0x{cfg:02X}");
+        assert_eq!(
+            rsp.status, ED_TIMEOUT_STATUS_UNSUPPORTED_FEATURE,
+            "cfg=0x{cfg:02X}"
+        );
         assert_eq!(rsp.parent_info, 0);
     }
 }
@@ -1981,7 +2044,9 @@ fn ch3_4_11_timeout_req_invalid_timeout_takes_precedence_over_nonzero_config() {
     let tx = only_stream_raw(host.tick(2_000_100));
     let rsp = tx
         .iter()
-        .find_map(|raw| parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok())
+        .find_map(|raw| {
+            parse_end_device_timeout_rsp_cmd(&decode_outgoing_nwk_maybe_unsecured(raw).4).ok()
+        })
         .expect("response emitted");
     assert_eq!(rsp.status, ED_TIMEOUT_STATUS_INCORRECT_VALUE);
 }
@@ -2750,11 +2815,18 @@ fn ch3_6_4_4_lqi_to_link_cost_monotonic_across_all_256_lqi_values() {
         )
         .unwrap();
         let _ = host
-            .handle_mac_psdu_rx_with_meta(&psdu[..psdu_len], Some(lqi), 2_000_000 + idx as u64 * 1000)
+            .handle_mac_psdu_rx_with_meta(
+                &psdu[..psdu_len],
+                Some(lqi),
+                2_000_000 + idx as u64 * 1000,
+            )
             .unwrap();
         let cost = host.neighbors().get(rtr).unwrap().incoming_cost;
         assert!((1..=7).contains(&cost));
-        assert!(cost <= prev_cost, "LQI {lqi} gave cost {cost} > prev {prev_cost}");
+        assert!(
+            cost <= prev_cost,
+            "LQI {lqi} gave cost {cost} > prev {prev_cost}"
+        );
         prev_cost = cost;
     }
     assert_eq!(prev_cost, 1);
@@ -2773,7 +2845,10 @@ fn ch3_6_4_5_rreq_option_bits_many_to_one_01_10_11_and_multicast_0x40_not_replie
     register_router(&mut host, rtr, rtr_ieee, 1, 1, 1_000_000);
     let _ = host.tick(1_000_100);
 
-    for (idx, opts) in [0x08u8, 0x10, 0x18, 0x40, 0x48, 0x58].into_iter().enumerate() {
+    for (idx, opts) in [0x08u8, 0x10, 0x18, 0x40, 0x48, 0x58]
+        .into_iter()
+        .enumerate()
+    {
         let fc = 10 + idx as u32;
         let payload = build_route_request_cmd(&RouteRequestCmd {
             options: opts,
@@ -2796,7 +2871,9 @@ fn ch3_6_4_5_rreq_option_bits_many_to_one_01_10_11_and_multicast_0x40_not_replie
             Some(rtr_ieee),
             &payload,
         );
-        let _ = host.handle_spinel_rx(&sp, 2_000_000 + idx as u64 * 100_000).unwrap();
+        let _ = host
+            .handle_spinel_rx(&sp, 2_000_000 + idx as u64 * 100_000)
+            .unwrap();
         let tx = only_stream_raw(host.tick(2_000_100 + idx as u64 * 100_000));
         assert!(tx.is_empty(), "options 0x{opts:02X} must not trigger RREP");
     }
@@ -2874,7 +2951,7 @@ fn ch3_6_4_5_rreq_same_id_lower_cost_emits_improved_rrep_equal_or_higher_suppres
     assert_eq!(send_rreq(&mut host, 10, 10, 2_000_000), 1); // initial -> reply
     assert_eq!(send_rreq(&mut host, 10, 11, 2_100_000), 0); // equal -> suppressed
     assert_eq!(send_rreq(&mut host, 12, 12, 2_200_000), 0); // higher -> suppressed
-    assert_eq!(send_rreq(&mut host, 4, 13, 2_300_000), 1);  // strictly lower -> reply!
+    assert_eq!(send_rreq(&mut host, 4, 13, 2_300_000), 1); // strictly lower -> reply!
 }
 
 #[test]
@@ -3119,7 +3196,10 @@ fn ch3_6_4_5_rrep_asymmetric_first_hop_does_not_poison_discovery_cost() {
         &rrep2,
     );
     let _ = host.handle_spinel_rx(&sp2, 5_600_000).unwrap();
-    assert_eq!(host.source_routes().get_relays(0x5009), Some(&[rtr_sym][..]));
+    assert_eq!(
+        host.source_routes().get_relays(0x5009),
+        Some(&[rtr_sym][..])
+    );
 }
 
 #[test]
@@ -3155,7 +3235,10 @@ fn ch3_6_4_5_source_route_cache_capacity_256_evicts_oldest_primary() {
     }
     assert!(cache.get(0x1000).is_some());
     cache.insert_slice(0x7000, &[0x0002], 999_999);
-    assert!(cache.get(0x1000).is_none(), "oldest primary must be evicted at capacity 256");
+    assert!(
+        cache.get(0x1000).is_none(),
+        "oldest primary must be evicted at capacity 256"
+    );
     assert!(cache.get(0x7000).is_some());
 }
 
@@ -3187,8 +3270,14 @@ fn ch3_6_4_5_route_record_populates_intermediate_relay_subpaths() {
         &rr,
     );
     let _ = host.handle_spinel_rx(&sp, 2_000_000).unwrap();
-    assert_eq!(host.source_routes().get_relays(0x6010), Some(&[0x2411, 0x2412, r3][..]));
-    assert_eq!(host.source_routes().get_relays(0x2411), Some(&[0x2412, r3][..]));
+    assert_eq!(
+        host.source_routes().get_relays(0x6010),
+        Some(&[0x2411, 0x2412, r3][..])
+    );
+    assert_eq!(
+        host.source_routes().get_relays(0x2411),
+        Some(&[0x2412, r3][..])
+    );
     assert_eq!(host.source_routes().get_relays(0x2412), Some(&[r3][..]));
     assert_eq!(host.source_routes().get_relays(r3), None); // direct 0-hop
 }
@@ -3228,7 +3317,10 @@ fn ch3_6_4_5_route_record_forwarding_appends_coordinator_0x0000_and_rejects_12_h
     assert_eq!(tx1.len(), 1);
     let (_, _, _, hdr, pl) = decode_outgoing_nwk_maybe_unsecured(&tx1[0]);
     assert_eq!(hdr.radius, 4);
-    assert_eq!(parse_route_record_cmd(&pl).unwrap(), vec![rtr_src, COORD_SHORT]);
+    assert_eq!(
+        parse_route_record_cmd(&pl).unwrap(),
+        vec![rtr_src, COORD_SHORT]
+    );
 
     // 12-hop Route Record -> cannot append 13th hop -> silently dropped (no TX, no NWK Status).
     let mut rr12 = vec![NWK_CMD_ROUTE_RECORD, 12];
@@ -3416,7 +3508,10 @@ fn ch3_4_6_secured_rejoin_capability_ffd_vs_rfd_rx_on_vs_sleepy_matrix() {
             secured: true,
         }
     );
-    assert_eq!(host.neighbors().get(ffd_short).unwrap().device_type, DeviceType::Router);
+    assert_eq!(
+        host.neighbors().get(ffd_short).unwrap().device_type,
+        DeviceType::Router
+    );
     assert!(!host.is_sleepy_direct_neighbor(ffd_short));
     assert_eq!(only_stream_raw(host.tick(1_000_100)).len(), 1);
 
@@ -3558,7 +3653,11 @@ fn ch3_4_6_unsecured_rejoin_unknown_device_permit_join_open_allocates_and_sends_
     );
     assert_eq!(host.short_to_ieee(dev_short), Some(dev_ieee));
     let tx = only_stream_raw(host.tick(1_500_100));
-    assert!(tx.len() >= 2, "expected Rejoin Response + Transport-Key, got {}", tx.len());
+    assert!(
+        tx.len() >= 2,
+        "expected Rejoin Response + Transport-Key, got {}",
+        tx.len()
+    );
     let (_, _, _, hdr0, pl0) = decode_outgoing_nwk_maybe_unsecured(&tx[0]);
     assert!(!hdr0.frame_ctrl.security);
     assert_eq!(
@@ -3621,12 +3720,16 @@ fn ch3_4_6_unsecured_rejoin_sleepy_ed_queues_both_rejoin_rsp_and_transport_key_i
     assert!(only_stream_raw(host.tick(1_500_100)).is_empty());
 
     // Two MAC Data Requests drain Rejoin Response then Transport-Key.
-    let _ = host.handle_spinel_rx(&build_mac_data_request_short(sed_short, 2), 1_600_000).unwrap();
+    let _ = host
+        .handle_spinel_rx(&build_mac_data_request_short(sed_short, 2), 1_600_000)
+        .unwrap();
     let tx1 = only_stream_raw(host.tick(1_600_100));
     assert_eq!(tx1.len(), 1);
     assert!(parse_rejoin_response_cmd(&decode_outgoing_nwk_maybe_unsecured(&tx1[0]).4).is_ok());
 
-    let _ = host.handle_spinel_rx(&build_mac_data_request_short(sed_short, 3), 1_700_000).unwrap();
+    let _ = host
+        .handle_spinel_rx(&build_mac_data_request_short(sed_short, 3), 1_700_000)
+        .unwrap();
     let tx2 = only_stream_raw(host.tick(1_700_100));
     assert_eq!(tx2.len(), 1);
     assert_eq!(host.indirect_tx_len(sed_ieee), 0);
@@ -3789,7 +3892,9 @@ fn ch3_4_4_leave_request_flag_true_from_peer_ignored_does_not_purge() {
             Some(rtr_ieee),
             &leave,
         );
-        let ev = host.handle_spinel_rx(&sp, 2_000_000 + idx as u64 * 100_000).unwrap();
+        let ev = host
+            .handle_spinel_rx(&sp, 2_000_000 + idx as u64 * 100_000)
+            .unwrap();
         assert_eq!(
             ev,
             HostEvent::NwkCommand {
@@ -3956,7 +4061,11 @@ fn ch3_4_10_network_update_pan_id_broadcast_uses_old_pan_id_increments_update_id
     assert_eq!(host.config().nwk_update_id, old_uid.wrapping_add(1));
 
     let (_, mac_dst_pan, mac_dst, hdr, payload) = decode_outgoing_nwk_maybe_unsecured(&frame);
-    assert_eq!(mac_dst_pan, Some(TEST_PAN_ID), "MUST transmit under OLD PAN ID");
+    assert_eq!(
+        mac_dst_pan,
+        Some(TEST_PAN_ID),
+        "MUST transmit under OLD PAN ID"
+    );
     assert_eq!(mac_dst, Addr::Short(0xFFFF));
     assert_eq!(hdr.dst_addr, NWK_BROADCAST_ALL);
     assert_eq!(hdr.frame_ctrl.frame_type, NwkFrameType::Command);
@@ -4014,5 +4123,8 @@ fn ch3_6_13_unknown_broadcast_nwk_cmd_does_not_emit_nwk_status_0x13() {
     );
     let _ = host.handle_spinel_rx(&sp, 2_000_000).unwrap();
     let tx = only_stream_raw(host.tick(2_000_100));
-    assert!(tx.is_empty(), "broadcast unknown NWK command must not emit 0x13");
+    assert!(
+        tx.is_empty(),
+        "broadcast unknown NWK command must not emit 0x13"
+    );
 }

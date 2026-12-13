@@ -236,8 +236,12 @@ fn r23_bb5_2_soft_reset_clear_config_clears_group_members() {
         .unwrap()
         .import_backup_device(b2, 0x0015_8D00_BB52_0002, None);
 
-    ncp.host_mut().unwrap().command_light_on_off(b1, true, 20_000);
-    ncp.host_mut().unwrap().command_light_on_off(b2, true, 20_000);
+    ncp.host_mut()
+        .unwrap()
+        .command_light_on_off(b1, true, 20_000);
+    ncp.host_mut()
+        .unwrap()
+        .command_light_on_off(b2, true, 20_000);
     ncp.tick(200_000);
     assert_eq!(
         ncp.host().unwrap().shaper_stats().coalesced_groupcasts,
@@ -391,14 +395,22 @@ fn r23_bb11_3_ncp_assoc_transport_key_for_verified_tclk_is_bounded() {
             .unwrap();
         if i == 0 {
             assert!(
-                matches!(ev, Some(zigbee_host::HostEvent::AssociationResponded { status: 0, .. })),
+                matches!(
+                    ev,
+                    Some(zigbee_host::HostEvent::AssociationResponded { status: 0, .. })
+                ),
                 "expected AssociationResponded(SUCCESS) for i=0, got {ev:?}"
             );
         }
     }
 
     let occupied: usize = (0..10u64)
-        .filter(|&i| ncp.host().unwrap().indirect_tx_len(0x0015_8D00_BB13_5000 + i) > 0)
+        .filter(|&i| {
+            ncp.host()
+                .unwrap()
+                .indirect_tx_len(0x0015_8D00_BB13_5000 + i)
+                > 0
+        })
         .count();
     assert!(
         occupied <= 4,

@@ -16,8 +16,8 @@ use zigbee_host::{
     PROFILE_GP, PROFILE_HA, PROFILE_ZLL,
 };
 use zigbee_znp::{
-    af_cmd, AfIncomingMsgExtRef, AfIncomingMsgRef, AfSendRequestRef, MtCmdType,
-    MtFrameRef, MtSubsys, NvStore, ZnpStatus, MAX_PAYLOAD_LEN,
+    af_cmd, AfIncomingMsgExtRef, AfIncomingMsgRef, AfSendRequestRef, MtCmdType, MtFrameRef,
+    MtSubsys, NvStore, ZnpStatus, MAX_PAYLOAD_LEN,
 };
 
 use crate::ncp::{
@@ -25,8 +25,8 @@ use crate::ncp::{
     parse_zcl_add_group_id, parse_zcl_on_off_state, parse_zcl_remove_group_id,
     push_pending_non_ack_af_confirm, push_spinel_tx_with_channel_into,
     record_pending_spinel_tx_into, register_group_member_ep_in, remove_from_all_groups_ep_in,
-    remove_from_group_ep_in, FrameQueue, PendingNonAckAfConfirm, PendingSpinelTxConfirm,
-    ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE,
+    remove_from_group_ep_in, FrameQueue, PendingNonAckAfConfirm, PendingSpinelTxConfirm, ZigbeeNcp,
+    COORD_SHORT_ADDR, MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE,
 };
 use crate::zstack_mt_swra198::mt_gp::{
     sniff_zcl_gp_commissioning_mode, sniff_zcl_gp_pairing, GpKeyEntry,
@@ -531,7 +531,8 @@ pub(crate) fn handle_send_af_data(
                     host.seed_source_route(dst_short, req.relay_list, last_tick_us);
                 }
 
-                if req.data.len() > host.max_unicast_payload_len_with_options(dst_short, skip_routing)
+                if req.data.len()
+                    > host.max_unicast_payload_len_with_options(dst_short, skip_routing)
                 {
                     return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
                 }

@@ -51,7 +51,12 @@ const CSA_GP_TEST_KEY: [u8; 16] = [
 ];
 
 fn make_host() -> ZigbeeHost {
-    ZigbeeHost::new(ZigbeeHostConfig::new(COORD_PAN, COORD_IEEE, TEST_NWK_KEY, 15))
+    ZigbeeHost::new(ZigbeeHostConfig::new(
+        COORD_PAN,
+        COORD_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,10 +373,13 @@ fn gp_parse_direction_security_key_rx_after_tx_autocomm_bit_matrix() {
                 for dir in [GpDirection::FromZgpd, GpDirection::ToZgpd] {
                     let nwk_fcf = GP_NWK_FCF_PROTO_VER_GP
                         | GP_NWK_FCF_EXT_BIT
-                        | if auto_comm { GP_NWK_FCF_AUTO_COMM_BIT } else { 0 };
-                    let ext_fcf = ((sec_key as u8) << 5)
-                        | ((rx_after_tx as u8) << 6)
-                        | ((dir as u8) << 7);
+                        | if auto_comm {
+                            GP_NWK_FCF_AUTO_COMM_BIT
+                        } else {
+                            0
+                        };
+                    let ext_fcf =
+                        ((sec_key as u8) << 5) | ((rx_after_tx as u8) << 6) | ((dir as u8) << 7);
                     let raw = [nwk_fcf, ext_fcf, 0x21, 0x43, 0x65, 0x87, 0x20];
                     if auto_comm && rx_after_tx {
                         // 14-0563-19 §A.1.4.1.2 p. 41: AutoCommissioning=1 && RxAfterTx=1 is illegal.
@@ -440,7 +448,11 @@ fn gp_parse_truncation_boundaries_every_length() {
 
 #[test]
 fn gp_encode_decode_roundtrip_matrix() {
-    let payloads: &[&[u8]] = &[&[], &[0x0F], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]];
+    let payloads: &[&[u8]] = &[
+        &[],
+        &[0x0F],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    ];
     let mut buf = [0u8; 128];
 
     // Maintenance roundtrip
@@ -712,7 +724,10 @@ fn gp_commissioning_and_channel_request_gpdf_wire_formats() {
     comm_pl.push(0x02); // DeviceID
     comm_pl.push(0x85); // Options
     comm_pl.push(0xF2); // Extended Options
-    comm_pl.extend_from_slice(&[0x7D, 0x17, 0x7B, 0xD2, 0x9E, 0xA0, 0xFD, 0xA6, 0xB0, 0x17, 0x03, 0x65, 0x87, 0xDC, 0x26, 0x00]);
+    comm_pl.extend_from_slice(&[
+        0x7D, 0x17, 0x7B, 0xD2, 0x9E, 0xA0, 0xFD, 0xA6, 0xB0, 0x17, 0x03, 0x65, 0x87, 0xDC, 0x26,
+        0x00,
+    ]);
     comm_pl.extend_from_slice(&[0x61, 0xF1, 0x63, 0xA9]); // GPDKeyMIC
     comm_pl.extend_from_slice(&0x0000_0005u32.to_le_bytes()); // Outgoing FC
 
@@ -762,7 +777,8 @@ fn gp_commissioning_and_channel_request_gpdf_wire_formats() {
         );
         let enc_len = encrypt_gp_frame_into(&tx, &CSA_GP_TEST_KEY, &mut wire).unwrap();
         let rx = parse_gp_frame(&wire[..enc_len], None).unwrap();
-        let dec_len = decrypt_gp_frame_into(&wire[..enc_len], &rx, &CSA_GP_TEST_KEY, &mut pt).unwrap();
+        let dec_len =
+            decrypt_gp_frame_into(&wire[..enc_len], &rx, &CSA_GP_TEST_KEY, &mut pt).unwrap();
         assert_eq!(pt[0], cmd_id);
         assert_eq!(&pt[1..dec_len], pl);
     }
@@ -782,7 +798,14 @@ fn gp_nonce_layout_all_4_appid_direction_combinations() {
     let fc = 0x4433_2211u32;
 
     // 1. AppId::SrcId, FromZgpd -> [SrcID_le, SrcID_le, FC_le, 0x05]
-    let n1 = build_gp_nonce(GpAppId::SrcId, GpDirection::FromZgpd, Some(src_id), None, fc).unwrap();
+    let n1 = build_gp_nonce(
+        GpAppId::SrcId,
+        GpDirection::FromZgpd,
+        Some(src_id),
+        None,
+        fc,
+    )
+    .unwrap();
     assert_eq!(
         n1,
         [0x21, 0x43, 0x65, 0x87, 0x21, 0x43, 0x65, 0x87, 0x11, 0x22, 0x33, 0x44, 0x05]
@@ -902,13 +925,23 @@ fn gp_official_csa_vectors_appid0_shared_key_sec2_and_sec3() {
             v.cmd_pl,
         );
         let n = encrypt_gp_frame_into(&f, &CSA_GP_TEST_KEY, &mut wire).unwrap();
-        assert_eq!(&wire[..n], v.expected_nwk, "encrypt mismatch for {}", v.name);
+        assert_eq!(
+            &wire[..n],
+            v.expected_nwk,
+            "encrypt mismatch for {}",
+            v.name
+        );
 
         let parsed = parse_gp_frame(v.expected_nwk, None).unwrap();
         let dec_len = decrypt_gp_frame_into(v.expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt)
             .expect(v.name);
         assert_eq!(pt[0], v.cmd_id, "decrypt cmd mismatch for {}", v.name);
-        assert_eq!(&pt[1..dec_len], v.cmd_pl, "decrypt pl mismatch for {}", v.name);
+        assert_eq!(
+            &pt[1..dec_len],
+            v.cmd_pl,
+            "decrypt pl mismatch for {}",
+            v.name
+        );
     }
 }
 
@@ -975,8 +1008,8 @@ fn gp_official_csa_vectors_appid0_individual_key_sec2_and_sec3() {
         assert_eq!(&wire[..n], expected_nwk, "encrypt mismatch for {name}");
 
         let parsed = parse_gp_frame(expected_nwk, None).unwrap();
-        let dec_len = decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt)
-            .expect(name);
+        let dec_len =
+            decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt).expect(name);
         assert_eq!(pt[0], cmd_id);
         assert_eq!(&pt[1..dec_len], cmd_pl);
     }
@@ -990,12 +1023,16 @@ fn gp_official_csa_vectors_appid2_shared_key_from_gpd() {
         (
             "A.1.5.9.2 Sec2",
             GpSecurityLevel::Full4ByteFc4ByteMic,
-            &[0x8C, 0x12, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x20, 0xC5, 0xA8, 0x3C, 0x5E],
+            &[
+                0x8C, 0x12, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x20, 0xC5, 0xA8, 0x3C, 0x5E,
+            ],
         ),
         (
             "A.1.5.9.3 Sec3",
             GpSecurityLevel::Encrypted4ByteFc4ByteMic,
-            &[0x8C, 0x1A, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x7E, 0xD2, 0xA2, 0x36, 0x1B],
+            &[
+                0x8C, 0x1A, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x7E, 0xD2, 0xA2, 0x36, 0x1B,
+            ],
         ),
     ];
 
@@ -1020,8 +1057,8 @@ fn gp_official_csa_vectors_appid2_shared_key_from_gpd() {
         assert_eq!(&wire[..n], expected_nwk, "encrypt mismatch for {name}");
 
         let parsed = parse_gp_frame(expected_nwk, Some(ieee)).unwrap();
-        let dec_len = decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt)
-            .expect(name);
+        let dec_len =
+            decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt).expect(name);
         assert_eq!(&pt[..dec_len], &[0x20]);
     }
 }
@@ -1034,12 +1071,16 @@ fn gp_official_csa_vectors_appid2_individual_key_from_gpd() {
         (
             "A.1.5.10.2 Sec2",
             GpSecurityLevel::Full4ByteFc4ByteMic,
-            &[0x8C, 0x32, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x20, 0xBD, 0xD2, 0xCA, 0xAB],
+            &[
+                0x8C, 0x32, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x20, 0xBD, 0xD2, 0xCA, 0xAB,
+            ],
         ),
         (
             "A.1.5.10.3 Sec3",
             GpSecurityLevel::Encrypted4ByteFc4ByteMic,
-            &[0x8C, 0x3A, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x7E, 0xDA, 0x01, 0xEE, 0x3E],
+            &[
+                0x8C, 0x3A, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x7E, 0xDA, 0x01, 0xEE, 0x3E,
+            ],
         ),
     ];
 
@@ -1064,8 +1105,8 @@ fn gp_official_csa_vectors_appid2_individual_key_from_gpd() {
         assert_eq!(&wire[..n], expected_nwk, "encrypt mismatch for {name}");
 
         let parsed = parse_gp_frame(expected_nwk, Some(ieee)).unwrap();
-        let dec_len = decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt)
-            .expect(name);
+        let dec_len =
+            decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt).expect(name);
         assert_eq!(&pt[..dec_len], &[0x20]);
     }
 }
@@ -1139,8 +1180,8 @@ fn gp_official_csa_vectors_appid2_bidirectional_to_gpd_0xc5_nonce() {
         assert_eq!(&wire[..n], expected_nwk, "encrypt mismatch for {name}");
 
         let parsed = parse_gp_frame(expected_nwk, Some(ieee)).unwrap();
-        let dec_len = decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt)
-            .expect(name);
+        let dec_len =
+            decrypt_gp_frame_into(expected_nwk, &parsed, &CSA_GP_TEST_KEY, &mut pt).expect(name);
         assert_eq!(pt[0], 0xF1);
         assert_eq!(&pt[1..dec_len], &payload);
     }
@@ -1193,7 +1234,8 @@ fn gp_ccm_single_bit_tamper_every_byte_sec2_and_sec3() {
                 if let Ok(parsed) = parse_gp_frame(&mutated, ieee) {
                     if parsed.security_level == sec_lvl {
                         let mut out = [0xAAu8; 16];
-                        let res = decrypt_gp_frame_into(&mutated, &parsed, &CSA_GP_TEST_KEY, &mut out);
+                        let res =
+                            decrypt_gp_frame_into(&mutated, &parsed, &CSA_GP_TEST_KEY, &mut out);
                         assert_eq!(
                             res,
                             Err(GpError::Crypto(CcmError::AuthFailed)),
@@ -1264,7 +1306,9 @@ fn gp_ccm_sec2_vs_sec3_aad_boundary_empty_and_large_payloads() {
     let mut pt = [0u8; 96];
 
     for &pl_len in &[0usize, 1, 15, 16, 17, 32, 64] {
-        let payload: Vec<u8> = (0..pl_len).map(|i| (i as u8).wrapping_mul(37).wrapping_add(5)).collect();
+        let payload: Vec<u8> = (0..pl_len)
+            .map(|i| (i as u8).wrapping_mul(37).wrapping_add(5))
+            .collect();
         for sec_lvl in [
             GpSecurityLevel::Full4ByteFc4ByteMic,
             GpSecurityLevel::Encrypted4ByteFc4ByteMic,
@@ -1296,7 +1340,8 @@ fn gp_ccm_sec2_vs_sec3_aad_boundary_empty_and_large_payloads() {
                 assert_ne!(&wire[parsed.payload_offset..n - 4], raw_body.as_slice());
             }
 
-            let dec_len = decrypt_gp_frame_into(&wire[..n], &parsed, &CSA_GP_TEST_KEY, &mut pt).unwrap();
+            let dec_len =
+                decrypt_gp_frame_into(&wire[..n], &parsed, &CSA_GP_TEST_KEY, &mut pt).unwrap();
             assert_eq!(pt[0], 0x22);
             assert_eq!(&pt[1..dec_len], payload.as_slice());
         }
@@ -1374,7 +1419,8 @@ fn gp_ccm_fc_zero_and_max_crypto_roundtrip() {
         let n = encrypt_gp_frame_into(&f, &CSA_GP_TEST_KEY, &mut wire).unwrap();
         let parsed = parse_gp_frame(&wire[..n], None).unwrap();
         assert_eq!(parsed.sec_frame_counter, Some(fc));
-        let dec_len = decrypt_gp_frame_into(&wire[..n], &parsed, &CSA_GP_TEST_KEY, &mut pt).unwrap();
+        let dec_len =
+            decrypt_gp_frame_into(&wire[..n], &parsed, &CSA_GP_TEST_KEY, &mut pt).unwrap();
         assert_eq!(&pt[..dec_len], &[0x20, 0x42]);
     }
     // u32::MAX is exhausted and MUST be rejected at encrypt time too
@@ -1477,7 +1523,10 @@ fn gp_replay_appid_srcid_vs_ieee_and_endpoint_isolation() {
     let id = 0x0011_2233u64;
 
     // AppId::SrcId ignores endpoint (always normalized to 0)
-    assert_eq!(tbl.check_and_update_ep(GpAppId::SrcId, id, 0x01, 10), Ok(()));
+    assert_eq!(
+        tbl.check_and_update_ep(GpAppId::SrcId, id, 0x01, 10),
+        Ok(())
+    );
     assert_eq!(
         tbl.check_and_update_ep(GpAppId::SrcId, id, 0x02, 10),
         Err(GpError::ReplayDetected)
@@ -1576,8 +1625,14 @@ fn gp_replay_capacity_lru_eviction_and_remove_operations() {
     assert!(tbl.remove(GpAppId::SrcId, 999));
     assert!(!tbl.remove(GpAppId::SrcId, 999));
 
-    assert_eq!(tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 1, 5), Ok(()));
-    assert_eq!(tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 2, 6), Ok(()));
+    assert_eq!(
+        tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 1, 5),
+        Ok(())
+    );
+    assert_eq!(
+        tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 2, 6),
+        Ok(())
+    );
     assert!(tbl.has_any_ep(GpAppId::Ieee, OTHER_IEEE));
     assert!(tbl.remove_ep(GpAppId::Ieee, OTHER_IEEE, 1));
     assert!(tbl.has_any_ep(GpAppId::Ieee, OTHER_IEEE));
@@ -1812,7 +1867,10 @@ fn gp_zcl_proxy_notification_aps_zcl_framing_on_ep242() {
 
         let (parsed_zcl, zcl_len) = ZclHeader::parse(&frame[aps_len..]).unwrap();
         assert_eq!(parsed_zcl.cmd_id, zcl_cmd_id);
-        assert_eq!(&frame[aps_len + zcl_len..], &[0x00, 0x00, 0x21, 0x43, 0x65, 0x87]);
+        assert_eq!(
+            &frame[aps_len + zcl_len..],
+            &[0x00, 0x00, 0x21, 0x43, 0x65, 0x87]
+        );
     }
 }
 
@@ -1836,7 +1894,9 @@ fn host_gp_rx_valid_data_srcid_ieee_and_maintenance_emit_green_power_frame() {
         Addr::None,
         &gp_srcid,
     );
-    let (ev1, _) = host.handle_mac_psdu_rx_with_meta(&psdu1, Some(210), 1_000_000).unwrap();
+    let (ev1, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu1, Some(210), 1_000_000)
+        .unwrap();
     match ev1 {
         HostEvent::GreenPowerFrame {
             seq_num,
@@ -1867,7 +1927,9 @@ fn host_gp_rx_valid_data_srcid_ieee_and_maintenance_emit_green_power_frame() {
         Addr::Extended(OTHER_IEEE),
         &gp_ieee,
     );
-    let (ev2, _) = host.handle_mac_psdu_rx_with_meta(&psdu2, Some(220), 2_000_000).unwrap();
+    let (ev2, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu2, Some(220), 2_000_000)
+        .unwrap();
     match ev2 {
         HostEvent::GreenPowerFrame {
             seq_num,
@@ -1896,8 +1958,13 @@ fn host_gp_rx_valid_data_srcid_ieee_and_maintenance_emit_green_power_frame() {
         Addr::None,
         &gp_maint,
     );
-    let (ev3, _) = host.handle_mac_psdu_rx_with_meta(&psdu3, Some(230), 3_000_000).unwrap();
-    assert!(matches!(ev3, HostEvent::GreenPowerFrame { seq_num: 0x33, .. }));
+    let (ev3, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu3, Some(230), 3_000_000)
+        .unwrap();
+    assert!(matches!(
+        ev3,
+        HostEvent::GreenPowerFrame { seq_num: 0x33, .. }
+    ));
 }
 
 #[test]
@@ -1916,7 +1983,9 @@ fn host_gp_rx_drops_direction_to_zgpd_and_autocomm_plus_rxaftertx() {
         Addr::None,
         &to_zgpd,
     );
-    let (ev1, _) = host.handle_mac_psdu_rx_with_meta(&psdu1, None, 1_000_000).unwrap();
+    let (ev1, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu1, None, 1_000_000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::IgnoredMacFrame(FrameType::Data)));
 
     // AutoCommissioning = 1 (0xCC) AND RxAfterTx = 1 (0x40) -> MUST be silently dropped (§A.1.4.1.2)
@@ -1931,7 +2000,9 @@ fn host_gp_rx_drops_direction_to_zgpd_and_autocomm_plus_rxaftertx() {
         Addr::None,
         &auto_and_rx,
     );
-    let (ev2, _) = host.handle_mac_psdu_rx_with_meta(&psdu2, None, 1_000_000).unwrap();
+    let (ev2, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu2, None, 1_000_000)
+        .unwrap();
     assert!(matches!(ev2, HostEvent::IgnoredMacFrame(FrameType::Data)));
 }
 
@@ -1952,7 +2023,9 @@ fn host_gp_rx_drops_invalid_srcid_ieee_and_reserved_endpoints() {
             Addr::Extended(bad_ieee),
             &gp,
         );
-        let (ev, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000).unwrap();
+        let (ev, _) = host
+            .handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000)
+            .unwrap();
         assert!(
             matches!(ev, HostEvent::IgnoredMacFrame(FrameType::Data)),
             "IEEE 0x{bad_ieee:016X} must be dropped"
@@ -1960,7 +2033,10 @@ fn host_gp_rx_drops_invalid_srcid_ieee_and_reserved_endpoints() {
     }
 
     // Reserved endpoints 0xF1..=0xFE dropped; 0x00, 0x01, 0xF0, 0xFF accepted
-    for (idx, &ep) in [0x00u8, 0x01, 0xF0, 0xF1, 0xF2, 0xFE, 0xFF].iter().enumerate() {
+    for (idx, &ep) in [0x00u8, 0x01, 0xF0, 0xF1, 0xF2, 0xFE, 0xFF]
+        .iter()
+        .enumerate()
+    {
         let gp = [0x8C, 0x02, ep, 0x20];
         let psdu = build_mac_data_psdu(
             idx as u8 + 10,
@@ -2006,7 +2082,9 @@ fn host_gp_rx_drops_mac_security_enabled_and_unencrypted_reserved_cmds() {
             Addr::None,
             &gp,
         );
-        let (ev, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000).unwrap();
+        let (ev, _) = host
+            .handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000)
+            .unwrap();
         assert!(
             matches!(ev, HostEvent::IgnoredMacFrame(FrameType::Data)),
             "unencrypted cmd 0x{cmd:02X} must be dropped"
@@ -2027,7 +2105,9 @@ fn host_gp_rx_drops_mac_security_enabled_and_unencrypted_reserved_cmds() {
         Addr::None,
         &gp_sec3_cipher_f5,
     );
-    let (ev_enc, _) = host.handle_mac_psdu_rx_with_meta(&psdu_enc, None, 1_000_000).unwrap();
+    let (ev_enc, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_enc, None, 1_000_000)
+        .unwrap();
     assert!(
         matches!(ev_enc, HostEvent::GreenPowerFrame { .. }),
         "SecLevel 3 ciphertext byte >= 0xF0 must NOT be dropped before decryption"
@@ -2054,7 +2134,9 @@ fn host_gp_rx_unsecured_duplicate_suppressed_within_2s_and_accepted_after() {
     assert!(matches!(ev0, HostEvent::GreenPowerFrame { .. }));
 
     // Within 2 s window -> suppressed
-    let (ev1, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, t0 + 500_000).unwrap();
+    let (ev1, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, t0 + 500_000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::IgnoredMacFrame(FrameType::Data)));
 
     let (ev2, _) = host
@@ -2086,8 +2168,12 @@ fn host_gp_rx_secured_same_mac_seq_not_dropped_by_unsecured_dup_table() {
         &gp_sec2,
     );
 
-    let (ev1, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000).unwrap();
-    let (ev2, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_050_000).unwrap();
+    let (ev1, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000)
+        .unwrap();
+    let (ev2, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, 1_050_000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::GreenPowerFrame { .. }));
     assert!(matches!(ev2, HostEvent::GreenPowerFrame { .. }));
 }
@@ -2254,8 +2340,14 @@ fn interpan_aps_truncation_every_length() {
     let group = [0x0F, 0x34, 0x12, 0x00, 0x10, 0x5E, 0xC0];
 
     for cut in 0..unicast.len() {
-        assert_eq!(ApsHeader::parse(&unicast[..cut]), Err(ApsZclError::TooShort));
-        assert_eq!(ApsHeader::parse(&broadcast[..cut]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            ApsHeader::parse(&unicast[..cut]),
+            Err(ApsZclError::TooShort)
+        );
+        assert_eq!(
+            ApsHeader::parse(&broadcast[..cut]),
+            Err(ApsZclError::TooShort)
+        );
     }
     for cut in 0..group.len() {
         assert_eq!(ApsHeader::parse(&group[..cut]), Err(ApsZclError::TooShort));
@@ -2272,8 +2364,13 @@ fn host_interpan_rx_touchlink_scan_req_broadcast_and_unicast_ieee() {
     // 1. Broadcast Scan Request from foreign PAN
     let mut ip_bcast = NWK_INTERPAN_FCF.to_vec();
     ip_bcast.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Broadcast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Broadcast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     ip_bcast.extend_from_slice(&scan_req_zcl);
 
@@ -2287,7 +2384,9 @@ fn host_interpan_rx_touchlink_scan_req_broadcast_and_unicast_ieee() {
         Addr::Extended(OTHER_IEEE),
         &ip_bcast,
     );
-    let (ev, _) = host.handle_mac_psdu_rx_with_meta(&psdu_bcast, Some(240), 1_000_000).unwrap();
+    let (ev, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_bcast, Some(240), 1_000_000)
+        .unwrap();
     match ev {
         HostEvent::InterPanFrame {
             src_pan_id,
@@ -2314,8 +2413,13 @@ fn host_interpan_rx_touchlink_scan_req_broadcast_and_unicast_ieee() {
     // 2. Unicast Extended (dst_ieee = COORD_IEEE, foreign src_pan = 0xCAFE)
     let mut ip_uni = NWK_INTERPAN_FCF.to_vec();
     ip_uni.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Unicast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     ip_uni.extend_from_slice(&scan_req_zcl);
     let psdu_uni = build_mac_data_psdu(
@@ -2328,7 +2432,9 @@ fn host_interpan_rx_touchlink_scan_req_broadcast_and_unicast_ieee() {
         Addr::Extended(OTHER_IEEE),
         &ip_uni,
     );
-    let (ev2, _) = host.handle_mac_psdu_rx_with_meta(&psdu_uni, Some(240), 2_000_000).unwrap();
+    let (ev2, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_uni, Some(240), 2_000_000)
+        .unwrap();
     match ev2 {
         HostEvent::InterPanFrame {
             src_pan_id,
@@ -2365,7 +2471,9 @@ fn host_interpan_rx_touchlink_scan_req_broadcast_and_unicast_ieee() {
         Addr::Extended(OTHER_IEEE),
         &ip_grp,
     );
-    let (ev3, _) = host.handle_mac_psdu_rx_with_meta(&psdu_grp, Some(240), 3_000_000).unwrap();
+    let (ev3, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_grp, Some(240), 3_000_000)
+        .unwrap();
     match ev3 {
         HostEvent::InterPanFrame {
             was_broadcast,
@@ -2384,8 +2492,13 @@ fn host_interpan_rx_own_pan_vs_foreign_pan_and_address_isolation() {
     let mut host = make_host();
     let mut ip_uni = NWK_INTERPAN_FCF.to_vec();
     ip_uni.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Unicast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     ip_uni.extend_from_slice(&[0x11, 0x01, 0x06, 0x78, 0x56, 0x34, 0x12, 0x05, 0x00]);
 
@@ -2400,7 +2513,9 @@ fn host_interpan_rx_own_pan_vs_foreign_pan_and_address_isolation() {
         Addr::Extended(0x0011_2233_4455_6677),
         &ip_uni,
     );
-    let (ev1, _) = host.handle_mac_psdu_rx_with_meta(&psdu_other_ieee, None, 1_000_000).unwrap();
+    let (ev1, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_other_ieee, None, 1_000_000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::IgnoredMacFrame(FrameType::Data)));
 
     // 2. Broadcast short addr 0xFFFF on a FOREIGN dst_pan (not COORD_PAN and not 0xFFFF) -> MUST be ignored
@@ -2430,7 +2545,9 @@ fn host_interpan_rx_own_pan_vs_foreign_pan_and_address_isolation() {
         Addr::Short(0x5678),
         &ip_uni,
     );
-    let (ev3, _) = host.handle_mac_psdu_rx_with_meta(&psdu_other_short, None, 3_000_000).unwrap();
+    let (ev3, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_other_short, None, 3_000_000)
+        .unwrap();
     assert!(matches!(ev3, HostEvent::IgnoredMacFrame(FrameType::Data)));
 
     // 4. Short addr 0x0000 on OWN PAN -> accepted!
@@ -2444,8 +2561,16 @@ fn host_interpan_rx_own_pan_vs_foreign_pan_and_address_isolation() {
         Addr::Short(0x5678),
         &ip_uni,
     );
-    let (ev4, _) = host.handle_mac_psdu_rx_with_meta(&psdu_own_coord, None, 4_000_000).unwrap();
-    assert!(matches!(ev4, HostEvent::InterPanFrame { src_short: Some(0x5678), .. }));
+    let (ev4, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_own_coord, None, 4_000_000)
+        .unwrap();
+    assert!(matches!(
+        ev4,
+        HostEvent::InterPanFrame {
+            src_short: Some(0x5678),
+            ..
+        }
+    ));
 
     // 5. Addr::None destination -> MUST be ignored
     let psdu_no_dst = build_mac_data_psdu(
@@ -2458,7 +2583,9 @@ fn host_interpan_rx_own_pan_vs_foreign_pan_and_address_isolation() {
         Addr::Extended(OTHER_IEEE),
         &ip_uni,
     );
-    let (ev5, _) = host.handle_mac_psdu_rx_with_meta(&psdu_no_dst, None, 5_000_000).unwrap();
+    let (ev5, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_no_dst, None, 5_000_000)
+        .unwrap();
     assert!(matches!(ev5, HostEvent::IgnoredMacFrame(FrameType::Data)));
 }
 
@@ -2528,8 +2655,13 @@ fn host_interpan_rx_malformed_and_truncated_frames() {
         Addr::Extended(OTHER_IEEE),
         &ext_hdr_aps,
     );
-    let (ev_ext, _) = host.handle_mac_psdu_rx_with_meta(&psdu_ext, None, 4_000_000).unwrap();
-    assert!(matches!(ev_ext, HostEvent::IgnoredMacFrame(FrameType::Data)));
+    let (ev_ext, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu_ext, None, 4_000_000)
+        .unwrap();
+    assert!(matches!(
+        ev_ext,
+        HostEvent::IgnoredMacFrame(FrameType::Data)
+    ));
 }
 
 #[test]
@@ -2569,7 +2701,9 @@ fn host_interpan_tx_build_interpan_spinel_all_modes_and_roundtrip() {
     assert!(is_interpan_nwk_fcf(mac.payload));
 
     // Deliver into host_b (different PAN 0xBEEF!) -> must receive cleanly
-    let (ev_b, _) = host_b.handle_mac_psdu_rx_with_meta(psdu, Some(250), 1_000_000).unwrap();
+    let (ev_b, _) = host_b
+        .handle_mac_psdu_rx_with_meta(psdu, Some(250), 1_000_000)
+        .unwrap();
     match ev_b {
         HostEvent::InterPanFrame {
             src_pan_id,
@@ -2656,17 +2790,26 @@ fn gp_replay_wildcard_endpoint_0x00_and_0xff_cross_endpoint_isolation() {
     // 14-0563-19 §A.1.4.1.5: Endpoint 0x00 and 0xFF BOTH represent "all endpoints":
     // a wildcard frame with fc <= existing ep=0x01 fc=10 must be rejected as replay,
     // and 0x00 <-> 0xFF must share replay protection.
-    assert_eq!(tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0x01, 10), Ok(()));
+    assert_eq!(
+        tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0x01, 10),
+        Ok(())
+    );
     assert_eq!(
         tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0x00, 10),
         Err(GpError::ReplayDetected)
     );
-    assert_eq!(tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0x00, 11), Ok(()));
+    assert_eq!(
+        tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0x00, 11),
+        Ok(())
+    );
     assert_eq!(
         tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0xFF, 11),
         Err(GpError::ReplayDetected)
     );
-    assert_eq!(tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0xFF, 12), Ok(()));
+    assert_eq!(
+        tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0xFF, 12),
+        Ok(())
+    );
     assert_eq!(
         tbl.check_and_update_ep(GpAppId::Ieee, OTHER_IEEE, 0x00, 12),
         Err(GpError::ReplayDetected)
@@ -2710,9 +2853,15 @@ fn gp_duplicate_table_unsecured_maintenance_frame_dedup() {
         Addr::None,
         &maint,
     );
-    let (ev1, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000).unwrap();
-    let (ev2, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_010_000).unwrap();
-    let (ev3, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_020_000).unwrap();
+    let (ev1, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000)
+        .unwrap();
+    let (ev2, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, 1_010_000)
+        .unwrap();
+    let (ev3, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, 1_020_000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::GreenPowerFrame { .. }));
     assert!(matches!(ev2, HostEvent::IgnoredMacFrame(FrameType::Data)));
     assert!(matches!(ev3, HostEvent::IgnoredMacFrame(FrameType::Data)));
@@ -2801,8 +2950,13 @@ fn host_gp_rx_extra_mac_fields_ignored_per_spec() {
         Addr::Extended(OTHER_IEEE),
         &gp,
     );
-    let (ev, _) = host.handle_mac_psdu_rx_with_meta(&psdu, Some(180), 1_000_000).unwrap();
-    assert!(matches!(ev, HostEvent::GreenPowerFrame { seq_num: 0x19, .. }));
+    let (ev, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, Some(180), 1_000_000)
+        .unwrap();
+    assert!(matches!(
+        ev,
+        HostEvent::GreenPowerFrame { seq_num: 0x19, .. }
+    ));
 }
 
 #[test]
@@ -2810,8 +2964,13 @@ fn host_interpan_rx_mac_security_enabled_dropped() {
     let mut host = make_host();
     let mut ip = NWK_INTERPAN_FCF.to_vec();
     ip.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Broadcast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Broadcast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     ip.extend_from_slice(&[0x11, 0x01, 0x00, 1, 2, 3, 4, 0x02, 0x12]);
 
@@ -2827,7 +2986,7 @@ fn host_interpan_rx_mac_security_enabled_dropped() {
         &ip,
     );
     psdu[0] |= 0x08; // set MAC security_enabled bit
-    // Note: MAC parser may either reject missing AuxSecHdr or host ignores security_enabled.
+                     // Note: MAC parser may either reject missing AuxSecHdr or host ignores security_enabled.
     let res = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000);
     assert!(
         !matches!(res, Ok((HostEvent::InterPanFrame { .. }, _))),
@@ -2840,8 +2999,13 @@ fn host_interpan_rx_empty_payload_allowed() {
     let mut host = make_host();
     let mut ip = NWK_INTERPAN_FCF.to_vec();
     ip.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Broadcast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Broadcast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     let psdu = build_mac_data_psdu(
         7,
@@ -2853,7 +3017,9 @@ fn host_interpan_rx_empty_payload_allowed() {
         Addr::Extended(OTHER_IEEE),
         &ip,
     );
-    let (ev, _) = host.handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000).unwrap();
+    let (ev, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, None, 1_000_000)
+        .unwrap();
     match ev {
         HostEvent::InterPanFrame { payload, .. } => assert!(payload.is_empty()),
         other => panic!("expected InterPanFrame with empty payload, got {other:?}"),
@@ -2911,8 +3077,13 @@ fn host_interpan_rx_does_not_contaminate_neighbor_or_address_tables() {
     let mut host = make_host();
     let mut ip = NWK_INTERPAN_FCF.to_vec();
     ip.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Broadcast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Broadcast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     ip.extend_from_slice(&[0x11, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x02, 0x12]);
 
@@ -2926,7 +3097,9 @@ fn host_interpan_rx_does_not_contaminate_neighbor_or_address_tables() {
         Addr::Extended(OTHER_IEEE),
         &ip,
     );
-    let (ev, _) = host.handle_mac_psdu_rx_with_meta(&psdu, Some(240), 1_000_000).unwrap();
+    let (ev, _) = host
+        .handle_mac_psdu_rx_with_meta(&psdu, Some(240), 1_000_000)
+        .unwrap();
     assert!(matches!(ev, HostEvent::InterPanFrame { .. }));
     assert_eq!(host.ieee_to_short(OTHER_IEEE), None);
     assert!(host.neighbors().is_empty());

@@ -12,15 +12,15 @@ use zigbee_host::aps_zcl::{
     build_zcl_on_off, build_zcl_read_attributes, build_zcl_read_attributes_response,
     build_zcl_report_attributes, parse_zcl_add_group, parse_zcl_configure_reporting,
     parse_zcl_move_to_level_with_on_off, parse_zcl_on_off, parse_zcl_read_attributes,
-    parse_zcl_read_attributes_response, parse_zcl_report_attributes,
-    scan_zcl_read_attr_rsp_on_off, scan_zcl_report_on_off, zcl_type_is_analog, zcl_type_width,
-    ApsHeader, ApsZclError, AttributeReport, MoveToLevelWithOnOff, OnOffCmd,
-    ReadAttributeStatusRecord, ReportingConfig, ZclDirection, ZclFrameType, ZclHeader, ZclValue,
-    CLUSTER_COLOR_CONTROL, CLUSTER_GROUPS, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA,
-    REPORTING_DISABLED_INTERVAL, ZCL_ATTR_ON_OFF, ZCL_CMD_COLOR_MOVE_TO_COLOR,
-    ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, ZCL_CMD_COLOR_MOVE_TO_HUE,
-    ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION, ZCL_CMD_COLOR_MOVE_TO_SATURATION,
-    ZCL_CMD_LEVEL_MOVE_TO_LEVEL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZCL_CMD_READ_ATTRIBUTES,
+    parse_zcl_read_attributes_response, parse_zcl_report_attributes, scan_zcl_read_attr_rsp_on_off,
+    scan_zcl_report_on_off, zcl_type_is_analog, zcl_type_width, ApsHeader, ApsZclError,
+    AttributeReport, MoveToLevelWithOnOff, OnOffCmd, ReadAttributeStatusRecord, ReportingConfig,
+    ZclDirection, ZclFrameType, ZclHeader, ZclValue, CLUSTER_COLOR_CONTROL, CLUSTER_GROUPS,
+    CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, REPORTING_DISABLED_INTERVAL,
+    ZCL_ATTR_ON_OFF, ZCL_CMD_COLOR_MOVE_TO_COLOR, ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE,
+    ZCL_CMD_COLOR_MOVE_TO_HUE, ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION,
+    ZCL_CMD_COLOR_MOVE_TO_SATURATION, ZCL_CMD_LEVEL_MOVE_TO_LEVEL,
+    ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZCL_CMD_READ_ATTRIBUTES,
     ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES, ZCL_STATUS_SUCCESS,
     ZCL_TYPE_BITMAP16, ZCL_TYPE_BITMAP32, ZCL_TYPE_BITMAP8, ZCL_TYPE_BOOL, ZCL_TYPE_CHAR_STRING,
     ZCL_TYPE_DATA16, ZCL_TYPE_DATA32, ZCL_TYPE_DATA8, ZCL_TYPE_ENUM16, ZCL_TYPE_ENUM8,
@@ -205,7 +205,10 @@ fn zcl_header_try_encode_into_buffer_boundaries() {
     let std_hdr = ZclHeader::cluster_cmd(0x12, 0x01);
     for len in 0..3 {
         let mut buf = vec![0u8; len];
-        assert_eq!(std_hdr.try_encode_into(&mut buf), Err(ApsZclError::BufferTooSmall));
+        assert_eq!(
+            std_hdr.try_encode_into(&mut buf),
+            Err(ApsZclError::BufferTooSmall)
+        );
     }
     let mut ok3 = [0u8; 3];
     assert_eq!(std_hdr.try_encode_into(&mut ok3), Ok(3));
@@ -216,7 +219,10 @@ fn zcl_header_try_encode_into_buffer_boundaries() {
     };
     for len in 0..5 {
         let mut buf = vec![0u8; len];
-        assert_eq!(mfg_hdr.try_encode_into(&mut buf), Err(ApsZclError::BufferTooSmall));
+        assert_eq!(
+            mfg_hdr.try_encode_into(&mut buf),
+            Err(ApsZclError::BufferTooSmall)
+        );
     }
     let mut ok5 = [0u8; 5];
     assert_eq!(mfg_hdr.try_encode_into(&mut ok5), Ok(5));
@@ -360,10 +366,8 @@ fn zcl_type_is_analog_complete_table_2_11_matrix() {
     // ZCL r8 Table 2-11: Analog types are uint8..64 (0x20..=0x27), int8..64 (0x28..=0x2F),
     // semi/single/double float (0x38..=0x3A), and ToD/Date/UTCTime (0xE0..=0xE2).
     let analog_types: &[u8] = &[
-        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
-        0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F,
-        0x38, 0x39, 0x3A,
-        0xE0, 0xE1, 0xE2,
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E,
+        0x2F, 0x38, 0x39, 0x3A, 0xE0, 0xE1, 0xE2,
     ];
     for &dt in analog_types {
         assert!(
@@ -373,10 +377,9 @@ fn zcl_type_is_analog_complete_table_2_11_matrix() {
     }
 
     let discrete_or_other: &[u8] = &[
-        0x00, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
-        0x10, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
-        0x30, 0x31, 0x41, 0x42, 0x43, 0x44, 0x48, 0x4C, 0x50, 0x51,
-        0xE8, 0xE9, 0xEA, 0xF0, 0xF1, 0xFF,
+        0x00, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x18, 0x19, 0x1A, 0x1B, 0x1C,
+        0x1D, 0x1E, 0x1F, 0x30, 0x31, 0x41, 0x42, 0x43, 0x44, 0x48, 0x4C, 0x50, 0x51, 0xE8, 0xE9,
+        0xEA, 0xF0, 0xF1, 0xFF,
     ];
     for &dt in discrete_or_other {
         assert!(
@@ -481,22 +484,34 @@ fn zcl_read_attributes_response_mixed_status_and_truncations() {
 
     let mut t1 = hdr_bytes.clone();
     t1.push(0x00);
-    assert_eq!(parse_zcl_read_attributes_response(&t1), Err(ApsZclError::TooShort));
+    assert_eq!(
+        parse_zcl_read_attributes_response(&t1),
+        Err(ApsZclError::TooShort)
+    );
 
     // 2) Truncated missing status byte
     let mut t2 = hdr_bytes.clone();
     t2.extend_from_slice(&[0x00, 0x00]);
-    assert_eq!(parse_zcl_read_attributes_response(&t2), Err(ApsZclError::TooShort));
+    assert_eq!(
+        parse_zcl_read_attributes_response(&t2),
+        Err(ApsZclError::TooShort)
+    );
 
     // 3) Status == SUCCESS but missing data_type byte
     let mut t3 = hdr_bytes.clone();
     t3.extend_from_slice(&[0x00, 0x00, ZCL_STATUS_SUCCESS]);
-    assert_eq!(parse_zcl_read_attributes_response(&t3), Err(ApsZclError::TooShort));
+    assert_eq!(
+        parse_zcl_read_attributes_response(&t3),
+        Err(ApsZclError::TooShort)
+    );
 
     // 4) Status == SUCCESS, data_type == UINT32, only 2 value bytes
     let mut t4 = hdr_bytes.clone();
     t4.extend_from_slice(&[0x00, 0x00, ZCL_STATUS_SUCCESS, ZCL_TYPE_UINT32, 0x11, 0x22]);
-    assert_eq!(parse_zcl_read_attributes_response(&t4), Err(ApsZclError::TooShort));
+    assert_eq!(
+        parse_zcl_read_attributes_response(&t4),
+        Err(ApsZclError::TooShort)
+    );
 }
 
 #[test]
@@ -604,7 +619,11 @@ fn zcl_octet_and_char_string_0xff_non_value_preserves_subsequent_records() {
         wire.extend_from_slice(&[0x00, 0x00, ZCL_TYPE_BOOL, 0x01]);
 
         let (_, parsed) = parse_zcl_report_attributes(&wire).unwrap();
-        assert_eq!(parsed.len(), 2, "0xFF non-value string must consume 0 payload bytes");
+        assert_eq!(
+            parsed.len(),
+            2,
+            "0xFF non-value string must consume 0 payload bytes"
+        );
         assert_eq!(parsed[1].attr_id, 0x0000);
         assert_eq!(parsed[1].value, ZclValue::Bool(true));
 
@@ -628,7 +647,10 @@ fn zcl_string_truncated_length_returns_too_short() {
         .encode();
         // Declares 10 bytes, only 4 present.
         wire.extend_from_slice(&[0x05, 0x00, str_type, 10, b'A', b'B', b'C', b'D']);
-        assert_eq!(parse_zcl_report_attributes(&wire), Err(ApsZclError::TooShort));
+        assert_eq!(
+            parse_zcl_report_attributes(&wire),
+            Err(ApsZclError::TooShort)
+        );
     }
 }
 
@@ -636,7 +658,10 @@ fn zcl_string_truncated_length_returns_too_short() {
 fn zcl_string_encode_never_emits_0xff_non_value_length() {
     // ZCL §2.6.2.13-14: 0xFF is reserved as non-value; max valid string length is 254 (0xFE).
     let big = vec![b'X'; 300];
-    for val in [ZclValue::OctetString(big.clone()), ZclValue::CharString(big)] {
+    for val in [
+        ZclValue::OctetString(big.clone()),
+        ZclValue::CharString(big),
+    ] {
         let mut out = Vec::new();
         val.encode(&mut out);
         assert_eq!(out[0], 254);
@@ -727,7 +752,16 @@ fn zcl_containers_array_struct_set_bag_flat_and_0xffff_non_value() {
     for &ctype in &[0x48u8, 0x50u8, 0x51u8] {
         let mut wire = make_report_hdr();
         wire.extend_from_slice(&[
-            0x01, 0x00, ctype, ZCL_TYPE_UINT16, 0x02, 0x00, 0x11, 0x22, 0x33, 0x44,
+            0x01,
+            0x00,
+            ctype,
+            ZCL_TYPE_UINT16,
+            0x02,
+            0x00,
+            0x11,
+            0x22,
+            0x33,
+            0x44,
         ]);
         wire.extend_from_slice(&[0x00, 0x00, ZCL_TYPE_BOOL, 0x01]);
         let mut seen = Vec::new();
@@ -750,15 +784,34 @@ fn zcl_containers_array_struct_set_bag_flat_and_0xffff_non_value() {
     // Structure (0x4C) with 3 heterogeneous fields: uint8, char_string("hi"), uint32 + trailing OnOff=true
     let mut s_wire = make_report_hdr();
     s_wire.extend_from_slice(&[
-        0x02, 0x00, 0x4C, 0x03, 0x00, // attr 0x0002, struct, 3 elements
-        ZCL_TYPE_UINT8, 0x7F, // elem 0
-        ZCL_TYPE_CHAR_STRING, 0x02, b'h', b'i', // elem 1
-        ZCL_TYPE_UINT32, 0x01, 0x02, 0x03, 0x04, // elem 2
-        0x00, 0x00, ZCL_TYPE_BOOL, 0x01, // trailing OnOff=true
+        0x02,
+        0x00,
+        0x4C,
+        0x03,
+        0x00, // attr 0x0002, struct, 3 elements
+        ZCL_TYPE_UINT8,
+        0x7F, // elem 0
+        ZCL_TYPE_CHAR_STRING,
+        0x02,
+        b'h',
+        b'i', // elem 1
+        ZCL_TYPE_UINT32,
+        0x01,
+        0x02,
+        0x03,
+        0x04, // elem 2
+        0x00,
+        0x00,
+        ZCL_TYPE_BOOL,
+        0x01, // trailing OnOff=true
     ]);
     let mut seen_s = Vec::new();
     scan_zcl_report_on_off(&s_wire, |b| seen_s.push(b));
-    assert_eq!(seen_s, vec![true], "heterogeneous Structure (0x4C) skip failed");
+    assert_eq!(
+        seen_s,
+        vec![true],
+        "heterogeneous Structure (0x4C) skip failed"
+    );
 
     // Structure (0x4C) with 0xFFFF non-value count
     let mut s_nv = make_report_hdr();
@@ -766,7 +819,11 @@ fn zcl_containers_array_struct_set_bag_flat_and_0xffff_non_value() {
     s_nv.extend_from_slice(&[0x00, 0x00, ZCL_TYPE_BOOL, 0x01]);
     let mut seen_snv = Vec::new();
     scan_zcl_report_on_off(&s_nv, |b| seen_snv.push(b));
-    assert_eq!(seen_snv, vec![true], "Structure (0x4C) 0xFFFF non-value skip failed");
+    assert_eq!(
+        seen_snv,
+        vec![true],
+        "Structure (0x4C) 0xFFFF non-value skip failed"
+    );
 }
 
 #[test]
@@ -973,7 +1030,10 @@ fn zcl_configure_reporting_analog_discrete_and_disable_sentinel() {
     // Truncated analog reportable_change -> TooShort
     let mut trunc = build_zcl_configure_reporting(1, &cfgs[1..2]);
     trunc.pop();
-    assert_eq!(parse_zcl_configure_reporting(&trunc), Err(ApsZclError::TooShort));
+    assert_eq!(
+        parse_zcl_configure_reporting(&trunc),
+        Err(ApsZclError::TooShort)
+    );
 }
 
 #[test]
@@ -1082,26 +1142,29 @@ fn zcl_on_off_codec_all_commands_and_rejections() {
     }
 
     for bad_cmd in [0x03u8, 0x40, 0x41, 0x42, 0xFF] {
-        assert_eq!(OnOffCmd::from_u8(bad_cmd), Err(ApsZclError::InvalidCommand(bad_cmd)));
+        assert_eq!(
+            OnOffCmd::from_u8(bad_cmd),
+            Err(ApsZclError::InvalidCommand(bad_cmd))
+        );
         let wire = [0x11, 0x01, bad_cmd];
-        assert_eq!(parse_zcl_on_off(&wire), Err(ApsZclError::InvalidCommand(bad_cmd)));
+        assert_eq!(
+            parse_zcl_on_off(&wire),
+            Err(ApsZclError::InvalidCommand(bad_cmd))
+        );
     }
 
     // Global frame type rejected.
-    assert_eq!(parse_zcl_on_off(&[0x10, 0x01, 0x00]), Err(ApsZclError::InvalidFrameControl));
+    assert_eq!(
+        parse_zcl_on_off(&[0x10, 0x01, 0x00]),
+        Err(ApsZclError::InvalidFrameControl)
+    );
     // Truncated rejected.
     assert_eq!(parse_zcl_on_off(&[0x11, 0x01]), Err(ApsZclError::TooShort));
 }
 
 #[test]
 fn zcl_level_move_to_level_with_on_off_codec_and_boundaries() {
-    let cases = [
-        (0u8, 0u16),
-        (1, 1),
-        (127, 10),
-        (254, 0xFFFE),
-        (255, 0xFFFF),
-    ];
+    let cases = [(0u8, 0u16), (1, 1), (127, 10), (254, 0xFFFE), (255, 0xFFFF)];
     for &(level, tt) in &cases {
         let wire = build_zcl_move_to_level_with_on_off(0x22, level, tt);
         assert_eq!(wire.len(), 6);
@@ -1177,12 +1240,36 @@ fn storm_shaper_ddr_zero_must_not_be_coalesced_or_dropped_unicast() {
     let clusters_and_cmds: &[(u16, u8, &[u8])] = &[
         (CLUSTER_ON_OFF, 0x00, &[]),
         (CLUSTER_ON_OFF, 0x01, &[]),
-        (CLUSTER_LEVEL_CONTROL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL, &[100, 0x05, 0x00]),
-        (CLUSTER_LEVEL_CONTROL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, &[100, 0x05, 0x00]),
-        (CLUSTER_COLOR_CONTROL, ZCL_CMD_COLOR_MOVE_TO_HUE, &[120, 0x00, 0x05, 0x00]),
-        (CLUSTER_COLOR_CONTROL, ZCL_CMD_COLOR_MOVE_TO_SATURATION, &[200, 0x05, 0x00]),
-        (CLUSTER_COLOR_CONTROL, ZCL_CMD_COLOR_MOVE_TO_COLOR, &[0x00, 0x40, 0x00, 0x40, 0x05, 0x00]),
-        (CLUSTER_COLOR_CONTROL, ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, &[0xFA, 0x00, 0x05, 0x00]),
+        (
+            CLUSTER_LEVEL_CONTROL,
+            ZCL_CMD_LEVEL_MOVE_TO_LEVEL,
+            &[100, 0x05, 0x00],
+        ),
+        (
+            CLUSTER_LEVEL_CONTROL,
+            ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
+            &[100, 0x05, 0x00],
+        ),
+        (
+            CLUSTER_COLOR_CONTROL,
+            ZCL_CMD_COLOR_MOVE_TO_HUE,
+            &[120, 0x00, 0x05, 0x00],
+        ),
+        (
+            CLUSTER_COLOR_CONTROL,
+            ZCL_CMD_COLOR_MOVE_TO_SATURATION,
+            &[200, 0x05, 0x00],
+        ),
+        (
+            CLUSTER_COLOR_CONTROL,
+            ZCL_CMD_COLOR_MOVE_TO_COLOR,
+            &[0x00, 0x40, 0x00, 0x40, 0x05, 0x00],
+        ),
+        (
+            CLUSTER_COLOR_CONTROL,
+            ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE,
+            &[0xFA, 0x00, 0x05, 0x00],
+        ),
     ];
 
     for &(cluster, cmd_id, payload) in clusters_and_cmds {
@@ -1221,10 +1308,23 @@ fn storm_shaper_ddr_zero_must_not_be_coalesced_or_dropped_groupcast_broadcast() 
     // ZCL §2.4.1.1.4: Even on APS Groupcast broadcasts queued in BTT governor,
     // a frame with Disable Default Response == 0 MUST NOT be coalesced/dropped.
     let mut shaper = StormShaper::new(StormShaperConfig::default());
-    let z1 = make_cluster_zcl(1, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, false, &[100, 0x05, 0x00]);
-    let z2 = make_cluster_zcl(2, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, false, &[200, 0x05, 0x00]);
+    let z1 = make_cluster_zcl(
+        1,
+        ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
+        false,
+        &[100, 0x05, 0x00],
+    );
+    let z2 = make_cluster_zcl(
+        2,
+        ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
+        false,
+        &[200, 0x05, 0x00],
+    );
     assert!(shaper.enqueue_broadcast_at(make_groupcast_bcast(4, CLUSTER_LEVEL_CONTROL, 10, z1), 0));
-    assert!(shaper.enqueue_broadcast_at(make_groupcast_bcast(4, CLUSTER_LEVEL_CONTROL, 11, z2), 10_000));
+    assert!(shaper.enqueue_broadcast_at(
+        make_groupcast_bcast(4, CLUSTER_LEVEL_CONTROL, 11, z2),
+        10_000
+    ));
     assert_eq!(
         shaper.queued_broadcast_count(),
         2,
@@ -1241,8 +1341,14 @@ fn storm_shaper_color_control_orthogonal_axes_never_clobber_unicast() {
     //   prior pending ColorControl command on the same endpoint.
     let hue = (ZCL_CMD_COLOR_MOVE_TO_HUE, &[128u8, 0x00, 0x05, 0x00][..]);
     let sat = (ZCL_CMD_COLOR_MOVE_TO_SATURATION, &[200u8, 0x05, 0x00][..]);
-    let xy = (ZCL_CMD_COLOR_MOVE_TO_COLOR, &[0x00u8, 0x50, 0x00, 0x50, 0x05, 0x00][..]);
-    let ct = (ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, &[0xFAu8, 0x00, 0x05, 0x00][..]);
+    let xy = (
+        ZCL_CMD_COLOR_MOVE_TO_COLOR,
+        &[0x00u8, 0x50, 0x00, 0x50, 0x05, 0x00][..],
+    );
+    let ct = (
+        ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE,
+        &[0xFAu8, 0x00, 0x05, 0x00][..],
+    );
 
     // Orthogonal pair: Hue <-> Saturation MUST retain both commands in either order.
     for &(first, second) in &[(hue, sat), (sat, hue)] {
@@ -1281,18 +1387,23 @@ fn storm_shaper_color_control_orthogonal_axes_never_clobber_unicast() {
 fn storm_shaper_color_control_orthogonal_axes_never_clobber_groupcast_broadcast() {
     let hue = (ZCL_CMD_COLOR_MOVE_TO_HUE, &[128u8, 0x00, 0x05, 0x00][..]);
     let sat = (ZCL_CMD_COLOR_MOVE_TO_SATURATION, &[200u8, 0x05, 0x00][..]);
-    let xy = (ZCL_CMD_COLOR_MOVE_TO_COLOR, &[0x00u8, 0x50, 0x00, 0x50, 0x05, 0x00][..]);
-    let ct = (ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, &[0xFAu8, 0x00, 0x05, 0x00][..]);
+    let xy = (
+        ZCL_CMD_COLOR_MOVE_TO_COLOR,
+        &[0x00u8, 0x50, 0x00, 0x50, 0x05, 0x00][..],
+    );
+    let ct = (
+        ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE,
+        &[0xFAu8, 0x00, 0x05, 0x00][..],
+    );
 
     // Orthogonal pair: Hue <-> Saturation MUST retain both groupcasts in either order.
     for &(first, second) in &[(hue, sat), (sat, hue)] {
         let mut shaper = StormShaper::new(StormShaperConfig::default());
         let za = make_cluster_zcl(1, first.0, true, first.1);
         let zb = make_cluster_zcl(2, second.0, true, second.1);
-        assert!(shaper.enqueue_broadcast_at(
-            make_groupcast_bcast(7, CLUSTER_COLOR_CONTROL, 10, za),
-            0
-        ));
+        assert!(
+            shaper.enqueue_broadcast_at(make_groupcast_bcast(7, CLUSTER_COLOR_CONTROL, 10, za), 0)
+        );
         assert!(shaper.enqueue_broadcast_at(
             make_groupcast_bcast(7, CLUSTER_COLOR_CONTROL, 11, zb),
             5_000
@@ -1310,10 +1421,8 @@ fn storm_shaper_color_control_orthogonal_axes_never_clobber_groupcast_broadcast(
             let mut shaper = StormShaper::new(StormShaperConfig::default());
             let za = make_cluster_zcl(1, prior.0, true, prior.1);
             let zb = make_cluster_zcl(2, full.0, true, full.1);
-            assert!(shaper.enqueue_broadcast_at(
-                make_groupcast_bcast(7, CLUSTER_COLOR_CONTROL, 10, za),
-                0
-            ));
+            assert!(shaper
+                .enqueue_broadcast_at(make_groupcast_bcast(7, CLUSTER_COLOR_CONTROL, 10, za), 0));
             assert!(shaper.enqueue_broadcast_at(
                 make_groupcast_bcast(7, CLUSTER_COLOR_CONTROL, 11, zb),
                 5_000
@@ -1452,7 +1561,8 @@ fn storm_shaper_move_to_level_with_on_off_vs_on_off_ordering_barriers_groupcast(
     assert!(!emitted.is_empty());
     let (last_cluster, last_zcl) = emitted.last().unwrap();
     assert_eq!(
-        *last_cluster, Some(CLUSTER_LEVEL_CONTROL),
+        *last_cluster,
+        Some(CLUSTER_LEVEL_CONTROL),
         "Groupcast MoveToLevelWithOnOff(200) must not be reordered before Off"
     );
     let (_, mv) = parse_zcl_move_to_level_with_on_off(last_zcl).unwrap();
@@ -1734,12 +1844,21 @@ fn btt_sliding_window_never_exceeds_7_in_any_9s_span_rapid_burst() {
         if shaper.queued_broadcast_count() == 0 {
             break;
         }
-        let wake = shaper.next_wakeup_us(now).expect("must have wakeup while queued");
-        assert!(wake > now, "next_wakeup_us must advance strictly (now={now}, wake={wake})");
+        let wake = shaper
+            .next_wakeup_us(now)
+            .expect("must have wakeup while queued");
+        assert!(
+            wake > now,
+            "next_wakeup_us must advance strictly (now={now}, wake={wake})"
+        );
         now = wake;
     }
 
-    assert_eq!(emit_times.len(), 25, "all 25 broadcasts must eventually emit");
+    assert_eq!(
+        emit_times.len(),
+        25,
+        "all 25 broadcasts must eventually emit"
+    );
 
     // Verify sliding-window invariant across EVERY emitted timestamp.
     for (idx, &t_start) in emit_times.iter().enumerate() {
@@ -1801,8 +1920,13 @@ fn btt_general_cap_5_leaves_headroom_for_interactive_and_priority_then_caps_at_7
     assert_eq!(shaper.active_btt_count(t), 6);
 
     // Interactive slot 7 emits using reserved headroom well before t = 9.0 s.
-    let wake_inter = shaper.next_wakeup_us(t).expect("interactive wakeup expected");
-    assert!(wake_inter < BTT_WINDOW_US, "interactive must use reserved BTT headroom before 9.0 s");
+    let wake_inter = shaper
+        .next_wakeup_us(t)
+        .expect("interactive wakeup expected");
+    assert!(
+        wake_inter < BTT_WINDOW_US,
+        "interactive must use reserved BTT headroom before 9.0 s"
+    );
     let emitted_inter = shaper.tick(wake_inter);
     assert_eq!(emitted_inter.len(), 1);
     assert_eq!(shaper.active_btt_count(wake_inter), 7);
@@ -1864,7 +1988,10 @@ fn btt_1hop_link_status_does_not_consume_multihop_btt_slots() {
     ));
     assert!(shaper.tick(t + LINK_STATUS_SPACING_US - 1).is_empty());
     assert_eq!(shaper.tick(t + LINK_STATUS_SPACING_US).len(), 1);
-    assert_eq!(shaper.active_btt_count(t + LINK_STATUS_SPACING_US), BTT_MAX_ACTIVE);
+    assert_eq!(
+        shaper.active_btt_count(t + LINK_STATUS_SPACING_US),
+        BTT_MAX_ACTIVE
+    );
 }
 
 #[test]
@@ -1903,7 +2030,9 @@ fn btt_two_gear_interactive_spacing_exact_boundaries() {
 
     // 5th MUST wait Gear 2 (1200 ms), NOT Gear 1 (550 ms).
     assert!(shaper.tick(t4 + INTERACTIVE_GEAR1_SPACING_US).is_empty());
-    assert!(shaper.tick(t4 + INTERACTIVE_GEAR2_SPACING_US - 1).is_empty());
+    assert!(shaper
+        .tick(t4 + INTERACTIVE_GEAR2_SPACING_US - 1)
+        .is_empty());
     assert_eq!(shaper.tick(t4 + INTERACTIVE_GEAR2_SPACING_US).len(), 1);
 }
 
@@ -2032,7 +2161,11 @@ fn canceled_tx_confirm_1to1_on_unicast_superseding() {
 
     assert_eq!(shaper.queued_unicast_count(), 1);
     let canceled = shaper.take_canceled_tx_confirms();
-    assert_eq!(canceled.len(), 7, "7 superseded unicasts must produce 7 CanceledTxConfirms");
+    assert_eq!(
+        canceled.len(),
+        7,
+        "7 superseded unicasts must produce 7 CanceledTxConfirms"
+    );
 
     let canceled_cnts: Vec<u8> = canceled.iter().map(|c| c.aps_counter).collect();
     assert_eq!(canceled_cnts, counters[..7]);
@@ -2138,7 +2271,11 @@ fn canceled_tx_confirm_1to1_on_purge_device_queued_and_in_flight() {
     shaper.purge_device(0x1234);
 
     let canceled = shaper.take_canceled_tx_confirms();
-    assert_eq!(canceled.len(), 5, "all 2 in-flight + 3 queued frames must be canceled");
+    assert_eq!(
+        canceled.len(),
+        5,
+        "all 2 in-flight + 3 queued frames must be canceled"
+    );
     let got_cnts: BTreeSet<u8> = canceled.iter().map(|c| c.aps_counter).collect();
     assert_eq!(got_cnts, target_cnts);
     for c in &canceled {
@@ -2411,7 +2548,9 @@ fn canceled_tx_confirm_conservation_law_under_chaotic_workload() {
                 ScheduledTx::Unicast(u) => {
                     if u.dst_addr == 0x7001 {
                         shaper.on_aps_ack_at(u.dst_addr, u.aps_counter, now + 1_000);
-                        *completed_unicasts.entry((u.dst_addr, u.aps_counter)).or_default() += 1;
+                        *completed_unicasts
+                            .entry((u.dst_addr, u.aps_counter))
+                            .or_default() += 1;
                     } else if u.dst_addr == 0x7002 && !purged {
                         purged = true;
                         shaper.purge_device(0x7002);
@@ -2429,7 +2568,9 @@ fn canceled_tx_confirm_conservation_law_under_chaotic_workload() {
             if c.is_broadcast {
                 *completed_bcasts.entry(c.aps_counter).or_default() += 1;
             } else {
-                *completed_unicasts.entry((c.dst_addr, c.aps_counter)).or_default() += 1;
+                *completed_unicasts
+                    .entry((c.dst_addr, c.aps_counter))
+                    .or_default() += 1;
             }
         }
         if shaper.queued_broadcast_count() == 0
@@ -2443,7 +2584,10 @@ fn canceled_tx_confirm_conservation_law_under_chaotic_workload() {
 
     // Account for APS retry exhaustion (reported via HostScheduledTx::ApsTxFailed / stats.aps_tx_failures)
     let failed_count = shaper.stats().aps_tx_failures as usize;
-    assert_eq!(failed_count, 1, "0x7003 un-ACKed unicast must exhaust retries");
+    assert_eq!(
+        failed_count, 1,
+        "0x7003 un-ACKed unicast must exhaust retries"
+    );
     assert_eq!(
         completed_unicasts.values().sum::<usize>() + failed_count,
         accepted_unicasts.values().sum::<usize>(),
@@ -2612,7 +2756,9 @@ fn zcl_report_attributes_empty_payload_and_prefix_truncations() {
 
 #[test]
 fn zcl_read_attributes_response_prefix_truncations_and_status_codes() {
-    let statuses = [0x01u8, 0x7E, 0x80, 0x81, 0x82, 0x85, 0x86, 0x87, 0x88, 0x8C, 0x8D, 0x8E, 0x93, 0x94];
+    let statuses = [
+        0x01u8, 0x7E, 0x80, 0x81, 0x82, 0x85, 0x86, 0x87, 0x88, 0x8C, 0x8D, 0x8E, 0x93, 0x94,
+    ];
     let recs: Vec<ReadAttributeStatusRecord> = statuses
         .iter()
         .enumerate()
@@ -2658,15 +2804,13 @@ fn zcl_read_attributes_response_prefix_truncations_and_status_codes() {
 fn zcl_configure_reporting_prefix_truncations_and_invalid_direction() {
     let wire = build_zcl_configure_reporting(
         7,
-        &[
-            ReportingConfig {
-                attr_id: 0x0000,
-                data_type: ZCL_TYPE_UINT16,
-                min_interval: 1,
-                max_interval: 60,
-                reportable_change: vec![0x0A, 0x00],
-            },
-        ],
+        &[ReportingConfig {
+            attr_id: 0x0000,
+            data_type: ZCL_TYPE_UINT16,
+            min_interval: 1,
+            max_interval: 60,
+            reportable_change: vec![0x0A, 0x00],
+        }],
     );
     // Header=3, record=1+2+1+2+2+2=10 -> total 13
     for len in 0..wire.len() {
@@ -2698,13 +2842,33 @@ fn zcl_nested_mixed_bag_array_struct_in_read_attr_rsp_scanner() {
     }
     .encode();
     wire.extend_from_slice(&[
-        0x10, 0x00, ZCL_STATUS_SUCCESS, // attr 0x0010, SUCCESS
-        0x51, 0x4C, 0x01, 0x00, // Bag of Struct, count = 1
-        0x02, 0x00, // Struct has 2 fields
-        ZCL_TYPE_CHAR_STRING, 0x02, b'a', b'b', // field 0: "ab"
-        0x48, ZCL_TYPE_UINT8, 0x02, 0x00, 0x11, 0x22, // field 1: Array<uint8>[2]
-        0x11, 0x00, 0x86, // attr 0x0011, UNSUPPORTED_ATTRIBUTE (no value)
-        0x00, 0x00, ZCL_STATUS_SUCCESS, ZCL_TYPE_BOOL, 0x01, // attr 0x0000 OnOff = true
+        0x10,
+        0x00,
+        ZCL_STATUS_SUCCESS, // attr 0x0010, SUCCESS
+        0x51,
+        0x4C,
+        0x01,
+        0x00, // Bag of Struct, count = 1
+        0x02,
+        0x00, // Struct has 2 fields
+        ZCL_TYPE_CHAR_STRING,
+        0x02,
+        b'a',
+        b'b', // field 0: "ab"
+        0x48,
+        ZCL_TYPE_UINT8,
+        0x02,
+        0x00,
+        0x11,
+        0x22, // field 1: Array<uint8>[2]
+        0x11,
+        0x00,
+        0x86, // attr 0x0011, UNSUPPORTED_ATTRIBUTE (no value)
+        0x00,
+        0x00,
+        ZCL_STATUS_SUCCESS,
+        ZCL_TYPE_BOOL,
+        0x01, // attr 0x0000 OnOff = true
     ]);
 
     let mut seen = Vec::new();
@@ -2749,7 +2913,11 @@ fn storm_shaper_relative_step_commands_are_not_idempotent_never_coalesced() {
         (CLUSTER_LEVEL_CONTROL, 0x06, &[0x00, 0x10, 0x05, 0x00]),
         (CLUSTER_COLOR_CONTROL, 0x02, &[0x01, 0x10, 0x05]),
         (CLUSTER_COLOR_CONTROL, 0x05, &[0x01, 0x10, 0x05]),
-        (CLUSTER_COLOR_CONTROL, 0x4C, &[0x01, 0x10, 0x00, 0x05, 0x00, 0x00, 0x00, 0xFF, 0xFF]),
+        (
+            CLUSTER_COLOR_CONTROL,
+            0x4C,
+            &[0x01, 0x10, 0x00, 0x05, 0x00, 0x00, 0x00, 0xFF, 0xFF],
+        ),
     ];
     for &(cluster, cmd, payload) in cases {
         let mut shaper = StormShaper::new(StormShaperConfig::default());
@@ -2878,7 +3046,9 @@ fn storm_shaper_btt_settles_back_to_gear1_after_slots_expire() {
         t_fresh
     ));
     assert_eq!(shaper.tick(t_fresh).len(), 1);
-    assert!(shaper.tick(t_fresh + INTERACTIVE_GEAR1_SPACING_US - 1).is_empty());
+    assert!(shaper
+        .tick(t_fresh + INTERACTIVE_GEAR1_SPACING_US - 1)
+        .is_empty());
     assert_eq!(shaper.tick(t_fresh + INTERACTIVE_GEAR1_SPACING_US).len(), 1);
 }
 

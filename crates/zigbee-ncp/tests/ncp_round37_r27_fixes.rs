@@ -188,11 +188,7 @@ fn build_af_data_req(
     MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, payload).encode()
 }
 
-fn build_gp_spinel_rx(
-    src_addr: Addr,
-    gp_mpdu: &[u8],
-    seq_num: u8,
-) -> Vec<u8> {
+fn build_gp_spinel_rx(src_addr: Addr, gp_mpdu: &[u8], seq_num: u8) -> Vec<u8> {
     let src_addr_mode = match src_addr {
         Addr::Short(_) => AddrMode::Short,
         Addr::Extended(_) => AddrMode::Extended,
@@ -285,7 +281,9 @@ fn ff4_1_ff4_2_ff2_2_assoc_device_ieee_prunes_displaced_short_and_clears_stale_r
 
     // 1. Device A joins as a sleepy direct EndDevice child (node_relation = 0x01).
     ncp.host_mut().unwrap().permit_join(60, 10_000);
-    ncp.host_mut().unwrap().import_backup_device(short, ieee_a, None);
+    ncp.host_mut()
+        .unwrap()
+        .import_backup_device(short, ieee_a, None);
     ncp.host_mut().unwrap().mark_backup_end_device(short, false);
     // Announce Device A as RFD (capability = 0x00) to populate assoc_devices + node_relation.
     let annce_a = DeviceAnnce {
@@ -320,8 +318,14 @@ fn ff4_1_ff4_2_ff2_2_assoc_device_ieee_prunes_displaced_short_and_clears_stale_r
         .iter()
         .find(|f| f.subsys == MtSubsys::Util && f.cmd1 == util_cmd::ASSOC_FIND_DEVICE)
         .expect("ASSOC_FIND_DEVICE rsp");
-    assert_eq!(u16::from_le_bytes([find_a.payload[0], find_a.payload[1]]), short);
-    assert_eq!(find_a.payload[4], 0x01, "Device A should have CHILD_RFD relation 0x01");
+    assert_eq!(
+        u16::from_le_bytes([find_a.payload[0], find_a.payload[1]]),
+        short
+    );
+    assert_eq!(
+        find_a.payload[4], 0x01,
+        "Device A should have CHILD_RFD relation 0x01"
+    );
 
     // 2. Device B (router, FFD capability = 0x0E) displaces short while PJ is open.
     let annce_b = DeviceAnnce {
@@ -356,7 +360,10 @@ fn ff4_1_ff4_2_ff2_2_assoc_device_ieee_prunes_displaced_short_and_clears_stale_r
         .iter()
         .find(|f| f.subsys == MtSubsys::Util && f.cmd1 == util_cmd::ASSOC_FIND_DEVICE)
         .expect("ASSOC_FIND_DEVICE rsp");
-    assert_eq!(u16::from_le_bytes([find_b.payload[0], find_b.payload[1]]), short);
+    assert_eq!(
+        u16::from_le_bytes([find_b.payload[0], find_b.payload[1]]),
+        short
+    );
     assert_eq!(
         find_b.payload[4], 0x05,
         "displaced short must clear stale CHILD_RFD relation and report router (0x05)"
@@ -628,7 +635,8 @@ fn ff8_1_ff8_3_fc_io_err_on_form_network_reconciles_before_persisting() {
             .nv()
             .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0)
             .expect("NV_ITEM_HOST_FC should be persisted after reconciliation");
-        let persisted_nwk = u32::from_le_bytes([persisted[0], persisted[1], persisted[2], persisted[3]]);
+        let persisted_nwk =
+            u32::from_le_bytes([persisted[0], persisted[1], persisted[2], persisted[3]]);
         assert!(
             persisted_nwk >= expected_min,
             "persisted NWK FC ({persisted_nwk}) must be >= {expected_min}"

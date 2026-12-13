@@ -24,8 +24,8 @@ use zigbee_host::nwk::{
     NWK_BROADCAST_ALL, NWK_BROADCAST_RX_ON_IDLE, NWK_CMD_LEAVE,
 };
 use zigbee_host::{
-    encrypt_nwk_frame, ApsHeader, HostEvent, NwkAuxSecHeader, NwkFrameControl,
-    NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_AT_CAPACITY,
+    encrypt_nwk_frame, ApsHeader, HostEvent, NwkAuxSecHeader, NwkFrameControl, NwkFrameType,
+    NwkHeader, ZigbeeHost, ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_AT_CAPACITY,
     MAC_ASSOC_STATUS_SUCCESS, MAX_INDIRECT_TX_DEVICES, MAX_PENDING_JOIN_INDIRECT_DEVICES,
 };
 
@@ -591,7 +591,8 @@ fn r23_bb3_1_known_non_tclk_reassoc_respects_unverified_indirect_cap() {
         let ieee = 0x0015_8D00_BB31_1000 + i as u64;
         let assoc = build_assoc_req_spinel(ieee, 0x80, (i + 1) as u8);
         assert!(matches!(
-            host.handle_spinel_rx(&assoc, 2_000 + i as u64 * 10).unwrap(),
+            host.handle_spinel_rx(&assoc, 2_000 + i as u64 * 10)
+                .unwrap(),
             HostEvent::AssociationResponded {
                 status: MAC_ASSOC_STATUS_SUCCESS,
                 ..
@@ -686,7 +687,9 @@ fn r23_bb4_1_bb11_2_incoming_btt_strict_per_src_quota_no_self_eviction() {
             u32::from(seq),
             &aps,
         );
-        let ev = host.handle_spinel_rx(&rx, 10_000 + u64::from(seq) * 100).unwrap();
+        let ev = host
+            .handle_spinel_rx(&rx, 10_000 + u64::from(seq) * 100)
+            .unwrap();
         assert!(
             !matches!(ev, HostEvent::IgnoredMacFrame(_)),
             "seq={seq} within quota must be accepted, got {ev:?}"
@@ -857,7 +860,10 @@ fn r23_bb6_2_system_server_discovery_req_0x0015() {
         if let Ok(nwk) = decrypt_nwk_frame(mac.payload, &NWK_KEY, Some(COORD_IEEE)) {
             if let Ok((hdr, hlen)) = ApsHeader::parse(&nwk.payload) {
                 if hdr.cluster_id == Some(0x8015) {
-                    assert_eq!(&nwk.payload[hlen..], &[0x33, ZDO_STATUS_SUCCESS, 0x41, 0x00]);
+                    assert_eq!(
+                        &nwk.payload[hlen..],
+                        &[0x33, ZDO_STATUS_SUCCESS, 0x41, 0x00]
+                    );
                     saw_rsp = true;
                 }
             }
@@ -898,9 +904,18 @@ fn r23_bb6_3_unicast_complex_user_desc_not_supported_includes_nwk_addr() {
     host.import_backup_device(dev_short, dev_ieee, Some([0x63; 16]));
 
     for (idx, &(req_cid, expected_payload)) in [
-        (0x0010u16, &[0x10u8, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12, 0x00][..]),
-        (0x0011u16, &[0x11u8, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12, 0x00][..]),
-        (0x0014u16, &[0x14u8, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12][..]),
+        (
+            0x0010u16,
+            &[0x10u8, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12, 0x00][..],
+        ),
+        (
+            0x0011u16,
+            &[0x11u8, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12, 0x00][..],
+        ),
+        (
+            0x0014u16,
+            &[0x14u8, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12][..],
+        ),
     ]
     .iter()
     .enumerate()
@@ -1105,10 +1120,7 @@ fn r23_bb12_2_verified_tclk_leave_and_update_device_left_clear_transient_state()
     );
     assert!(matches!(
         host.handle_spinel_rx(&leave_rx, 4_000).unwrap(),
-        HostEvent::DeviceLeft {
-            rejoin: false,
-            ..
-        }
+        HostEvent::DeviceLeft { rejoin: false, .. }
     ));
 
     // Unsecured Verify-Key (aps.security=false) with an invalid hash must now be rejected with

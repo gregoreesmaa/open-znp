@@ -6,6 +6,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
+publish = false
 description = "no_std ESP32-S3 ESP-IDF staticlib shim for the onboard Rust zigbee-ncp"
 
 [lib]

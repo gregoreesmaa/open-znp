@@ -19,6 +19,11 @@ use crate::aps_zcl::{
 };
 use crate::fxhash::FxHashMap;
 
+use types::{
+    record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
+    CoalescedGroupcastPayload, GroupcastKind, PendingVerification, QueuedBroadcast,
+    QueuedGroupcast, QueuedUnicast, ScheduledSink,
+};
 pub use types::{
     BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaperConfig,
     StormShaperStats, UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US,
@@ -28,11 +33,6 @@ pub use types::{
     LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
 };
 pub(crate) use types::{HostScheduledTx, PendingOnOffMap, SmallGroupList};
-use types::{
-    record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
-    CoalescedGroupcastPayload, GroupcastKind, PendingVerification, QueuedBroadcast,
-    QueuedGroupcast, QueuedUnicast, ScheduledSink,
-};
 
 /// Zigbee Burst & Storm Shaper.
 #[derive(Clone, Debug)]
@@ -132,12 +132,10 @@ impl StormShaper {
         }
     }
 
-
     /// Record a canceled, superseded, buffered, or failed TX confirm.
     pub fn record_canceled_tx_confirm(&mut self, entry: CanceledTxConfirm) {
         record_canceled_tx_confirm(&mut self.canceled_tx_confirms, entry);
     }
-
 
     /// Drain all pending [`CanceledTxConfirm`] notifications so callers (e.g. ZNP
     /// `PendingAfConfirm` / `PendingNonAckAfConfirm`) can resolve them immediately.
@@ -145,31 +143,25 @@ impl StormShaper {
         core::mem::take(&mut self.canceled_tx_confirms)
     }
 
-
     pub fn config(&self) -> &StormShaperConfig {
         &self.config
     }
-
 
     pub fn stats(&self) -> StormShaperStats {
         self.stats
     }
 
-
     pub fn in_flight_count(&self) -> usize {
         self.in_flight.len()
     }
-
 
     pub fn queued_broadcast_count(&self) -> usize {
         self.broadcast_queue.len()
     }
 
-
     pub fn queued_unicast_count(&self) -> usize {
         self.unicast_queue.len()
     }
-
 
     /// Purge all buffered, in-flight, coalescing, verification, and cached-state entries
     /// associated with `short_addr` (e.g., when a device leaves or its short address is reassigned),
@@ -243,7 +235,6 @@ impl StormShaper {
         }
     }
 
-
     /// Return `true` if `dst_addr` belongs to any registered group that has an older queued
     /// APS groupcast in `broadcast_queue` or `pending_groupcasts` (`gc.seq < unicast_seq`).
     fn unicast_blocked_by_older_groupcast(&self, dst_addr: u16, unicast_seq: u64) -> bool {
@@ -261,10 +252,7 @@ impl StormShaper {
             .iter()
             .any(|pg| pg.seq < unicast_seq && gids.contains(&pg.group_id))
             || self.broadcast_queue.iter().any(|qb| {
-                qb.seq < unicast_seq
-                    && qb
-                        .target_group_id()
-                        .is_some_and(|gid| gids.contains(&gid))
+                qb.seq < unicast_seq && qb.target_group_id().is_some_and(|gid| gids.contains(&gid))
             })
     }
 
@@ -353,18 +341,15 @@ impl StormShaper {
         earliest.map(|ts| ts.max(now_us))
     }
 
-
     /// Advance the shaper to `now_us` and append all frames ready for transmission into `out`.
     pub fn tick_into(&mut self, now_us: u64, out: &mut Vec<ScheduledTx>) {
         self.tick_core(now_us, out);
     }
 
-
     /// Zero-clone tick path for [`crate::ZigbeeHost::tick`].
     pub(crate) fn tick_host_into(&mut self, now_us: u64, out: &mut Vec<HostScheduledTx>) {
         self.tick_core(now_us, out);
     }
-
 
     fn tick_core<S: ScheduledSink>(&mut self, now_us: u64, out: &mut S) {
         self.last_tick_us = now_us;
@@ -769,7 +754,6 @@ impl StormShaper {
         }
     }
 
-
     /// Advance the shaper to `now_us` and return all frames ready for transmission.
     pub fn tick(&mut self, now_us: u64) -> Vec<ScheduledTx> {
         let mut out = Vec::new();
@@ -777,14 +761,12 @@ impl StormShaper {
         out
     }
 
-
     /// Allocate the next monotonic APS counter.
     pub fn alloc_aps_counter(&mut self) -> u8 {
         let c = self.next_aps_counter;
         self.next_aps_counter = self.next_aps_counter.wrapping_add(1);
         c
     }
-
 
     /// Allocate an APS counter for `dst_addr` that does not collide with any currently
     /// in-flight or queued unicast to `dst_addr` (probing up to 256 values).
@@ -804,12 +786,10 @@ impl StormShaper {
         self.alloc_aps_counter()
     }
 
-
     /// Allocate the next monotonic ZCL transaction sequence number.
     pub fn alloc_zcl_tsn(&mut self) -> u8 {
         let t = self.next_zcl_tsn;
         self.next_zcl_tsn = self.next_zcl_tsn.wrapping_add(1);
         t
     }
-
 }

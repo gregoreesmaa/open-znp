@@ -13,9 +13,7 @@ use ieee802154_core::spinel::{
     decode_spinel_frame, decode_stream_raw_tx, encode_spinel_frame, encode_uint21, Iid, SpinelCmd,
     SpinelFrame, SpinelHeader, SpinelProp,
 };
-use zigbee_host::aps_zcl::{
-    build_zcl_on_off, ApsHeader, OnOffCmd, CLUSTER_ON_OFF,
-};
+use zigbee_host::aps_zcl::{build_zcl_on_off, ApsHeader, OnOffCmd, CLUSTER_ON_OFF};
 use zigbee_host::nwk::{
     encrypt_nwk_frame, NwkAuxSecHeader, NwkDiscoverRoute, NwkFrameControl, NwkFrameType, NwkHeader,
 };
@@ -23,8 +21,8 @@ use zigbee_ncp::ZigbeeNcp;
 use zigbee_znp::{
     af_cmd, bdb_mode, util_cmd, zdo_cmd, AfDataConfirm, AfDataRequestExt, AfIncomingMsg,
     AfRegisterReq, AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtCmdType, MtFrame,
-    MtFrameDecoder, MtSubsys, NvStore, SysOsalNvWriteReq, SysStackTuneReq,
-    UtilAssocFindDeviceRsp, ZnpStatus, NV_CHANLIST, NV_EXTENDED_PAN_ID, NV_PANID, NV_PRECFGKEY,
+    MtFrameDecoder, MtSubsys, NvStore, SysOsalNvWriteReq, SysStackTuneReq, UtilAssocFindDeviceRsp,
+    ZnpStatus, NV_CHANLIST, NV_EXTENDED_PAN_ID, NV_PANID, NV_PRECFGKEY,
 };
 
 const COORD_IEEE: u64 = 0x0012_4B00_4434_0001;
@@ -536,8 +534,7 @@ impl NvStore for FailingNv {
         Ok(self.inner.get(&(sys_id, item_id, sub_id)).map(Vec::len))
     }
     fn set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) {
-        self.inner
-            .insert((sys_id, item_id, sub_id), value.to_vec());
+        self.inner.insert((sys_id, item_id, sub_id), value.to_vec());
     }
     fn delete(&mut self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
         self.inner.remove(&(sys_id, item_id, sub_id)).is_some()

@@ -56,11 +56,11 @@ use zigbee_host::{
     MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ, NWK_CMD_END_DEVICE_TIMEOUT_RSP,
     NWK_CMD_LEAVE, NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_STATUS, NWK_CMD_REJOIN_REQUEST,
     NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
-    NWK_INTERPAN_FCF,
-    NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LEGACY_LINK_FAILURE, NWK_STATUS_LINK_FAILURE,
-    NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE, NWK_STATUS_NETWORK_ADDRESS_UPDATE,
-    NWK_STATUS_NO_ROUTE_AVAILABLE, NWK_STATUS_PAN_ID_CONFLICT_REPORT, NWK_STATUS_PAN_ID_UPDATE,
-    NWK_STATUS_SOURCE_ROUTE_FAILURE, NWK_STATUS_UNKNOWN_COMMAND,
+    NWK_INTERPAN_FCF, NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LEGACY_LINK_FAILURE,
+    NWK_STATUS_LINK_FAILURE, NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE,
+    NWK_STATUS_NETWORK_ADDRESS_UPDATE, NWK_STATUS_NO_ROUTE_AVAILABLE,
+    NWK_STATUS_PAN_ID_CONFLICT_REPORT, NWK_STATUS_PAN_ID_UPDATE, NWK_STATUS_SOURCE_ROUTE_FAILURE,
+    NWK_STATUS_UNKNOWN_COMMAND,
 };
 
 const TEST_PAN_ID: u16 = 0x1A62;
@@ -235,10 +235,7 @@ fn only_stream_raw(frames: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     frames
         .into_iter()
         .filter(|raw| {
-            decode_spinel_frame(raw)
-                .ok()
-                .and_then(|sp| sp.prop)
-                == Some(SpinelProp::StreamRaw)
+            decode_spinel_frame(raw).ok().and_then(|sp| sp.prop) == Some(SpinelProp::StreamRaw)
         })
         .collect()
 }
@@ -731,12 +728,7 @@ fn nwk_header_seq_num_wraparound_fe_ff_00() {
     let mut seqs = Vec::with_capacity(260);
     for i in 0..260u32 {
         let frame = host
-            .build_encrypted_nwk_leave_request_spinel(
-                0x2001,
-                0x0015_8D00_0000_2001,
-                false,
-                true,
-            )
+            .build_encrypted_nwk_leave_request_spinel(0x2001, 0x0015_8D00_0000_2001, false, true)
             .expect("leave builds");
         let (_fcf, _dst, hdr, _pl) = decode_outgoing_nwk(&frame);
         seqs.push(hdr.seq_num);
@@ -833,9 +825,13 @@ fn nwk_header_security_flag_mismatch_and_truncated_aux() {
 fn bcast_addr_table_3_80_valid_targets_ffff_fffd_fffc_relayed() {
     // §3.6.6 Table 3-80: 0xFFFF, 0xFFFD, 0xFFFC with radius > 1 are relayed once with radius - 1,
     // preserving src_addr and seq_num, MAC dst = 0xFFFF, ack_request = false.
-    for (idx, dst) in [NWK_BROADCAST_ALL, NWK_BROADCAST_RX_ON_IDLE, NWK_BROADCAST_ROUTERS]
-        .iter()
-        .enumerate()
+    for (idx, dst) in [
+        NWK_BROADCAST_ALL,
+        NWK_BROADCAST_RX_ON_IDLE,
+        NWK_BROADCAST_ROUTERS,
+    ]
+    .iter()
+    .enumerate()
     {
         let mut host = new_host(0);
         let src_short = 0x2010 + idx as u16;
@@ -858,10 +854,17 @@ fn bcast_addr_table_3_80_valid_targets_ffff_fffd_fffc_relayed() {
         );
         let _ = host.handle_spinel_rx(&rx, 1_000_000).expect("rx ok");
         let tx = only_stream_raw(host.tick(1_200_000));
-        assert_eq!(tx.len(), 1, "broadcast dst=0x{dst:04X} must be rebroadcast once");
+        assert_eq!(
+            tx.len(),
+            1,
+            "broadcast dst=0x{dst:04X} must be rebroadcast once"
+        );
         let (mac_fcf, mac_dst, nwk_hdr, _pl) = decode_outgoing_nwk(&tx[0]);
         assert_eq!(mac_dst, Addr::Short(0xFFFF));
-        assert!(!mac_fcf.ack_request, "§3.6.6 broadcast MUST NOT request MAC ACK");
+        assert!(
+            !mac_fcf.ack_request,
+            "§3.6.6 broadcast MUST NOT request MAC ACK"
+        );
         assert_eq!(nwk_hdr.dst_addr, *dst);
         assert_eq!(nwk_hdr.src_addr, src_short);
         assert_eq!(nwk_hdr.seq_num, 40 + idx as u8);
@@ -873,7 +876,10 @@ fn bcast_addr_table_3_80_valid_targets_ffff_fffd_fffc_relayed() {
 fn bcast_addr_table_3_80_reserved_fff8_to_fffb_and_fffe_not_relayed() {
     // §3.6.6 Table 3-80: 0xFFF8..=0xFFFA and 0xFFFE are Reserved; 0xFFFB is Low power routers only.
     // A Zigbee Coordinator MUST NOT rebroadcast frames to these reserved/LPR-only addresses.
-    for (idx, dst) in [0xFFF8u16, 0xFFF9, 0xFFFA, 0xFFFB, 0xFFFE].iter().enumerate() {
+    for (idx, dst) in [0xFFF8u16, 0xFFF9, 0xFFFA, 0xFFFB, 0xFFFE]
+        .iter()
+        .enumerate()
+    {
         let mut host = new_host(0);
         let src_short = 0x2050 + idx as u16;
         let src_ieee = 0x0015_8D00_1200_0001 + idx as u64;
@@ -904,7 +910,11 @@ fn bcast_addr_table_3_80_reserved_fff8_to_fffb_and_fffe_not_relayed() {
 
 #[test]
 fn bcast_radius_1_and_0_never_relayed() {
-    for dst in [NWK_BROADCAST_ALL, NWK_BROADCAST_RX_ON_IDLE, NWK_BROADCAST_ROUTERS] {
+    for dst in [
+        NWK_BROADCAST_ALL,
+        NWK_BROADCAST_RX_ON_IDLE,
+        NWK_BROADCAST_ROUTERS,
+    ] {
         for radius in [0u8, 1u8] {
             let mut host = new_host(0);
             let aps = make_sample_aps_zcl_report(1, 1);
@@ -1203,7 +1213,10 @@ fn bcast_storm_shaper_btt_governor_9s_window_boundaries() {
             assert!(out.is_empty(), "slot {i} must block when BTT is full");
         }
     }
-    assert_eq!(shaper.active_btt_count((BTT_MAX_ACTIVE as u64) * 300_000), BTT_MAX_ACTIVE);
+    assert_eq!(
+        shaper.active_btt_count((BTT_MAX_ACTIVE as u64) * 300_000),
+        BTT_MAX_ACTIVE
+    );
     assert!(shaper.tick(BTT_WINDOW_US - 1).is_empty());
     assert_eq!(shaper.tick(BTT_WINDOW_US).len(), 1);
 }
@@ -1281,7 +1294,13 @@ fn link_status_incoming_updates_outgoing_cost_and_resets_age() {
     let r1_ieee = 0x0015_8D00_2100_0001u64;
 
     register_router_via_link_status(&mut host, r1, r1_ieee, 5, 1, 1_000_000);
-    assert_eq!(host.neighbors().get(r1).expect("router registered").outgoing_cost, 5);
+    assert_eq!(
+        host.neighbors()
+            .get(r1)
+            .expect("router registered")
+            .outgoing_cost,
+        5
+    );
     assert_eq!(host.neighbors().get(r1).unwrap().age, 0);
 
     // Update with new incoming_cost = 2
@@ -1568,7 +1587,10 @@ fn link_status_emitted_frame_has_radius_1_and_dst_fffc() {
     assert_eq!(mac_dst, Addr::Short(0xFFFF));
     assert!(!mac_fcf.ack_request);
     assert_eq!(nwk_hdr.frame_ctrl.frame_type, NwkFrameType::Command);
-    assert_eq!(nwk_hdr.frame_ctrl.discover_route, NwkDiscoverRoute::Suppress);
+    assert_eq!(
+        nwk_hdr.frame_ctrl.discover_route,
+        NwkDiscoverRoute::Suppress
+    );
     assert_eq!(nwk_hdr.dst_addr, NWK_BROADCAST_ROUTERS);
     assert_eq!(nwk_hdr.radius, 1, "§3.4.8.2 Link Status radius MUST be 1");
     let (first, last, entries) = parse_link_status_cmd(&pl).expect("valid Link Status");
@@ -1588,8 +1610,20 @@ fn rreq_codec_unicast_mtorr_multicast_dst_ieee_and_reserved_bits() {
     // options: bits 0-2 reserved, 3-4 many-to-one (0,1,2; 3 reserved), 5 dst_ieee, 6 multicast, 7 reserved.
     let cases = [
         ("unicast_plain", 0x00u8, 0x1234u16, 0u8, None),
-        ("mtorr_with_rr_table", 0x08u8, NWK_BROADCAST_ROUTERS, 0u8, None),
-        ("mtorr_no_rr_table", 0x10u8, NWK_BROADCAST_ROUTERS, 0u8, None),
+        (
+            "mtorr_with_rr_table",
+            0x08u8,
+            NWK_BROADCAST_ROUTERS,
+            0u8,
+            None,
+        ),
+        (
+            "mtorr_no_rr_table",
+            0x10u8,
+            NWK_BROADCAST_ROUTERS,
+            0u8,
+            None,
+        ),
         ("mtorr_reserved_3", 0x18u8, NWK_BROADCAST_ROUTERS, 2u8, None),
         (
             "unicast_with_dst_ieee",
@@ -2340,7 +2374,8 @@ fn network_status_source_route_failure_0x0b_and_mtorr_failure_0x0c() {
     assert!(
         tx1.iter().any(|raw| {
             let (_fcf, _dst, _hdr, pl) = decode_outgoing_nwk_maybe_unsecured(raw);
-            pl.first() == Some(&NWK_CMD_ROUTE_REQUEST) && (pl.get(1).copied().unwrap_or(0) & 0x18) != 0
+            pl.first() == Some(&NWK_CMD_ROUTE_REQUEST)
+                && (pl.get(1).copied().unwrap_or(0) & 0x18) != 0
         }),
         "exhausted 0x0B Source Route Failure must trigger MTORR"
     );
@@ -2372,7 +2407,8 @@ fn network_status_source_route_failure_0x0b_and_mtorr_failure_0x0c() {
     assert!(
         tx2.iter().any(|raw| {
             let (_fcf, _dst, _hdr, pl) = decode_outgoing_nwk_maybe_unsecured(raw);
-            pl.first() == Some(&NWK_CMD_ROUTE_REQUEST) && (pl.get(1).copied().unwrap_or(0) & 0x18) != 0
+            pl.first() == Some(&NWK_CMD_ROUTE_REQUEST)
+                && (pl.get(1).copied().unwrap_or(0) & 0x18) != 0
         }),
         "0x0C Many-to-One Route Failure must trigger MTORR"
     );
@@ -2499,7 +2535,10 @@ fn rejoin_req_rsp_codec_roundtrip_and_truncation() {
         let wire = build_rejoin_response_cmd(&rsp);
         assert_eq!(wire.len(), 4);
         assert_eq!(parse_rejoin_response_cmd(&wire).unwrap(), rsp);
-        assert_eq!(parse_rejoin_response_cmd(&wire[..3]), Err(NwkError::TooShort));
+        assert_eq!(
+            parse_rejoin_response_cmd(&wire[..3]),
+            Err(NwkError::TooShort)
+        );
     }
     assert_eq!(
         parse_rejoin_response_cmd(&[0x06, 0x01, 0x00, 0x00]),
@@ -2685,9 +2724,8 @@ fn nwk_leave_codec_all_8_flag_combinations_and_reserved_bits() {
                 };
                 let wire = build_leave_cmd(&cmd);
                 assert_eq!(wire[0], NWK_CMD_LEAVE);
-                let expected_opts = ((rejoin as u8) << 5)
-                    | ((request as u8) << 6)
-                    | ((remove_children as u8) << 7);
+                let expected_opts =
+                    ((rejoin as u8) << 5) | ((request as u8) << 6) | ((remove_children as u8) << 7);
                 assert_eq!(wire[1], expected_opts);
                 assert_eq!(wire[1] & 0x1F, 0, "reserved bits 0..=4 must be 0");
                 assert_eq!(parse_leave_cmd(&wire).unwrap(), cmd);
@@ -2787,7 +2825,13 @@ fn nwk_leave_incoming_request_targeting_coordinator_ignored() {
     let frame = wrap_mac_data_spinel(COORD_SHORT, attacker, true, 1, &enc);
     let ev = host.handle_spinel_rx(&frame, 100_000).unwrap();
     assert!(
-        !matches!(ev, HostEvent::DeviceLeft { short_addr: 0x0000, .. }),
+        !matches!(
+            ev,
+            HostEvent::DeviceLeft {
+                short_addr: 0x0000,
+                ..
+            }
+        ),
         "coordinator must NEVER emit DeviceLeft for itself on incoming Leave request"
     );
 }
@@ -2930,7 +2974,11 @@ fn end_device_timeout_req_valid_0_to_14_accepted_and_sets_expiry() {
         let poll = build_mac_data_request_short(child, (fc + 100) as u8);
         let _ = host.handle_spinel_rx(&poll, now + 10_000).unwrap();
         let tx = only_stream_raw(host.tick(now + 20_000));
-        assert_eq!(tx.len(), 1, "expected EndDeviceTimeoutRsp for enum={t_enum}");
+        assert_eq!(
+            tx.len(),
+            1,
+            "expected EndDeviceTimeoutRsp for enum={t_enum}"
+        );
         let (_fcf, _dst, _hdr, pl) = decode_outgoing_nwk(&tx[0]);
         let rsp = parse_end_device_timeout_rsp_cmd(&pl).expect("valid rsp");
         assert_eq!(rsp.status, ED_TIMEOUT_STATUS_SUCCESS, "enum={t_enum}");

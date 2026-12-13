@@ -281,7 +281,10 @@ fn dd4_1_short_reuse_prunes_stale_group_and_leave_preserves_new_owner() {
     let ieee_b = 0x0015_8D00_DD41_000Bu64;
 
     // Announce A at 0x3344 and add it to group 0x0010.
-    let _ = ncp.feed_spinel_frame(&build_device_annce_spinel(reused_short, ieee_a, 1, 1), 10_000);
+    let _ = ncp.feed_spinel_frame(
+        &build_device_annce_spinel(reused_short, ieee_a, 1, 1),
+        10_000,
+    );
     let _ = ncp.drain_znp_tx();
     ncp.register_group(0x0010, [reused_short]);
     assert!(ncp.server().assoc_devices().contains(&reused_short));
@@ -346,7 +349,10 @@ fn dd4_2_and_dd12_1_tclk_verified_and_leave_prune_stale_assoc_on_dirty() {
     let dev_short = 0x4201u16;
     let dev_ieee = 0x0015_8D00_DD42_0001u64;
     let tclk = [0x42u8; 16];
-    let _ = ncp.feed_spinel_frame(&build_device_annce_spinel(dev_short, dev_ieee, 1, 1), 10_000);
+    let _ = ncp.feed_spinel_frame(
+        &build_device_annce_spinel(dev_short, dev_ieee, 1, 1),
+        10_000,
+    );
     let _ = ncp.drain_znp_tx();
     ncp.host_mut()
         .unwrap()
@@ -439,7 +445,10 @@ fn dd5_1_live_device_evicted_from_assoc_devices_keeps_group_membership() {
     // Register dev0 (0x2000) via Device_annce and add it to group 0x0022.
     let dev0_short = 0x2000u16;
     let dev0_ieee = 0x0015_8D00_DD51_0000u64;
-    let _ = ncp.feed_spinel_frame(&build_device_annce_spinel(dev0_short, dev0_ieee, 1, 1), 10_000);
+    let _ = ncp.feed_spinel_frame(
+        &build_device_annce_spinel(dev0_short, dev0_ieee, 1, 1),
+        10_000,
+    );
     let _ = ncp.drain_znp_tx();
     ncp.register_group(0x0022, [dev0_short]);
     assert!(ncp.host().unwrap().is_in_registered_group(dev0_short));
@@ -669,7 +678,9 @@ fn dd8_1_and_dd8_2_transient_nv_io_errors_fail_closed_and_preserve_nv() {
 
     // Part 2: set_network_formed must NOT overwrite NV_NWK_ALTERN_KEY_INFO on transient I/O error.
     let real_altern = [0x77u8; 17];
-    server.nv_mut().set_osal(NV_NWK_ALTERN_KEY_INFO, &real_altern);
+    server
+        .nv_mut()
+        .set_osal(NV_NWK_ALTERN_KEY_INFO, &real_altern);
     server.nv().fail_item.set(Some(NV_NWK_ALTERN_KEY_INFO));
     server.nv().fail_reads.set(true);
     let _ = server.set_network_formed(TEST_PAN_ID, COORD_IEEE.to_le_bytes(), TEST_CHANNEL);
@@ -706,7 +717,10 @@ fn dd8_1_and_dd8_2_transient_nv_io_errors_fail_closed_and_preserve_nv() {
         2_000,
     );
     // Inject transient read error on NV_NWK_ACTIVE_KEY_INFO during handle_form_network.
-    ncp.server().nv().fail_item.set(Some(NV_NWK_ACTIVE_KEY_INFO));
+    ncp.server()
+        .nv()
+        .fail_item
+        .set(Some(NV_NWK_ACTIVE_KEY_INFO));
     ncp.server().nv().fail_reads.set(true);
     let _ = send_znp(
         &mut ncp,

@@ -11,11 +11,11 @@ use zigbee_znp::nv::{
 };
 use zigbee_znp::NvStore;
 
-use crate::zstack_mt_swra198::mt_gp::{GpKeyId, MAX_GP_KEYS};
 use super::{
     ZigbeeNcp, NV_ITEM_HOST_FC, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_FC, NV_SUB_HOST_SNAPSHOT,
     NV_SYS_ID_INTERNAL,
 };
+use crate::zstack_mt_swra198::mt_gp::{GpKeyId, MAX_GP_KEYS};
 
 /// Step interval for persisting [`NV_ITEM_HOST_FC`] (strictly less than
 /// [`FC_PERSIST_HARD_LIMIT`]).
@@ -138,33 +138,30 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     pub(super) fn read_persisted_fcs(&self) -> (u32, u32, bool) {
         let nv = self.server.nv();
-        let (fc_nwk, fc_aps, host_fc_err) = match nv.try_len(
-            NV_SYS_ID_INTERNAL,
-            NV_ITEM_HOST_FC,
-            NV_SUB_HOST_FC,
-        ) {
-            Err(()) => (0, 0, true),
-            Ok(None) => (0, 0, false),
-            Ok(Some(8)) => {
-                let mut fc_buf = [0u8; 8];
-                if nv.get_into(
-                    NV_SYS_ID_INTERNAL,
-                    NV_ITEM_HOST_FC,
-                    NV_SUB_HOST_FC,
-                    &mut fc_buf,
-                ) == Some(8)
-                {
-                    (
-                        u32::from_le_bytes([fc_buf[0], fc_buf[1], fc_buf[2], fc_buf[3]]),
-                        u32::from_le_bytes([fc_buf[4], fc_buf[5], fc_buf[6], fc_buf[7]]),
-                        false,
-                    )
-                } else {
-                    (0, 0, true)
+        let (fc_nwk, fc_aps, host_fc_err) =
+            match nv.try_len(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC) {
+                Err(()) => (0, 0, true),
+                Ok(None) => (0, 0, false),
+                Ok(Some(8)) => {
+                    let mut fc_buf = [0u8; 8];
+                    if nv.get_into(
+                        NV_SYS_ID_INTERNAL,
+                        NV_ITEM_HOST_FC,
+                        NV_SUB_HOST_FC,
+                        &mut fc_buf,
+                    ) == Some(8)
+                    {
+                        (
+                            u32::from_le_bytes([fc_buf[0], fc_buf[1], fc_buf[2], fc_buf[3]]),
+                            u32::from_le_bytes([fc_buf[4], fc_buf[5], fc_buf[6], fc_buf[7]]),
+                            false,
+                        )
+                    } else {
+                        (0, 0, true)
+                    }
                 }
-            }
-            Ok(Some(_)) => (0, 0, false),
-        };
+                Ok(Some(_)) => (0, 0, false),
+            };
         let (sec_mat_fc, sec_mat_err) =
             match nv.try_len(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0) {
                 Err(()) => (0, true),
@@ -185,26 +182,26 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
                 Ok(Some(_)) => (0, false),
             };
-        let (nwk_key_fc, nwk_key_err) =
-            match nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID) {
-                Err(()) => (0, true),
-                Ok(None) => (0, false),
-                Ok(Some(len)) if len >= 21 => {
-                    let mut nwkkey = Zeroizing::new([0u8; 21]);
-                    if nv
-                        .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
-                        .is_some_and(|n| n >= 21)
-                    {
-                        (
-                            u32::from_le_bytes([nwkkey[17], nwkkey[18], nwkkey[19], nwkkey[20]]),
-                            false,
-                        )
-                    } else {
-                        (0, true)
-                    }
+        let (nwk_key_fc, nwk_key_err) = match nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID)
+        {
+            Err(()) => (0, true),
+            Ok(None) => (0, false),
+            Ok(Some(len)) if len >= 21 => {
+                let mut nwkkey = Zeroizing::new([0u8; 21]);
+                if nv
+                    .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
+                    .is_some_and(|n| n >= 21)
+                {
+                    (
+                        u32::from_le_bytes([nwkkey[17], nwkkey[18], nwkkey[19], nwkkey[20]]),
+                        false,
+                    )
+                } else {
+                    (0, true)
                 }
-                Ok(Some(_)) => (0, false),
-            };
+            }
+            Ok(Some(_)) => (0, false),
+        };
         (
             fc_nwk.max(sec_mat_fc.max(nwk_key_fc)),
             fc_aps,
@@ -252,8 +249,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         NV_SUB_HOST_SNAPSHOT,
                     ) {
                         None => {
-                            self.fc_fail_until_us =
-                                Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                            self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                             return false;
                         }
                         Some(mut raw) => {

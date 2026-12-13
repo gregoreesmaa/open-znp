@@ -61,12 +61,15 @@ impl StormShaper {
             .map_or(0, |idx| idx + 1)
     }
 
-
     #[inline]
-    pub(super) fn unicast_barrier_start(&self, dst_addr: u16, dst_ep: u8, cluster_id: u16) -> usize {
+    pub(super) fn unicast_barrier_start(
+        &self,
+        dst_addr: u16,
+        dst_ep: u8,
+        cluster_id: u16,
+    ) -> usize {
         Self::unicast_barrier_start_in(&self.unicast_queue, dst_addr, dst_ep, cluster_id)
     }
-
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cancel_actuator_unicasts_in(
@@ -125,7 +128,6 @@ impl StormShaper {
             }
         }
     }
-
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cancel_actuator_unicasts_multi_in(
@@ -229,7 +231,6 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
     pub(super) fn cancel_actuator_unicasts_for_cluster(
         &mut self,
@@ -248,7 +249,6 @@ impl StormShaper {
         );
     }
 
-
     pub(super) fn cancel_off_superseded_unicasts(&mut self, short_addr: u16) {
         Self::cancel_actuator_unicasts_multi_in(
             &mut self.unicast_queue,
@@ -265,7 +265,6 @@ impl StormShaper {
         );
     }
 
-
     pub(super) fn cancel_on_superseded_unicasts(&mut self, short_addr: u16) {
         Self::cancel_actuator_unicasts_multi_in(
             &mut self.unicast_queue,
@@ -281,7 +280,6 @@ impl StormShaper {
             },
         );
     }
-
 
     pub(super) fn has_supersedeable_queued_unicast(
         &self,
@@ -310,7 +308,6 @@ impl StormShaper {
         })
     }
 
-
     /// Enqueue an APS unicast frame with deduplication restricted to cluster-specific actuator
     /// commands (`OnOff`, `LevelControl`, `ColorControl`) with `Disable Default Response == 1`
     /// matching `(dst_addr, dst_ep, src_ep, cluster_id, profile_id)` on the same command axis.
@@ -338,7 +335,6 @@ impl StormShaper {
         .is_some()
     }
 
-
     /// Enqueue an APS unicast frame with explicit `ack_request` and NWK `radius` options,
     /// returning the assigned `aps_counter` on success or `None` on queue-full backpressure.
     #[allow(clippy::too_many_arguments)]
@@ -365,7 +361,6 @@ impl StormShaper {
             payload,
         )
     }
-
 
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_unicast_with_skip_routing(
@@ -539,7 +534,6 @@ impl StormShaper {
         Some(aps_counter)
     }
 
-
     /// Notify the shaper that an APS Data ACK arrived from `src_addr`, verifying that
     /// `cluster_id`, `src_endpoint == tx.dst_ep`, and `dst_endpoint == tx.src_ep` match
     /// the in-flight transaction before clearing it.
@@ -564,7 +558,6 @@ impl StormShaper {
         }
         self.on_aps_ack_at(src_addr, aps_counter, now_us)
     }
-
 
     /// Notify the shaper that an APS ACK arrived from `src_addr` for `aps_counter` at `now_us`.
     pub fn on_aps_ack_at(&mut self, src_addr: u16, aps_counter: u8, now_us: u64) -> bool {
@@ -591,19 +584,16 @@ impl StormShaper {
         }
     }
 
-
     /// Notify the shaper that an APS ACK arrived from `src_addr` for `aps_counter`.
     pub fn on_aps_ack(&mut self, src_addr: u16, aps_counter: u8) -> bool {
         self.on_aps_ack_at(src_addr, aps_counter, self.last_tick_us)
     }
-
 
     /// Borrow an in-flight unicast transaction by `(dst_addr, aps_counter)` without cloning.
     #[inline]
     pub(crate) fn get_in_flight(&self, dst_addr: u16, aps_counter: u8) -> Option<&UnicastTx> {
         self.in_flight.get(&(dst_addr, aps_counter))
     }
-
 
     /// Abort an in-flight unicast transaction immediately (e.g. unbuildable oversized frame)
     /// without waiting for APS retry timeouts.
@@ -624,7 +614,6 @@ impl StormShaper {
             false
         }
     }
-
 
     pub(super) fn recompute_next_in_flight_timeout(&mut self, now_us: u64) {
         if self.in_flight.is_empty() {
@@ -649,7 +638,6 @@ impl StormShaper {
             .unwrap_or(u64::MAX);
     }
 
-
     /// Defer an in-flight APS unicast retry that was suppressed because the frame is still
     /// buffered in a sleepy end device's indirect TX queue, restoring its retry count and
     /// resetting its timeout window from `now_us`.
@@ -666,5 +654,4 @@ impl StormShaper {
             self.recompute_next_in_flight_timeout(now_us);
         }
     }
-
 }

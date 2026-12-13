@@ -710,7 +710,9 @@ fn s11_1_unsecured_rejoin_spoof_blocked_and_multihop_self_heals() {
         11,
         &zdo_aps,
     );
-    let _ = host.handle_spinel_rx(&multihop_rx, t_assoc + 10_000).unwrap();
+    let _ = host
+        .handle_spinel_rx(&multihop_rx, t_assoc + 10_000)
+        .unwrap();
     assert!(
         !host.is_sleepy_reply_target(dev2_short, t_assoc + 10_000),
         "S11-1: authenticated multi-hop RX must clear pending_rejoin_sleepy so device self-heals"

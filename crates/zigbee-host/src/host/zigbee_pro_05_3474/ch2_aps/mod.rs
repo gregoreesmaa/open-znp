@@ -176,7 +176,9 @@ impl ZigbeeHost {
             if holder_has_no_tclk {
                 let is_direct_hop = mac_src == Addr::Short(src_addr)
                     || (mac_src == Addr::Extended(auth_src_ieee)
-                        && self.ieee_to_short(auth_src_ieee).is_none_or(|s| s == src_addr));
+                        && self
+                            .ieee_to_short(auth_src_ieee)
+                            .is_none_or(|s| s == src_addr));
                 let explicit_ieee = nwk_header
                     .src_ieee
                     .or(aps_aux_source_ieee)
@@ -200,12 +202,10 @@ impl ZigbeeHost {
             None
         };
         let pending_tc_rejoin_ieee = {
-            let short_has_verified_tclk = self.short_to_ieee.get(&src_addr).is_some_and(|ieee| {
-                self.devices
-                    .get(ieee)
-                    .and_then(|r| r.link_key)
-                    .is_some()
-            });
+            let short_has_verified_tclk = self
+                .short_to_ieee
+                .get(&src_addr)
+                .is_some_and(|ieee| self.devices.get(ieee).and_then(|r| r.link_key).is_some());
             if !short_has_verified_tclk {
                 let explicit_ieee = nwk_header
                     .src_ieee
@@ -353,10 +353,16 @@ impl ZigbeeHost {
             && (self.is_permit_join_open(now_us)
                 || self.short_to_ieee.contains_key(&src_addr)
                 || (mac_src == Addr::Short(src_addr)
-                    && self.ieee_to_short(auth_src_ieee).is_none_or(|s| s == src_addr)));
+                    && self
+                        .ieee_to_short(auth_src_ieee)
+                        .is_none_or(|s| s == src_addr)));
         let is_dup = if allow_dup_insert {
-            self.aps_dup_table
-                .check_and_insert_with_security(src_addr, aps.aps_counter, false, now_us)
+            self.aps_dup_table.check_and_insert_with_security(
+                src_addr,
+                aps.aps_counter,
+                false,
+                now_us,
+            )
         } else {
             self.aps_dup_table
                 .contains_with_security(src_addr, aps.aps_counter, false, now_us)
@@ -1161,7 +1167,9 @@ impl ZigbeeHost {
             && (self.is_permit_join_open(now_us)
                 || self.short_to_ieee.contains_key(&src_addr)
                 || (mac_src == Addr::Short(src_addr)
-                    && self.ieee_to_short(auth_src_ieee).is_none_or(|s| s == src_addr)));
+                    && self
+                        .ieee_to_short(auth_src_ieee)
+                        .is_none_or(|s| s == src_addr)));
 
         if eh.fragmentation == 0x01 {
             // First fragment: block_number carries total_blocks (1..=APS_FRAG_MAX_BLOCKS).
@@ -1487,7 +1495,16 @@ impl ZigbeeHost {
         out: &mut [u8],
     ) -> Result<usize, HostError> {
         let mut payload_buf = [0u8; MAX_PSDU_LEN];
-        let (dst_ep, src_ep, cluster_id, profile_id, ack_request, skip_routing, radius, payload_len) = {
+        let (
+            dst_ep,
+            src_ep,
+            cluster_id,
+            profile_id,
+            ack_request,
+            skip_routing,
+            radius,
+            payload_len,
+        ) = {
             let Some(tx) = self.shaper.get_in_flight(dst_addr, aps_counter) else {
                 return Err(HostError::Frame(FrameError::TooShort));
             };

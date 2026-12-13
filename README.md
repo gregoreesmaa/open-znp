@@ -81,15 +81,15 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 - **Zigbee Cluster Library (`ZCL r8`)** — attribute read/report codecs and core clusters (On/Off, Level Control, Color Control, Groups, Green Power, Touchlink)
 - **TI Z-Stack 3.x.0 ZNP** — Monitor & Test (MT) wire protocol server (`zigbee-znp`, advertising `SYS_PING` `MT_CAP_APP_CNF = 0x0400`) with full `coordinator_backup.json` restore & symmetric export (`NV_NIB`, `EX_ADDRMGR`, `EX_DEVICE_LIST` direct SED restore, `EX_TCLK_TABLE`, `NV_APS_LINK_KEY_TABLE`, `EX_APS_KEY_DATA_TABLE`) for stock Zigbee2MQTT and Home Assistant ZHA
 
-1. **Modules mirror the specifications.** `zigbee-host` is structured directly along **Zigbee PRO (`05-3474`)**, **BDB (`13-0402`)**, **Green Power (`14-0563`)**, and **ZCL r8**:
-   - `mac` — IEEE 802.15.4-2015 association, beacons, and indirect TX constants
-   - `nwk_layer` — NWK framing, source routing, MTORR, neighbor tables, 15 s Link Status, and Inter-PAN FCF detection
-   - `aps` — APS framing, duplicate filtering, tunneling, Inter-PAN / Touchlink, and ZCL r8 codecs
-   - `green_power` — Zigbee Green Power (`14-0563`) Stub NWK, CCM\* security, and replay table
-   - `security` — NWK/APS AES-128-CCM\*, Trust Center Link Keys, and BDB Install Codes
-   - `zdo` — ZDO discovery, `Mgmt_Lqi`, `Mgmt_Rtg`, `Mgmt_Permit_Joining`, `Device_annce`
-   - `persist` — `no_std` non-volatile storage traits
-   - `storm_shaper` — onboard burst & airtime shaping
+1. **Modules mirror the specifications.** Every protocol subsystem maps directly to its official specification (`specs/INDEX.md`):
+   - **Zigbee PRO (`05-3474-23`)** — `zigbee_host::host::zigbee_pro_05_3474` (`annex_d_mac`, `ch2_aps` + `zdp_zdo`, `ch3_nwk` + `broadcast`/`child_aging`/`leave_tx`/`rejoin`/`routing`, `ch4_security`), plus wire codecs in `mac`, `nwk_layer`, `aps`, `security`, `zdo`
+   - **Base Device Behavior (`13-0402-13`)** — `zigbee_host::host::bdb_13_0402` (`sec8_touchlink`, `sec10_tclk`)
+   - **Green Power (`14-0563-19`)** — `zigbee_host::green_power`, `zigbee_host::host::zgp_14_0563`, and `zigbee_ncp::zstack_mt_swra198::mt_gp`
+   - **Zigbee Cluster Library (`07-5123-08` r8)** — `zigbee_host::aps_zcl` and `zigbee_host::host::zcl_07_5123`
+   - **Spinel MultiPAN RCP** — `ieee802154_core::spinel` and `zigbee_host::host::spinel_rcp`
+   - **Onboard `StormShaper`** — `zigbee_host::storm_shaper` (`btt_governor`, `groupcast_coalescer`, `unicast_queue`, `types`)
+   - **Z-Stack 3.x.0 ZNP & NCP Glue** — `zigbee_znp::server` (`mt_sys`, `mt_af_gp`, `mt_zdo`, `mt_util_appcnf_sapi`, `nv_engine`) and `zigbee_ncp::ncp` (`host_events`, `network_form`, `persistence`, `spinel_af_bridge`, `znp_ingress`) + `zigbee_ncp::zstack_mt_swra198` (`mt_af`, `mt_gp`, `mt_zdo`)
+   - **NV Persistence** — `zigbee_host::persist` and `zigbee_host::host::persist_snapshot`
 
 2. **Real-world quirks live behind `// EDGE-CASE:` markers.** Commercial devices regularly bend the spec. Instead of silently mutating spec logic, every real-world accommodation is isolated in an explicitly annotated `// EDGE-CASE:` block explaining *why* COTS hardware deviates — for example:
    - Accepting unsecured NWK Rejoin Requests during COTS Trust Center Rejoin
@@ -111,9 +111,34 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 | :--- | :---: | :---: | :--- |
 | [`crates/ieee802154-core`](crates/ieee802154-core) | Yes | `#![forbid(unsafe_code)]` | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16, and OpenThread Multi-IID Spinel / HDLC-Lite codec |
 | [`crates/zigbee-host`](crates/zigbee-host) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | Zigbee PRO (`05-3474`), BDB (`13-0402` + Inter-PAN/Touchlink), Green Power (`14-0563`), ZCL r8, NWK/APS security, ZDO, NV persistence, and `StormShaper` |
-| [`crates/zigbee-znp`](crates/zigbee-znp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | Zero-dependency Z-Stack 3.x.0 Monitor & Test (MT) / ZNP serial wire protocol server and `NvStore` trait |
+| [`crates/zigbee-znp`](crates/zigbee-znp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | `#![no_std]` Z-Stack 3.x.0 Monitor & Test (MT) / ZNP serial wire protocol server and `NvStore` trait (with `zeroize` for key hygiene) |
 | [`crates/zigbee-ncp`](crates/zigbee-ncp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` core (`unsafe` isolated to `ffi`) | Wires `ZnpServer` to `ZigbeeHost`, exports C FFI ([`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)), and builds `zigbee-ncp-host` (`std` feature) |
 | [`firmware/esp32s3-zigbee-ncp-shim`](firmware/esp32s3-zigbee-ncp-shim) | Yes (`staticlib`) | Allocator/panic shim only | Standalone ESP-IDF `libzigbee_ncp.a` shim forwarding Rust allocations to `malloc`/`free`/`realloc` and panics to `abort()` |
+
+---
+
+## Consuming `zigbee-host`
+
+### As a Rust Dependency (Cargo)
+
+Pin to the `v0.1.0` release tag in your `Cargo.toml`:
+
+```toml
+[dependencies]
+zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.0", default-features = false, features = ["ffi", "small-crc"] }
+# Or depend on the lower-level crates directly:
+zigbee-host = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.0", default-features = false }
+```
+
+### As a Prebuilt C / ESP-IDF Static Library (ESP32-S3)
+
+Download the prebuilt `zigbee-ncp-esp32s3-v0.1.0.tar.gz` archive (and verify with `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.1.0). The archive contains:
+
+- `libzigbee_ncp.a` — `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, fail-closed NV)
+- `include/zigbee_ncp_ffi.h` — C ABI header
+- `VERSION` — release tag and exact git commit SHA
+
+Link `libzigbee_ncp.a` into your ESP-IDF component (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a` in `open-multipan`) and `#include "zigbee_ncp_ffi.h"`.
 
 ---
 
@@ -298,10 +323,13 @@ zigbee_ncp_nv_vtable_t nv = {
 ZigbeeNcpHandle *ncp = zigbee_ncp_create(
     coordinator_ieee,
     tclk_seed_32,          /* 32-byte CSPRNG seed, or NULL */
-    nv,                    /* zero-init for in-memory fallback */
+    nv,                    /* NULL vtable requires `ffi-nv-fallback`; fails closed otherwise */
     on_znp_tx, znp_ctx,
     on_spinel_tx, rcp_ctx
 );
+
+/* Optional: enable OpenThread StreamRaw TX metadata framing on outbound Spinel frames: */
+zigbee_ncp_set_ot_stream_raw_meta(ncp, true);
 
 /* Feed incoming bytes/frames and advance periodic timers (microseconds): */
 zigbee_ncp_feed_znp_bytes(ncp, rx_buf, rx_len, now_us);
@@ -315,14 +343,19 @@ zigbee_ncp_on_host_disconnect(ncp);
 zigbee_ncp_destroy(ncp);
 ```
 
+> **Note on NV fallback:** Passing a zero-initialized `zigbee_ncp_nv_vtable_t` falls back to an in-memory NV store **only** when `zigbee-ncp` is compiled with the `ffi-nv-fallback` feature. In `esp32s3-zigbee-ncp-shim`, `ffi-nv-fallback` is disabled so a NULL vtable fails closed (`zigbee_ncp_create` returns `NULL`).
+
 ---
 
 ## Testing & Verification
 
-The workspace ships with **496 unit and integration tests** (`0` clippy warnings, `cargo fmt --check` clean) covering IEEE 802.15.4 framing/AES-CCM\*, Zigbee PRO NWK routing & APS/ZDO security, Green Power (`14-0563`), Touchlink/Inter-PAN (`13-0402 §10`), Z-Stack 3.x.0 ZNP wire compliance & backup parity, Two-Gear BTT storm shaping, direct SED indirect TX, and end-to-end ZNP ↔ Spinel flows:
+The workspace ships with **2,461 tests** under `cargo test --workspace` (**2,467 tests** under `cargo test --workspace --all-features`, `0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) covering IEEE 802.15.4 framing/AES-CCM\*, Zigbee PRO NWK routing & APS/ZDO security, Green Power (`14-0563`), Touchlink/Inter-PAN (`13-0402 §8/§10`), Z-Stack 3.x.0 ZNP wire compliance & backup parity, Two-Gear BTT storm shaping, direct SED indirect TX, fail-closed NVS persistence, and end-to-end ZNP ↔ Spinel flows:
 
 ```bash
-# Run all 496 workspace tests
+# Run all 2,467 workspace tests (all features, including zigbee-ncp-host std daemon tests)
+cargo test --workspace --all-features
+
+# Run all 2,461 default-feature workspace tests
 cargo test --workspace
 
 # Verify pure no_std compilation of core crates
@@ -333,18 +366,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-| Crate | Verified Tests | Focus |
-| :--- | :---: | :--- |
-| `ieee802154-core` | 74 | 802.15.4 MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite clean-room spec vectors |
-| `zigbee-host` | 257 | NWK routing/MTORR/Link Status, APS/ZCL, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, NV persistence, Two-Gear BTT `StormShaper` |
-| `zigbee-ncp` | 103 | ZNP ↔ Spinel E2E, backup restore/export, GP/Inter-PAN channel metadata, SED & MTORR hardening, storm/scale, multi-round regression suite |
-| `zigbee-znp` | 62 | MT framing/FCS, Z-Stack 3.x.0 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance |
+| Crate | Default Tests | `--all-features` Tests | Focus |
+| :--- | :---: | :---: | :--- |
+| `ieee802154-core` | 74 | 74 | 802.15.4 MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite clean-room spec vectors |
+| `zigbee-host` | 1,674 | 1,674 | NWK routing/MTORR/Link Status, APS/ZCL, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, NV persistence, Two-Gear BTT `StormShaper`, clause-by-clause spec & resilience suites |
+| `zigbee-ncp` | 482 | 488 | ZNP ↔ Spinel E2E, backup restore/export, GP/Inter-PAN channel metadata, SED & MTORR hardening, storm/scale, multi-round regression suite (+6 `zigbee-ncp-host` `std` daemon tests) |
+| `zigbee-znp` | 231 | 231 | MT framing/FCS, Z-Stack 3.x.0 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance |
+| **Total** | **2,461** | **2,467** | **0 warnings, 0 failures** |
 
 ---
 
 ## Documentation & Related Projects
 
 - [Architecture Guide](ARCHITECTURE.md) — deep dive into layering, MultiPAN Spinel `IID 1`, security, and persistence
+- [Specification Reference Index](specs/INDEX.md) — public CSA/IEEE/TI/OpenThread document IDs and sections mapped to workspace modules
+- [Changelog](CHANGELOG.md) — release history
 - [Contributing Guide](CONTRIBUTING.md) — development workflow, spec-first conventions, and `// EDGE-CASE:` policy
 - [Security Policy](SECURITY.md) — vulnerability reporting and cryptographic design notes
 - [`open-multipan`](https://github.com/gregoreesmaa/open-multipan) — companion MultiPAN firmware for the Nabu Casa ZBT-2 (EFR32MG24 + ESP32-S3)

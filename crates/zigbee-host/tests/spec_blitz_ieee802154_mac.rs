@@ -217,7 +217,11 @@ fn drain_tx_psdus(host: &mut ZigbeeHost, now_us: u64) -> Vec<Vec<u8>> {
         .into_iter()
         .filter_map(|raw| {
             let sp = decode_spinel_frame(&raw).expect("TX Spinel frame must decode");
-            assert_eq!(sp.header.iid, Iid::Zigbee, "All ZigbeeHost TX must use IID 1");
+            assert_eq!(
+                sp.header.iid,
+                Iid::Zigbee,
+                "All ZigbeeHost TX must use IID 1"
+            );
             if sp.prop == Some(SpinelProp::StreamRaw) {
                 Some(sp.payload.to_vec())
             } else {
@@ -333,9 +337,8 @@ fn mac_fcf_all_dst_and_src_addr_modes_0_to_3() {
                     "dst={dst}, src={src} must be rejected"
                 );
             } else {
-                let fcf = res.unwrap_or_else(|e| {
-                    panic!("dst={dst}, src={src} should succeed, got {e:?}")
-                });
+                let fcf = res
+                    .unwrap_or_else(|e| panic!("dst={dst}, src={src} should succeed, got {e:?}"));
                 assert_eq!(fcf.dst_addr_mode as u8, dst);
                 assert_eq!(fcf.src_addr_mode as u8, src);
                 assert_eq!(fcf.to_u16(), fcf_u16);
@@ -451,7 +454,9 @@ fn mac_pan_id_compression_truth_table_v0_and_v1() {
                         &mut buf,
                     )
                     .unwrap_or_else(|e| {
-                        panic!("build failed for ver={ver:?} dst={dst:?} src={src:?} pic={pic}: {e:?}")
+                        panic!(
+                            "build failed for ver={ver:?} dst={dst:?} src={src:?} pic={pic}: {e:?}"
+                        )
                     });
                     let parsed = parse_frame(&buf[..len]).expect("built frame must parse");
                     assert_eq!(parsed.prefix.dst_pan_id, expected.0.then_some(0x1A62));
@@ -822,7 +827,10 @@ fn mac_security_enabled_aux_header_all_key_id_modes_and_version_checks() {
     assert_eq!(KeyIdMode::from_u8(1), Ok(KeyIdMode::KeyIndex));
     assert_eq!(KeyIdMode::from_u8(2), Ok(KeyIdMode::KeySource4Index));
     assert_eq!(KeyIdMode::from_u8(3), Ok(KeyIdMode::KeySource8Index));
-    assert_eq!(KeyIdMode::from_u8(4), Err(FrameError::InvalidSecurityHeader));
+    assert_eq!(
+        KeyIdMode::from_u8(4),
+        Err(FrameError::InvalidSecurityHeader)
+    );
 
     // FrameVersion::Ieee2003 with security_enabled=true -> IEEE 802.15.4-2006/2015 §7.2.1.1:
     // Aux Security Header is not defined in 802.15.4-2003 (version 0).
@@ -900,7 +908,9 @@ fn mac_annex_d6_rx_accepts_versions_0_1_2_and_rejects_version_3() {
         );
         let ev = host
             .handle_spinel_rx(&wrap_stream_raw(&psdu), now)
-            .unwrap_or_else(|e| panic!("Annex D.6: version {ver:?} BeaconRequest must be accepted: {e:?}"));
+            .unwrap_or_else(|e| {
+                panic!("Annex D.6: version {ver:?} BeaconRequest must be accepted: {e:?}")
+            });
         assert!(
             matches!(ev, HostEvent::BeaconRequestReplied { .. }),
             "Annex D.6: version {ver:?} must trigger BeaconRequestReplied, got {ev:?}"
@@ -979,29 +989,61 @@ fn beacon_request_emits_spec_compliant_beacon_when_permit_join_closed() {
     assert_eq!(mac.prefix.src_addr, Addr::Short(COORD_SHORT));
 
     // MAC Beacon payload = Superframe Spec (2) + GTS (1) + Pending Addr (1) + Zigbee Beacon (15) = 19 bytes
-    assert_eq!(mac.payload.len(), 19, "Beacon payload must be 4 + 15 = 19 bytes");
+    assert_eq!(
+        mac.payload.len(),
+        19,
+        "Beacon payload must be 4 + 15 = 19 bytes"
+    );
     // Annex D.7: macBeaconOrder=0xF, macSuperframeOrder=0xF, FinalCAP=0xF, BLE=0, PanCoord=1, AssocPermit=0
     let superframe = u16::from_le_bytes([mac.payload[0], mac.payload[1]]);
-    assert_eq!(superframe & 0x000F, 0x000F, "Beacon Order must be 0xF (non-beacon)");
-    assert_eq!((superframe >> 4) & 0x000F, 0x000F, "Superframe Order must be 0xF");
-    assert_eq!((superframe >> 8) & 0x000F, 0x000F, "Final CAP Slot must be 0xF");
+    assert_eq!(
+        superframe & 0x000F,
+        0x000F,
+        "Beacon Order must be 0xF (non-beacon)"
+    );
+    assert_eq!(
+        (superframe >> 4) & 0x000F,
+        0x000F,
+        "Superframe Order must be 0xF"
+    );
+    assert_eq!(
+        (superframe >> 8) & 0x000F,
+        0x000F,
+        "Final CAP Slot must be 0xF"
+    );
     assert_eq!((superframe >> 12) & 1, 0, "BLE must be 0");
     assert_eq!((superframe >> 14) & 1, 1, "PAN Coordinator bit must be 1");
-    assert_eq!((superframe >> 15) & 1, 0, "Association Permit bit must be 0 when closed");
+    assert_eq!(
+        (superframe >> 15) & 1,
+        0,
+        "Association Permit bit must be 0 when closed"
+    );
     assert_eq!(superframe, 0x4FFF);
-    assert_eq!(mac.payload[2], 0x00, "GTS specification must be 0x00 (Annex D.7)");
-    assert_eq!(mac.payload[3], 0x00, "Pending Address specification must be 0x00");
+    assert_eq!(
+        mac.payload[2], 0x00,
+        "GTS specification must be 0x00 (Annex D.7)"
+    );
+    assert_eq!(
+        mac.payload[3], 0x00,
+        "Pending Address specification must be 0x00"
+    );
 
     // 15-byte Zigbee PRO Beacon payload (Zigbee PRO §3.6.7 Table 3-65)
     let zb = &mac.payload[4..];
     assert_eq!(zb[0], 0x00, "Protocol ID must be 0x00");
-    assert_eq!(zb[1], 0x22, "Stack Profile=2 (low nibble), Protocol Version=2 (high nibble)");
+    assert_eq!(
+        zb[1], 0x22,
+        "Stack Profile=2 (low nibble), Protocol Version=2 (high nibble)"
+    );
     let parsed = parse_zigbee_beacon_payload(zb).expect("Zigbee beacon payload must parse");
     assert_eq!(parsed.stack_profile, 2);
     assert_eq!(parsed.protocol_version, 2);
     assert!(parsed.router_capacity);
     assert_eq!(parsed.device_depth, 0);
-    assert!(!parsed.end_device_capacity, "max_ed_children=0 => end_device_capacity=false");
+    assert!(
+        !parsed.end_device_capacity,
+        "max_ed_children=0 => end_device_capacity=false"
+    );
     assert_eq!(parsed.extended_pan_id, COORD_IEEE);
     assert_eq!(parsed.tx_offset, [0xFF, 0xFF, 0xFF]);
     assert_eq!(parsed.nwk_update_id, 0);
@@ -1033,7 +1075,10 @@ fn beacon_assoc_permit_bit_tracks_permit_join_open_expiry_and_0xff_always_open()
         parse_frame(&txs[0]).unwrap().payload[0],
         parse_frame(&txs[0]).unwrap().payload[1],
     ]);
-    assert_eq!(sf_almost, 0xCFFF, "AssocPermit must still be 1 at 1 us before expiry");
+    assert_eq!(
+        sf_almost, 0xCFFF,
+        "AssocPermit must still be 1 at 1 us before expiry"
+    );
 
     // Past 60 s expiry (+ cooldown): AssocPermit flips back to 0
     let t_expired = 1_000_000 + 60_200_000;
@@ -1060,7 +1105,10 @@ fn beacon_assoc_permit_bit_tracks_permit_join_open_expiry_and_0xff_always_open()
         parse_frame(&txs[0]).unwrap().payload[0],
         parse_frame(&txs[0]).unwrap().payload[1],
     ]);
-    assert_eq!(sf_before_254s, 0xCFFF, "duration=0xFF must be open before 254s (0xFE) limit");
+    assert_eq!(
+        sf_before_254s, 0xCFFF,
+        "duration=0xFF must be open before 254s (0xFE) limit"
+    );
 
     let t_after_254s = t_ff_start + 254_200_000;
     let _ = host
@@ -1087,7 +1135,10 @@ fn beacon_assoc_permit_bit_tracks_permit_join_open_expiry_and_0xff_always_open()
         parse_frame(&txs[0]).unwrap().payload[0],
         parse_frame(&txs[0]).unwrap().payload[1],
     ]);
-    assert_eq!(sf_zero, 0x4FFF, "duration=0 must immediately close AssocPermit");
+    assert_eq!(
+        sf_zero, 0x4FFF,
+        "duration=0 must immediately close AssocPermit"
+    );
 }
 
 #[test]
@@ -1203,7 +1254,8 @@ fn beacon_request_cooldown_exact_boundaries_open_vs_closed() {
 
     // Closed: 1st replies, t0 + cooldown - 1 throttled, t0 + cooldown replies
     assert!(matches!(
-        host.handle_spinel_rx(&build_beacon_request_rx(1), t0).unwrap(),
+        host.handle_spinel_rx(&build_beacon_request_rx(1), t0)
+            .unwrap(),
         HostEvent::BeaconRequestReplied { .. }
     ));
     let _ = drain_tx_psdus(&mut host, t0);
@@ -1219,20 +1271,21 @@ fn beacon_request_cooldown_exact_boundaries_open_vs_closed() {
     assert!(drain_tx_psdus(&mut host, t0 + BEACON_COOLDOWN_CLOSED_US - 1).is_empty());
 
     assert!(matches!(
-        host.handle_spinel_rx(
-            &build_beacon_request_rx(3),
-            t0 + BEACON_COOLDOWN_CLOSED_US
-        )
-        .unwrap(),
+        host.handle_spinel_rx(&build_beacon_request_rx(3), t0 + BEACON_COOLDOWN_CLOSED_US)
+            .unwrap(),
         HostEvent::BeaconRequestReplied { .. }
     ));
-    assert_eq!(drain_tx_psdus(&mut host, t0 + BEACON_COOLDOWN_CLOSED_US).len(), 1);
+    assert_eq!(
+        drain_tx_psdus(&mut host, t0 + BEACON_COOLDOWN_CLOSED_US).len(),
+        1
+    );
 
     // Open: shorter cooldown BEACON_COOLDOWN_OPEN_US
     let t1 = t0 + 1_000_000;
     host.permit_join(60, t1);
     assert!(matches!(
-        host.handle_spinel_rx(&build_beacon_request_rx(4), t1).unwrap(),
+        host.handle_spinel_rx(&build_beacon_request_rx(4), t1)
+            .unwrap(),
         HostEvent::BeaconRequestReplied { .. }
     ));
     let _ = drain_tx_psdus(&mut host, t1);
@@ -1310,10 +1363,25 @@ fn assoc_request_all_capability_info_bits_matrix() {
     // bit 6: Security Capability
     // bit 7: Allocate Address (1=assign 16-bit short, 0=assign 0xFFFE per §7.5.2)
     let cases: &[(u8, bool, bool, &str)] = &[
-        (0x8E, true, true, "FFD mains RxOn AllocAddr (typical Router)"),
+        (
+            0x8E,
+            true,
+            true,
+            "FFD mains RxOn AllocAddr (typical Router)",
+        ),
         (0x8A, true, true, "FFD battery RxOn AllocAddr"),
-        (0x80, false, true, "RFD battery Sleepy AllocAddr (typical SED)"),
-        (0x88, false, true, "RFD battery RxOn AllocAddr (non-sleepy ED)"),
+        (
+            0x80,
+            false,
+            true,
+            "RFD battery Sleepy AllocAddr (typical SED)",
+        ),
+        (
+            0x88,
+            false,
+            true,
+            "RFD battery RxOn AllocAddr (non-sleepy ED)",
+        ),
         (0x8C, false, true, "RFD mains RxOn AllocAddr"),
         (0xCE, true, true, "FFD mains RxOn SecCap AllocAddr"),
         (0x8F, true, true, "FFD AltPanCoord mains RxOn AllocAddr"),
@@ -1367,10 +1435,10 @@ fn assoc_request_annex_d4_table_d1_all_four_addressing_variants() {
     // Zigbee PRO R23.1 Annex D.4 Table D-1: ALL 4 addressing variants SHALL be recognized.
     let variants: &[(
         &str,
-        bool,         // pan_id_compression
-        Option<u16>,  // dst_pan_id
-        Addr,         // dst_addr
-        Option<u16>,  // src_pan_id
+        bool,        // pan_id_compression
+        Option<u16>, // dst_pan_id
+        Addr,        // dst_addr
+        Option<u16>, // src_pan_id
     )] = &[
         (
             "Table D-1 #1 (preferred): DstPAN=PAN, Dst=0x0000, SrcPAN=0xFFFF, pic=0",
@@ -1500,10 +1568,18 @@ fn assoc_request_permit_join_closed_returns_pan_access_denied_and_0xffff() {
     let txs = drain_tx_psdus(&mut host, 1_050_000);
     assert_eq!(txs.len(), 1);
     let mac = parse_frame(&txs[0]).expect("Denied AssocRsp must have valid FCS");
-    assert!(!mac.prefix.fcf.frame_pending, "No follow-up frame after denied AssocRsp");
+    assert!(
+        !mac.prefix.fcf.frame_pending,
+        "No follow-up frame after denied AssocRsp"
+    );
     assert_eq!(
         mac.payload,
-        &[MAC_CMD_ASSOCIATION_RESPONSE, 0xFF, 0xFF, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED]
+        &[
+            MAC_CMD_ASSOCIATION_RESPONSE,
+            0xFF,
+            0xFF,
+            MAC_ASSOC_STATUS_PAN_ACCESS_DENIED
+        ]
     );
 }
 
@@ -1609,7 +1685,11 @@ fn assoc_response_fpb_bit_set_with_valid_recomputed_fcs_when_transport_key_follo
         verify_ieee802154_fcs(&txs1[0]),
         "FCS MUST be recomputed after setting FPB bit!"
     );
-    assert_ne!(txs1[0][0] & (1 << 4), 0, "FCF bit 4 (FPB) must be 1 when more frames queued");
+    assert_ne!(
+        txs1[0][0] & (1 << 4),
+        0,
+        "FCF bit 4 (FPB) must be 1 when more frames queued"
+    );
     let mac1 = parse_frame(&txs1[0]).unwrap();
     assert!(mac1.prefix.fcf.frame_pending);
     assert_eq!(mac1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
@@ -1619,7 +1699,10 @@ fn assoc_response_fpb_bit_set_with_valid_recomputed_fcs_when_transport_key_follo
     let mut last_fpb = true;
     while host.indirect_tx_len(dev_ieee) > 0 {
         let _ = host
-            .handle_spinel_rx(&build_data_req_ext_rx(dev_ieee, seq), 1_050_000 + u64::from(seq) * 10_000)
+            .handle_spinel_rx(
+                &build_data_req_ext_rx(dev_ieee, seq),
+                1_050_000 + u64::from(seq) * 10_000,
+            )
             .unwrap();
         let txs = drain_tx_psdus(&mut host, 1_050_000 + u64::from(seq) * 10_000);
         assert_eq!(txs.len(), 1);
@@ -1631,7 +1714,10 @@ fn assoc_response_fpb_bit_set_with_valid_recomputed_fcs_when_transport_key_follo
         }
         seq += 1;
     }
-    assert!(!last_fpb, "FPB must be 0 on the final queued indirect frame");
+    assert!(
+        !last_fpb,
+        "FPB must be 0 on the final queued indirect frame"
+    );
 }
 
 #[test]
@@ -1935,7 +2021,10 @@ fn data_request_fpb_bit_1_while_more_queued_and_0_on_final_frame() {
     let expected_fpb = [true, true, false];
     for (idx, &exp_fpb) in expected_fpb.iter().enumerate() {
         let ev = host
-            .handle_spinel_rx(&build_data_req_ext_rx(dev_ieee, (idx as u8) + 1), t0 + 10_000)
+            .handle_spinel_rx(
+                &build_data_req_ext_rx(dev_ieee, (idx as u8) + 1),
+                t0 + 10_000,
+            )
             .unwrap();
         assert_eq!(
             ev,
@@ -1946,7 +2035,10 @@ fn data_request_fpb_bit_1_while_more_queued_and_0_on_final_frame() {
         );
         let txs = drain_tx_psdus(&mut host, t0 + 10_000);
         assert_eq!(txs.len(), 1);
-        assert!(verify_ieee802154_fcs(&txs[0]), "Frame #{idx} FCS must be valid");
+        assert!(
+            verify_ieee802154_fcs(&txs[0]),
+            "Frame #{idx} FCS must be valid"
+        );
         let parsed = parse_frame(&txs[0]).unwrap();
         assert_eq!(
             parsed.prefix.fcf.frame_pending, exp_fpb,
@@ -1980,7 +2072,11 @@ fn data_request_unknown_device_short_and_extended_safe_noop() {
     assert!(
         matches!(
             ev_short,
-            HostEvent::IgnoredMacFrame(_) | HostEvent::IndirectPoll { frame_sent: false, .. }
+            HostEvent::IgnoredMacFrame(_)
+                | HostEvent::IndirectPoll {
+                    frame_sent: false,
+                    ..
+                }
         ),
         "Unknown short addr Data Request must be a safe no-op, got {ev_short:?}"
     );
@@ -1994,7 +2090,11 @@ fn data_request_unknown_device_short_and_extended_safe_noop() {
     assert!(
         matches!(
             ev_ext,
-            HostEvent::IgnoredMacFrame(_) | HostEvent::IndirectPoll { frame_sent: false, .. }
+            HostEvent::IgnoredMacFrame(_)
+                | HostEvent::IndirectPoll {
+                    frame_sent: false,
+                    ..
+                }
         ),
         "Unknown extended addr Data Request must be a safe no-op, got {ev_ext:?}"
     );
@@ -2075,7 +2175,10 @@ fn data_request_aged_out_sed_child_receives_nwk_leave_with_rejoin() {
     if txs.is_empty() {
         // Some implementations enqueue Leave on 1st poll and deliver on 2nd poll
         let _ = host
-            .handle_spinel_rx(&build_data_req_short_rx(short_addr, seq + 1), t_aged + 2_000)
+            .handle_spinel_rx(
+                &build_data_req_short_rx(short_addr, seq + 1),
+                t_aged + 2_000,
+            )
             .unwrap();
         txs = drain_tx_psdus(&mut host, t_aged + 2_000);
     }
@@ -2089,7 +2192,10 @@ fn data_request_aged_out_sed_child_receives_nwk_leave_with_rejoin() {
     let leave = parse_leave_cmd(&nwk.payload).expect("Must be NWK Leave command");
     assert!(leave.request, "Leave request bit must be 1");
     assert!(leave.rejoin, "Leave rejoin bit must be 1");
-    assert!(!leave.remove_children, "Leave remove_children bit must be 0");
+    assert!(
+        !leave.remove_children,
+        "Leave remove_children bit must be 0"
+    );
 }
 
 #[test]
@@ -2210,12 +2316,25 @@ fn orphan_notification_known_child_emits_coord_realignment_frame_version_0() {
     // [3..5] Coordinator Short Addr = 0x0000 (LE)
     // [5] Channel
     // [6..8] Short Addr (LE)
-    assert_eq!(mac.payload.len(), 8, "Frame Version 0 Realignment payload must be 8 bytes");
+    assert_eq!(
+        mac.payload.len(),
+        8,
+        "Frame Version 0 Realignment payload must be 8 bytes"
+    );
     assert_eq!(mac.payload[0], MAC_CMD_COORDINATOR_REALIGNMENT);
-    assert_eq!(u16::from_le_bytes([mac.payload[1], mac.payload[2]]), TEST_PAN_ID);
-    assert_eq!(u16::from_le_bytes([mac.payload[3], mac.payload[4]]), COORD_SHORT);
+    assert_eq!(
+        u16::from_le_bytes([mac.payload[1], mac.payload[2]]),
+        TEST_PAN_ID
+    );
+    assert_eq!(
+        u16::from_le_bytes([mac.payload[3], mac.payload[4]]),
+        COORD_SHORT
+    );
     assert_eq!(mac.payload[5], TEST_CHANNEL);
-    assert_eq!(u16::from_le_bytes([mac.payload[6], mac.payload[7]]), child_short);
+    assert_eq!(
+        u16::from_le_bytes([mac.payload[6], mac.payload[7]]),
+        child_short
+    );
 }
 
 #[test]
@@ -2265,7 +2384,10 @@ fn orphan_notification_reflects_updated_channel() {
     let txs = drain_tx_psdus(&mut host, 1_100_000);
     assert_eq!(txs.len(), 1);
     let mac = parse_frame(&txs[0]).unwrap();
-    assert_eq!(mac.payload[5], 25, "Realignment must advertise updated channel 25");
+    assert_eq!(
+        mac.payload[5], 25,
+        "Realignment must advertise updated channel 25"
+    );
 }
 
 #[test]
@@ -2373,10 +2495,11 @@ fn mac_tx_sequence_number_wraps_cleanly_fe_ff_00_01() {
             w[1]
         );
     }
-    let has_wrap = seqs
-        .windows(4)
-        .any(|w| w == [0xFE, 0xFF, 0x00, 0x01]);
-    assert!(has_wrap, "Sequence numbers must wrap cleanly across 0xFE->0xFF->0x00->0x01");
+    let has_wrap = seqs.windows(4).any(|w| w == [0xFE, 0xFF, 0x00, 0x01]);
+    assert!(
+        has_wrap,
+        "Sequence numbers must wrap cleanly across 0xFE->0xFF->0x00->0x01"
+    );
 }
 
 #[test]
@@ -2505,7 +2628,11 @@ fn mac_special_short_addresses_0x0000_0xfffe_0xffff_collisions() {
         assert!(
             matches!(
                 ev,
-                HostEvent::IgnoredMacFrame(_) | HostEvent::IndirectPoll { frame_sent: false, .. }
+                HostEvent::IgnoredMacFrame(_)
+                    | HostEvent::IndirectPoll {
+                        frame_sent: false,
+                        ..
+                    }
             ),
             "Special short address 0x{special:04X} must not match any child, got {ev:?}"
         );

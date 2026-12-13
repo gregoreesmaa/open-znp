@@ -143,11 +143,8 @@ impl ZigbeeHost {
                 {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
-                if !self.has_pending_join_capacity_for_parent(
-                    upd.device_ieee,
-                    parent_short,
-                    now_us,
-                ) {
+                if !self.has_pending_join_capacity_for_parent(upd.device_ieee, parent_short, now_us)
+                {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
                 if upd.device_short != COORDINATOR_SHORT_ADDR && upd.device_short < 0xFFF8 {
@@ -511,7 +508,8 @@ impl ZigbeeHost {
                     }
                     self.prev_nwk_incoming_fc.remove(&upd.device_ieee);
                     self.aps_dup_table.remove_src(upd.device_short);
-                    self.shaper.purge_device_queues_keep_groups(upd.device_short);
+                    self.shaper
+                        .purge_device_queues_keep_groups(upd.device_short);
                 }
                 if !has_unique_key && !is_known_well_known {
                     self.record_pending_join_timeout(
@@ -598,18 +596,18 @@ impl ZigbeeHost {
             }
             _ => return,
         };
-        let blocked_by_tclk_collision = self
-            .short_to_ieee
-            .get(&src_addr)
-            .copied()
-            .is_some_and(|existing_ieee| {
-                existing_ieee != ieee
-                    && self
-                        .devices
-                        .get(&existing_ieee)
-                        .and_then(|r| r.link_key)
-                        .is_some()
-            });
+        let blocked_by_tclk_collision =
+            self.short_to_ieee
+                .get(&src_addr)
+                .copied()
+                .is_some_and(|existing_ieee| {
+                    existing_ieee != ieee
+                        && self
+                            .devices
+                            .get(&existing_ieee)
+                            .and_then(|r| r.link_key)
+                            .is_some()
+                });
         if blocked_by_tclk_collision {
             return;
         }

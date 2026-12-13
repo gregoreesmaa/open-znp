@@ -812,7 +812,10 @@ pub struct CanceledTxConfirm {
 }
 
 #[inline]
-pub(super) fn record_canceled_tx_confirm(canceled: &mut Vec<CanceledTxConfirm>, entry: CanceledTxConfirm) {
+pub(super) fn record_canceled_tx_confirm(
+    canceled: &mut Vec<CanceledTxConfirm>,
+    entry: CanceledTxConfirm,
+) {
     const MAX_CANCELED_TX_CONFIRMS: usize = 256;
     if canceled.len() >= MAX_CANCELED_TX_CONFIRMS {
         canceled.remove(0);
@@ -882,7 +885,6 @@ impl StormShaper {
             && matches!(tx.payload[2], 0x04 | 0x05 | 0x06)
     }
 
-
     #[inline]
     pub(super) fn is_uncancelled_state_mutating_tx(tx: &UnicastTx) -> bool {
         if tx.dst_ep != 1 || tx.payload.len() < 3 || (tx.payload[0] & 0x0F) != 0x01 {
@@ -899,9 +901,12 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
-    pub(super) fn is_state_mutating_on_off_or_level(cluster_id: u16, dst_ep: u8, payload: &[u8]) -> bool {
+    pub(super) fn is_state_mutating_on_off_or_level(
+        cluster_id: u16,
+        dst_ep: u8,
+        payload: &[u8],
+    ) -> bool {
         if dst_ep != 1 || payload.len() < 3 || (payload[0] & 0x0F) != 0x01 {
             return false;
         }
@@ -913,7 +918,6 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
     pub(super) fn is_coalesceable_actuator_cmd(cluster_id: u16, cmd_id: u8) -> bool {
         match cluster_id {
@@ -923,7 +927,6 @@ impl StormShaper {
             _ => false,
         }
     }
-
 
     /// Check whether `payload` is a coalesceable absolute ZCL actuator command.
     ///
@@ -947,14 +950,17 @@ impl StormShaper {
         }
     }
 
-
     /// Return `true` if `incoming_cmd_id` semantically supersedes `existing_cmd_id` on `cluster_id`.
     ///
     /// For `ColorControl` (`0x0300`), `MoveToHue` (`0x00`) and `MoveToSaturation` (`0x03`) are
     /// orthogonal axes (`07-5123-08` §5.2.2.3.4 / §5.2.2.3.7, PDF pp. 386–390) and MUST NOT
     /// supersede each other.
     #[inline]
-    pub(super) fn zcl_cmd_supersedes(cluster_id: u16, incoming_cmd_id: u8, existing_cmd_id: u8) -> bool {
+    pub(super) fn zcl_cmd_supersedes(
+        cluster_id: u16,
+        incoming_cmd_id: u8,
+        existing_cmd_id: u8,
+    ) -> bool {
         if cluster_id == CLUSTER_COLOR_CONTROL {
             match (
                 ColorSubKind::from_cmd_id(incoming_cmd_id),
@@ -969,7 +975,6 @@ impl StormShaper {
             true
         }
     }
-
 
     #[inline]
     pub(super) fn coalesceable_nwk_bcast_kind(tx: &BroadcastTx) -> Option<u8> {
@@ -991,14 +996,12 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
     fn is_link_status_1hop(tx: &BroadcastTx) -> bool {
         tx.is_nwk_command
             && tx.radius == 1
             && tx.payload.first().copied() == Some(NWK_CMD_LINK_STATUS)
     }
-
 
     #[inline]
     pub(super) fn classify_groupcast_semantics(tx: &BroadcastTx) -> Option<GroupcastSemantics> {
@@ -1060,7 +1063,6 @@ impl StormShaper {
             .is_some_and(|&fcf| (fcf & 0x10) != 0)
     }
 
-
     #[inline]
     pub(super) fn non_coalesceable_groupcast_id(tx: &BroadcastTx) -> Option<u16> {
         if tx.is_nwk_command {
@@ -1076,7 +1078,6 @@ impl StormShaper {
             None
         }
     }
-
 
     #[inline]
     pub(super) fn classify_non_coalesceable_group_state_mutation(
@@ -1107,7 +1108,6 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
     pub(super) fn classify_broadcast(
         tx: &BroadcastTx,
@@ -1122,5 +1122,4 @@ impl StormShaper {
             None => BroadcastClass::General,
         }
     }
-
 }

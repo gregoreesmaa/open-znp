@@ -252,8 +252,13 @@ fn seed_direct_neighbor_via_device_annce(
         ieee_addr: ieee,
         capability,
     };
-    let mut aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, ZDO_DEVICE_ANNCE, nwk_fc as u8, false)
-        .encode();
+    let mut aps = ApsHeader::zdo(
+        ApsDeliveryMode::Broadcast,
+        ZDO_DEVICE_ANNCE,
+        nwk_fc as u8,
+        false,
+    )
+    .encode();
     aps.extend_from_slice(&annce.encode());
     let rx = build_secured_nwk_rx(
         Addr::Short(short),
@@ -325,7 +330,11 @@ fn ff1_1_factory_reset_multihop_verified_tclk_sed_keeps_transport_key_on_assoc_r
     let poll1 = build_mac_data_req(Addr::Extended(sed_ieee), 2);
     host.handle_spinel_rx(&poll1, 11_000).unwrap();
     let tx1 = extract_stream_raw_psdus(&host.tick(11_000));
-    assert_eq!(tx1.len(), 1, "poll 1 should deliver only Association Response");
+    assert_eq!(
+        tx1.len(),
+        1,
+        "poll 1 should deliver only Association Response"
+    );
     let mac1 = parse_frame(&tx1[0]).unwrap();
     assert_eq!(mac1.payload.first(), Some(&MAC_CMD_ASSOC_RSP));
     assert!(
@@ -337,7 +346,11 @@ fn ff1_1_factory_reset_multihop_verified_tclk_sed_keeps_transport_key_on_assoc_r
     let poll2 = build_mac_data_req(Addr::Extended(sed_ieee), 3);
     host.handle_spinel_rx(&poll2, 12_000).unwrap();
     let tx2 = extract_stream_raw_psdus(&host.tick(12_000));
-    assert_eq!(tx2.len(), 1, "poll 2 must deliver queued Transport-Key(NWK)");
+    assert_eq!(
+        tx2.len(),
+        1,
+        "poll 2 must deliver queued Transport-Key(NWK)"
+    );
     let mac2 = parse_frame(&tx2[0]).unwrap();
     assert_eq!(mac2.prefix.fcf.frame_type, FrameType::Data);
 }
@@ -492,7 +505,8 @@ fn ff2_3_aps_request_key_without_src_ieee_uses_pending_join_during_non_tclk_shor
         device_short: colliding_short,
         status: UpdateDeviceStatus::StandardUnsecuredJoin,
     };
-    host.handle_update_device(router_short, upd, 10_000).unwrap();
+    host.handle_update_device(router_short, upd, 10_000)
+        .unwrap();
     let _ = host.tick(10_000);
 
     // Joiner sends APS-secured Request-Key(TCLK) with BOTH nwk.src_ieee = None AND compact APS aux
@@ -758,10 +772,15 @@ fn ff5_1_zcl_global_color_control_does_not_block_on_off_cancellation() {
         "ZCL Global ColorControl frame must NOT block OnOff cancellation"
     );
     let has_global_read = scheduled.iter().any(|tx| match tx {
-        ScheduledTx::Unicast(u) => u.cluster_id == CLUSTER_COLOR_CONTROL && u.payload == global_read_color,
+        ScheduledTx::Unicast(u) => {
+            u.cluster_id == CLUSTER_COLOR_CONTROL && u.payload == global_read_color
+        }
         _ => false,
     });
-    assert!(has_global_read, "Global ReadAttributes frame must still be delivered");
+    assert!(
+        has_global_read,
+        "Global ReadAttributes frame must still be delivered"
+    );
 
     // 2. Contrast: cluster-specific ColorControl (fcf=0x01) MUST still block OnOff cancellation.
     let mut shaper2 = StormShaper::new(StormShaperConfig::default());
@@ -897,9 +916,13 @@ fn ff11_2_unicast_nwk_forwarding_drops_when_immediate_tx_near_full() {
     // across two 1 s ZDO rate-limit windows (32 + 24 = 56) without draining immediate_tx.
     for i in 0..56u8 {
         let ts = if i < 32 { 300_000 } else { 1_400_000 };
-        let mut zdo =
-            ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_NODE_DESC_REQ, i.wrapping_add(1), false)
-                .encode();
+        let mut zdo = ApsHeader::zdo(
+            ApsDeliveryMode::Unicast,
+            ZDO_NODE_DESC_REQ,
+            i.wrapping_add(1),
+            false,
+        )
+        .encode();
         zdo.extend_from_slice(&[i.wrapping_add(1), 0x00, 0x00]);
         let rx = build_secured_nwk_rx(
             Addr::Short(src_short),
@@ -936,7 +959,11 @@ fn ff11_2_unicast_nwk_forwarding_drops_when_immediate_tx_near_full() {
     assert_eq!(ev, HostEvent::IgnoredMacFrame(FrameType::Data));
 
     let psdus = extract_stream_raw_psdus(&host.tick(1_400_000));
-    assert_eq!(psdus.len(), 56, "forwarded frame must be dropped without pushing or evicting");
+    assert_eq!(
+        psdus.len(),
+        56,
+        "forwarded frame must be dropped without pushing or evicting"
+    );
     for psdu in &psdus {
         let mac = parse_frame(psdu).unwrap();
         assert_ne!(
@@ -988,9 +1015,13 @@ fn ff11_3_non_child_end_device_timeout_req_dropped_even_when_timeout_gt_14_and_h
 
     for i in 0..56u8 {
         let ts = if i < 32 { 20_000 } else { 1_200_000 };
-        let mut zdo =
-            ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_NODE_DESC_REQ, i.wrapping_add(1), false)
-                .encode();
+        let mut zdo = ApsHeader::zdo(
+            ApsDeliveryMode::Unicast,
+            ZDO_NODE_DESC_REQ,
+            i.wrapping_add(1),
+            false,
+        )
+        .encode();
         zdo.extend_from_slice(&[i.wrapping_add(1), 0x00, 0x00]);
         let fill_rx = build_secured_nwk_rx(
             Addr::Short(non_child_short),

@@ -1,0 +1,16 @@
+# Specification Reference Index
+
+`zigbee-host` is a 100% clean-room implementation derived solely from public protocol specifications. This index maps the numbered specification citations (`specs/INDEX.md` `#1`–`#6b`) used in module doc headers across the workspace to their public document identifiers and referenced sections.
+
+> **Note:** This repository contains no proprietary specification PDFs or vendor SDK files. Obtain official copies directly from the Connectivity Standards Alliance (CSA), IEEE, Texas Instruments, and the OpenThread project.
+
+| Ref | Document ID & Revision | Title | Primary Sections Referenced | Workspace Modules |
+| :--- | :--- | :--- | :--- | :--- |
+| **#1** | **CSA `05-3474-23`** (Rev 23.1) | *Zigbee PRO Specification* | §2.2 (APS), §2.4 (ZDP/ZDO), §3.2–3.4 (NWK Framing & Commands), §3.6.3 (Routing & MTORR), §3.6.5–3.6.6 (Broadcasts & BTT), §3.6.11 (End Device Child Aging), §4.3–4.7 (Security Services), Annex D (IEEE 802.15.4 MAC Interface) | `zigbee-host::nwk`, `zigbee-host::aps_zcl`, `zigbee-host::host::zigbee_pro_05_3474::*` |
+| **#2** | **CSA `13-0402-13`** (v1.0) | *Zigbee Base Device Behavior (BDB) Specification* | §8.7–8.8 (Touchlink / Inter-PAN Commissioning), §10.1–10.3 (Trust Center Link Key Exchange, Install Codes, `Verify-Key` / `Confirm-Key`) | `zigbee-host::host::bdb_13_0402::*`, `zigbee-host::security` |
+| **#3** | **CSA `14-0563-19`** (v1.1.2) | *Zigbee Green Power (ZGP) Basic Specification* | Stub NWK Framing (`AppId::SrcId`, `AppId::Ieee`), AES-128-CCM\* Security (`MIC-32`, `ENC-MIC-32`), Replay Protection, §A.3 (Green Power Proxy Basic, EP 242) | `zigbee-host::green_power`, `zigbee-host::host::zgp_14_0563`, `zigbee-ncp::zstack_mt_swra198::mt_gp` |
+| **#4** | **TI `SWRA198`** (Rev 1.178 / R1.19-2020) | *Z-Stack Monitor and Test (MT) API* | §2 (MT Serial Framing & FCS), §3.2 (`MT_AF`), §3.8 (`MT_SYS`), §3.9 (`MT_SAPI`), §3.11 (`MT_UTIL`), §3.12 (`MT_ZDO`), §3.14 (`MT_GREENPOWER`), `MT_APP_CNF` | `zigbee-znp::*`, `zigbee-ncp::zstack_mt_swra198::*`, `zigbee-ncp::ncp::*` |
+| **#5** | **CSA `07-5123-08`** (Rev 8) | *Zigbee Cluster Library (ZCL) Specification* | Ch 2 (General ZCL Framing, Read/Report Attributes, Configure Reporting), Ch 3–5 (On/Off, Level Control, Color Control, Groups), Ch 13 (Touchlink Commissioning Cluster) | `zigbee-host::aps_zcl`, `zigbee-host::host::zcl_07_5123`, `zigbee-host::host::bdb_13_0402::sec8_touchlink` |
+| **#6a** | **IETF `draft-rquattle-spinel-unified-00`** | *Spinel Host-Controller Protocol* | Multi-IID Header (`IID 0` Thread / `IID 1` Zigbee), HDLC-Lite Framing, `PROP_STREAM_RAW`, `PROP_PHY_CHAN`, `PROP_MAC_15_4_*` | `ieee802154-core::spinel`, `zigbee-host::host::spinel_rcp` |
+| **#6b** | **OpenThread `spinel.h`** (`openthread-spinel.h`) | *OpenThread Spinel Protocol Definitions* | `SPINEL_PROP_STREAM_RAW` TX/RX Metadata (`[channel, 4, 0]` / `[channel]`), `SPINEL_PROP_MAC_SRC_MATCH_{SHORT,EXT}_ENTRIES`, `SPINEL_PROP_MAC_SRC_MATCH_ENABLED`, MultiPAN `IID 1` | `ieee802154-core::spinel`, `zigbee-host::host::spinel_rcp` |
+| — | **IEEE Std 802.15.4-2015** | *IEEE Standard for Low-Rate Wireless Networks* | §7.2–7.5 (MAC Frame Format, Beacons, Association, Data Request), Annex B (AES-128-CCM\* Authenticated Encryption & Nonce Construction), CRC-16/CCITT | `ieee802154-core::{frame, aes_ccm, crc}`, `zigbee-host::mac` |

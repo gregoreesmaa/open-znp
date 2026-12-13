@@ -27,7 +27,6 @@ impl StormShaper {
         }
     }
 
-
     /// Return the slice of `btt_tx_us` timestamps still active within the last `BTT_WINDOW_US`.
     #[inline]
     fn active_btt_slice(&self, now_us: u64) -> &[u64] {
@@ -39,7 +38,6 @@ impl StormShaper {
         }
         &self.btt_tx_us[first_valid..self.btt_tx_len]
     }
-
 
     /// Record a coordinator multi-hop broadcast transmission in the 9 s BTT sliding window.
     #[inline]
@@ -54,7 +52,6 @@ impl StormShaper {
         self.last_multihop_bcast_us = Some(now_us);
         self.last_any_bcast_us = Some(now_us);
     }
-
 
     /// Compute the exact timestamp at which a broadcast of `class` becomes eligible to transmit
     /// under the Two-Gear 9-second BTT sliding-window governor.
@@ -141,12 +138,10 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
     pub(super) fn broadcast_item_eligible_at_us(&self, item: &QueuedBroadcast, now_us: u64) -> u64 {
         self.btt_eligible_at_us(item.class, item.enqueued_at_us, now_us)
     }
-
 
     /// Return `true` if `class` is currently blocked by BTT budget (spacing satisfied, but
     /// sliding-window cap prevents emission).
@@ -170,12 +165,10 @@ impl StormShaper {
         }
     }
 
-
     #[inline]
     pub(super) fn is_broadcast_btt_throttled(&self, item: &QueuedBroadcast, now_us: u64) -> bool {
         self.is_btt_throttled(item.class, now_us)
     }
-
 
     #[inline]
     pub(super) fn next_bcast_seq(&mut self) -> u64 {
@@ -183,13 +176,11 @@ impl StormShaper {
         self.bcast_seq
     }
 
-
     /// Return the number of coordinator multi-hop broadcasts currently active in the
     /// 9-second BTT sliding window at `now_us`.
     pub fn active_btt_count(&self, now_us: u64) -> usize {
         self.active_btt_slice(now_us).len()
     }
-
 
     /// Enqueue a NWK broadcast frame subject to the Two-Gear 9-second BTT governor and
     /// absolute-only semantic APS Groupcast coalescing.
@@ -202,13 +193,11 @@ impl StormShaper {
         self.enqueue_broadcast_inner(tx, None)
     }
 
-
     /// Timestamped variant of [`Self::enqueue_broadcast`] that records `enqueued_at_us = Some(now_us)`
     /// immediately (for exact finger-lift settle timing and `next_wakeup_us` before the next `tick`).
     pub fn enqueue_broadcast_at(&mut self, tx: BroadcastTx, now_us: u64) -> bool {
         self.enqueue_broadcast_inner(tx, Some(now_us))
     }
-
 
     fn enqueue_broadcast_inner(&mut self, tx: BroadcastTx, enqueued_at_us: Option<u64>) -> bool {
         if let Some(kind) = Self::coalesceable_nwk_bcast_kind(&tx) {
@@ -742,5 +731,4 @@ impl StormShaper {
         }
         true
     }
-
 }

@@ -40,7 +40,10 @@ typedef void (*zigbee_ncp_tx_fn)(const uint8_t *data, size_t len, void *ctx);
  * Non-volatile storage vtable backing ZNP OSAL and Z-Stack 3.x extended NV items.
  *
  * If both `get` and `set` are NULL, the NCP falls back to an internal in-memory
- * NV store (useful for bring-up and unit tests).
+ * NV store ONLY when built with the `ffi-nv-fallback` Cargo feature (useful for
+ * bring-up and unit tests). When `ffi-nv-fallback` is disabled (such as in
+ * `esp32s3-zigbee-ncp-shim`), a NULL vtable fails closed and `zigbee_ncp_create`
+ * returns NULL.
  */
 typedef struct zigbee_ncp_nv_vtable {
     /** Opaque user context pointer passed as the first argument to every callback. */
@@ -105,13 +108,17 @@ typedef struct zigbee_ncp_nv_vtable {
  * @param tclk_seed_32      Optional pointer to 32-byte CSPRNG seed for per-device
  *                          Trust Center Link Key generation (may be NULL).
  * @param nv                NV storage vtable (pass zero-initialized struct for
- *                          in-memory fallback).
+ *                          in-memory fallback when built with `ffi-nv-fallback`;
+ *                          otherwise fails closed and returns NULL).
  * @param znp_tx_cb         Callback for outbound ZNP MT serial frames (may be NULL).
  * @param znp_tx_ctx        Context pointer for `znp_tx_cb`.
  * @param spinel_tx_cb      Callback for outbound Spinel IID 1 frames to RCP (may be NULL).
  * @param spinel_tx_ctx     Context pointer for `spinel_tx_cb`.
  *
- * @return Newly allocated handle, or NULL on allocation failure.
+ * @return Newly allocated handle, or NULL if `nv` is rejected (NULL vtable
+ *         without `ffi-nv-fallback`). Under `no_std` builds configured with
+ *         `panic = "abort"`, out-of-memory conditions abort via the global
+ *         allocation error handler rather than returning NULL.
  */
 ZigbeeNcpHandle *zigbee_ncp_create(
     uint64_t coordinator_ieee,

@@ -3,6 +3,7 @@ name = "zigbee-ncp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+readme = "../../README.md"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -16,9 +17,9 @@ crate-type = ["rlib"]
 [features]
 default = ["ffi", "ffi-nv-fallback"]
 ffi = []
-ffi-nv-fallback = []
+ffi-nv-fallback = ["ffi"]
 small-crc = ["zigbee-host/small-crc", "ieee802154-core/small-crc"]
-std = ["dep:ctrlc"]
+std = ["dep:ctrlc", "ieee802154-core/std", "zigbee-host/std"]
 
 [[bin]]
 name = "zigbee-ncp-host"

@@ -24,11 +24,10 @@ use zigbee_host::{
 };
 use zigbee_ncp::ZigbeeNcp;
 use zigbee_znp::{
-    af_cmd, bdb_mode, gp_cmd, sys_cmd, util_cmd, zdo_cmd, AfDataRequestRef,
-    AppCnfBdbSetChannelReq, AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtFrame,
-    MtFrameDecoder, MtSubsys, NvStore, SysNvCreateReq, SysNvKeyReq, SysOsalNvDeleteReq,
-    SysOsalNvWriteReq, UtilAssocFindDeviceReq, ZnpServer, ZnpStatus, NV_PANID, NV_PRECFGKEY,
-    NV_SYS_ID_OSAL,
+    af_cmd, bdb_mode, gp_cmd, sys_cmd, util_cmd, zdo_cmd, AfDataRequestRef, AppCnfBdbSetChannelReq,
+    AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtFrame, MtFrameDecoder, MtSubsys, NvStore,
+    SysNvCreateReq, SysNvKeyReq, SysOsalNvDeleteReq, SysOsalNvWriteReq, UtilAssocFindDeviceReq,
+    ZnpServer, ZnpStatus, NV_PANID, NV_PRECFGKEY, NV_SYS_ID_OSAL,
 };
 
 const COORD_IEEE: u64 = 0x0012_4B00_14A5_0024;

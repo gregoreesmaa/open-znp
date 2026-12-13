@@ -323,8 +323,7 @@ impl GlobalNonceUniquenessOracle {
             let aps_slice: &[u8];
 
             if nwk_hdr.frame_ctrl.security {
-                let Ok((aux, _aux_len)) =
-                    NwkAuxSecHeader::parse(&mac.payload[nwk_hdr_len..])
+                let Ok((aux, _aux_len)) = NwkAuxSecHeader::parse(&mac.payload[nwk_hdr_len..])
                 else {
                     continue;
                 };
@@ -369,8 +368,7 @@ impl GlobalNonceUniquenessOracle {
             if nwk_hdr.frame_ctrl.frame_type == zigbee_host::nwk::NwkFrameType::Data {
                 if let Ok((aps_hdr, aps_hdr_len)) = ApsHeader::parse(aps_slice) {
                     if aps_hdr.security && aps_slice.len() > aps_hdr_len {
-                        if let Ok((aps_aux, _)) =
-                            NwkAuxSecHeader::parse(&aps_slice[aps_hdr_len..])
+                        if let Ok((aps_aux, _)) = NwkAuxSecHeader::parse(&aps_slice[aps_hdr_len..])
                         {
                             let aps_src_ieee = aps_aux.source_ieee.unwrap_or(default_src_ieee);
                             let mut matched_aps_key: Option<[u8; 16]> = None;
@@ -426,12 +424,7 @@ fn send_znp<N: NvStore>(ncp: &mut ZigbeeNcp<N>, frame: &MtFrame, now_us: u64) ->
     decode_znp_frames(&ncp.drain_znp_tx())
 }
 
-fn form_network<N: NvStore>(
-    ncp: &mut ZigbeeNcp<N>,
-    pan_id: u16,
-    nwk_key: [u8; 16],
-    now_us: u64,
-) {
+fn form_network<N: NvStore>(ncp: &mut ZigbeeNcp<N>, pan_id: u16, nwk_key: [u8; 16], now_us: u64) {
     let writes = [
         (NV_PANID, pan_id.to_le_bytes().to_vec()),
         (NV_EXTENDED_PAN_ID, COORD_IEEE.to_le_bytes().to_vec()),
@@ -848,7 +841,12 @@ impl ZStackBackupFuzzer {
         let nwk_key = KEY_0;
         let tclk_seed = self.rng.next_bytes_16();
 
-        nv.set(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID, &TEST_PAN_ID.to_le_bytes());
+        nv.set(
+            NV_SYS_ID_OSAL,
+            NV_PANID,
+            NV_OSAL_SUB_ID,
+            &TEST_PAN_ID.to_le_bytes(),
+        );
         nv.set(
             NV_SYS_ID_OSAL,
             NV_EXTENDED_PAN_ID,
@@ -865,7 +863,12 @@ impl ZStackBackupFuzzer {
         let mut active_info = [0u8; 17];
         active_info[0] = 3; // key seq 3
         active_info[1..17].copy_from_slice(&nwk_key);
-        nv.set(NV_SYS_ID_OSAL, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, &active_info);
+        nv.set(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ACTIVE_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &active_info,
+        );
         nv.set(NV_SYS_ID_OSAL, NV_TCLK_SEED, NV_OSAL_SUB_ID, &tclk_seed);
 
         let mut addrmgr_idx: u16 = 0;
@@ -1043,7 +1046,12 @@ impl KeyRotationTimeline {
         let mut active = [0u8; 17];
         active[0] = initial_seq;
         active[1..17].copy_from_slice(&initial_key);
-        nv.set(NV_SYS_ID_OSAL, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, &active);
+        nv.set(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ACTIVE_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &active,
+        );
 
         let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, Some(TEST_TCLK_SEED));
         form_network(&mut ncp, TEST_PAN_ID, initial_key, 1_000);
@@ -1295,11 +1303,7 @@ fn area1_crash_journal_every_write_and_torn_write_nonce_uniqueness() {
 
     // 6. Soft reset (SYS_RESET_REQ type=1 soft).
     now_us += 100_000;
-    let _ = send_znp(
-        &mut ncp,
-        &SysResetReq { reset_type: 1 }.to_frame(),
-        now_us,
-    );
+    let _ = send_znp(&mut ncp, &SysResetReq { reset_type: 1 }.to_frame(), now_us);
     sync_oracle_checkpoints(&ncp, &oracle, &mut oracle_at_op);
 
     let journal_len = ncp.server().nv().journal.len();
@@ -1410,11 +1414,7 @@ fn area1_crash_journal_every_write_and_torn_write_nonce_uniqueness() {
                 );
             }
             if let Some(torn_flip) = master_nv.fork_torn_at(op_idx, false) {
-                verify_fork(
-                    torn_flip,
-                    pre_oracle,
-                    &format!("torn-flip@op={op_idx}"),
-                );
+                verify_fork(torn_flip, pre_oracle, &format!("torn-flip@op={op_idx}"));
             }
         }
     }
@@ -1454,14 +1454,22 @@ fn area1_boot_read_fault_recovery_all_7_nv_items_and_backoff_healing() {
     let baseline_aps_fc = ncp0.host().unwrap().aps_frame_counter();
     let golden_nv = ncp0.server().nv().clone_clean();
     let golden_snap_bytes = golden_nv
-        .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT)
+        .get(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT,
+        )
         .expect("golden snapshot persisted");
 
     // All 7 NV items read during `handle_form_network`:
     // (key, triggers_fc_block)
     let seven_items: [(NvKey, &str, bool); 7] = [
         (
-            (NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT),
+            (
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+            ),
             "NV_ITEM_HOST_SNAPSHOT",
             true,
         ),
@@ -1475,7 +1483,11 @@ fn area1_boot_read_fault_recovery_all_7_nv_items_and_backoff_healing() {
             "EX_NWK_SEC_MATERIAL_TABLE",
             true,
         ),
-        ((NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID), "NV_NWKKEY", true),
+        (
+            (NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID),
+            "NV_NWKKEY",
+            true,
+        ),
         (
             (NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID),
             "NV_PRECFGKEY",
@@ -1501,10 +1513,11 @@ fn area1_boot_read_fault_recovery_all_7_nv_items_and_backoff_healing() {
         // Snapshot write MUST be blocked on ANY of the 7 boot-read faults.
         ncp.flush_persistence(105_000);
         assert_eq!(
-            ncp.server()
-                .nv()
-                .data
-                .get(&(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT)),
+            ncp.server().nv().data.get(&(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT
+            )),
             Some(&golden_snap_bytes),
             "{name}: snapshot_write_blocked must prevent overwriting golden snapshot"
         );
@@ -1580,10 +1593,11 @@ fn area1_single_tick_burst_at_hard_limit_minus_one_and_immediate_crash() {
     let mut oracle = GlobalNonceUniquenessOracle::new(vec![KEY_0], vec![]);
 
     // Block NV_ITEM_HOST_FC writes so persisted_nwk_fc stays frozen while in-RAM FC advances.
-    ncp.server_mut()
-        .nv_mut()
-        .fail_try_set
-        .insert((NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC));
+    ncp.server_mut().nv_mut().fail_try_set.insert((
+        NV_SYS_ID_INTERNAL,
+        NV_ITEM_HOST_FC,
+        NV_SUB_HOST_FC,
+    ));
 
     // Advance right up to `persisted_nwk_fc + FC_PERSIST_HARD_LIMIT - 1`.
     let target_before_burst = persisted_nwk_fc + FC_PERSIST_HARD_LIMIT - 1;
@@ -1635,7 +1649,8 @@ fn area1_single_tick_burst_at_hard_limit_minus_one_and_immediate_crash() {
     oracle.ingest_spinel_frames(&boot_sp, COORD_IEEE, "post-crash:boot");
 
     assert!(
-        reboot_ncp.host().unwrap().nwk_frame_counter() >= persisted_nwk_fc + SNAPSHOT_FC_SAFETY_JUMP,
+        reboot_ncp.host().unwrap().nwk_frame_counter()
+            >= persisted_nwk_fc + SNAPSHOT_FC_SAFETY_JUMP,
         "post-crash FC must jump by +SNAPSHOT_FC_SAFETY_JUMP above persisted_nwk_fc"
     );
     for i in 0u8..10 {
@@ -1937,7 +1952,11 @@ fn area3_heterogeneous_backup_restore_fuzzer_path_a_and_b() {
             .iter()
             .find(|e| e.ieee_addr == dev.ieee)
             .expect("direct ED in snapshot");
-        assert!(entry.is_end_device, "device {:#06X} must be end device", dev.short_addr);
+        assert!(
+            entry.is_end_device,
+            "device {:#06X} must be end device",
+            dev.short_addr
+        );
         assert_eq!(
             entry.rx_on_when_idle, dev.rx_on_when_idle,
             "device {:#06X} rx_on_when_idle mismatch",
@@ -1977,11 +1996,7 @@ fn area3_backup_restore_fault_injection_fail_closed_and_heal() {
             "EX_APS_KEY_DATA_TABLE[3] (max txFrmCntr)",
             true,
         ),
-        (
-            (NV_SYS_ID_ZSTACK, EX_ADDRMGR, 0),
-            "EX_ADDRMGR[0]",
-            false,
-        ),
+        ((NV_SYS_ID_ZSTACK, EX_ADDRMGR, 0), "EX_ADDRMGR[0]", false),
         (
             (NV_SYS_ID_ZSTACK, EX_DEVICE_LIST, 0),
             "EX_DEVICE_LIST[0]",
@@ -2003,7 +2018,11 @@ fn area3_backup_restore_fault_injection_fail_closed_and_heal() {
         assert!(
             ncp.server()
                 .nv()
-                .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT)
+                .get(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    NV_SUB_HOST_SNAPSHOT
+                )
                 .is_none(),
             "{label}: snapshot must remain unwritten while backup read faulted"
         );
@@ -2112,11 +2131,7 @@ fn area3_zstack_backup_full_export_restore_round_trip() {
     }
 
     fn read_osal_nv<N: NvStore>(ncp: &mut ZigbeeNcp<N>, id: u16) -> Option<Vec<u8>> {
-        let rsps = send_znp(
-            ncp,
-            &SysOsalNvReadReq { id, offset: 0 }.to_frame(),
-            51_000,
-        );
+        let rsps = send_znp(ncp, &SysOsalNvReadReq { id, offset: 0 }.to_frame(), 51_000);
         let srsp = rsps.iter().find(|f| {
             f.cmd_type == MtCmdType::Srsp
                 && f.subsys == MtSubsys::Sys
@@ -2146,8 +2161,13 @@ fn area3_zstack_backup_full_export_restore_round_trip() {
             exported_nv.set(NV_SYS_ID_OSAL, osal_id, NV_OSAL_SUB_ID, &val);
         }
     }
-    if let Some(sec_mat) = read_sys_nv(&mut ncp1, NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, 12)
-    {
+    if let Some(sec_mat) = read_sys_nv(
+        &mut ncp1,
+        NV_SYS_ID_ZSTACK,
+        EX_NWK_SEC_MATERIAL_TABLE,
+        0,
+        12,
+    ) {
         exported_nv.set(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat);
     }
     for sub in 0u16..16 {
@@ -2273,7 +2293,10 @@ fn area4_nwk_and_aps_fc_exhaustion_boundary_matrix() {
             ZnpStatus::Success.as_u8(),
             "NWK TX at FC={expected_fc} must succeed"
         );
-        assert!(!sp.is_empty(), "NWK TX at FC={expected_fc} must emit a Spinel frame");
+        assert!(
+            !sp.is_empty(),
+            "NWK TX at FC={expected_fc} must emit a Spinel frame"
+        );
         let dec_sp = decode_spinel_frame(&sp[0]).expect("decode spinel");
         let mac = parse_frame(dec_sp.payload).expect("parse mac");
         let dec = decrypt_nwk_frame(mac.payload, &KEY_0, Some(COORD_IEEE)).expect("decrypt");
@@ -2285,7 +2308,8 @@ fn area4_nwk_and_aps_fc_exhaustion_boundary_matrix() {
     assert_eq!(ncp.host().unwrap().nwk_frame_counter(), u32::MAX);
 
     // At u32::MAX, NWK TX MUST fail closed and NOT wrap!
-    let (st_exhausted, sp_exhausted) = send_af_unicast(&mut ncp, router_short, 0xFE, now_us + 2_000);
+    let (st_exhausted, sp_exhausted) =
+        send_af_unicast(&mut ncp, router_short, 0xFE, now_us + 2_000);
     assert_ne!(
         st_exhausted,
         ZnpStatus::Success.as_u8(),
@@ -2316,8 +2340,7 @@ fn area4_nwk_and_aps_fc_exhaustion_boundary_matrix() {
     // Part B: Start at u32::MAX - 1030, TX 530 frames (reaching u32::MAX - 500, crossing
     // FC_PERSIST_STEP = 512), flush, then cold-reboot: +SNAPSHOT_FC_SAFETY_JUMP (+1024)
     // must saturate cleanly to u32::MAX without wrapping!
-    let mut ncp_sat =
-        ZigbeeNcp::new(CrashJournalNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
+    let mut ncp_sat = ZigbeeNcp::new(CrashJournalNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
     ncp_sat.set_initial_frame_counters(u32::MAX - 1_030, u32::MAX - 500);
     form_network(&mut ncp_sat, TEST_PAN_ID, KEY_0, 1_000);
     register_router_neighbor(
@@ -2387,26 +2410,27 @@ fn area4_rx_fc_zero_first_frame_boundary_and_persistence() {
         .import_backup_device(dev_short, dev_ieee, Some(dev_tclk));
 
     // --- NWK FC = 0 ---
-    let send_nwk_rx = |ncp: &mut ZigbeeNcp<CrashJournalNvStore>, fc: u32, seq: u8, t: u64| -> bool {
-        let psdu = build_encrypted_zcl_psdu(
-            TEST_PAN_ID,
-            dev_short,
-            dev_ieee,
-            &KEY_0,
-            0,
-            fc,
-            seq,
-            seq,
-            &[0x18, seq, 0x0A, 0x00, 0x00, 0x10, 0x01],
-        );
-        let _ = ncp.drain_znp_tx();
-        let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu), t);
-        decode_znp_frames(&ncp.drain_znp_tx()).iter().any(|f| {
-            f.cmd_type == MtCmdType::Areq
-                && f.subsys == MtSubsys::Af
-                && f.cmd1 == af_cmd::INCOMING_MSG
-        })
-    };
+    let send_nwk_rx =
+        |ncp: &mut ZigbeeNcp<CrashJournalNvStore>, fc: u32, seq: u8, t: u64| -> bool {
+            let psdu = build_encrypted_zcl_psdu(
+                TEST_PAN_ID,
+                dev_short,
+                dev_ieee,
+                &KEY_0,
+                0,
+                fc,
+                seq,
+                seq,
+                &[0x18, seq, 0x0A, 0x00, 0x00, 0x10, 0x01],
+            );
+            let _ = ncp.drain_znp_tx();
+            let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu), t);
+            decode_znp_frames(&ncp.drain_znp_tx()).iter().any(|f| {
+                f.cmd_type == MtCmdType::Areq
+                    && f.subsys == MtSubsys::Af
+                    && f.cmd1 == af_cmd::INCOMING_MSG
+            })
+        };
 
     assert!(
         send_nwk_rx(&mut ncp, 0, 1, 10_000),
@@ -2419,26 +2443,30 @@ fn area4_rx_fc_zero_first_frame_boundary_and_persistence() {
 
     // --- APS FC = 0 ---
     ncp.host_mut().unwrap().permit_join(120, 20_000);
-    let send_aps_rx =
-        |ncp: &mut ZigbeeNcp<CrashJournalNvStore>, nwk_fc: u32, aps_fc: u32, seq: u8, t: u64| -> bool {
-            let psdu = build_aps_secured_update_device_psdu(
-                TEST_PAN_ID,
-                dev_short,
-                dev_ieee,
-                &KEY_0,
-                0,
-                nwk_fc,
-                seq,
-                &dev_tclk,
-                aps_fc,
-                seq,
-                0x0015_8D00_FACE_0000 + u64::from(seq),
-                0x7200 + u16::from(seq),
-            );
-            let _ = ncp.drain_spinel_tx();
-            let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu), t);
-            !ncp.drain_spinel_tx().is_empty()
-        };
+    let send_aps_rx = |ncp: &mut ZigbeeNcp<CrashJournalNvStore>,
+                       nwk_fc: u32,
+                       aps_fc: u32,
+                       seq: u8,
+                       t: u64|
+     -> bool {
+        let psdu = build_aps_secured_update_device_psdu(
+            TEST_PAN_ID,
+            dev_short,
+            dev_ieee,
+            &KEY_0,
+            0,
+            nwk_fc,
+            seq,
+            &dev_tclk,
+            aps_fc,
+            seq,
+            0x0015_8D00_FACE_0000 + u64::from(seq),
+            0x7200 + u16::from(seq),
+        );
+        let _ = ncp.drain_spinel_tx();
+        let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu), t);
+        !ncp.drain_spinel_tx().is_empty()
+    };
 
     assert!(
         send_aps_rx(&mut ncp, 1, 0, 10, 25_000),
@@ -2481,7 +2509,11 @@ fn area4_rx_fc_zero_first_frame_boundary_and_persistence() {
     let raw_snap = ncp
         .server()
         .nv()
-        .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT)
+        .get(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT,
+        )
         .expect("snapshot present");
     let decoded_snap = decode_snapshot(&raw_snap).expect("decode snapshot");
     let d1_snap = decoded_snap

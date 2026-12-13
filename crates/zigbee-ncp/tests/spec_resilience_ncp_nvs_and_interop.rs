@@ -39,14 +39,13 @@ use zigbee_host::nwk::{
 use zigbee_host::{HostEvent, SNAPSHOT_FC_SAFETY_JUMP};
 use zigbee_ncp::{ZigbeeNcp, NV_ITEM_HOST_FC};
 use zigbee_znp::{
-    af_cmd, bdb_mode, sys_cmd, AfDataConfirm, AfDataRequest, AfDataRequestExt,
-    AfDataRequestSrcRtg, AfInterPanCtlReq, AfRegisterReq, AppCnfBdbSetChannelReq,
-    AppCnfBdbStartCommissioningReq, InterPanCtlCmd, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys,
-    NvStore, SysNvReadReq, SysOsalNvReadExtReq, SysOsalNvReadReq, SysOsalNvWriteReq, SysResetReq,
-    ZnpStatus, EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_NWK_SEC_MATERIAL_TABLE, EX_TCLK_TABLE,
-    MAX_PAYLOAD_LEN, NV_APS_LINK_KEY_TABLE, NV_CHANLIST, NV_EXTADDR, NV_NIB, NV_NWKKEY,
-    NV_NWK_ACTIVE_KEY_INFO, NV_PANID, NV_PRECFGKEY, NV_STARTUP_OPTION, NV_SYS_ID_ZSTACK,
-    NV_TCLK_SEED,
+    af_cmd, bdb_mode, sys_cmd, AfDataConfirm, AfDataRequest, AfDataRequestExt, AfDataRequestSrcRtg,
+    AfInterPanCtlReq, AfRegisterReq, AppCnfBdbSetChannelReq, AppCnfBdbStartCommissioningReq,
+    InterPanCtlCmd, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, NvStore, SysNvReadReq,
+    SysOsalNvReadExtReq, SysOsalNvReadReq, SysOsalNvWriteReq, SysResetReq, ZnpStatus, EX_ADDRMGR,
+    EX_APS_KEY_DATA_TABLE, EX_NWK_SEC_MATERIAL_TABLE, EX_TCLK_TABLE, MAX_PAYLOAD_LEN,
+    NV_APS_LINK_KEY_TABLE, NV_CHANLIST, NV_EXTADDR, NV_NIB, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO,
+    NV_PANID, NV_PRECFGKEY, NV_STARTUP_OPTION, NV_SYS_ID_ZSTACK, NV_TCLK_SEED,
 };
 
 const COORD_IEEE: u64 = 0x0012_4B00_CAFE_0001;
@@ -901,8 +900,8 @@ fn tclk_verified_snapshot_write_failure_sets_dirty_and_recovers_after_backoff() 
 // ===========================================================================
 
 #[test]
-fn post_key_rotation_nwk_fc_reset_detected_and_persisted_immediately_without_saturating_sub_blindness()
-{
+fn post_key_rotation_nwk_fc_reset_detected_and_persisted_immediately_without_saturating_sub_blindness(
+) {
     let t0 = 1_000_000u64;
     let mut ncp = form_fresh_ncp(t0);
 
@@ -959,12 +958,9 @@ fn post_key_rotation_power_loss_reboot_never_reuses_nonce_and_preserves_sec_mate
     // Seed EX_NWK_SEC_MATERIAL_TABLE[0] (12 bytes) as Z2M/Z-Stack does.
     let mut sec_mat = [0u8; 12];
     sec_mat[0..4].copy_from_slice(&500u32.to_le_bytes());
-    ncp.server_mut().nv_mut().set(
-        NV_SYS_ID_ZSTACK,
-        EX_NWK_SEC_MATERIAL_TABLE,
-        0,
-        &sec_mat,
-    );
+    ncp.server_mut()
+        .nv_mut()
+        .set(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat);
 
     // Advance NWK FC to 10_000 and persist (mirrors 10_000 into EX_NWK_SEC_MATERIAL_TABLE[0..4]).
     ncp.host_mut().unwrap().raise_nwk_frame_counter(10_000);
@@ -974,7 +970,8 @@ fn post_key_rotation_power_loss_reboot_never_reuses_nonce_and_preserves_sec_mate
         .nv()
         .get(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0)
         .unwrap();
-    let hwm_before = u32::from_le_bytes([stored_sec[0], stored_sec[1], stored_sec[2], stored_sec[3]]);
+    let hwm_before =
+        u32::from_le_bytes([stored_sec[0], stored_sec[1], stored_sec[2], stored_sec[3]]);
     assert_eq!(hwm_before, 10_000);
 
     // Rotate key to KEY_1 (seq 1) and advance new key FC to 600.
@@ -1072,10 +1069,7 @@ fn post_key_rotation_fc_hard_limit_blocks_tx_if_nv_write_fails_on_rotated_low_fc
         .nv_mut()
         .fail_try_set
         .remove(&FaultNvStore::fc_key());
-    let req2 = AfDataRequest {
-        trans_id: 2,
-        ..req
-    };
+    let req2 = AfDataRequest { trans_id: 2, ..req };
     let rsps2 = send_mt(&mut ncp, &req2.to_frame(), t0 + 6_000_000);
     let confirms2 = extract_af_confirms(&rsps2);
     assert_eq!(confirms2.len(), 1);
@@ -1159,7 +1153,11 @@ fn live_nv_read_overlay_on_sec_material_table_reports_max_of_stored_and_live_fc(
 
     // Flush to mirror 12_345 into EX_NWK_SEC_MATERIAL_TABLE, then rotate key (live FC -> 1).
     ncp.flush_persistence(t0 + 200_000);
-    let _ = ncp.host_mut().unwrap().rotate_network_key(KEY_1, 1).unwrap();
+    let _ = ncp
+        .host_mut()
+        .unwrap()
+        .rotate_network_key(KEY_1, 1)
+        .unwrap();
     let rsps2 = send_mt(&mut ncp, &read_req.to_frame(), t0 + 300_000);
     let srsp2 = rsps2
         .iter()
@@ -1215,7 +1213,9 @@ fn zstack_backup_exports_rx_frm_cntr_at_ex_aps_key_data_table_bytes_20_to_24() {
         0x11,
         0x12,
     );
-    let _ = ncp.feed_spinel_frame(&rx, t0 + 100_000).expect("feed APS rx");
+    let _ = ncp
+        .feed_spinel_frame(&rx, t0 + 100_000)
+        .expect("feed APS rx");
     let _ = ncp.drain_spinel_tx();
     let _ = ncp.drain_znp_tx();
 
@@ -1372,7 +1372,8 @@ fn zstack_backup_restore_path_a_ex_tclk_table_restores_incoming_aps_fc_and_rejec
 }
 
 #[test]
-fn zstack_backup_restore_path_b_ex_aps_key_data_table_restores_incoming_aps_fc_and_rejects_replay() {
+fn zstack_backup_restore_path_b_ex_aps_key_data_table_restores_incoming_aps_fc_and_rejects_replay()
+{
     let mut nv = FaultNvStore::new();
     nv.set_osal(NV_PANID, &TEST_PAN_ID.to_le_bytes());
     nv.set_osal(NV_PRECFGKEY, &KEY_0);
@@ -1545,7 +1546,12 @@ fn zstack_backup_full_export_then_import_round_trip_preserves_rx_frm_cntr_anti_r
     nv2.set_osal(NV_EXTADDR, &COORD_IEEE.to_le_bytes());
     nv2.set(NV_SYS_ID_ZSTACK, EX_ADDRMGR, 0, &addrmgr_bytes);
     nv2.set_osal(NV_APS_LINK_KEY_TABLE, &lkt_chunk[..7]);
-    nv2.set(NV_SYS_ID_ZSTACK, EX_APS_KEY_DATA_TABLE, key_nv_id, &kd_bytes);
+    nv2.set(
+        NV_SYS_ID_ZSTACK,
+        EX_APS_KEY_DATA_TABLE,
+        key_nv_id,
+        &kd_bytes,
+    );
 
     let mut ncp2 = cold_reboot_from(nv2, t0 + 1_000_000);
     assert!(ncp2.host().unwrap().has_verified_tclk(dev_ieee));
@@ -1899,11 +1905,7 @@ fn silent_sed_deferred_indirect_retry_does_not_stall_unicast_pacing_to_active_ro
         radius: 30,
         data: vec![0x01, 0x01, 0x01],
     };
-    let _ = send_mt(
-        &mut ncp,
-        &sed_req.to_frame(),
-        t0,
-    );
+    let _ = send_mt(&mut ncp, &sed_req.to_frame(), t0);
     assert_eq!(ncp.host().unwrap().indirect_tx_len(sed_ieee), 1);
     let _ = ncp.drain_spinel_tx();
 
@@ -1926,11 +1928,7 @@ fn silent_sed_deferred_indirect_retry_does_not_stall_unicast_pacing_to_active_ro
         radius: 30,
         data: vec![0x01, 0x02, 0x00],
     };
-    let _ = send_mt(
-        &mut ncp,
-        &router_req.to_frame(),
-        t_retry + 1_000,
-    );
+    let _ = send_mt(&mut ncp, &router_req.to_frame(), t_retry + 1_000);
     let spinel_tx = ncp.drain_spinel_tx();
     let sent_to_router = spinel_tx.iter().any(|raw| {
         decode_spinel_frame(raw).ok().is_some_and(|sp| {
@@ -1947,8 +1945,8 @@ fn silent_sed_deferred_indirect_retry_does_not_stall_unicast_pacing_to_active_ro
 }
 
 #[test]
-fn silent_sed_15s_pending_af_confirm_timeout_emits_aps_no_ack_and_purges_indirect_tx_no_phantom_at_16s()
-{
+fn silent_sed_15s_pending_af_confirm_timeout_emits_aps_no_ack_and_purges_indirect_tx_no_phantom_at_16s(
+) {
     let t0 = 10_000_000u64;
     let mut ncp = form_fresh_ncp(t0);
 
@@ -1972,11 +1970,7 @@ fn silent_sed_15s_pending_af_confirm_timeout_emits_aps_no_ack_and_purges_indirec
         radius: 30,
         data: vec![0x01, 0x01, 0x01],
     };
-    let rsps = send_mt(
-        &mut ncp,
-        &sed_req.to_frame(),
-        t0,
-    );
+    let rsps = send_mt(&mut ncp, &sed_req.to_frame(), t0);
     assert!(
         extract_af_confirms(&rsps).is_empty(),
         "APS-ACK confirm must be async"
@@ -2064,11 +2058,7 @@ fn silent_sed_waking_before_15s_receives_buffered_frame_and_acks_successfully() 
         radius: 30,
         data: vec![0x01, 0x01, 0x01],
     };
-    let _ = send_mt(
-        &mut ncp,
-        &sed_req.to_frame(),
-        t0,
-    );
+    let _ = send_mt(&mut ncp, &sed_req.to_frame(), t0);
     let _ = ncp.drain_spinel_tx();
 
     // Advance to t0 + 10 s (still within 15 s window) and have SED poll.
@@ -2089,7 +2079,8 @@ fn silent_sed_waking_before_15s_receives_buffered_frame_and_acks_successfully() 
                     if mac.prefix.fcf.frame_type == FrameType::Data
                         && mac.prefix.dst_addr == Addr::Short(sed_short)
                     {
-                        if let Ok(dec_nwk) = decrypt_nwk_frame(mac.payload, &KEY_0, Some(COORD_IEEE))
+                        if let Ok(dec_nwk) =
+                            decrypt_nwk_frame(mac.payload, &KEY_0, Some(COORD_IEEE))
                         {
                             if let Ok((aps_hdr, _)) = ApsHeader::parse(&dec_nwk.payload) {
                                 delivered_aps = Some(aps_hdr);
@@ -2168,11 +2159,7 @@ fn silent_sed_multiple_queued_frames_purge_only_expired_aps_counter_preserving_n
         radius: 30,
         data: vec![0x00, 0x01, 0x00, 0x04, 0x00],
     };
-    let _ = send_mt(
-        &mut ncp,
-        &req1.to_frame(),
-        t0,
-    );
+    let _ = send_mt(&mut ncp, &req1.to_frame(), t0);
 
     // Frame 2 at t0 + 10 s (so at t0 + 15.1 s Frame 1 is expired while Frame 2 is 5.1 s old).
     let req2 = AfDataRequest {
@@ -2180,11 +2167,7 @@ fn silent_sed_multiple_queued_frames_purge_only_expired_aps_counter_preserving_n
         data: vec![0x00, 0x02, 0x00, 0x05, 0x00],
         ..req1
     };
-    let _ = send_mt(
-        &mut ncp,
-        &req2.to_frame(),
-        t0 + 10_000_000,
-    );
+    let _ = send_mt(&mut ncp, &req2.to_frame(), t0 + 10_000_000);
     assert!(ncp.host().unwrap().indirect_tx_len(sed_ieee) >= 1);
     let _ = ncp.drain_spinel_tx();
     let _ = ncp.drain_znp_tx();
@@ -2292,11 +2275,7 @@ fn interpan_tx_refreshes_30s_watchdog_ttl() {
         radius: 1,
         data: vec![0x11, 0x01, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0x02, 0x33],
     };
-    let _ = send_mt(
-        &mut ncp,
-        &ip_tx.to_frame(),
-        t_tx,
-    );
+    let _ = send_mt(&mut ncp, &ip_tx.to_frame(), t_tx);
     let _ = ncp.drain_spinel_tx();
 
     // At t0 + 35 s (35 s after Set, 15 s after TX): still active!
@@ -2346,7 +2325,10 @@ fn interpan_clr_and_host_disconnect_clear_interpan_and_cancel_watchdog() {
 
     // Case A: Clr restores home channel immediately and cancels watchdog.
     assert_eq!(send_interpan_set(&mut ncp, 25, t0), vec![25]);
-    assert_eq!(send_interpan_clr(&mut ncp, t0 + 5_000_000), vec![HOME_CHANNEL]);
+    assert_eq!(
+        send_interpan_clr(&mut ncp, t0 + 5_000_000),
+        vec![HOME_CHANNEL]
+    );
     assert_eq!(ncp.server().interpan_channel(), None);
     ncp.tick(t0 + 45_000_000);
     assert!(
@@ -2448,7 +2430,11 @@ fn sys_reset_req_clear_state_erases_network_and_nvs_state_cleanly() {
     assert!(ncp
         .server()
         .nv()
-        .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT)
+        .get(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT
+        )
         .is_some());
 
     // Set NV_STARTUP_OPTION = 0x02 (STARTOPT_CLEAR_STATE) and send SYS_RESET_REQ.
@@ -2468,7 +2454,11 @@ fn sys_reset_req_clear_state_erases_network_and_nvs_state_cleanly() {
 
     let nv = ncp.server().nv();
     assert!(nv
-        .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT)
+        .get(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT
+        )
         .is_none());
     assert!(nv.get_osal(NV_NIB).is_none());
     assert!(nv.get_osal(NV_NWK_ACTIVE_KEY_INFO).is_none());
@@ -2534,7 +2524,11 @@ fn mt_frame_decoder_max_length_250_byte_payload_and_back_to_back_byte_at_a_time(
     let f_max = MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, max_payload);
 
     // 251-byte payload must fail try_encode cleanly.
-    let over = MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, vec![0u8; MAX_PAYLOAD_LEN + 1]);
+    let over = MtFrame::sreq(
+        MtSubsys::Af,
+        af_cmd::DATA_REQUEST,
+        vec![0u8; MAX_PAYLOAD_LEN + 1],
+    );
     assert!(over.try_encode().is_err());
 
     let expected = vec![f_empty.clone(), f_max.clone(), f_one.clone(), f_max.clone()];
@@ -2617,11 +2611,7 @@ fn af_data_request_and_ext_exact_max_payload_accepted_and_plus_one_rejected_clea
             radius: 30,
             data: vec![0xAA; max_len],
         };
-        let rsps_ok = send_mt(
-            &mut ncp,
-            &ok_req.to_frame(),
-            now,
-        );
+        let rsps_ok = send_mt(&mut ncp, &ok_req.to_frame(), now);
         let confirms_ok = extract_af_confirms(&rsps_ok);
         assert_eq!(
             confirms_ok.len(),
@@ -2642,11 +2632,7 @@ fn af_data_request_and_ext_exact_max_payload_accepted_and_plus_one_rejected_clea
             data: vec![0xBB; max_len + 1],
             ..ok_req
         };
-        let rsps_bad = send_mt(
-            &mut ncp,
-            &bad_req.to_frame(),
-            now,
-        );
+        let rsps_bad = send_mt(&mut ncp, &bad_req.to_frame(), now);
         let confirms_bad = extract_af_confirms(&rsps_bad);
         assert_eq!(confirms_bad.len(), 1);
         assert_eq!(
@@ -2673,11 +2659,7 @@ fn af_data_request_and_ext_exact_max_payload_accepted_and_plus_one_rejected_clea
             radius: 30,
             data: vec![0xCC; max_len],
         };
-        let rsps_ext_ok = send_mt(
-            &mut ncp,
-            &ok_ext.to_frame(),
-            now,
-        );
+        let rsps_ext_ok = send_mt(&mut ncp, &ok_ext.to_frame(), now);
         let confirms_ext_ok = extract_af_confirms(&rsps_ext_ok);
         assert_eq!(confirms_ext_ok.len(), 1);
         assert_eq!(confirms_ext_ok[0].status, ZnpStatus::Success.as_u8());
@@ -2689,11 +2671,7 @@ fn af_data_request_and_ext_exact_max_payload_accepted_and_plus_one_rejected_clea
             data: vec![0xDD; max_len + 1],
             ..ok_ext
         };
-        let rsps_ext_bad = send_mt(
-            &mut ncp,
-            &bad_ext.to_frame(),
-            now,
-        );
+        let rsps_ext_bad = send_mt(&mut ncp, &bad_ext.to_frame(), now);
         let confirms_ext_bad = extract_af_confirms(&rsps_ext_bad);
         assert_eq!(confirms_ext_bad.len(), 1);
         assert_eq!(
@@ -2730,11 +2708,7 @@ fn af_data_request_and_ext_exact_max_payload_accepted_and_plus_one_rejected_clea
         relay_list: relays.clone(),
         data: vec![0xEE; max_sr],
     };
-    let rsps_sr_ok = send_mt(
-        &mut ncp,
-        &sr_ok.to_frame(),
-        now,
-    );
+    let rsps_sr_ok = send_mt(&mut ncp, &sr_ok.to_frame(), now);
     assert_eq!(
         extract_af_confirms(&rsps_sr_ok)[0].status,
         ZnpStatus::Success.as_u8()
@@ -2745,11 +2719,7 @@ fn af_data_request_and_ext_exact_max_payload_accepted_and_plus_one_rejected_clea
         data: vec![0xFF; max_sr + 1],
         ..sr_ok
     };
-    let rsps_sr_bad = send_mt(
-        &mut ncp,
-        &sr_bad.to_frame(),
-        now + 50_000,
-    );
+    let rsps_sr_bad = send_mt(&mut ncp, &sr_bad.to_frame(), now + 50_000);
     assert_eq!(
         extract_af_confirms(&rsps_sr_bad)[0].status,
         ZnpStatus::InvalidParam.as_u8()
@@ -2781,11 +2751,7 @@ fn af_data_request_groupcast_and_broadcast_exact_max_payload_boundary() {
         radius: 30,
         data: vec![0x11; max_grp_payload],
     };
-    let rsps_ok = send_mt(
-        &mut ncp,
-        &grp_ok.to_frame(),
-        t0 + 100_000,
-    );
+    let rsps_ok = send_mt(&mut ncp, &grp_ok.to_frame(), t0 + 100_000);
     assert_eq!(
         extract_af_confirms(&rsps_ok)[0].status,
         ZnpStatus::Success.as_u8()
@@ -2796,11 +2762,7 @@ fn af_data_request_groupcast_and_broadcast_exact_max_payload_boundary() {
         data: vec![0x22; max_grp_payload + 1],
         ..grp_ok
     };
-    let rsps_bad = send_mt(
-        &mut ncp,
-        &grp_bad.to_frame(),
-        t0 + 200_000,
-    );
+    let rsps_bad = send_mt(&mut ncp, &grp_bad.to_frame(), t0 + 200_000);
     assert_eq!(
         extract_af_confirms(&rsps_bad)[0].status,
         ZnpStatus::InvalidParam.as_u8()
@@ -2835,11 +2797,7 @@ fn af_data_request_groupcast_and_broadcast_exact_max_payload_boundary() {
         radius: 30,
         data: vec![0x33; max_bcast_payload],
     };
-    let rsps_bok = send_mt(
-        &mut ncp,
-        &bcast_ok.to_frame(),
-        t0 + 300_000,
-    );
+    let rsps_bok = send_mt(&mut ncp, &bcast_ok.to_frame(), t0 + 300_000);
     assert_eq!(
         extract_af_confirms(&rsps_bok)[0].status,
         ZnpStatus::Success.as_u8()
@@ -2850,11 +2808,7 @@ fn af_data_request_groupcast_and_broadcast_exact_max_payload_boundary() {
         data: vec![0x44; max_bcast_payload + 1],
         ..bcast_ok
     };
-    let rsps_bbad = send_mt(
-        &mut ncp,
-        &bcast_bad.to_frame(),
-        t0 + 400_000,
-    );
+    let rsps_bbad = send_mt(&mut ncp, &bcast_bad.to_frame(), t0 + 400_000);
     assert_eq!(
         extract_af_confirms(&rsps_bbad)[0].status,
         ZnpStatus::InvalidParam.as_u8()
@@ -2873,11 +2827,7 @@ fn af_data_request_groupcast_and_broadcast_exact_max_payload_boundary() {
         radius: 1,
         data: vec![0x55; 120],
     };
-    let rsps_ip = send_mt(
-        &mut ncp,
-        &ip_oversized.to_frame(),
-        t0 + 500_000,
-    );
+    let rsps_ip = send_mt(&mut ncp, &ip_oversized.to_frame(), t0 + 500_000);
     let ip_confirms = extract_af_confirms(&rsps_ip);
     assert_eq!(ip_confirms.len(), 1);
     assert_ne!(ip_confirms[0].status, ZnpStatus::Success.as_u8());

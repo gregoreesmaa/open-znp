@@ -2213,10 +2213,9 @@ impl ZigbeeHost {
             ));
         }
         for ieee in ext_entries {
-            frames.push(self.encode_spinel_insert(
-                SpinelProp::MacSrcMatchExtEntries,
-                &ieee.to_be_bytes(),
-            ));
+            frames.push(
+                self.encode_spinel_insert(SpinelProp::MacSrcMatchExtEntries, &ieee.to_be_bytes()),
+            );
         }
         frames
     }

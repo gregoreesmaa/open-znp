@@ -465,13 +465,28 @@ fn spinel_s3_2_uint21_exact_1byte_2byte_3byte_encoding_boundaries() {
 #[test]
 fn spinel_s3_2_uint21_rejects_above_max_and_all_buffer_underflows() {
     let mut buf = [0u8; 4];
-    assert_eq!(encode_uint21(MAX_UINT21 + 1, &mut buf), Err(SpinelError::InvalidUint21));
-    assert_eq!(encode_uint21(u32::MAX, &mut buf), Err(SpinelError::InvalidUint21));
+    assert_eq!(
+        encode_uint21(MAX_UINT21 + 1, &mut buf),
+        Err(SpinelError::InvalidUint21)
+    );
+    assert_eq!(
+        encode_uint21(u32::MAX, &mut buf),
+        Err(SpinelError::InvalidUint21)
+    );
 
     assert_eq!(encode_uint21(0, &mut []), Err(SpinelError::BufferTooSmall));
-    assert_eq!(encode_uint21(0x80, &mut [0u8; 1]), Err(SpinelError::BufferTooSmall));
-    assert_eq!(encode_uint21(0x4000, &mut [0u8; 2]), Err(SpinelError::BufferTooSmall));
-    assert_eq!(encode_uint21(MAX_UINT21, &mut [0u8; 2]), Err(SpinelError::BufferTooSmall));
+    assert_eq!(
+        encode_uint21(0x80, &mut [0u8; 1]),
+        Err(SpinelError::BufferTooSmall)
+    );
+    assert_eq!(
+        encode_uint21(0x4000, &mut [0u8; 2]),
+        Err(SpinelError::BufferTooSmall)
+    );
+    assert_eq!(
+        encode_uint21(MAX_UINT21, &mut [0u8; 2]),
+        Err(SpinelError::BufferTooSmall)
+    );
 }
 
 #[test]
@@ -487,11 +502,19 @@ fn spinel_s3_2_uint21_rejects_overlong_and_4byte_varint_and_truncated() {
         &[0xFF, 0xFF, 0xFF, 0x7F],
     ];
     for bytes in invalid {
-        assert_eq!(decode_uint21(bytes), Err(SpinelError::InvalidUint21), "input={bytes:02x?}");
+        assert_eq!(
+            decode_uint21(bytes),
+            Err(SpinelError::InvalidUint21),
+            "input={bytes:02x?}"
+        );
     }
     let truncated: &[&[u8]] = &[&[], &[0x80], &[0xFF], &[0x80, 0x80], &[0xFF, 0xFF]];
     for bytes in truncated {
-        assert_eq!(decode_uint21(bytes), Err(SpinelError::TooShort), "input={bytes:02x?}");
+        assert_eq!(
+            decode_uint21(bytes),
+            Err(SpinelError::TooShort),
+            "input={bytes:02x?}"
+        );
     }
 }
 
@@ -541,7 +564,10 @@ fn spinel_s4_cmd_enum_every_standard_and_vendor_id_and_has_prop() {
         assert_eq!(cmd.has_prop(), has_prop);
     }
     for unknown in [9u32, 10, 18, 21, 22, 23, 0x3BFF, 0x3C01, MAX_UINT21] {
-        assert_eq!(SpinelCmd::from_u32(unknown), Err(SpinelError::UnknownCmd(unknown)));
+        assert_eq!(
+            SpinelCmd::from_u32(unknown),
+            Err(SpinelError::UnknownCmd(unknown))
+        );
     }
 }
 
@@ -602,7 +628,10 @@ fn spinel_s5_prop_enum_every_core_phy_mac_stream_rcp_thread_vendor_id() {
         assert_eq!(prop.to_u32(), id, "to_u32({prop:?})");
     }
     for unknown_id in [4u32, 6, 7, 35, 51, 112, 114, 0x3FFF, MAX_UINT21] {
-        assert_eq!(SpinelProp::from_u32(unknown_id), SpinelProp::Unknown(unknown_id));
+        assert_eq!(
+            SpinelProp::from_u32(unknown_id),
+            SpinelProp::Unknown(unknown_id)
+        );
         assert_eq!(SpinelProp::Unknown(unknown_id).to_u32(), unknown_id);
     }
 }
@@ -632,14 +661,29 @@ fn spinel_s5_radio_caps_bitmask_matches_openthread_radio_h() {
 #[test]
 fn spinel_s2_frame_codec_rejects_empty_bad_header_unknown_cmd_truncated_prop() {
     assert_eq!(decode_spinel_frame(&[]), Err(SpinelError::TooShort));
-    assert_eq!(decode_spinel_frame(&[0x00, 0x00]), Err(SpinelError::InvalidHeader));
-    assert_eq!(decode_spinel_frame(&[0xC0, 0x00]), Err(SpinelError::InvalidHeader));
+    assert_eq!(
+        decode_spinel_frame(&[0x00, 0x00]),
+        Err(SpinelError::InvalidHeader)
+    );
+    assert_eq!(
+        decode_spinel_frame(&[0xC0, 0x00]),
+        Err(SpinelError::InvalidHeader)
+    );
     assert_eq!(decode_spinel_frame(&[0x80]), Err(SpinelError::TooShort));
-    assert_eq!(decode_spinel_frame(&[0x80, 9]), Err(SpinelError::UnknownCmd(9)));
+    assert_eq!(
+        decode_spinel_frame(&[0x80, 9]),
+        Err(SpinelError::UnknownCmd(9))
+    );
     // PropValueGet requires a property ID after cmd.
-    assert_eq!(decode_spinel_frame(&[0x81, 0x02]), Err(SpinelError::TooShort));
+    assert_eq!(
+        decode_spinel_frame(&[0x81, 0x02]),
+        Err(SpinelError::TooShort)
+    );
     // Truncated 2-byte property ID.
-    assert_eq!(decode_spinel_frame(&[0x81, 0x02, 0x80]), Err(SpinelError::TooShort));
+    assert_eq!(
+        decode_spinel_frame(&[0x81, 0x02, 0x80]),
+        Err(SpinelError::TooShort)
+    );
 
     // Encode prop presence mismatch.
     let mut buf = [0u8; 16];
@@ -649,7 +693,10 @@ fn spinel_s2_frame_codec_rejects_empty_bad_header_unknown_cmd_truncated_prop() {
         prop: Some(SpinelProp::LastStatus),
         payload: &[],
     };
-    assert_eq!(encode_spinel_frame(&bad_with_prop, &mut buf), Err(SpinelError::InvalidHeader));
+    assert_eq!(
+        encode_spinel_frame(&bad_with_prop, &mut buf),
+        Err(SpinelError::InvalidHeader)
+    );
 
     let bad_without_prop = SpinelFrame {
         header: SpinelHeader::new(Iid::Zigbee, 1),
@@ -657,7 +704,10 @@ fn spinel_s2_frame_codec_rejects_empty_bad_header_unknown_cmd_truncated_prop() {
         prop: None,
         payload: &[],
     };
-    assert_eq!(encode_spinel_frame(&bad_without_prop, &mut buf), Err(SpinelError::InvalidHeader));
+    assert_eq!(
+        encode_spinel_frame(&bad_without_prop, &mut buf),
+        Err(SpinelError::InvalidHeader)
+    );
 }
 
 #[test]
@@ -738,7 +788,16 @@ fn hdlc_lite_rfc1662_needs_escape_exact_five_octets() {
 
 #[test]
 fn hdlc_lite_encode_buffer_too_small_at_every_length() {
-    let payload = [0x81, 0x06, 0x71, HDLC_FLAG, HDLC_ESCAPE, HDLC_XON, HDLC_XOFF, HDLC_VENDOR];
+    let payload = [
+        0x81,
+        0x06,
+        0x71,
+        HDLC_FLAG,
+        HDLC_ESCAPE,
+        HDLC_XON,
+        HDLC_XOFF,
+        HDLC_VENDOR,
+    ];
     let mut full = [0u8; 64];
     let exact_len = encode_hdlc(&payload, &mut full).expect("encode_hdlc");
     for cap in 0..exact_len {
@@ -840,7 +899,10 @@ fn hdlc_lite_decoder_reset_clears_overflow_and_escape_state() {
 fn hdlc_lite_decoder_implicit_start_without_leading_flag() {
     // Strip leading 0x7E flag: decoder in Idle state must accept implicit frame start
     // (both unescaped and escaped first octet).
-    for payload in [&[0x91, 0x03, 0x21, 0x0F][..], &[HDLC_XON, 0x03, 0x21, 0x0F][..]] {
+    for payload in [
+        &[0x91, 0x03, 0x21, 0x0F][..],
+        &[HDLC_XON, 0x03, 0x21, 0x0F][..],
+    ] {
         let mut wire = [0u8; 32];
         let wn = encode_hdlc(payload, &mut wire).expect("encode");
         let no_lead = &wire[1..wn];
@@ -882,7 +944,9 @@ fn hdlc_lite_crc16_ccitt_fcs_good_residual_and_known_vectors() {
 
 #[test]
 fn stream_raw_tx_codec_all_channels_11_to_26_and_all_bool_flags() {
-    let psdu = [0x41, 0x88, 0x01, 0x62, 0x1A, 0x00, 0x00, 0x34, 0x12, 0xAA, 0xBB];
+    let psdu = [
+        0x41, 0x88, 0x01, 0x62, 0x1A, 0x00, 0x00, 0x34, 0x12, 0xAA, 0xBB,
+    ];
     for ch in 11u8..=26 {
         let bits = ch - 11; // 0..=15 covers all 16 combinations of the 4 booleans
         let meta = StreamRawTxMeta {
@@ -945,7 +1009,10 @@ fn stream_raw_tx_decoder_partial_metadata_0_to_15_bytes_defaults() {
 fn stream_raw_tx_codec_error_paths_truncated_and_buffer_too_small() {
     assert_eq!(decode_stream_raw_tx(&[]), Err(SpinelError::TooShort));
     assert_eq!(decode_stream_raw_tx(&[0x05]), Err(SpinelError::TooShort));
-    assert_eq!(decode_stream_raw_tx(&[0x05, 0x00, 1, 2, 3, 4]), Err(SpinelError::TooShort));
+    assert_eq!(
+        decode_stream_raw_tx(&[0x05, 0x00, 1, 2, 3, 4]),
+        Err(SpinelError::TooShort)
+    );
 
     let psdu = [0x01, 0x02, 0x03];
     let meta = StreamRawTxMeta {
@@ -982,7 +1049,10 @@ fn stream_raw_rx_codec_full_vs_compact_with_and_without_acked_sec() {
     assert_eq!(nf, psdu.len() + STREAM_RAW_RX_META_OVERHEAD);
     assert_eq!(nc, psdu.len() + STREAM_RAW_RX_META_OVERHEAD_NO_ACK_SEC);
     assert_eq!(decode_stream_raw_rx(&buf_full[..nf]), Ok((&psdu[..], meta)));
-    assert_eq!(decode_stream_raw_rx(&buf_compact[..nc]), Ok((&psdu[..], meta)));
+    assert_eq!(
+        decode_stream_raw_rx(&buf_compact[..nc]),
+        Ok((&psdu[..], meta))
+    );
 
     // When ACKED_SEC is set, compact mode MUST include the trailing 7-byte t(C L) struct.
     meta.flags = SPINEL_MD_FLAG_ACKED_SEC;
@@ -990,7 +1060,10 @@ fn stream_raw_rx_codec_full_vs_compact_with_and_without_acked_sec() {
     meta.ack_frame_counter = 0x1122_3344;
     let nc_sec = encode_stream_raw_rx_compact(&psdu, &meta, &mut buf_compact).expect("compact sec");
     assert_eq!(nc_sec, psdu.len() + STREAM_RAW_RX_META_OVERHEAD);
-    assert_eq!(decode_stream_raw_rx(&buf_compact[..nc_sec]), Ok((&psdu[..], meta)));
+    assert_eq!(
+        decode_stream_raw_rx(&buf_compact[..nc_sec]),
+        Ok((&psdu[..], meta))
+    );
 }
 
 #[test]
@@ -1040,11 +1113,17 @@ fn stream_raw_rx_decoder_optional_trailing_structs_and_truncation() {
     assert_eq!(m0.rx_error, 0);
 
     // 1 byte of trailing garbage after t(C C X) -> TooShort.
-    assert_eq!(decode_stream_raw_rx(&buf[..without_vendor + 1]), Err(SpinelError::TooShort));
+    assert_eq!(
+        decode_stream_raw_rx(&buf[..without_vendor + 1]),
+        Err(SpinelError::TooShort)
+    );
 
     // 1 byte of trailing garbage after vendor struct -> TooShort.
     let after_vendor = without_vendor + 3;
-    assert_eq!(decode_stream_raw_rx(&buf[..after_vendor + 1]), Err(SpinelError::TooShort));
+    assert_eq!(
+        decode_stream_raw_rx(&buf[..after_vendor + 1]),
+        Err(SpinelError::TooShort)
+    );
 
     // Truncated ack_sec struct (ack_len = 3 < 5) -> TooShort.
     let mut bad_ack = buf[..after_vendor].to_vec();
@@ -1055,7 +1134,10 @@ fn stream_raw_rx_decoder_optional_trailing_structs_and_truncation() {
     let mut empty_ack = buf[..after_vendor].to_vec();
     empty_ack.extend_from_slice(&[0, 0]);
     let (_, m_empty_ack) = decode_stream_raw_rx(&empty_ack).expect("empty ack struct");
-    assert_eq!((m_empty_ack.ack_key_id, m_empty_ack.ack_frame_counter), (0, 0));
+    assert_eq!(
+        (m_empty_ack.ack_key_id, m_empty_ack.ack_frame_counter),
+        (0, 0)
+    );
 
     // struct_len < 10 -> TooShort.
     let mut bad_slen = buf[..full_len].to_vec();
@@ -1101,8 +1183,13 @@ fn ncp_stream_raw_rx_drops_bad_fcs_tx_loopback_and_nonzero_rx_error() {
         meta.flags = flags;
         meta.rx_error = rx_error;
         let sp = wrap_stream_raw_rx(&psdu, Some(&meta));
-        let ev = ncp.feed_spinel_frame(&sp, 5_000 + u64::from(fc) * 100).expect("ok");
-        assert!(ev.is_none(), "expected drop for flags={flags:#x} rx_error={rx_error}");
+        let ev = ncp
+            .feed_spinel_frame(&sp, 5_000 + u64::from(fc) * 100)
+            .expect("ok");
+        assert!(
+            ev.is_none(),
+            "expected drop for flags={flags:#x} rx_error={rx_error}"
+        );
         assert!(extract_af_incoming(&ncp.drain_znp_tx()).is_empty());
     }
 }
@@ -1132,7 +1219,9 @@ fn ncp_stream_raw_rx_accepts_dupe_acked_fp_acked_sec_flags() {
         let mut meta = default_rx_meta(-55, 100);
         meta.flags = flags;
         let sp = wrap_stream_raw_rx(&psdu, Some(&meta));
-        let ev = ncp.feed_spinel_frame(&sp, 10_000 + u64::from(fc) * 100).expect("ok");
+        let ev = ncp
+            .feed_spinel_frame(&sp, 10_000 + u64::from(fc) * 100)
+            .expect("ok");
         assert!(matches!(ev, Some(HostEvent::ZclFrame { .. })));
         assert_eq!(extract_af_incoming(&ncp.drain_znp_tx()).len(), 1);
     }
@@ -1167,10 +1256,15 @@ fn ncp_stream_raw_rx_rssi_to_lqi_e2e_boundary_points() {
         );
         let meta = default_rx_meta(rssi, raw_lqi);
         let sp = wrap_stream_raw_rx(&psdu, Some(&meta));
-        let _ = ncp.feed_spinel_frame(&sp, 20_000 + u64::from(fc) * 100).expect("ok");
+        let _ = ncp
+            .feed_spinel_frame(&sp, 20_000 + u64::from(fc) * 100)
+            .expect("ok");
         let msgs = extract_af_incoming(&ncp.drain_znp_tx());
         assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].link_quality, expected, "rssi={rssi} raw_lqi={raw_lqi}");
+        assert_eq!(
+            msgs[0].link_quality, expected,
+            "rssi={rssi} raw_lqi={raw_lqi}"
+        );
     }
 }
 
@@ -1238,7 +1332,11 @@ fn ncp_phy_tx_power_clamping_full_i8_range_to_minus20_plus20() {
     let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
     for req_dbm in [-128i8, -21, -20, -1, 0, 5, 20, 21, 127] {
         let expected = req_dbm.clamp(-20, 20);
-        let znp = send_znp(&mut ncp, &SysSetTxPowerReq { tx_power: req_dbm }.to_frame(), 5_000);
+        let znp = send_znp(
+            &mut ncp,
+            &SysSetTxPowerReq { tx_power: req_dbm }.to_frame(),
+            5_000,
+        );
         assert_eq!(znp.len(), 1);
         assert_eq!(znp[0].payload[0] as i8, expected, "SRSP for {req_dbm}");
         let sp = ncp.drain_spinel_tx();
@@ -1328,7 +1426,10 @@ fn ncp_feed_spinel_malformed_frames_return_err() {
     // Wrong IIDs: Thread(0), Control(2), Reserved(3).
     for iid in [Iid::Thread, Iid::Control, Iid::Reserved] {
         let frame = encode_spinel_last_status_1byte(iid, 0, SPINEL_STATUS_OK);
-        assert_eq!(ncp.feed_spinel_frame(&frame, 5_000), Err(HostError::WrongIid(iid)));
+        assert_eq!(
+            ncp.feed_spinel_frame(&frame, 5_000),
+            Err(HostError::WrongIid(iid))
+        );
     }
 }
 
@@ -1343,7 +1444,10 @@ fn e2e_af_data_request_unicast_no_ack_spinel_ok_1byte_vs_3byte_last_status() {
     add_router_device(&mut ncp, 0x1234, DEV1_IEEE, 2_000);
 
     let (znp0, sp0) = send_unicast_af(&mut ncp, 0x1234, 0x42, 0x00, 5_000);
-    assert!(extract_af_confirms(&znp0).is_empty(), "confirm must wait for TX-done");
+    assert!(
+        extract_af_confirms(&znp0).is_empty(),
+        "confirm must wait for TX-done"
+    );
     let tx_tid = decode_spinel_frame(&sp0[0]).expect("decode").header.tid;
     assert!((1..=15).contains(&tx_tid));
 
@@ -1452,7 +1556,13 @@ fn e2e_af_data_request_unicast_ack_request_resolves_only_on_aps_ack() {
     let psdu = build_encrypted_aps_psdu(TEST_PAN_ID, 0x1234, DEV1_IEEE, 10, 10, &ack_hdr.encode());
     let sp_ack = wrap_stream_raw_rx(&psdu, Some(&default_rx_meta(-50, 200)));
     let ev = ncp.feed_spinel_frame(&sp_ack, 5_200).expect("feed aps ack");
-    assert!(matches!(ev, Some(HostEvent::ApsAck { matched_in_flight: true, .. })));
+    assert!(matches!(
+        ev,
+        Some(HostEvent::ApsAck {
+            matched_in_flight: true,
+            ..
+        })
+    ));
     let confirms = extract_af_confirms(&ncp.drain_znp_tx());
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0].status, ZnpStatus::Success.as_u8());
@@ -1486,7 +1596,10 @@ fn e2e_af_data_request_en_security_0x40_fails_closed_with_aps_security_fail() {
     add_router_device(&mut ncp, 0x1234, DEV1_IEEE, 2_000);
 
     let (znp, sp) = send_unicast_af(&mut ncp, 0x1234, 0x77, 0x40, 5_000);
-    assert!(sp.is_empty(), "must not emit plaintext RF frame when AF_EN_SECURITY is set");
+    assert!(
+        sp.is_empty(),
+        "must not emit plaintext RF frame when AF_EN_SECURITY is set"
+    );
     let confirms = extract_af_confirms(&znp);
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0].status, ZnpStatus::ApsSecurityFail.as_u8());
@@ -1516,7 +1629,10 @@ fn e2e_af_data_request_ext_ieee_addr_mode_resolves_known_and_fails_unknown() {
     let sp = ncp.drain_spinel_tx();
     assert!(!sp.is_empty());
     let tid = decode_spinel_frame(&sp[0]).expect("decode").header.tid;
-    let _ = ncp.feed_spinel_frame(&encode_spinel_last_status_3byte(Iid::Zigbee, tid, 0, 0, 0), 5_100);
+    let _ = ncp.feed_spinel_frame(
+        &encode_spinel_last_status_3byte(Iid::Zigbee, tid, 0, 0, 0),
+        5_100,
+    );
     let confirms = extract_af_confirms(&ncp.drain_znp_tx());
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0].status, ZnpStatus::Success.as_u8());
@@ -1558,7 +1674,10 @@ fn e2e_af_data_request_ext_groupcast_and_broadcast_deliver_confirm_on_last_statu
     assert!(extract_af_confirms(&ncp.drain_znp_tx()).is_empty());
     let sp_g = ncp.drain_spinel_tx();
     let tid_g = decode_spinel_frame(&sp_g[0]).expect("decode").header.tid;
-    let _ = ncp.feed_spinel_frame(&encode_spinel_last_status_3byte(Iid::Zigbee, tid_g, 0, 0, 0), 5_100);
+    let _ = ncp.feed_spinel_frame(
+        &encode_spinel_last_status_3byte(Iid::Zigbee, tid_g, 0, 0, 0),
+        5_100,
+    );
     let cg = extract_af_confirms(&ncp.drain_znp_tx());
     assert_eq!(cg.len(), 1);
     assert_eq!(cg[0].status, ZnpStatus::Success.as_u8());
@@ -1615,7 +1734,10 @@ fn e2e_af_data_request_src_rtg_sends_source_routed_nwk_frame_and_confirms() {
     let sp = ncp.drain_spinel_tx();
     assert!(!sp.is_empty());
     let tid = decode_spinel_frame(&sp[0]).expect("decode").header.tid;
-    let _ = ncp.feed_spinel_frame(&encode_spinel_last_status_3byte(Iid::Zigbee, tid, 0, 0, 0), 5_100);
+    let _ = ncp.feed_spinel_frame(
+        &encode_spinel_last_status_3byte(Iid::Zigbee, tid, 0, 0, 0),
+        5_100,
+    );
     let confirms = extract_af_confirms(&ncp.drain_znp_tx());
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0].status, ZnpStatus::Success.as_u8());
@@ -1637,7 +1759,8 @@ fn e2e_af_data_request_interpan_foreign_pan_uses_interpan_channel_and_confirms()
     );
     let sp_ch = ncp.drain_spinel_tx();
     assert!(sp_ch.iter().any(|f| {
-        decode_spinel_frame(f).is_ok_and(|s| s.prop == Some(SpinelProp::PhyChan) && s.payload == [20])
+        decode_spinel_frame(f)
+            .is_ok_and(|s| s.prop == Some(SpinelProp::PhyChan) && s.payload == [20])
     }));
 
     let mut bc = [0u8; 8];
@@ -1722,11 +1845,21 @@ fn e2e_af_register_and_delete_sync_endpoints_with_host() {
         5_000,
     );
     assert!(ncp.server().endpoints().contains_key(&11));
-    assert!(ncp.host().expect("host").local_endpoints().iter().any(|e| e.endpoint == 11));
+    assert!(ncp
+        .host()
+        .expect("host")
+        .local_endpoints()
+        .iter()
+        .any(|e| e.endpoint == 11));
 
     let _ = send_znp(&mut ncp, &AfDeleteReq { endpoint: 11 }.to_frame(), 6_000);
     assert!(!ncp.server().endpoints().contains_key(&11));
-    assert!(!ncp.host().expect("host").local_endpoints().iter().any(|e| e.endpoint == 11));
+    assert!(!ncp
+        .host()
+        .expect("host")
+        .local_endpoints()
+        .iter()
+        .any(|e| e.endpoint == 11));
 }
 
 #[test]
@@ -1743,7 +1876,10 @@ fn e2e_af_pending_confirm_queue_64_cap_evicts_oldest_with_buffer_full() {
             }
         }
     }
-    assert!(evicted_buffer_full, "exceeding 64 pending AF_ACK_REQUEST confirms must evict with BufferFull");
+    assert!(
+        evicted_buffer_full,
+        "exceeding 64 pending AF_ACK_REQUEST confirms must evict with BufferFull"
+    );
 }
 
 #[test]
@@ -1771,7 +1907,10 @@ fn e2e_af_non_ack_confirm_timeout_15s_emits_mac_channel_access_failure() {
     ncp.tick(6_000 + 15_000_000);
     let confirms = extract_af_confirms(&ncp.drain_znp_tx());
     assert_eq!(confirms.len(), 1);
-    assert_eq!(confirms[0].status, ZnpStatus::MacChannelAccessFailure.as_u8());
+    assert_eq!(
+        confirms[0].status,
+        ZnpStatus::MacChannelAccessFailure.as_u8()
+    );
     assert_eq!(confirms[0].trans_id, 0x91);
 }
 
@@ -1791,7 +1930,10 @@ fn e2e_af_spinel_tx_confirm_2s_timeout_reclaims_tid_and_confirms_cca_failure() {
     ncp.tick(10_000 + 2_000_000);
     let confirms = extract_af_confirms(&ncp.drain_znp_tx());
     assert_eq!(confirms.len(), 1);
-    assert_eq!(confirms[0].status, ZnpStatus::MacChannelAccessFailure.as_u8());
+    assert_eq!(
+        confirms[0].status,
+        ZnpStatus::MacChannelAccessFailure.as_u8()
+    );
     assert_eq!(confirms[0].trans_id, 0xA1);
 }
 
@@ -1874,12 +2016,23 @@ fn e2e_af_interpan_incoming_emits_af_incoming_msg_ext() {
 fn e2e_zdo_local_node_desc_req_to_coord_returns_typed_areq_no_rf() {
     let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
     // ZDO_NODE_DESC_REQ (0x2502): [dst_addr(2), nwk_addr_of_interest(2)]
-    let req = MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NODE_DESC_REQ, vec![0x00, 0x00, 0x00, 0x00]);
+    let req = MtFrame::sreq(
+        MtSubsys::Zdo,
+        zdo_cmd::NODE_DESC_REQ,
+        vec![0x00, 0x00, 0x00, 0x00],
+    );
     let rsp = send_znp(&mut ncp, &req, 5_000);
-    assert!(ncp.drain_spinel_tx().is_empty(), "local coord ZDO must not emit RF");
+    assert!(
+        ncp.drain_spinel_tx().is_empty(),
+        "local coord ZDO must not emit RF"
+    );
     let areq = rsp
         .iter()
-        .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::NODE_DESC_RSP)
+        .find(|f| {
+            f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Zdo
+                && f.cmd1 == zdo_cmd::NODE_DESC_RSP
+        })
         .expect("ZDO_NODE_DESC_RSP");
     // SWRA198 §3.12.2.3: SrcAddr(2) + Status(1) + NwkAddr(2) + NodeDescriptor(13) = 18 bytes
     assert!(areq.payload.len() >= 18);
@@ -1891,7 +2044,11 @@ fn e2e_zdo_local_node_desc_req_to_coord_returns_typed_areq_no_rf() {
 fn e2e_zdo_local_active_ep_and_simple_desc_req_reflect_registered_endpoints() {
     let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
     // ZDO_ACTIVE_EP_REQ (0x2505)
-    let ep_req = MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::ACTIVE_EP_REQ, vec![0x00, 0x00, 0x00, 0x00]);
+    let ep_req = MtFrame::sreq(
+        MtSubsys::Zdo,
+        zdo_cmd::ACTIVE_EP_REQ,
+        vec![0x00, 0x00, 0x00, 0x00],
+    );
     let ep_rsp = send_znp(&mut ncp, &ep_req, 5_000);
     assert!(ncp.drain_spinel_tx().is_empty());
     let ep_areq = ep_rsp
@@ -1903,7 +2060,11 @@ fn e2e_zdo_local_active_ep_and_simple_desc_req_reflect_registered_endpoints() {
     assert!(ep_areq.payload[6..6 + ep_count].contains(&1));
 
     // ZDO_SIMPLE_DESC_REQ (0x2504): [dst(2), nwk_addr(2), endpoint(1)]
-    let sd_req = MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, vec![0x00, 0x00, 0x00, 0x00, 1]);
+    let sd_req = MtFrame::sreq(
+        MtSubsys::Zdo,
+        zdo_cmd::SIMPLE_DESC_REQ,
+        vec![0x00, 0x00, 0x00, 0x00, 1],
+    );
     let sd_rsp = send_znp(&mut ncp, &sd_req, 5_100);
     assert!(ncp.drain_spinel_tx().is_empty());
     let sd_areq = sd_rsp
@@ -1994,15 +2155,26 @@ fn e2e_zdo_remote_node_desc_req_emits_ota_spinel_and_bridges_incoming_rsp() {
     add_router_device(&mut ncp, 0x1234, DEV1_IEEE, 2_000);
 
     // Register ZDO_MSG_CB for Node_Desc_rsp (0x8002)
-    let _ = send_znp(&mut ncp, &ZdoMsgCbRegisterReq { cluster_id: 0x8002 }.to_frame(), 3_000);
+    let _ = send_znp(
+        &mut ncp,
+        &ZdoMsgCbRegisterReq { cluster_id: 0x8002 }.to_frame(),
+        3_000,
+    );
 
     // Send remote ZDO_NODE_DESC_REQ to 0x1234 -> emits Spinel RF frame.
     let _ = send_znp(
         &mut ncp,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NODE_DESC_REQ, vec![0x34, 0x12, 0x34, 0x12]),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::NODE_DESC_REQ,
+            vec![0x34, 0x12, 0x34, 0x12],
+        ),
         5_000,
     );
-    assert!(!ncp.drain_spinel_tx().is_empty(), "remote ZDO must emit Spinel RF");
+    assert!(
+        !ncp.drain_spinel_tx().is_empty(),
+        "remote ZDO must emit Spinel RF"
+    );
 
     // Feed simulated OTA ZDO Node_Desc_rsp (cluster 0x8002, src_ep=0, dst_ep=0).
     let aps = ApsHeader {
@@ -2081,7 +2253,9 @@ fn e2e_zdo_remote_nwk_addr_rsp_swaps_startindex_and_numassocdev_per_swra198() {
     aps_bytes.extend_from_slice(&0x2222u16.to_le_bytes());
 
     let psdu = build_encrypted_aps_psdu(TEST_PAN_ID, 0x1234, DEV1_IEEE, 11, 11, &aps_bytes);
-    let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu, None), 6_000).expect("ok");
+    let _ = ncp
+        .feed_spinel_frame(&wrap_stream_raw_rx(&psdu, None), 6_000)
+        .expect("ok");
     let znp = decode_znp(&ncp.drain_znp_tx());
     let rsp = znp
         .iter()
@@ -2126,8 +2300,14 @@ fn e2e_zdo_remote_nwk_addr_rsp_short_11_and_12_byte_bodies_padded_to_13() {
         if *body_len == 12 {
             aps_bytes.push(0x03); // truncated numAssocDev with no startIndex
         }
-        let psdu = build_encrypted_aps_psdu(TEST_PAN_ID, 0x1234, DEV1_IEEE, fc, fc as u8, &aps_bytes);
-        let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu, None), 7_000 + u64::from(fc) * 100).expect("ok");
+        let psdu =
+            build_encrypted_aps_psdu(TEST_PAN_ID, 0x1234, DEV1_IEEE, fc, fc as u8, &aps_bytes);
+        let _ = ncp
+            .feed_spinel_frame(
+                &wrap_stream_raw_rx(&psdu, None),
+                7_000 + u64::from(fc) * 100,
+            )
+            .expect("ok");
         let znp = decode_znp(&ncp.drain_znp_tx());
         let rsp = znp
             .iter()
@@ -2183,9 +2363,12 @@ fn e2e_zdo_mgmt_permit_join_coord_only_does_not_emit_rf() {
         10_000,
     );
     assert!(ncp.drain_spinel_tx().is_empty());
-    assert!(rsp.iter().any(|f| f.cmd1 == zdo_cmd::PERMIT_JOIN_IND && f.payload == [60]));
+    assert!(rsp
+        .iter()
+        .any(|f| f.cmd1 == zdo_cmd::PERMIT_JOIN_IND && f.payload == [60]));
     assert!(rsp.iter().any(|f| {
-        f.cmd1 == zdo_cmd::MGMT_PERMIT_JOIN_RSP && f.payload == [0x00, 0x00, ZnpStatus::Success.as_u8()]
+        f.cmd1 == zdo_cmd::MGMT_PERMIT_JOIN_RSP
+            && f.payload == [0x00, 0x00, ZnpStatus::Success.as_u8()]
     }));
 }
 
@@ -2195,7 +2378,11 @@ fn e2e_zdo_ext_route_disc_unicast_emits_rreq_and_broadcast_or_coord_emits_mtorr(
     let mut unformed = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
     let r0 = send_znp(
         &mut unformed,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_DISC, vec![0x34, 0x12, 0x00, 30]),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_DISC,
+            vec![0x34, 0x12, 0x00, 30],
+        ),
         1_000,
     );
     assert_eq!(r0[0].payload, vec![ZnpStatus::Failure.as_u8()]);
@@ -2212,7 +2399,11 @@ fn e2e_zdo_ext_route_disc_unicast_emits_rreq_and_broadcast_or_coord_emits_mtorr(
     // Unicast target 0x1234 -> Success + Spinel TX (NWK RREQ).
     let uni = send_znp(
         &mut ncp,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_DISC, vec![0x34, 0x12, 0x00, 30]),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_DISC,
+            vec![0x34, 0x12, 0x00, 30],
+        ),
         6_000,
     );
     assert_eq!(uni[0].payload, vec![ZnpStatus::Success.as_u8()]);
@@ -2223,7 +2414,11 @@ fn e2e_zdo_ext_route_disc_unicast_emits_rreq_and_broadcast_or_coord_emits_mtorr(
         let mut p = dst.to_le_bytes().to_vec();
         p.extend_from_slice(&[0x00, 30]);
         let ts = 2_000_000 + (idx as u64) * 3_000_000;
-        let res = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_DISC, p), ts);
+        let res = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_DISC, p),
+            ts,
+        );
         assert_eq!(res[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert!(!ncp.drain_spinel_tx().is_empty());
     }
@@ -2245,7 +2440,11 @@ fn e2e_zdo_ext_route_check_coord_neighbor_source_route_and_unknown() {
     // Coordinator 0x0000 -> Success.
     let c = send_znp(
         &mut ncp,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_CHECK, vec![0x00, 0x00, 0x00]),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_CHECK,
+            vec![0x00, 0x00, 0x00],
+        ),
         5_100,
     );
     assert_eq!(c[0].payload, vec![ZnpStatus::Success.as_u8()]);
@@ -2253,7 +2452,11 @@ fn e2e_zdo_ext_route_check_coord_neighbor_source_route_and_unknown() {
     // Unknown 0x5678 -> Failure.
     let u = send_znp(
         &mut ncp,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_CHECK, vec![0x78, 0x56, 0x00]),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_CHECK,
+            vec![0x78, 0x56, 0x00],
+        ),
         5_200,
     );
     assert_eq!(u[0].payload, vec![ZnpStatus::Failure.as_u8()]);
@@ -2276,7 +2479,8 @@ fn e2e_zdo_ext_route_check_coord_neighbor_source_route_and_unknown() {
     };
     // Hop-by-hop NWK security: relay 0x1234 (DEV1_IEEE) encrypts the relayed Route Record.
     let aux = NwkAuxSecHeader::network_key(10, DEV1_IEEE, 0);
-    let nwk_buf = encrypt_nwk_frame(&nwk_hdr, &aux, &rr_payload, &TEST_NWK_KEY).expect("encrypt rr");
+    let nwk_buf =
+        encrypt_nwk_frame(&nwk_hdr, &aux, &rr_payload, &TEST_NWK_KEY).expect("encrypt rr");
     let mac = FrameBuilder {
         fcf: FrameControl {
             frame_type: FrameType::Data,
@@ -2301,11 +2505,17 @@ fn e2e_zdo_ext_route_check_coord_neighbor_source_route_and_unknown() {
     };
     let mut psdu = [0u8; MAX_PSDU_LEN];
     let plen = build_frame(&mac, &mut psdu).expect("build rr mac");
-    let _ = ncp.feed_spinel_frame(&wrap_stream_raw_rx(&psdu[..plen], None), 5_250).expect("feed rr");
+    let _ = ncp
+        .feed_spinel_frame(&wrap_stream_raw_rx(&psdu[..plen], None), 5_250)
+        .expect("feed rr");
     let _ = ncp.drain_znp_tx();
     let sr = send_znp(
         &mut ncp,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ROUTE_CHECK, vec![0x78, 0x56, 0x00]),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_CHECK,
+            vec![0x78, 0x56, 0x00],
+        ),
         5_300,
     );
     assert_eq!(sr[0].payload, vec![ZnpStatus::Success.as_u8()]);
@@ -2373,7 +2583,8 @@ fn e2e_util_assoc_find_device_and_count_report_live_neighbor_telemetry() {
         source_route: None,
     };
     let ls_aux = NwkAuxSecHeader::network_key(42, DEV1_IEEE, 0);
-    let ls_enc = encrypt_nwk_frame(&ls_nwk, &ls_aux, &ls_payload, &TEST_NWK_KEY).expect("encrypt ls");
+    let ls_enc =
+        encrypt_nwk_frame(&ls_nwk, &ls_aux, &ls_payload, &TEST_NWK_KEY).expect("encrypt ls");
     let ls_mac = FrameBuilder {
         fcf: FrameControl {
             frame_type: FrameType::Data,
@@ -2417,7 +2628,11 @@ fn e2e_util_assoc_find_device_and_count_report_live_neighbor_telemetry() {
     assert_eq!(dev_gwa.keepalive_rcv, 1);
 
     // UTIL_ASSOC_FIND_DEVICE (0x2749): [number(1)]
-    let find = send_znp(&mut ncp, &UtilAssocFindDeviceReq { number: 0 }.to_frame(), 11_100);
+    let find = send_znp(
+        &mut ncp,
+        &UtilAssocFindDeviceReq { number: 0 }.to_frame(),
+        11_100,
+    );
     let dev = UtilAssocFindDeviceRsp::decode(&find[0].payload).expect("decode assoc");
     assert_eq!(dev.short_addr, 0x1234);
     assert_eq!(dev.rx_lqi, rssi_to_zigbee_lqi(-55, 100));
@@ -2438,7 +2653,10 @@ fn e2e_util_addr_mgr_ext_addr_lookup_resolves_live_host_devices() {
         .to_frame(),
         5_000,
     );
-    assert_eq!(u16::from_le_bytes([known[0].payload[0], known[0].payload[1]]), 0x1234);
+    assert_eq!(
+        u16::from_le_bytes([known[0].payload[0], known[0].payload[1]]),
+        0x1234
+    );
 
     let unknown = send_znp(
         &mut ncp,
@@ -2448,7 +2666,10 @@ fn e2e_util_addr_mgr_ext_addr_lookup_resolves_live_host_devices() {
         .to_frame(),
         5_100,
     );
-    assert_eq!(u16::from_le_bytes([unknown[0].payload[0], unknown[0].payload[1]]), 0xFFFE);
+    assert_eq!(
+        u16::from_le_bytes([unknown[0].payload[0], unknown[0].payload[1]]),
+        0xFFFE
+    );
 }
 
 #[test]
@@ -2462,7 +2683,11 @@ fn e2e_zdo_local_mgmt_leave_req_purges_device_and_emits_ota_leave() {
     let mut payload = vec![0x00, 0x00];
     payload.extend_from_slice(&DEV1_IEEE.to_le_bytes());
     payload.push(0x00);
-    let rsp = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_LEAVE_REQ, payload), 5_000);
+    let rsp = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_LEAVE_REQ, payload),
+        5_000,
+    );
     assert!(!ncp.drain_spinel_tx().is_empty(), "must emit OTA NWK Leave");
     assert!(rsp.iter().any(|f| {
         f.cmd_type == MtCmdType::Areq
@@ -2485,7 +2710,11 @@ fn e2e_zdo_mgmt_nwk_update_req_channel_switch_0xfe_fires_after_9s_tick() {
     p.push(0x00);
     p.extend_from_slice(&0x0000u16.to_le_bytes());
 
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_NWK_UPDATE_REQ, p), 10_000);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_NWK_UPDATE_REQ, p),
+        10_000,
+    );
     let _ = ncp.drain_spinel_tx();
 
     // Before 9 s -> still on channel 15.
@@ -2497,7 +2726,8 @@ fn e2e_zdo_mgmt_nwk_update_req_channel_switch_0xfe_fires_after_9s_tick() {
     assert_eq!(ncp.host().expect("host").config().channel, 20);
     let sp = ncp.drain_spinel_tx();
     assert!(sp.iter().any(|f| {
-        decode_spinel_frame(f).is_ok_and(|s| s.prop == Some(SpinelProp::PhyChan) && s.payload == [20])
+        decode_spinel_frame(f)
+            .is_ok_and(|s| s.prop == Some(SpinelProp::PhyChan) && s.payload == [20])
     }));
 }
 
@@ -2513,15 +2743,19 @@ fn e2e_mt_gp_notification_rssi_0dbm_minus110_plus8_and_none_0xff() {
     // rssi_6bit = (rssi.clamp(-109, 8) + 110) / 2, None -> 0xFF.
     let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
     let cases: &[(Option<i8>, u8, u8)] = &[
-        (Some(0), 100, (3 << 6) | (((0i16 + 110) / 2) as u8)),       // 0 dBm -> LQI 255 -> lqi_2bit=3, rssi_6bit=55
+        (Some(0), 100, (3 << 6) | (((0i16 + 110) / 2) as u8)), // 0 dBm -> LQI 255 -> lqi_2bit=3, rssi_6bit=55
         (Some(-110), 100, (0 << 6) | (((-109i16 + 110) / 2) as u8)), // -110 clamped to -109 -> LQI 0 -> lqi_2bit=0, rssi_6bit=0
         (Some(-109), 100, (0 << 6) | 0),
-        (Some(-60), 100, ((rssi_to_zigbee_lqi(-60, 100) >> 6) << 6) | (((-60i16 + 110) / 2) as u8)),
-        (Some(8), 100, (3 << 6) | (((8i16 + 110) / 2) as u8)),  // +8 dBm -> rssi_6bit=59
+        (
+            Some(-60),
+            100,
+            ((rssi_to_zigbee_lqi(-60, 100) >> 6) << 6) | (((-60i16 + 110) / 2) as u8),
+        ),
+        (Some(8), 100, (3 << 6) | (((8i16 + 110) / 2) as u8)), // +8 dBm -> rssi_6bit=59
         (Some(20), 100, (3 << 6) | (((8i16 + 110) / 2) as u8)), // +20 clamped to +8 -> rssi_6bit=59
-        (None, 200, 0xFF),                                      // Bare PSDU -> None -> 0xFF
-        (Some(i8::MIN), 128, 0xFF),                             // Sentinel -128 -> None -> 0xFF
-        (Some(127), 128, 0xFF),                                 // Sentinel +127 -> None -> 0xFF
+        (None, 200, 0xFF),                                     // Bare PSDU -> None -> 0xFF
+        (Some(i8::MIN), 128, 0xFF),                            // Sentinel -128 -> None -> 0xFF
+        (Some(127), 128, 0xFF),                                // Sentinel +127 -> None -> 0xFF
     ];
 
     for (idx, &(rssi_opt, raw_lqi, expected_dist)) in cases.iter().enumerate() {
@@ -2547,8 +2781,11 @@ fn e2e_mt_gp_notification_rssi_0dbm_minus110_plus8_and_none_0xff() {
         let mut gp_nwk = [0u8; 64];
         let gp_len = encode_gp_frame_into(&gp, &mut gp_nwk).expect("encode gp");
         let meta = rssi_opt.map(|r| default_rx_meta(r, raw_lqi));
-        let sp = wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], (idx + 1) as u8, None, meta.as_ref());
-        let _ = ncp.feed_spinel_frame(&sp, 10_000 + (idx as u64) * 5_000_000).expect("feed gp");
+        let sp =
+            wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], (idx + 1) as u8, None, meta.as_ref());
+        let _ = ncp
+            .feed_spinel_frame(&sp, 10_000 + (idx as u64) * 5_000_000)
+            .expect("feed gp");
 
         let msgs = extract_af_incoming(&ncp.drain_znp_tx());
         assert_eq!(msgs.len(), 1, "case {idx} rssi={rssi_opt:?}");
@@ -2556,7 +2793,11 @@ fn e2e_mt_gp_notification_rssi_0dbm_minus110_plus8_and_none_0xff() {
         assert_eq!(msgs[0].cluster_id, CLUSTER_GREEN_POWER);
         // ZCL: [fcf(1), seq(1), cmd=0x00(1), opts(2), src_id(4), sec_fc(4), gpd_cmd(1), plen=0(1), gpp_short(2), gpp_dist(1)]
         assert_eq!(msgs[0].data[2], 0x00, "GP Notification cmd 0x00");
-        assert_eq!(*msgs[0].data.last().expect("gpp_distance"), expected_dist, "case {idx} rssi={rssi_opt:?}");
+        assert_eq!(
+            *msgs[0].data.last().expect("gpp_distance"),
+            expected_dist,
+            "case {idx} rssi={rssi_opt:?}"
+        );
     }
 }
 
@@ -2594,13 +2835,23 @@ fn e2e_mt_gp_commissioning_notification_rssi_and_lqi_encoding() {
         let mut gp_nwk = [0u8; 64];
         let gp_len = encode_gp_frame_into(&gp, &mut gp_nwk).expect("encode gp");
         let meta = rssi_opt.map(|r| default_rx_meta(r, 100));
-        let sp = wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], (idx + 10) as u8, None, meta.as_ref());
-        let _ = ncp.feed_spinel_frame(&sp, 10_000 + (idx as u64) * 3_000_000).expect("feed");
+        let sp =
+            wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], (idx + 10) as u8, None, meta.as_ref());
+        let _ = ncp
+            .feed_spinel_frame(&sp, 10_000 + (idx as u64) * 3_000_000)
+            .expect("feed");
 
         let msgs = extract_af_incoming(&ncp.drain_znp_tx());
         assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].data[2], 0x04, "GP Commissioning Notification cmd 0x04");
-        assert_eq!(*msgs[0].data.last().expect("gpp_distance"), expected_dist, "case {idx}");
+        assert_eq!(
+            msgs[0].data[2], 0x04,
+            "GP Commissioning Notification cmd 0x04"
+        );
+        assert_eq!(
+            *msgs[0].data.last().expect("gpp_distance"),
+            expected_dist,
+            "case {idx}"
+        );
     }
 }
 
@@ -2621,7 +2872,11 @@ fn e2e_mt_gp_sec_rsp_src_id_provisions_key_and_decrypts_secured_gpdf() {
     sec_rsp.push(0x04); // key_type = Individual
     sec_rsp.extend_from_slice(&gpd_key);
     sec_rsp.extend_from_slice(&10u32.to_le_bytes());
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, sec_rsp), 5_000);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, sec_rsp),
+        5_000,
+    );
 
     // Build encrypted GPDF with fc = 11 (> 10).
     let gp = GpFrame {
@@ -2645,7 +2900,8 @@ fn e2e_mt_gp_sec_rsp_src_id_provisions_key_and_decrypts_secured_gpdf() {
     };
     let mut gp_nwk = [0u8; 64];
     let gp_len = encrypt_gp_frame_into(&gp, &gpd_key, &mut gp_nwk).expect("encrypt gp");
-    let sp = wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 1, None, Some(&default_rx_meta(-50, 200)));
+    let sp =
+        wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 1, None, Some(&default_rx_meta(-50, 200)));
     let _ = ncp.feed_spinel_frame(&sp, 6_000).expect("feed");
     let msgs = extract_af_incoming(&ncp.drain_znp_tx());
     assert_eq!(msgs.len(), 1);
@@ -2671,7 +2927,11 @@ fn e2e_mt_gp_sec_rsp_ieee_endpoint_wildcard_and_replay_rejection() {
     sec_rsp.push(0x04); // Individual
     sec_rsp.extend_from_slice(&gpd_key);
     sec_rsp.extend_from_slice(&5u32.to_le_bytes());
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, sec_rsp), 5_000);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, sec_rsp),
+        5_000,
+    );
 
     let gp = GpFrame {
         nwk_fcf: 0x8C,
@@ -2694,7 +2954,12 @@ fn e2e_mt_gp_sec_rsp_ieee_endpoint_wildcard_and_replay_rejection() {
     };
     let mut gp_nwk = [0u8; 64];
     let gp_len = encrypt_gp_frame_into(&gp, &gpd_key, &mut gp_nwk).expect("encrypt");
-    let sp = wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 2, Some(gpd_ieee), Some(&default_rx_meta(-60, 200)));
+    let sp = wrap_gp_mac_spinel_with_meta(
+        &gp_nwk[..gp_len],
+        2,
+        Some(gpd_ieee),
+        Some(&default_rx_meta(-60, 200)),
+    );
     let _ = ncp.feed_spinel_frame(&sp, 6_000).expect("feed");
     let msgs = extract_af_incoming(&ncp.drain_znp_tx());
     assert_eq!(msgs.len(), 1);
@@ -2707,13 +2972,25 @@ fn e2e_mt_gp_sec_rsp_nonzero_status_or_short_payload_ignored() {
     // Non-zero status (0x01)
     let mut bad_status = vec![0x01; 38];
     bad_status[2] = 0x00;
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, bad_status), 5_000);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, bad_status),
+        5_000,
+    );
     // Short payload (< 34 bytes)
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 20]), 5_100);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 20]),
+        5_100,
+    );
     // Invalid app_id (0x01)
     let mut bad_app = vec![0x00; 38];
     bad_app[2] = 0x01;
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, bad_app), 5_200);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, bad_app),
+        5_200,
+    );
 
     // Unsecured GPDF for src_id 0x01010101 must still be accepted (no key was provisioned).
     let gp = GpFrame {
@@ -2737,7 +3014,10 @@ fn e2e_mt_gp_sec_rsp_nonzero_status_or_short_payload_ignored() {
     };
     let mut gp_nwk = [0u8; 64];
     let gp_len = encode_gp_frame_into(&gp, &mut gp_nwk).expect("encode");
-    let _ = ncp.feed_spinel_frame(&wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 1, None, None), 6_000);
+    let _ = ncp.feed_spinel_frame(
+        &wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 1, None, None),
+        6_000,
+    );
     assert_eq!(extract_af_incoming(&ncp.drain_znp_tx()).len(), 1);
 }
 
@@ -2753,7 +3033,11 @@ fn e2e_mt_gp_unsecured_gpdf_dropped_after_key_provisioned_anti_downgrade() {
     sec_rsp.extend_from_slice(&[0x00, 0x02, 0x04]);
     sec_rsp.extend_from_slice(&[0x77; 16]);
     sec_rsp.extend_from_slice(&1u32.to_le_bytes());
-    let _ = send_znp(&mut ncp, &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, sec_rsp), 5_000);
+    let _ = send_znp(
+        &mut ncp,
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, sec_rsp),
+        5_000,
+    );
 
     let unsecured = GpFrame {
         nwk_fcf: 0x0C,
@@ -2776,7 +3060,10 @@ fn e2e_mt_gp_unsecured_gpdf_dropped_after_key_provisioned_anti_downgrade() {
     };
     let mut gp_nwk = [0u8; 64];
     let gp_len = encode_gp_frame_into(&unsecured, &mut gp_nwk).expect("encode");
-    let _ = ncp.feed_spinel_frame(&wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 3, None, None), 6_000);
+    let _ = ncp.feed_spinel_frame(
+        &wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 3, None, None),
+        6_000,
+    );
     assert!(extract_af_incoming(&ncp.drain_znp_tx()).is_empty());
 }
 
@@ -2807,14 +3094,19 @@ fn e2e_mt_gp_unverified_secured_gpdf_commissioning_sets_sec_failed_and_mic_and_d
     };
     let mut gp_nwk = [0u8; 64];
     let gp_len = encrypt_gp_frame_into(&gp, &unknown_key, &mut gp_nwk).expect("encrypt");
-    let sp = wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 5, None, Some(&default_rx_meta(0, 200)));
+    let sp =
+        wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 5, None, Some(&default_rx_meta(0, 200)));
 
     let _ = ncp.feed_spinel_frame(&sp, 10_000).expect("feed");
     let msgs = extract_af_incoming(&ncp.drain_znp_tx());
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].data[2], 0x04); // GP Commissioning Notification
     let opts = u16::from_le_bytes([msgs[0].data[3], msgs[0].data[4]]);
-    assert_ne!(opts & (1 << 9), 0, "SecurityProcessingFailed bit 9 must be set");
+    assert_ne!(
+        opts & (1 << 9),
+        0,
+        "SecurityProcessingFailed bit 9 must be set"
+    );
 
     // Duplicate burst within 2 s must be deduplicated.
     let _ = ncp.feed_spinel_frame(&sp, 10_500_000 / 10).expect("dedup");
@@ -2846,7 +3138,10 @@ fn e2e_mt_gp_commissioning_only_gpdf_dropped_in_operational_mode() {
     };
     let mut gp_nwk = [0u8; 64];
     let gp_len = encode_gp_frame_into(&gp, &mut gp_nwk).expect("encode");
-    let _ = ncp.feed_spinel_frame(&wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 1, None, None), 6_000);
+    let _ = ncp.feed_spinel_frame(
+        &wrap_gp_mac_spinel_with_meta(&gp_nwk[..gp_len], 1, None, None),
+        6_000,
+    );
     assert!(extract_af_incoming(&ncp.drain_znp_tx()).is_empty());
 }
 
@@ -2874,25 +3169,44 @@ fn e2e_form_network_emits_full_spinel_init_sequence_and_boot_mtorr_at_2s() {
         SpinelProp::Mac154Laddr,
         SpinelProp::MacRawStreamEnabled,
     ] {
-        assert!(props.contains(&required.to_u32()), "missing init prop {required:?}");
+        assert!(
+            props.contains(&required.to_u32()),
+            "missing init prop {required:?}"
+        );
     }
 
     // Boot MTORR fires at 2_000_000 us after form_network (1_030 + 2_000_000);
     // verify no NWK Route Request (MTORR, cmd 0x01) is emitted before 2 s and one IS emitted at 2 s.
     let has_mtorr = |frames: &[Vec<u8>]| -> bool {
         frames.iter().any(|b| {
-            let Ok(sp) = decode_spinel_frame(b) else { return false };
-            if sp.prop != Some(SpinelProp::StreamRaw) { return false; }
-            let Ok((psdu, _)) = decode_stream_raw_tx(sp.payload) else { return false };
-            let Ok(mac) = parse_frame(psdu) else { return false };
-            let Ok(nwk) = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, None) else { return false };
+            let Ok(sp) = decode_spinel_frame(b) else {
+                return false;
+            };
+            if sp.prop != Some(SpinelProp::StreamRaw) {
+                return false;
+            }
+            let Ok((psdu, _)) = decode_stream_raw_tx(sp.payload) else {
+                return false;
+            };
+            let Ok(mac) = parse_frame(psdu) else {
+                return false;
+            };
+            let Ok(nwk) = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, None) else {
+                return false;
+            };
             nwk.payload.first() == Some(&0x01)
         })
     };
     ncp.tick(1_030 + 1_999_999);
-    assert!(!has_mtorr(&ncp.drain_spinel_tx()), "MTORR must not fire before 2 s");
+    assert!(
+        !has_mtorr(&ncp.drain_spinel_tx()),
+        "MTORR must not fire before 2 s"
+    );
     ncp.tick(1_030 + 2_000_000);
-    assert!(has_mtorr(&ncp.drain_spinel_tx()), "boot MTORR must fire at 2 s");
+    assert!(
+        has_mtorr(&ncp.drain_spinel_tx()),
+        "boot MTORR must fire at 2 s"
+    );
 }
 
 #[test]
@@ -2983,7 +3297,10 @@ fn e2e_on_host_disconnect_resets_partial_znp_frame_and_keeps_host_alive() {
     // Feed only half of a ZNP frame, then disconnect host.
     ncp.feed_znp_bytes(&ping_wire[..2], 5_000);
     ncp.on_host_disconnect();
-    assert!(ncp.host().is_some(), "host disconnect must NOT tear down Zigbee network");
+    assert!(
+        ncp.host().is_some(),
+        "host disconnect must NOT tear down Zigbee network"
+    );
 
     // Next complete SYS_PING must decode cleanly without sync corruption.
     ncp.feed_znp_bytes(&ping_wire, 6_000);
@@ -3012,7 +3329,10 @@ fn e2e_mg24_reset_all_9_codes_112_to_120_reemit_init_and_drain_confirms() {
         );
         let confirms = extract_af_confirms(&ncp.drain_znp_tx());
         assert_eq!(confirms.len(), 1, "reset_code={reset_code}");
-        assert_eq!(confirms[0].status, ZnpStatus::MacChannelAccessFailure.as_u8());
+        assert_eq!(
+            confirms[0].status,
+            ZnpStatus::MacChannelAccessFailure.as_u8()
+        );
         let sp_rec = ncp.drain_spinel_tx();
         assert!(sp_rec.iter().any(|b| {
             decode_spinel_frame(b).is_ok_and(|s| s.prop == Some(SpinelProp::MacRawStreamEnabled))
@@ -3140,12 +3460,7 @@ unsafe extern "C" fn mock_nv_set(
     0
 }
 
-unsafe extern "C" fn mock_nv_del(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-) -> i32 {
+unsafe extern "C" fn mock_nv_del(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
     let b = unsafe { &mut *(ctx as *mut MockNvBackend) };
     b.del_calls.fetch_add(1, Ordering::Relaxed);
     let inj = b.inject_del_rc.load(Ordering::Relaxed);
@@ -3155,12 +3470,7 @@ unsafe extern "C" fn mock_nv_del(
     i32::from(b.map.remove(&(sys_id, item_id, sub_id)).is_some())
 }
 
-unsafe extern "C" fn mock_nv_len(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-) -> i32 {
+unsafe extern "C" fn mock_nv_len(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
     let b = unsafe { &*(ctx as *const MockNvBackend) };
     b.len_calls.fetch_add(1, Ordering::Relaxed);
     let inj = b.inject_len_rc.load(Ordering::Relaxed);
@@ -3197,7 +3507,9 @@ fn ffi_nv_not_found_minus_1_is_negative_cached_on_get_and_len() {
 #[test]
 fn ffi_nv_transient_io_error_le_minus_2_is_never_negative_cached() {
     let mut backend = MockNvBackend::new();
-    backend.map.insert((0x01, 0x0020, 0), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    backend
+        .map
+        .insert((0x01, 0x0020, 0), vec![0xDE, 0xAD, 0xBE, 0xEF]);
     let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
 
     for err_rc in [-2i32, -3, -100, i32::MIN] {
@@ -3208,7 +3520,10 @@ fn ffi_nv_transient_io_error_le_minus_2_is_never_negative_cached() {
     // Clear transient error -> retry must NOT be blocked by negative cache!
     backend.inject_len_rc.store(0, Ordering::Relaxed);
     assert_eq!(store.try_len(0x01, 0x0020, 0), Ok(Some(4)));
-    assert_eq!(store.get(0x01, 0x0020, 0), Some(vec![0xDE, 0xAD, 0xBE, 0xEF]));
+    assert_eq!(
+        store.get(0x01, 0x0020, 0),
+        Some(vec![0xDE, 0xAD, 0xBE, 0xEF])
+    );
 }
 
 #[test]
@@ -3351,7 +3666,10 @@ fn ffi_nv_cache_eviction_at_128_entries_prefers_missing_then_highest_key() {
     assert!(store.try_set(0x01, 0x2000, 0, &[0xFF]));
     // Probing 0x0001 again must now miss cache and invoke vtable.len.
     assert_eq!(store.get(0x01, 0x0001, 0), None);
-    assert_eq!(backend.len_calls.load(Ordering::Relaxed), len_calls_before + 1);
+    assert_eq!(
+        backend.len_calls.load(Ordering::Relaxed),
+        len_calls_before + 1
+    );
 }
 
 #[test]

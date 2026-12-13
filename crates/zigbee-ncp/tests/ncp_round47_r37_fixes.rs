@@ -15,9 +15,9 @@ use zigbee_ncp::{ZigbeeNcp, NV_ITEM_HOST_FC};
 use zigbee_znp::{
     af_cmd, app_cnf_cmd, zdo_cmd, AfDataRequest, AfDeleteReq, AfRegisterReq,
     AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys,
-    NvStore, SysOsalNvWriteReq, ZdoExtAddGroupReq, ZdoExtFindGroupReq, ZnpStatus,
-    NV_CHANLIST, NV_EXTENDED_PAN_ID, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, NV_PANID,
-    NV_PRECFGKEY, NV_SYS_ID_OSAL,
+    NvStore, SysOsalNvWriteReq, ZdoExtAddGroupReq, ZdoExtFindGroupReq, ZnpStatus, NV_CHANLIST,
+    NV_EXTENDED_PAN_ID, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, NV_PANID, NV_PRECFGKEY,
+    NV_SYS_ID_OSAL,
 };
 
 const COORD_IEEE: u64 = 0x0012_4B00_4737_0001;
@@ -267,7 +267,9 @@ fn pp11_1_pp9_3_pp12_2_spinel_tid_and_sleepy_non_ack_confirm() {
     // Register a non-sleepy target and send a non-ACK unicast -> tracked TID 1..=15.
     let dst = 0x2201u16;
     let dst_ieee = 0x0015_8D00_2201_0001u64;
-    ncp.host_mut().unwrap().import_backup_device(dst, dst_ieee, None);
+    ncp.host_mut()
+        .unwrap()
+        .import_backup_device(dst, dst_ieee, None);
     let req = AfDataRequest {
         dst_addr: dst,
         dst_endpoint: 1,
@@ -357,7 +359,10 @@ fn pp11_1_pp9_3_pp12_2_spinel_tid_and_sleepy_non_ack_confirm() {
     ncp.host_mut()
         .unwrap()
         .import_backup_device(sleepy_short, sleepy_ieee, None);
-    assert!(ncp.host_mut().unwrap().mark_backup_end_device(sleepy_short, false));
+    assert!(ncp
+        .host_mut()
+        .unwrap()
+        .mark_backup_end_device(sleepy_short, false));
     let _ = ncp.drain_znp_tx();
     // 1st sleepy non-ACK unicast at t=200_000 -> immediately paced into indirect_tx_queue -> Success.
     let req_sleepy_1 = AfDataRequest {
@@ -478,14 +483,21 @@ fn pp5_1_local_zdo_addr_and_mgmt_lqi_rsp_sorted_ascending() {
     let rsp_frames = decode_znp_frames(&ncp.drain_znp_tx());
     let addr_rsp = rsp_frames
         .iter()
-        .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::IEEE_ADDR_RSP)
+        .find(|f| {
+            f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Zdo
+                && f.cmd1 == zdo_cmd::IEEE_ADDR_RSP
+        })
         .expect("local ZDO_IEEE_ADDR_RSP");
     let count = usize::from(addr_rsp.payload[12]);
     assert_eq!(count, 6);
     let mut seen_addr = Vec::new();
     for i in 0..count {
         let off = 13 + i * 2;
-        seen_addr.push(u16::from_le_bytes([addr_rsp.payload[off], addr_rsp.payload[off + 1]]));
+        seen_addr.push(u16::from_le_bytes([
+            addr_rsp.payload[off],
+            addr_rsp.payload[off + 1],
+        ]));
     }
     assert_eq!(seen_addr, expected);
 
@@ -502,7 +514,11 @@ fn pp5_1_local_zdo_addr_and_mgmt_lqi_rsp_sorted_ascending() {
         let frames = decode_znp_frames(&ncp.drain_znp_tx());
         let lqi_rsp = frames
             .iter()
-            .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MGMT_LQI_RSP)
+            .find(|f| {
+                f.cmd_type == MtCmdType::Areq
+                    && f.subsys == MtSubsys::Zdo
+                    && f.cmd1 == zdo_cmd::MGMT_LQI_RSP
+            })
             .expect("local ZDO_MGMT_LQI_RSP");
         // [src(2), status(1), total(1), start_index(1), count(1), entries(count * 22)]
         // Each 22-byte entry: [ext_pan(8), ext_addr(8), nwk_addr(2), ...]

@@ -240,7 +240,8 @@ impl ZigbeeHost {
                                     self.clear_aged_out_child(device_ieee);
                                     let mut changed = self.remove_end_device_child(device_ieee);
                                     changed |= self.sleepy_neighbors.remove(&old_short);
-                                    changed |= self.end_device_timeouts.remove(&old_short).is_some();
+                                    changed |=
+                                        self.end_device_timeouts.remove(&old_short).is_some();
                                     if self
                                         .neighbors
                                         .get(old_short)
@@ -470,12 +471,15 @@ impl ZigbeeHost {
                     || self
                         .ieee_to_short(device_ieee)
                         .is_some_and(|s| self.is_sleepy_direct_neighbor(s))
-                    || self.pending_join_timeouts.get(&device_ieee).is_some_and(|p| {
-                        p.parent_short == COORDINATOR_SHORT_ADDR
-                            && p.is_direct_end_device
-                            && !p.rx_on_when_idle
-                            && now_us < p.deadline_us
-                    });
+                    || self
+                        .pending_join_timeouts
+                        .get(&device_ieee)
+                        .is_some_and(|p| {
+                            p.parent_short == COORDINATOR_SHORT_ADDR
+                                && p.is_direct_end_device
+                                && !p.rx_on_when_idle
+                                && now_us < p.deadline_us
+                        });
                 let mut queue_emptied = false;
                 let mut more_pending = false;
                 let mut direct_followup: Vec<Vec<u8>> = Vec::new();
@@ -760,7 +764,8 @@ impl ZigbeeHost {
                 || self.pending_join_timeouts.contains_key(&device_ieee));
         let already_in_queue = self.indirect_tx_queue.contains_key(&device_ieee);
         if already_in_queue
-            && !(dst_is_unverified_pending && !self.is_unverified_pending_join_indirect(device_ieee))
+            && !(dst_is_unverified_pending
+                && !self.is_unverified_pending_join_indirect(device_ieee))
         {
             return (true, None);
         }
@@ -1227,7 +1232,12 @@ impl ZigbeeHost {
             .and_then(|r| r.link_key)
             .is_some();
         if !has_verified_tclk {
-            self.enqueue_indirect_or_immediate_for_ieee(device_ieee, short_addr, spinel_frame, now_us);
+            self.enqueue_indirect_or_immediate_for_ieee(
+                device_ieee,
+                short_addr,
+                spinel_frame,
+                now_us,
+            );
             return;
         }
         if spinel_frame.len() <= 3 {
@@ -1387,7 +1397,10 @@ impl ZigbeeHost {
             || old_short >= 0xFFF8
             || self.short_to_ieee.contains_key(&old_short)
             || self.rejoin_poll_aliases.contains_key(&old_short)
-            || self.rejoin_poll_aliases.values().any(|&ieee| ieee == device_ieee)
+            || self
+                .rejoin_poll_aliases
+                .values()
+                .any(|&ieee| ieee == device_ieee)
         {
             return;
         }

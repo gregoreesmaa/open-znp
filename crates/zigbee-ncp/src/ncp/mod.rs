@@ -225,7 +225,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
         coordinator_ieee: u64,
         tclk_seed: Option<Zeroizing<[u8; 32]>>,
     ) -> Box<Self> {
-        Box::new(Self::new_with_zeroizing_seed(nv, coordinator_ieee, tclk_seed))
+        Box::new(Self::new_with_zeroizing_seed(
+            nv,
+            coordinator_ieee,
+            tclk_seed,
+        ))
     }
 
     /// Construct a heap-allocated [`ZigbeeNcp`] to minimize stack usage on embedded targets.
@@ -458,7 +462,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pending_non_ack_af_confirms.clear();
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();
-        self.interpan_set_at_us = None;
+            self.interpan_set_at_us = None;
             if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
                 self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
             }

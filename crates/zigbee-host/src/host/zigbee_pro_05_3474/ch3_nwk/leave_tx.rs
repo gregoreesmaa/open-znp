@@ -169,11 +169,7 @@ impl ZigbeeHost {
     /// `pending_rejoin_sleepy` entry (S12-1).
     pub(in crate::host) fn should_skip_source_route(&self, nwk_dst: u16) -> bool {
         self.short_to_ieee.get(&nwk_dst).is_some_and(|ieee| {
-            let has_verified_tclk = self
-                .devices
-                .get(ieee)
-                .and_then(|r| r.link_key)
-                .is_some();
+            let has_verified_tclk = self.devices.get(ieee).and_then(|r| r.link_key).is_some();
             (!has_verified_tclk
                 && self.pending_join_timeouts.get(ieee).is_some_and(|pjt| {
                     pjt.parent_short == COORDINATOR_SHORT_ADDR

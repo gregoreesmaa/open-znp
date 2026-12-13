@@ -807,8 +807,12 @@ impl ZigbeeHost {
                         let preserved_route = (pjt.parent_short != COORDINATOR_SHORT_ADDR
                             && was_relayed
                             && route_matches_parent)
-                        .then(|| self.source_routes.get_relays(src_short).map(<[u16]>::to_vec))
-                        .flatten();
+                            .then(|| {
+                                self.source_routes
+                                    .get_relays(src_short)
+                                    .map(<[u16]>::to_vec)
+                            })
+                            .flatten();
                         self.handle_direct_child_roamed(pjt.parent_short, src_short, cmd.src_ieee);
                         self.bind_short_to_ieee(src_short, cmd.src_ieee);
                         if pjt.parent_short == COORDINATOR_SHORT_ADDR {
@@ -856,7 +860,8 @@ impl ZigbeeHost {
                     && src_short < 0xFFF8
                     && self.short_to_ieee.get(&src_short) == Some(&cmd.src_ieee)
                     && self.ieee_to_short(cmd.src_ieee) == Some(src_short)
-                    && (direct_sleepy_tc_rejoin || self.source_routes.get_relays(src_short).is_none())
+                    && (direct_sleepy_tc_rejoin
+                        || self.source_routes.get_relays(src_short).is_none())
                 {
                     if direct_sleepy_tc_rejoin {
                         self.source_routes.remove(src_short);
@@ -1053,7 +1058,9 @@ impl ZigbeeHost {
             }
             let will_reply_sleepy = !was_relayed
                 && (self.is_sleepy_direct_neighbor(src_addr)
-                    || self.pending_rejoin_sleepy.contains_key(&aps_originator_ieee)
+                    || self
+                        .pending_rejoin_sleepy
+                        .contains_key(&aps_originator_ieee)
                     || self
                         .pending_join_timeouts
                         .get(&aps_originator_ieee)
@@ -1107,8 +1114,7 @@ impl ZigbeeHost {
                 if self.unassoc_req_key_window_count > 0
                     && now_us.saturating_sub(self.unassoc_req_key_window_start_us) < 1_000_000
                 {
-                    if self.unassoc_req_key_window_count
-                        >= crate::host::UNASSOC_REQ_KEY_MAX_PER_SEC
+                    if self.unassoc_req_key_window_count >= crate::host::UNASSOC_REQ_KEY_MAX_PER_SEC
                     {
                         return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
                     }
@@ -1195,9 +1201,8 @@ impl ZigbeeHost {
                     relay_override,
                 )?;
             if self.req_key_last_us.len() >= MAX_REQ_KEY_TRACKED {
-                self.req_key_last_us.retain(|_, &mut ts| {
-                    now_us.saturating_sub(ts) < REQ_KEY_PER_IEEE_COOLDOWN_US
-                });
+                self.req_key_last_us
+                    .retain(|_, &mut ts| now_us.saturating_sub(ts) < REQ_KEY_PER_IEEE_COOLDOWN_US);
                 if self.req_key_last_us.len() >= MAX_REQ_KEY_TRACKED {
                     if let Some(oldest) = self
                         .req_key_last_us
@@ -1226,13 +1231,7 @@ impl ZigbeeHost {
                 now_us,
             );
             if let Some(relays) = relay_override {
-                self.maybe_enqueue_aps_ack_with_relays(
-                    src_addr,
-                    aps,
-                    relays,
-                    aps.security,
-                    rx_ctx,
-                );
+                self.maybe_enqueue_aps_ack_with_relays(src_addr, aps, relays, aps.security, rx_ctx);
                 self.push_immediate_tx(tk_frame);
             } else {
                 if aps.security {
@@ -1267,9 +1266,13 @@ impl ZigbeeHost {
         if !rx_ctx.mac_src_ok {
             return false;
         }
-        if self.verify_key_fail_last_us.get(&ieee).is_some_and(|&last| {
-            now_us.saturating_sub(last) < crate::host::VERIFY_KEY_FAIL_PER_IEEE_COOLDOWN_US
-        }) {
+        if self
+            .verify_key_fail_last_us
+            .get(&ieee)
+            .is_some_and(|&last| {
+                now_us.saturating_sub(last) < crate::host::VERIFY_KEY_FAIL_PER_IEEE_COOLDOWN_US
+            })
+        {
             return false;
         }
         if self.verify_key_fail_window_count > 0
@@ -1278,8 +1281,7 @@ impl ZigbeeHost {
             if self.verify_key_fail_window_count >= crate::host::VERIFY_KEY_FAIL_MAX_PER_SEC {
                 return false;
             }
-            self.verify_key_fail_window_count =
-                self.verify_key_fail_window_count.saturating_add(1);
+            self.verify_key_fail_window_count = self.verify_key_fail_window_count.saturating_add(1);
         } else {
             self.verify_key_fail_window_start_us = now_us;
             self.verify_key_fail_window_count = 1;
@@ -1311,12 +1313,8 @@ impl ZigbeeHost {
     ) {
         if self.is_sleepy_reply_target(src_addr, now_us) {
             if let Some(dst_ieee) = self.short_to_ieee.get(&src_addr).copied() {
-                let _ = self.enqueue_direct_pjt_indirect_spinel(
-                    dst_ieee,
-                    confirm_frame,
-                    now_us,
-                    true,
-                );
+                let _ =
+                    self.enqueue_direct_pjt_indirect_spinel(dst_ieee, confirm_frame, now_us, true);
                 return;
             }
         }

@@ -286,7 +286,11 @@ fn mt_frame_cmd0_types_and_subsystems_matrix() {
 
 #[test]
 fn mt_frame_fcs_single_bit_flip_matrix() {
-    let orig = MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ADD_GROUP, vec![1, 0x34, 0x12, 0]);
+    let orig = MtFrame::sreq(
+        MtSubsys::Zdo,
+        zdo_cmd::EXT_ADD_GROUP,
+        vec![1, 0x34, 0x12, 0],
+    );
     let wire = orig.try_encode().unwrap();
 
     // Flip every single bit from LEN (index 1) through FCS (last index)
@@ -439,7 +443,10 @@ fn mt_frame_decoder_reset_clears_partial_state() {
 #[test]
 fn sys_ping_returns_srsp_with_capabilities() {
     let mut server = new_server();
-    let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]));
+    let out = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]),
+    );
     assert_eq!(out.responses.len(), 1);
     assert!(out.actions.is_empty());
     let rsp = &out.responses[0];
@@ -520,7 +527,9 @@ fn sys_get_and_set_extaddr_roundtrip_and_truncated() {
         MtFrame::sreq(MtSubsys::Sys, sys_cmd::GET_EXTADDR, vec![]),
     );
     assert_eq!(
-        SysGetExtAddrRsp::decode(&out.responses[0].payload).unwrap().ext_addr,
+        SysGetExtAddrRsp::decode(&out.responses[0].payload)
+            .unwrap()
+            .ext_addr,
         new_ieee
     );
 
@@ -738,7 +747,10 @@ fn sys_osal_nv_item_init_lifecycle_and_boundary_lengths() {
         }
         .to_frame(),
     );
-    assert_ne!(out_4097.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        out_4097.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_ne!(
         out_4097.responses[0].payload,
         vec![ZnpStatus::NvItemUninit.as_u8()]
@@ -1044,7 +1056,10 @@ fn sys_nv_extended_crud_boundary_lengths_0_1_240_250_4096_4097() {
         }
         .to_frame(),
     );
-    assert_ne!(c_4097.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        c_4097.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
 
     // SYS_NV_UPDATE replaces item contents and length
     let upd = wire_dispatch(
@@ -1139,7 +1154,11 @@ fn sys_nv_transient_io_fault_injection_and_reconcile() {
         w_osal.responses[0].payload,
         vec![ZnpStatus::NvOperFailed.as_u8()]
     );
-    assert_eq!(server.pan_id(), 0x4242, "failed NV write must not mutate PAN ID");
+    assert_eq!(
+        server.pan_id(),
+        0x4242,
+        "failed NV write must not mutate PAN ID"
+    );
 
     let init_fail = wire_dispatch(
         &mut server,
@@ -1489,7 +1508,10 @@ fn af_data_request_src_rtg_relay_counts_0_to_12_and_invalid() {
         &mut server,
         MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST_SRC_RTG, bad_payload),
     );
-    assert_ne!(out_trunc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        out_trunc.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(out_trunc.actions.is_empty());
 }
 
@@ -1513,9 +1535,9 @@ fn af_inter_pan_ctl_clr_set_reg_chk_and_invalid() {
         assert_eq!(server.interpan_channel(), Some(ch));
         assert_eq!(
             out.actions,
-            vec![ZnpAction::InterPanCtl(
-                zigbee_znp::InterPanCtlAction::Set { channel: ch },
-            )]
+            vec![ZnpAction::InterPanCtl(zigbee_znp::InterPanCtlAction::Set {
+                channel: ch
+            },)]
         );
     }
 
@@ -1548,7 +1570,10 @@ fn af_inter_pan_ctl_clr_set_reg_chk_and_invalid() {
         }
         .to_frame(),
     );
-    assert_eq!(out_clr.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_clr.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_eq!(server.interpan_channel(), None);
     assert_eq!(
         out_clr.actions,
@@ -1597,7 +1622,10 @@ fn af_inter_pan_ctl_clr_set_reg_chk_and_invalid() {
         }
         .to_frame(),
     );
-    assert_eq!(out_chk.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_chk.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
 
     // Chk with truncated data (<3 bytes) -> InvalidParam
     let out_chk_trunc = wire_dispatch(
@@ -1750,7 +1778,10 @@ fn zdo_ext_groups_add_find_remove_lifecycle() {
         }
         .to_frame(),
     );
-    assert_ne!(find_miss.responses[0].payload[0], ZnpStatus::Success.as_u8());
+    assert_ne!(
+        find_miss.responses[0].payload[0],
+        ZnpStatus::Success.as_u8()
+    );
 
     // Remove existing group
     let rem = wire_dispatch(
@@ -1772,7 +1803,10 @@ fn zdo_ext_groups_add_find_remove_lifecycle() {
         }
         .to_frame(),
     );
-    assert_ne!(rem_miss.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        rem_miss.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
 }
 
 #[test]
@@ -1925,10 +1959,16 @@ fn zdo_bind_req_mode_0x01_16b_mode_0x03_23b_and_reserved_modes() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p_group),
     );
-    assert_eq!(out_grp.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_grp.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(matches!(
         out_grp.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0021, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0021,
+            ..
+        }]
     ));
 
     // Mode 0x03 (64-bit IEEE, 23 bytes total: 8-byte IEEE + 1-byte DstEndpoint)
@@ -1941,10 +1981,16 @@ fn zdo_bind_req_mode_0x01_16b_mode_0x03_23b_and_reserved_modes() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p_ieee),
     );
-    assert_eq!(out_ieee.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_ieee.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(matches!(
         out_ieee.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0021, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0021,
+            ..
+        }]
     ));
 
     // Truncated mode 0x01 (15 bytes) and truncated mode 0x03 (22 bytes) -> must fail
@@ -1953,7 +1999,10 @@ fn zdo_bind_req_mode_0x01_16b_mode_0x03_23b_and_reserved_modes() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p_grp_trunc),
     );
-    assert_ne!(out_gt.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        out_gt.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(out_gt.actions.is_empty());
 
     let p_ieee_trunc = build_bind(0x03, &DEV2_IEEE); // missing DstEndpoint (22B)
@@ -1961,7 +2010,10 @@ fn zdo_bind_req_mode_0x01_16b_mode_0x03_23b_and_reserved_modes() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p_ieee_trunc),
     );
-    assert_ne!(out_it.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        out_it.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(out_it.actions.is_empty());
 
     // Reserved / invalid DstAddrMode values for ZDO Bind_req (Zigbee spec only allows 0x01 and 0x03)
@@ -2007,10 +2059,16 @@ fn zdo_unbind_req_mode_0x01_16b_mode_0x03_23b_and_reserved_modes() {
             build_unbind(0x01, &0x4001u16.to_le_bytes()),
         ),
     );
-    assert_eq!(out_grp.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_grp.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(matches!(
         out_grp.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0022, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0022,
+            ..
+        }]
     ));
 
     // Mode 0x03 (IEEE 64-bit, 23B)
@@ -2025,10 +2083,16 @@ fn zdo_unbind_req_mode_0x01_16b_mode_0x03_23b_and_reserved_modes() {
             build_unbind(0x03, &tail_64),
         ),
     );
-    assert_eq!(out_ieee.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_ieee.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(matches!(
         out_ieee.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0022, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0022,
+            ..
+        }]
     ));
 
     // Reserved / invalid modes
@@ -2087,7 +2151,11 @@ fn zdo_mgmt_permit_join_req_durations_0_254_255_and_addr_modes() {
     // Truncated payload (<5 bytes) must fail
     let trunc = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_PERMIT_JOIN_REQ, vec![0x0F, 0xFC, 0xFF]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::MGMT_PERMIT_JOIN_REQ,
+            vec![0x0F, 0xFC, 0xFF],
+        ),
     );
     assert_ne!(trunc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(trunc.actions.is_empty());
@@ -2111,7 +2179,10 @@ fn zdo_mgmt_leave_req_flags_and_targets() {
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert!(matches!(
             out.actions.as_slice(),
-            [ZnpAction::SendZdo { cluster_id: 0x0034, .. }]
+            [ZnpAction::SendZdo {
+                cluster_id: 0x0034,
+                ..
+            }]
         ));
     }
 
@@ -2145,7 +2216,10 @@ fn zdo_mgmt_nwk_update_req_scan_and_channel_change() {
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert!(matches!(
             out.actions.as_slice(),
-            [ZnpAction::SendZdo { cluster_id: 0x0038, .. }]
+            [ZnpAction::SendZdo {
+                cluster_id: 0x0038,
+                ..
+            }]
         ));
     }
 
@@ -2173,7 +2247,10 @@ fn zdo_local_coordinator_queries_node_active_simple_nwk_ieee() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NODE_DESC_REQ, p_node),
     );
-    assert_eq!(out_node.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_node.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(
         out_node
             .responses
@@ -2190,7 +2267,10 @@ fn zdo_local_coordinator_queries_node_active_simple_nwk_ieee() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::ACTIVE_EP_REQ, p_ep),
     );
-    assert_eq!(out_ep.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_ep.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     let ep_rsp = out_ep
         .responses
         .iter()
@@ -2212,7 +2292,10 @@ fn zdo_local_coordinator_queries_node_active_simple_nwk_ieee() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, p_sd),
     );
-    assert_eq!(out_sd.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_sd.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     let sd_rsp = out_sd
         .responses
         .iter()
@@ -2229,7 +2312,10 @@ fn zdo_local_coordinator_queries_node_active_simple_nwk_ieee() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NWK_ADDR_REQ, p_nwk.clone()),
     );
-    assert_eq!(out_nwk.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_nwk.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_eq!(
         out_nwk.actions,
         vec![ZnpAction::SendZdo {
@@ -2248,7 +2334,10 @@ fn zdo_local_coordinator_queries_node_active_simple_nwk_ieee() {
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::IEEE_ADDR_REQ, p_ieee.clone()),
     );
-    assert_eq!(out_ieee.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_ieee.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_eq!(
         out_ieee.actions,
         vec![ZnpAction::SendZdo {
@@ -2275,7 +2364,10 @@ fn zdo_remote_queries_emit_send_zdo_actions() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(matches!(
         out.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0002, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0002,
+            ..
+        }]
     ));
 
     // Remote ACTIVE_EP_REQ (0x1234)
@@ -2286,7 +2378,10 @@ fn zdo_remote_queries_emit_send_zdo_actions() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(matches!(
         out.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0005, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0005,
+            ..
+        }]
     ));
 
     // Remote SIMPLE_DESC_REQ (0x1234, EP 1)
@@ -2299,7 +2394,10 @@ fn zdo_remote_queries_emit_send_zdo_actions() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(matches!(
         out.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0004, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0004,
+            ..
+        }]
     ));
 
     // Remote NWK_ADDR_REQ (unknown remote IEEE)
@@ -2314,7 +2412,10 @@ fn zdo_remote_queries_emit_send_zdo_actions() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(matches!(
         out.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0000, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0000,
+            ..
+        }]
     ));
 
     // Remote IEEE_ADDR_REQ (0x1234)
@@ -2329,7 +2430,10 @@ fn zdo_remote_queries_emit_send_zdo_actions() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(matches!(
         out.actions.as_slice(),
-        [ZnpAction::SendZdo { cluster_id: 0x0001, .. }]
+        [ZnpAction::SendZdo {
+            cluster_id: 0x0001,
+            ..
+        }]
     ));
 }
 
@@ -2577,7 +2681,10 @@ fn app_cnf_bdb_set_channel_primary_secondary_and_nv_failure() {
         }
         .to_frame(),
     );
-    assert_eq!(out_pri.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_pri.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_eq!(server.channel(), 20);
     assert_eq!(server.primary_channel_mask(), 1u32 << 20);
 
@@ -2590,7 +2697,10 @@ fn app_cnf_bdb_set_channel_primary_secondary_and_nv_failure() {
         }
         .to_frame(),
     );
-    assert_eq!(out_sec.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_sec.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_eq!(server.channel(), 20);
     assert_eq!(server.primary_channel_mask(), 1u32 << 20);
 
@@ -2632,7 +2742,10 @@ fn app_cnf_bdb_set_tc_require_key_exchange_default_and_toggle() {
         }
         .to_frame(),
     );
-    assert_eq!(out_on.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_on.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(server.tc_require_key_exchange());
     assert_eq!(
         out_on.actions,
@@ -2647,7 +2760,10 @@ fn app_cnf_bdb_set_tc_require_key_exchange_default_and_toggle() {
         }
         .to_frame(),
     );
-    assert_eq!(out_off.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        out_off.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(!server.tc_require_key_exchange());
     assert_eq!(
         out_off.actions,
@@ -2940,7 +3056,10 @@ fn sapi_read_and_write_configuration_lifecycle_and_errors() {
         &mut server,
         MtFrame::sreq(MtSubsys::Sapi, sapi_cmd::WRITE_CONFIGURATION, vec![0x83]),
     );
-    assert_ne!(w_trunc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        w_trunc.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
 }
 
 // ===========================================================================
@@ -3126,9 +3245,16 @@ fn af_data_request_truncated_and_len_mismatch_rejected() {
     // Truncated AF_DATA_REQUEST (only 5 bytes, min header is 10)
     let out_trunc = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, vec![0x34, 0x12, 1, 1, 6]),
+        MtFrame::sreq(
+            MtSubsys::Af,
+            af_cmd::DATA_REQUEST,
+            vec![0x34, 0x12, 1, 1, 6],
+        ),
     );
-    assert_ne!(out_trunc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        out_trunc.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(out_trunc.actions.is_empty());
 
     // Length field claims 10 bytes, only 2 bytes provided
@@ -3138,7 +3264,10 @@ fn af_data_request_truncated_and_len_mismatch_rejected() {
         &mut server,
         MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, bad_len),
     );
-    assert_ne!(out_bad.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_ne!(
+        out_bad.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(out_bad.actions.is_empty());
 }
 
@@ -3333,8 +3462,5 @@ fn gp_sec_rsp_and_gp_data_ind_truncated_decode() {
     assert_eq!(out.responses[0].cmd1, gp_cmd::SEC_RSP);
 
     // Truncated GP_DATA_IND decode fails cleanly with CodecError::Truncated
-    assert_eq!(
-        GpDataIndRef::decode(&[0u8; 10]),
-        Err(CodecError::Truncated)
-    );
+    assert_eq!(GpDataIndRef::decode(&[0u8; 10]), Err(CodecError::Truncated));
 }

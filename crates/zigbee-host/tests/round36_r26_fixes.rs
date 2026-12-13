@@ -273,14 +273,7 @@ fn ee5_2_move_to_level_with_on_off_single_pass_cancels_level_and_opposing_on_off
         }
         let mut on_ddr = build_zcl_on_off(1, OnOffCmd::On);
         on_ddr[0] |= 0x10;
-        assert!(shaper.enqueue_unicast(
-            short,
-            1,
-            1,
-            CLUSTER_ON_OFF,
-            PROFILE_HA,
-            on_ddr,
-        ));
+        assert!(shaper.enqueue_unicast(short, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, on_ddr,));
         assert!(shaper.enqueue_unicast(
             short,
             1,
@@ -501,7 +494,10 @@ fn ee11_3_route_record_and_route_reply_validate_mac_src_binding_and_closed_pj() 
         &unbound_rr,
     );
     host.handle_spinel_rx(&rx_unbound_rr, 2_000).unwrap();
-    assert_eq!(host.source_routes().get_relays(0x4444), Some(&[r_short][..]));
+    assert_eq!(
+        host.source_routes().get_relays(0x4444),
+        Some(&[r_short][..])
+    );
 
     // 3. NN4-3 (`05-3474-23` §3.6.4.5.2): Unsolicited Route Reply with no matching originated RREQ -> ignored.
     let rrep_unbound = build_route_reply_cmd(&RouteReplyCmd {
@@ -545,7 +541,10 @@ fn ee11_3_route_record_and_route_reply_validate_mac_src_binding_and_closed_pj() 
         &ok_rr,
     );
     host.handle_spinel_rx(&rx_ok_rr, 4_000).unwrap();
-    assert_eq!(host.source_routes().get_relays(dev_short), Some(&[r_short][..]));
+    assert_eq!(
+        host.source_routes().get_relays(dev_short),
+        Some(&[r_short][..])
+    );
 
     assert!(host.enqueue_route_request(victim_short, 0, 30));
     let _ = host.tick(4_500);

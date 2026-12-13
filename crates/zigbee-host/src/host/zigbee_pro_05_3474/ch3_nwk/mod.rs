@@ -13,9 +13,7 @@ use ieee802154_core::frame::{Addr, FrameType, ParsedFrame, MAX_PSDU_LEN};
 use zeroize::Zeroizing;
 
 use self::routing::lqi_to_link_cost;
-use crate::aps_zcl::{
-    ApsFrameType, ApsHeader, PROFILE_ZDO, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ,
-};
+use crate::aps_zcl::{ApsFrameType, ApsHeader, PROFILE_ZDO, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ};
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC,
     MAC_BROADCAST_ADDR, MAX_DEVICES, PENDING_REJOIN_SLEEPY_TTL_US,
@@ -486,12 +484,15 @@ impl ZigbeeHost {
                 .pending_rejoin_sleepy
                 .get(&auth_src_ieee)
                 .is_some_and(|&ts| now_us.saturating_sub(ts) <= PENDING_REJOIN_SLEEPY_TTL_US)
-                || self.pending_join_timeouts.get(&auth_src_ieee).is_some_and(|p| {
-                    p.parent_short == COORDINATOR_SHORT_ADDR
-                        && p.is_direct_end_device
-                        && p.device_short == src_addr
-                        && now_us < p.deadline_us
-                });
+                || self
+                    .pending_join_timeouts
+                    .get(&auth_src_ieee)
+                    .is_some_and(|p| {
+                        p.parent_short == COORDINATOR_SHORT_ADDR
+                            && p.is_direct_end_device
+                            && p.device_short == src_addr
+                            && now_us < p.deadline_us
+                    });
             if !is_exempt_cmd && !has_pending_rejoin && !is_rejoin_device_annce {
                 let is_known_child = self.end_device_children.contains(&auth_src_ieee)
                     || self
@@ -869,14 +870,16 @@ impl ZigbeeHost {
                                     cmd_id,
                                 ];
                                 let dst_ieee = self.short_to_ieee.get(&src_addr).copied();
-                                if let Ok(frame) = self.build_encrypted_nwk_command_spinel_with_options(
-                                    src_addr,
-                                    mac_dst,
-                                    dst_ieee,
-                                    Some(self.config.ext_addr),
-                                    30,
-                                    &status_bytes,
-                                ) {
+                                if let Ok(frame) = self
+                                    .build_encrypted_nwk_command_spinel_with_options(
+                                        src_addr,
+                                        mac_dst,
+                                        dst_ieee,
+                                        Some(self.config.ext_addr),
+                                        30,
+                                        &status_bytes,
+                                    )
+                                {
                                     self.enqueue_reply_spinel(mac_dst, frame, now_us);
                                 }
                             }
@@ -1080,7 +1083,11 @@ impl ZigbeeHost {
             });
             let mac_dst = match mac_src {
                 Addr::Short(s) => {
-                    if self.short_to_ieee.get(&s).is_some_and(|&e| e != auth_src_ieee) {
+                    if self
+                        .short_to_ieee
+                        .get(&s)
+                        .is_some_and(|&e| e != auth_src_ieee)
+                    {
                         return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
                     }
                     s

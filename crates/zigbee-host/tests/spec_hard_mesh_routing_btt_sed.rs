@@ -458,7 +458,10 @@ impl VirtualMesh {
         status_code: u8,
         target_addr: Option<u16>,
     ) -> (HostEvent, Vec<Vec<u8>>) {
-        let node = self.nodes.get_mut(&reporter_short).expect("reporter exists");
+        let node = self
+            .nodes
+            .get_mut(&reporter_short)
+            .expect("reporter exists");
         let fc = node.next_fc();
         let seq = node.next_nwk_seq();
         let mac_seq = node.next_mac_seq();
@@ -890,9 +893,17 @@ fn area1_multihop_passive_ack_selective_retry_and_9s_btt_saturation() {
     let tx_init2 = mesh.tick();
     assert_eq!(extract_decoded_nwk_tx(&tx_init2).len(), 1);
     let r1_exhaust = mesh.tick_to(t1 + NWK_PASSIVE_ACK_TIMEOUT_US + 1);
-    assert_eq!(extract_decoded_nwk_tx(&r1_exhaust).len(), 1, "retry #1 must fire");
+    assert_eq!(
+        extract_decoded_nwk_tx(&r1_exhaust).len(),
+        1,
+        "retry #1 must fire"
+    );
     let r2_exhaust = mesh.tick_to(t1 + 2 * NWK_PASSIVE_ACK_TIMEOUT_US + 2);
-    assert_eq!(extract_decoded_nwk_tx(&r2_exhaust).len(), 1, "retry #2 must fire");
+    assert_eq!(
+        extract_decoded_nwk_tx(&r2_exhaust).len(),
+        1,
+        "retry #2 must fire"
+    );
     let r3_exhaust = mesh.tick_to(t1 + 3 * NWK_PASSIVE_ACK_TIMEOUT_US + 3);
     assert!(
         extract_decoded_nwk_tx(&r3_exhaust).is_empty(),
@@ -1007,8 +1018,13 @@ fn area1_single_router_gt6_originators_untrusted_flood_and_sed_0xffff_buffering(
         assert!(
             matches!(
                 ev,
-                HostEvent::ZclFrame { src_addr: 0x3001, .. }
-                    | HostEvent::AttributeReports { src_addr: 0x3001, .. }
+                HostEvent::ZclFrame {
+                    src_addr: 0x3001,
+                    ..
+                } | HostEvent::AttributeReports {
+                    src_addr: 0x3001,
+                    ..
+                }
             ),
             "broadcast #{seq} from 0x3001 within cap 6 must succeed"
         );
@@ -1141,12 +1157,18 @@ fn area1_single_router_gt6_originators_untrusted_flood_and_sed_0xffff_buffering(
     let decoded = extract_decoded_nwk_tx(&poll_tx);
     assert_eq!(decoded.len(), 1);
     assert_eq!(decoded[0].mac_dst, Addr::Short(s2.0));
-    assert!(!decoded[0].frame_pending, "last buffered frame must have FPB=0");
+    assert!(
+        !decoded[0].frame_pending,
+        "last buffered frame must have FPB=0"
+    );
     assert_eq!(decoded[0].nwk_hdr.src_addr, s1.0);
     assert_eq!(decoded[0].nwk_hdr.dst_addr, NWK_BROADCAST_ALL);
     assert!(!decoded[0].nwk_hdr.frame_ctrl.end_device_initiator);
-    mesh.src_match
-        .assert_strict_invariant(&mesh.host, &[s1, s2], "after S2 drained S1 0xFFFF bcast");
+    mesh.src_match.assert_strict_invariant(
+        &mesh.host,
+        &[s1, s2],
+        "after S2 drained S1 0xFFFF bcast",
+    );
 
     // Non-0xFFFF (0xFFFD) from S1 must NOT be buffered for S2.
     let s1_fc2 = mesh.nodes.get_mut(&s1.0).unwrap().next_fc();
@@ -1252,11 +1274,9 @@ fn area2_asymmetric_diamond_failover_mtorr_cooldown_and_30min_expiry() {
 
     // 30 s failover MTORR cooldown check: exhaust another target at `mtorr_t0 + 30 s - 1 us` -> suppressed!
     let target2 = 0x3002u16;
-    mesh.host
-        .seed_source_route(target2, &[r2.0], mesh.now_us);
+    mesh.host.seed_source_route(target2, &[r2.0], mesh.now_us);
     mesh.now_us = mtorr_t0 + ROUTE_FAILOVER_MTORR_COOLDOWN_US - 1;
-    let (_, tx_suppressed) =
-        mesh.send_network_status(r2.0, NWK_STATUS_LINK_FAILURE, Some(target2));
+    let (_, tx_suppressed) = mesh.send_network_status(r2.0, NWK_STATUS_LINK_FAILURE, Some(target2));
     assert!(
         extract_decoded_nwk_tx(&tx_suppressed)
             .iter()
@@ -1266,8 +1286,7 @@ fn area2_asymmetric_diamond_failover_mtorr_cooldown_and_30min_expiry() {
 
     // At `mtorr_t0 + 30 s`, exhausting another target emits a new failover MTORR!
     let target3 = 0x3003u16;
-    mesh.host
-        .seed_source_route(target3, &[r2.0], mesh.now_us);
+    mesh.host.seed_source_route(target3, &[r2.0], mesh.now_us);
     mesh.now_us = mtorr_t0 + ROUTE_FAILOVER_MTORR_COOLDOWN_US;
     let (_, tx_allowed) = mesh.send_network_status(r2.0, NWK_STATUS_LINK_FAILURE, Some(target3));
     assert!(
@@ -1281,13 +1300,15 @@ fn area2_asymmetric_diamond_failover_mtorr_cooldown_and_30min_expiry() {
     let stale_target = 0x3099u16;
     let seed_ts = mesh.now_us + 100_000;
     mesh.host.seed_source_route(stale_target, &[r1.0], seed_ts);
-    mesh.host.tick_link_status(seed_ts + SOURCE_ROUTE_MAX_AGE_US - 1);
+    mesh.host
+        .tick_link_status(seed_ts + SOURCE_ROUTE_MAX_AGE_US - 1);
     assert_eq!(
         mesh.host.source_routes().get_relays(stale_target),
         Some(&[r1.0][..]),
         "source route must remain valid at 30 min - 1 us"
     );
-    mesh.host.tick_link_status(seed_ts + SOURCE_ROUTE_MAX_AGE_US + 15_000_000);
+    mesh.host
+        .tick_link_status(seed_ts + SOURCE_ROUTE_MAX_AGE_US + 15_000_000);
     assert_eq!(
         mesh.host.source_routes().get_relays(stale_target),
         None,
@@ -1309,7 +1330,9 @@ fn area2_competing_rrep_cost_races_rreq_per_src_cap_and_fallback_loop_rejection(
 
     // 1. Competing Route-Reply cost race: `7 -> 5 -> 6 -> 5`.
     //    Originate unicast Route Request from Coordinator to Target.
-    assert!(mesh.host.enqueue_route_request_at(target, 0, 10, mesh.now_us));
+    assert!(mesh
+        .host
+        .enqueue_route_request_at(target, 0, 10, mesh.now_us));
     let tx_rreq = mesh.tick();
     let rreq_nwk = extract_decoded_nwk_tx(&tx_rreq)
         .into_iter()
@@ -1434,7 +1457,8 @@ fn area2_competing_rrep_cost_races_rreq_per_src_cap_and_fallback_loop_rejection(
     //    Seed R3's cached source route to contain `child_x` (`[child_x, r1.0]`).
     let child_x = 0x3055u16;
     let child_x_ieee = 0x0015_8D00_CC00_0055u64;
-    mesh.host.seed_source_route(r3.0, &[child_x, r1.0], mesh.now_us);
+    mesh.host
+        .seed_source_route(r3.0, &[child_x, r1.0], mesh.now_us);
     mesh.host.import_backup_device(child_x, child_x_ieee, None);
     // R3 reports StandardSecuredRejoin for child_x -> fallback route MUST NOT form cycle [r3, child_x, r1]!
     mesh.host
@@ -1583,7 +1607,10 @@ fn area3_seeded_500_step_sed_aging_roaming_and_src_match_mirror_fuzzer() {
                 if let HostEvent::IndirectPoll { frame_sent, .. } = ev {
                     if frame_sent {
                         let psdus = extract_stream_raw_psdus_checked(&tx);
-                        assert!(!psdus.is_empty(), "step {step}: frame_sent=true must emit PSDU");
+                        assert!(
+                            !psdus.is_empty(),
+                            "step {step}: frame_sent=true must emit PSDU"
+                        );
                         let mac = parse_frame(&psdus[0]).expect("valid MAC frame");
                         let after_len = mesh.host.indirect_tx_len(ieee);
                         if after_len > 0 {
@@ -1721,10 +1748,19 @@ fn area3_seeded_500_step_sed_aging_roaming_and_src_match_mirror_fuzzer() {
         );
     }
 
-    assert!(fpb_true_observed > 0, "fuzzer must exercise FPB=1 multi-frame drain");
-    assert!(fpb_false_observed > 0, "fuzzer must exercise FPB=0 queue-empty drain");
+    assert!(
+        fpb_true_observed > 0,
+        "fuzzer must exercise FPB=1 multi-frame drain"
+    );
+    assert!(
+        fpb_false_observed > 0,
+        "fuzzer must exercise FPB=0 queue-empty drain"
+    );
     assert!(roam_events > 0, "fuzzer must exercise SED roaming");
-    assert!(timeout_negs > 0, "fuzzer must exercise End_Device_Timeout_Req");
+    assert!(
+        timeout_negs > 0,
+        "fuzzer must exercise End_Device_Timeout_Req"
+    );
     assert!(
         aged_leaves_observed > 0 || mesh.src_match.short_inserts > 10,
         "fuzzer must exercise SrcMatch lifecycle extensively"
@@ -1888,7 +1924,10 @@ fn area4_short_address_conflict_rejoin_poll_alias_handoff_and_5_report_storm() {
         .host
         .ieee_to_short(sed_ieee)
         .expect("SED must still be bound");
-    assert_ne!(s_new, s_old, "conflict resolution must allocate a new short address");
+    assert_ne!(
+        s_new, s_old,
+        "conflict resolution must allocate a new short address"
+    );
 
     // 2. Stale indirect frames purged — ONLY the unsolicited Rejoin Response is queued!
     assert_eq!(
@@ -1947,7 +1986,10 @@ fn area4_short_address_conflict_rejoin_poll_alias_handoff_and_5_report_storm() {
         nwk_old[0].frame_pending,
         "FPB must be 1 when follow-up frame for S_new is queued behind Rejoin Response"
     );
-    assert_eq!(nwk_old[0].nwk_payload.first(), Some(&NWK_CMD_REJOIN_RESPONSE));
+    assert_eq!(
+        nwk_old[0].nwk_payload.first(),
+        Some(&NWK_CMD_REJOIN_RESPONSE)
+    );
     let rsp = parse_rejoin_response_cmd(&nwk_old[0].nwk_payload).expect("valid Rejoin Response");
     assert_eq!(rsp.network_addr, s_new);
     assert_eq!(rsp.status, MAC_ASSOC_STATUS_SUCCESS);
@@ -2025,7 +2067,10 @@ fn area4_short_address_conflict_rejoin_poll_alias_handoff_and_5_report_storm() {
     );
     let p_nwk = extract_decoded_nwk_tx(&p_tx);
     assert_eq!(p_nwk.len(), 1);
-    assert!(!p_nwk[0].frame_pending, "single Rejoin Response must have FPB=0");
+    assert!(
+        !p_nwk[0].frame_pending,
+        "single Rejoin Response must have FPB=0"
+    );
     assert_eq!(
         parse_rejoin_response_cmd(&p_nwk[0].nwk_payload)
             .unwrap()
@@ -2102,7 +2147,9 @@ fn area5_concurrent_unsecured_rejoin_dos_vs_router_update_device_isolation() {
     //    IEEEs (exhausting unsecured_rejoin_window_count = 2/s when Permit-Join is closed)!
     for k in 0..6u16 {
         let f = build_unsecured_rejoin(0x4000 + k, 0x00DE_AD00_0000_0001 + u64::from(k), k as u8);
-        let ev = host.handle_spinel_rx(&f, t0 + u64::from(k) * 1_000).unwrap();
+        let ev = host
+            .handle_spinel_rx(&f, t0 + u64::from(k) * 1_000)
+            .unwrap();
         if k >= 2 {
             assert_eq!(
                 ev,
@@ -2128,39 +2175,41 @@ fn area5_concurrent_unsecured_rejoin_dos_vs_router_update_device_isolation() {
 
     // 2. Within the EXACT SAME 1-second window, TCLK-authenticated router sends
     //    APS-encrypted Update-Device(TrustCenterRejoin) for D_legit -> MUST SUCCEED!
-    let send_router_tc_rejoin =
-        |host: &mut ZigbeeHost,
-         dev_short: u16,
-         dev_ieee: u64,
-         nwk_fc: u32,
-         aps_fc: u32,
-         aps_cnt: u8,
-         ts: u64|
-         -> (HostEvent, Vec<Vec<u8>>) {
-            let upd = UpdateDeviceCommand {
-                device_ieee: dev_ieee,
-                device_short: dev_short,
-                status: UpdateDeviceStatus::TrustCenterRejoin,
-            };
-            let aps = encrypt_aps_command(aps_cnt, aps_fc, router_ieee, &router_tclk, &upd.encode());
-            let rx = build_incoming_nwk_data_spinel(
-                COORD_SHORT,
-                router_short,
-                COORD_SHORT,
-                router_short,
-                router_ieee,
-                5,
-                (nwk_fc & 0xFF) as u8,
-                nwk_fc,
-                false,
-                &aps,
-            );
-            let ev = host.handle_spinel_rx(&rx, ts).expect("router Update-Device rx");
-            let tx = host.tick(ts);
-            (ev, tx)
+    let send_router_tc_rejoin = |host: &mut ZigbeeHost,
+                                 dev_short: u16,
+                                 dev_ieee: u64,
+                                 nwk_fc: u32,
+                                 aps_fc: u32,
+                                 aps_cnt: u8,
+                                 ts: u64|
+     -> (HostEvent, Vec<Vec<u8>>) {
+        let upd = UpdateDeviceCommand {
+            device_ieee: dev_ieee,
+            device_short: dev_short,
+            status: UpdateDeviceStatus::TrustCenterRejoin,
         };
+        let aps = encrypt_aps_command(aps_cnt, aps_fc, router_ieee, &router_tclk, &upd.encode());
+        let rx = build_incoming_nwk_data_spinel(
+            COORD_SHORT,
+            router_short,
+            COORD_SHORT,
+            router_short,
+            router_ieee,
+            5,
+            (nwk_fc & 0xFF) as u8,
+            nwk_fc,
+            false,
+            &aps,
+        );
+        let ev = host
+            .handle_spinel_rx(&rx, ts)
+            .expect("router Update-Device rx");
+        let tx = host.tick(ts);
+        (ev, tx)
+    };
 
-    let (ev1, tx1) = send_router_tc_rejoin(&mut host, legit_short, legit_ieee, 1, 1, 1, t0 + 50_000);
+    let (ev1, tx1) =
+        send_router_tc_rejoin(&mut host, legit_short, legit_ieee, 1, 1, 1, t0 + 50_000);
     assert!(
         matches!(
             ev1,
@@ -2333,9 +2382,7 @@ fn area5_multi_layer_wraparound_frame_counters_timestamps_seqs_and_clock_regress
         let _ = host.tick(u64::MAX - 1);
         let _ = host.tick(u64::MAX);
         let _ = host.tick_link_status(u64::MAX);
-        assert!(
-            host.enqueue_aps_broadcast(NWK_BROADCAST_ROUTERS, 3, sample_aps_zcl_report(1, 1))
-        );
+        assert!(host.enqueue_aps_broadcast(NWK_BROADCAST_ROUTERS, 3, sample_aps_zcl_report(1, 1)));
         let _ = host.tick(u64::MAX);
     }
 
@@ -2367,9 +2414,7 @@ fn area5_multi_layer_wraparound_frame_counters_timestamps_seqs_and_clock_regress
             ("mac_seq", &mac_seqs),
             ("route_req_id", &req_ids),
         ] {
-            let found_wrap = seqs
-                .windows(4)
-                .any(|w| w == [0xFE, 0xFF, 0x00, 0x01]);
+            let found_wrap = seqs.windows(4).any(|w| w == [0xFE, 0xFF, 0x00, 0x01]);
             assert!(
                 found_wrap,
                 "{name} must wrap cleanly across 0xFE -> 0xFF -> 0x00 -> 0x01"

@@ -52,7 +52,12 @@ const GP_ALT_KEY: [u8; 16] = [
 ];
 
 fn make_host() -> ZigbeeHost {
-    ZigbeeHost::new(ZigbeeHostConfig::new(COORD_PAN, COORD_IEEE, TEST_NWK_KEY, 15))
+    ZigbeeHost::new(ZigbeeHostConfig::new(
+        COORD_PAN,
+        COORD_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,7 +288,11 @@ fn gp_a1412_nwk_fcf_reserved_frame_types_2_and_3_all_flag_combinations() {
             for ext in [false, true] {
                 let b0 = GP_NWK_FCF_PROTO_VER_GP
                     | ft
-                    | if auto_comm { GP_NWK_FCF_AUTO_COMM_BIT } else { 0 }
+                    | if auto_comm {
+                        GP_NWK_FCF_AUTO_COMM_BIT
+                    } else {
+                        0
+                    }
                     | if ext { GP_NWK_FCF_EXT_BIT } else { 0 };
                 assert!(!is_green_power_nwk_fcf(&[b0]));
                 let raw = [b0, 0x00, 0x01, 0x02, 0x03, 0x04, 0x20];
@@ -650,13 +659,24 @@ fn gp_a1415_endpoint_field_present_only_for_appid2_and_all_256_values() {
     );
     let n = encode_gp_frame_into(&f_none, &mut buf).unwrap();
     assert_eq!(buf[2], 0x00);
-    assert_eq!(parse_gp_frame(&buf[..n], Some(PEER_IEEE)).unwrap().endpoint, Some(0));
+    assert_eq!(
+        parse_gp_frame(&buf[..n], Some(PEER_IEEE)).unwrap().endpoint,
+        Some(0)
+    );
 }
 
 #[test]
 fn gp_a1416_sec_frame_counter_le_wire_order_and_boundary_values() {
     // 14-0563-19 §A.1.4.1.6: 4-octet little-endian security frame counter.
-    let fcs = [0u32, 1, 0x0102_0304, 0x7FFF_FFFF, 0x8000_0000, u32::MAX - 1, u32::MAX];
+    let fcs = [
+        0u32,
+        1,
+        0x0102_0304,
+        0x7FFF_FFFF,
+        0x8000_0000,
+        u32::MAX - 1,
+        u32::MAX,
+    ];
     let mut buf = [0u8; 32];
     for fc in fcs {
         let mut f = gp_data_frame(
@@ -756,7 +776,12 @@ fn gp_a1417_payload_offset_exact_for_all_header_shapes() {
             None,
             10,
         ),
-        ("ext_ieee_sec0", &[0x8C, 0x02, 0x01, 0x20], Some(PEER_IEEE), 3),
+        (
+            "ext_ieee_sec0",
+            &[0x8C, 0x02, 0x01, 0x20],
+            Some(PEER_IEEE),
+            3,
+        ),
         (
             "ext_ieee_sec2",
             &[0x8C, 0x12, 0x01, 5, 6, 7, 8, 0x20, 9, 10, 11, 12],
@@ -781,9 +806,14 @@ fn gp_a1417_payload_offset_exact_for_all_header_shapes() {
 fn gp_a1418_mic_length_and_minimum_secured_frame_lengths() {
     // 14-0563-19 §A.1.4.1.8: Secured frame must have at least 1B command_id + 4B MIC.
     // SrcId minimum secured length = 10 + 1 + 4 = 15 bytes; 14 bytes -> TooShort.
-    let srcid_min = [0x8C, 0x18, 1, 2, 3, 4, 5, 6, 7, 8, 0x20, 0xA1, 0xA2, 0xA3, 0xA4];
+    let srcid_min = [
+        0x8C, 0x18, 1, 2, 3, 4, 5, 6, 7, 8, 0x20, 0xA1, 0xA2, 0xA3, 0xA4,
+    ];
     assert!(parse_gp_frame(&srcid_min, None).is_ok());
-    assert_eq!(parse_gp_frame(&srcid_min[..14], None), Err(GpError::TooShort));
+    assert_eq!(
+        parse_gp_frame(&srcid_min[..14], None),
+        Err(GpError::TooShort)
+    );
 
     // IEEE minimum secured length = 7 + 1 + 4 = 12 bytes; 11 bytes -> TooShort.
     let ieee_min = [0x8C, 0x1A, 0x01, 5, 6, 7, 8, 0x20, 0xA1, 0xA2, 0xA3, 0xA4];
@@ -890,17 +920,17 @@ fn gp_a41_table55_level_control_commands_0x30_to_0x38_with_payloads() {
 fn gp_a41_table55_color_control_commands_0x40_to_0x4b_with_payloads() {
     // 14-0563-19 Table 54/55: Color Control GPD commands 0x40..=0x4B.
     let cases: &[(u8, &[u8])] = &[
-        (0x40, &[]),                         // Move Hue Stop
-        (0x41, &[0x1E]),                     // Move Hue Up
-        (0x42, &[0x1E]),                     // Move Hue Down
-        (0x43, &[0x08, 0x04, 0x00]),         // Step Hue Up
-        (0x44, &[0x08, 0x04, 0x00]),         // Step Hue Down
-        (0x45, &[]),                         // Move Saturation Stop
-        (0x46, &[0x10]),                     // Move Saturation Up
-        (0x47, &[0x10]),                     // Move Saturation Down
-        (0x48, &[0x08, 0x04, 0x00]),         // Step Saturation Up
-        (0x49, &[0x08, 0x04, 0x00]),         // Step Saturation Down
-        (0x4A, &[0x10, 0x00, 0xF0, 0xFF]),   // Move Color (rateX, rateY)
+        (0x40, &[]),                                   // Move Hue Stop
+        (0x41, &[0x1E]),                               // Move Hue Up
+        (0x42, &[0x1E]),                               // Move Hue Down
+        (0x43, &[0x08, 0x04, 0x00]),                   // Step Hue Up
+        (0x44, &[0x08, 0x04, 0x00]),                   // Step Hue Down
+        (0x45, &[]),                                   // Move Saturation Stop
+        (0x46, &[0x10]),                               // Move Saturation Up
+        (0x47, &[0x10]),                               // Move Saturation Down
+        (0x48, &[0x08, 0x04, 0x00]),                   // Step Saturation Up
+        (0x49, &[0x08, 0x04, 0x00]),                   // Step Saturation Down
+        (0x4A, &[0x10, 0x00, 0xF0, 0xFF]),             // Move Color (rateX, rateY)
         (0x4B, &[0x05, 0x00, 0xFB, 0xFF, 0x02, 0x00]), // Step Color (stepX, stepY, trans)
     ];
     for &(cmd, pl) in cases {
@@ -912,7 +942,9 @@ fn gp_a41_table55_color_control_commands_0x40_to_0x4b_with_payloads() {
 fn gp_a41_table54_lock_and_window_covering_0x50_0x51_and_generic_switch_0x60_0x6a() {
     // 14-0563-19 Table 54/55: Lock Door (0x50), Unlock Door (0x51), Generic Switch
     // Press/Release/ShortPress (0x60..=0x68), 8-bit vector press/release (0x69, 0x6A).
-    for cmd in [0x50u8, 0x51, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68] {
+    for cmd in [
+        0x50u8, 0x51, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+    ] {
         roundtrip_gp_cmd_all_sec_levels(cmd, &[]);
     }
     roundtrip_gp_cmd_all_sec_levels(0x69, &[0x05]); // 8-bit vector: press (contacts 0 & 2)
@@ -926,12 +958,18 @@ fn gp_a41_table55_attribute_reporting_and_write_read_0xa0_to_0xa6() {
     // Request Attributes (0xA4), Read Attributes Response (0xA5), Compact Reporting (0xA6).
     let cases: &[(u8, &[u8])] = &[
         (0xA0, &[0x02, 0x04, 0x00, 0x00, 0x29, 0x9C, 0x08]), // Temp Measurement 22.04C
-        (0xA1, &[0x34, 0x12, 0x02, 0x04, 0x00, 0x00, 0x29, 0x9C, 0x08]),
+        (
+            0xA1,
+            &[0x34, 0x12, 0x02, 0x04, 0x00, 0x00, 0x29, 0x9C, 0x08],
+        ),
         (0xA2, &[0x02, 0x04, 0x00, 0x00, 0x29, 0x9C, 0x08]),
-        (0xA3, &[0x34, 0x12, 0x02, 0x04, 0x00, 0x00, 0x29, 0x9C, 0x08]),
-        (0xA4, &[0x00, 0x00, 0x00, 0x00]),                   // Request Basic Attr 0x0000
+        (
+            0xA3,
+            &[0x34, 0x12, 0x02, 0x04, 0x00, 0x00, 0x29, 0x9C, 0x08],
+        ),
+        (0xA4, &[0x00, 0x00, 0x00, 0x00]), // Request Basic Attr 0x0000
         (0xA5, &[0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x03]), // Read Attr Rsp
-        (0xA6, &[0x00, 0x9C, 0x08]),                         // Compact Attribute Reporting
+        (0xA6, &[0x00, 0x9C, 0x08]),       // Compact Attribute Reporting
     ];
     for &(cmd, pl) in cases {
         roundtrip_gp_cmd_all_sec_levels(cmd, pl);
@@ -1029,8 +1067,8 @@ fn gp_a4221_to_zgpd_commissioning_reply_0xf0_and_write_attributes_0xf1() {
                 pl,
             );
             let n = encrypt_gp_frame_into(&f, &GP_KEY, &mut wire).unwrap();
-            let parsed = parse_gp_frame(&wire[..n], (app_id == GpAppId::Ieee).then_some(PEER_IEEE))
-                .unwrap();
+            let parsed =
+                parse_gp_frame(&wire[..n], (app_id == GpAppId::Ieee).then_some(PEER_IEEE)).unwrap();
             assert_eq!(parsed.direction, GpDirection::ToZgpd);
             let d = decrypt_gp_frame_into(&wire[..n], &parsed, &GP_KEY, &mut pt).unwrap();
             assert_eq!(pt[0], cmd_id);
@@ -1130,8 +1168,7 @@ fn gp_a1511_host_drops_unencrypted_0xf0_to_0xff_on_both_data_and_maintenance() {
 
         // Data Sec2 (command_id is unencrypted)
         let data_sec2 = [
-            0x8C, 0x10, 0x01, 0x02, 0x03, 0x04, 0x01, 0x00, 0x00, 0x00, cmd, 0xAA, 0xBB, 0xCC,
-            0xDD,
+            0x8C, 0x10, 0x01, 0x02, 0x03, 0x04, 0x01, 0x00, 0x00, 0x00, cmd, 0xAA, 0xBB, 0xCC, 0xDD,
         ];
         let psdu2 = build_mac_psdu(
             seq,
@@ -1272,8 +1309,14 @@ fn gp_a1532_nonce_srcid_from_zgpd_exact_bytes_and_edge_ids() {
         (0x8765_4321, 0x0102_0304),
         (0xFFFF_FFF8, u32::MAX - 1),
     ] {
-        let n = build_gp_nonce(GpAppId::SrcId, GpDirection::FromZgpd, Some(src_id), None, fc)
-            .unwrap();
+        let n = build_gp_nonce(
+            GpAppId::SrcId,
+            GpDirection::FromZgpd,
+            Some(src_id),
+            None,
+            fc,
+        )
+        .unwrap();
         assert_eq!(&n[0..4], &src_id.to_le_bytes());
         assert_eq!(&n[4..8], &src_id.to_le_bytes());
         assert_eq!(&n[8..12], &fc.to_le_bytes());
@@ -1314,8 +1357,14 @@ fn gp_a1532_nonce_ieee_from_zgpd_uses_0x05_and_ignores_endpoint() {
 #[test]
 fn gp_a1532_nonce_ieee_to_zgpd_uses_0xc5_security_control() {
     // 14-0563-19 §A.1.5.3.2 Table 12 / Fig. 11: AppID 0b010 ToZgpd sets SecurityControl = 0xC5.
-    let n = build_gp_nonce(GpAppId::Ieee, GpDirection::ToZgpd, None, Some(PEER_IEEE), 0x42)
-        .unwrap();
+    let n = build_gp_nonce(
+        GpAppId::Ieee,
+        GpDirection::ToZgpd,
+        None,
+        Some(PEER_IEEE),
+        0x42,
+    )
+    .unwrap();
     assert_eq!(&n[0..8], &PEER_IEEE.to_le_bytes());
     assert_eq!(&n[8..12], &0x42u32.to_le_bytes());
     assert_eq!(n[12], GP_CCM_SECURITY_CONTROL_IEEE_TO_ZGPD);
@@ -1614,11 +1663,9 @@ fn gp_a1534_fc_zero_and_fc_u32_max_minus_1_full_crypto_all_4_quadrants() {
                         &[0x99],
                     );
                     let n = encrypt_gp_frame_into(&f, &GP_KEY, &mut wire).unwrap();
-                    let p = parse_gp_frame(
-                        &wire[..n],
-                        (app_id == GpAppId::Ieee).then_some(PEER_IEEE),
-                    )
-                    .unwrap();
+                    let p =
+                        parse_gp_frame(&wire[..n], (app_id == GpAppId::Ieee).then_some(PEER_IEEE))
+                            .unwrap();
                     let d = decrypt_gp_frame_into(&wire[..n], &p, &GP_KEY, &mut pt).unwrap();
                     assert_eq!(&pt[..d], &[0x21, 0x99]);
                 }
@@ -1631,7 +1678,9 @@ fn gp_a1534_fc_zero_and_fc_u32_max_minus_1_full_crypto_all_4_quadrants() {
 fn gp_a3613_replay_srcid_normalizes_endpoint_to_zero() {
     // 14-0563-19 §A.3.6.1.3: AppId::SrcId has no endpoint; all endpoint args normalize to 0.
     let mut table = GpReplayTable::new();
-    table.check_and_update_ep(GpAppId::SrcId, 0x1001, 0x05, 10).unwrap();
+    table
+        .check_and_update_ep(GpAppId::SrcId, 0x1001, 0x05, 10)
+        .unwrap();
     assert_eq!(
         table.check_and_update_ep(GpAppId::SrcId, 0x1001, 0x99, 10),
         Err(GpError::ReplayDetected)
@@ -1646,25 +1695,44 @@ fn gp_a3613_replay_srcid_normalizes_endpoint_to_zero() {
 fn gp_a3613_replay_ieee_distinct_non_wildcard_endpoints_independent() {
     // 14-0563-19 §A.3.6.1.3: Non-wildcard IEEE endpoints (0x01..=0xF0) track separate counters.
     let mut table = GpReplayTable::new();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x01, 500).unwrap();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 1).unwrap();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0xF0, 0).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x01, 500)
+        .unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 1)
+        .unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0xF0, 0)
+        .unwrap();
     assert_eq!(table.len(), 3);
-    assert_eq!(table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01), Some(500));
-    assert_eq!(table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x02), Some(1));
-    assert_eq!(table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0xF0), Some(0));
+    assert_eq!(
+        table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01),
+        Some(500)
+    );
+    assert_eq!(
+        table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x02),
+        Some(1)
+    );
+    assert_eq!(
+        table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0xF0),
+        Some(0)
+    );
     assert_eq!(
         table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 1),
         Err(GpError::ReplayDetected)
     );
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 2).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 2)
+        .unwrap();
 }
 
 #[test]
 fn gp_a3613_replay_ieee_wildcard_0x00_blocks_lower_fc_on_all_specific_endpoints() {
     // 14-0563-19 §A.3.6.1.3: Wildcard endpoint 0x00 covers all endpoints of that IEEE.
     let mut table = GpReplayTable::new();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x00, 100).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x00, 100)
+        .unwrap();
     for ep in [0x01u8, 0x0A, 0x7F, 0xF0] {
         assert_eq!(
             table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, ep, 99),
@@ -1675,21 +1743,27 @@ fn gp_a3613_replay_ieee_wildcard_0x00_blocks_lower_fc_on_all_specific_endpoints(
             Err(GpError::ReplayDetected)
         );
     }
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x01, 101).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x01, 101)
+        .unwrap();
 }
 
 #[test]
 fn gp_a3613_replay_ieee_wildcard_0xff_blocks_lower_fc_on_all_specific_endpoints() {
     // 14-0563-19 §A.3.6.1.3: Wildcard endpoint 0xFF covers all endpoints of that IEEE.
     let mut table = GpReplayTable::new();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0xFF, 200).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0xFF, 200)
+        .unwrap();
     for ep in [0x01u8, 0x02, 0xF0] {
         assert_eq!(
             table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, ep, 200),
             Err(GpError::ReplayDetected)
         );
     }
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 201).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 201)
+        .unwrap();
 }
 
 #[test]
@@ -1697,8 +1771,12 @@ fn gp_a3613_replay_ieee_specific_endpoints_block_lower_wildcard_0x00_and_0xff() 
     // 14-0563-19 §A.3.6.1.3: Incoming wildcard 0x00 or 0xFF must exceed max FC across all
     // specific endpoints tracked for that IEEE.
     let mut table = GpReplayTable::new();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x01, 50).unwrap();
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 150).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x01, 50)
+        .unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x02, 150)
+        .unwrap();
     for wild in [0x00u8, 0xFFu8] {
         assert_eq!(
             table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, wild, 100),
@@ -1709,7 +1787,9 @@ fn gp_a3613_replay_ieee_specific_endpoints_block_lower_wildcard_0x00_and_0xff() 
             Err(GpError::ReplayDetected)
         );
     }
-    table.check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x00, 151).unwrap();
+    table
+        .check_and_update_ep(GpAppId::Ieee, PEER_IEEE, 0x00, 151)
+        .unwrap();
 }
 
 #[test]
@@ -1778,7 +1858,9 @@ fn gp_a3613_replay_32_slot_lru_eviction_order_and_refresh_on_update() {
     // Touching device 0 refreshes its LRU rank, so device 1 is evicted when device 32 arrives.
     let mut table = GpReplayTable::new();
     for i in 0..GP_REPLAY_CAP as u64 {
-        table.check_and_update(GpAppId::SrcId, 0x100 + i, 1).unwrap();
+        table
+            .check_and_update(GpAppId::SrcId, 0x100 + i, 1)
+            .unwrap();
     }
     // Refresh device 0
     table.check_and_update(GpAppId::SrcId, 0x100, 2).unwrap();
@@ -1821,15 +1903,24 @@ fn gp_a3613_replay_seed_last_fc_non_regression_and_individual_protection() {
 
     // Shared seed cannot overwrite individual entry even with higher FC
     table.seed_last_fc_ep_with_key_type(GpAppId::Ieee, PEER_IEEE, 0x01, 999, false);
-    assert_eq!(table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01), Some(100));
+    assert_eq!(
+        table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01),
+        Some(100)
+    );
 
     // Individual seed with lower FC does not regress
     table.seed_last_fc_ep_with_key_type(GpAppId::Ieee, PEER_IEEE, 0x01, 50, true);
-    assert_eq!(table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01), Some(100));
+    assert_eq!(
+        table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01),
+        Some(100)
+    );
 
     // Individual seed with higher FC advances
     table.seed_last_fc_ep_with_key_type(GpAppId::Ieee, PEER_IEEE, 0x01, 250, true);
-    assert_eq!(table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01), Some(250));
+    assert_eq!(
+        table.get_last_fc_ep(GpAppId::Ieee, PEER_IEEE, 0x01),
+        Some(250)
+    );
 
     let entries: Vec<_> = table.iter_entries().collect();
     assert_eq!(entries, vec![(GpAppId::Ieee, PEER_IEEE, 250)]);
@@ -2220,17 +2311,23 @@ fn gp_host_rx_unsecured_dup_filter_per_device_and_endpoint_isolation() {
 
     // First ep=1 accepted
     assert!(matches!(
-        host.handle_mac_psdu_rx_with_meta(&psdu_a, Some(200), 1_000_000).unwrap().0,
+        host.handle_mac_psdu_rx_with_meta(&psdu_a, Some(200), 1_000_000)
+            .unwrap()
+            .0,
         HostEvent::GreenPowerFrame { .. }
     ));
     // Same ep=1, same seq within 2s -> suppressed
     assert_eq!(
-        host.handle_mac_psdu_rx_with_meta(&psdu_a, Some(200), 1_500_000).unwrap().0,
+        host.handle_mac_psdu_rx_with_meta(&psdu_a, Some(200), 1_500_000)
+            .unwrap()
+            .0,
         HostEvent::IgnoredMacFrame(FrameType::Data)
     );
     // Different ep=2, same seq within 2s -> accepted
     assert!(matches!(
-        host.handle_mac_psdu_rx_with_meta(&psdu_b, Some(200), 1_500_000).unwrap().0,
+        host.handle_mac_psdu_rx_with_meta(&psdu_b, Some(200), 1_500_000)
+            .unwrap()
+            .0,
         HostEvent::GreenPowerFrame { .. }
     ));
 }
@@ -2276,7 +2373,11 @@ fn gp_persist_snapshot_max_32_gp_keys_and_32_gp_replay_entries_roundtrip() {
             device_id: 0x0015_8D00_0000_0000 + i as u64,
             endpoint: if i % 2 == 0 { 0 } else { (i as u8) + 1 },
             key: [i as u8; 16],
-            last_fc: if i % 3 == 0 { None } else { Some(1000 + i as u32) },
+            last_fc: if i % 3 == 0 {
+                None
+            } else {
+                Some(1000 + i as u32)
+            },
             sec_key_type: (i as u8) & 0x07,
         })
         .collect();
@@ -2348,12 +2449,21 @@ fn tl_aps_stub_header_unicast_broadcast_groupcast_exact_wire_bytes() {
     assert_eq!(PROFILE_ZLL, 0xC05E);
     assert_eq!(CLUSTER_TOUCHLINK, 0x1000);
 
-    let uni = ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL);
+    let uni = ApsHeader::interpan(
+        ApsDeliveryMode::Unicast,
+        None,
+        CLUSTER_TOUCHLINK,
+        PROFILE_ZLL,
+    );
     assert_eq!(uni.encoded_len(), 5);
     assert_eq!(uni.encode(), vec![0x03, 0x00, 0x10, 0x5E, 0xC0]);
 
-    let bcast =
-        ApsHeader::interpan(ApsDeliveryMode::Broadcast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL);
+    let bcast = ApsHeader::interpan(
+        ApsDeliveryMode::Broadcast,
+        None,
+        CLUSTER_TOUCHLINK,
+        PROFILE_ZLL,
+    );
     assert_eq!(bcast.encoded_len(), 5);
     assert_eq!(bcast.encode(), vec![0x0B, 0x00, 0x10, 0x5E, 0xC0]);
 
@@ -2372,7 +2482,12 @@ fn tl_aps_stub_header_no_aps_counter_and_no_endpoints() {
     // 05-3474-23 §2.2.5.1.1: Inter-PAN Stub APS has no dst/src endpoints and no aps_counter.
     for (hdr, expected_len) in [
         (
-            ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL),
+            ApsHeader::interpan(
+                ApsDeliveryMode::Unicast,
+                None,
+                CLUSTER_TOUCHLINK,
+                PROFILE_ZLL,
+            ),
             5usize,
         ),
         (
@@ -2437,10 +2552,18 @@ fn tl_aps_stub_header_all_forbidden_fcf_bits_rejected() {
 
 #[test]
 fn tl_aps_stub_header_try_encode_into_buffer_too_small_every_length() {
-    let uni = ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL);
+    let uni = ApsHeader::interpan(
+        ApsDeliveryMode::Unicast,
+        None,
+        CLUSTER_TOUCHLINK,
+        PROFILE_ZLL,
+    );
     for sz in 0..5 {
         let mut buf = vec![0u8; sz];
-        assert_eq!(uni.try_encode_into(&mut buf), Err(ApsZclError::BufferTooSmall));
+        assert_eq!(
+            uni.try_encode_into(&mut buf),
+            Err(ApsZclError::BufferTooSmall)
+        );
     }
     let grp = ApsHeader::interpan(
         ApsDeliveryMode::Group,
@@ -2450,7 +2573,10 @@ fn tl_aps_stub_header_try_encode_into_buffer_too_small_every_length() {
     );
     for sz in 0..7 {
         let mut buf = vec![0u8; sz];
-        assert_eq!(grp.try_encode_into(&mut buf), Err(ApsZclError::BufferTooSmall));
+        assert_eq!(
+            grp.try_encode_into(&mut buf),
+            Err(ApsZclError::BufferTooSmall)
+        );
     }
 }
 
@@ -2470,7 +2596,15 @@ fn tl_zcl_scan_request_0x00_broadcast_interpan_rx_and_tx_wire_format() {
     let mut dst = [0u8; 8];
     dst[..2].copy_from_slice(&0xFFFFu16.to_le_bytes());
     let n = tx_host
-        .build_interpan_spinel_into(0xFFFF, 0x02, dst, CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x02,
+            dst,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl,
+            &mut out,
+        )
         .unwrap();
     let sp = decode_spinel_frame(&out[..n]).unwrap();
     assert_eq!(sp.header.iid, Iid::Zigbee);
@@ -2478,7 +2612,12 @@ fn tl_zcl_scan_request_0x00_broadcast_interpan_rx_and_tx_wire_format() {
     assert_eq!(sp.prop, Some(SpinelProp::StreamRaw));
 
     // RX on a peer coordinator
-    let mut rx_host = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut rx_host = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let (ev, _) = rx_host
         .handle_mac_psdu_rx_with_meta(sp.payload, Some(240), 10_000)
         .unwrap();
@@ -2532,7 +2671,12 @@ fn tl_zcl_scan_response_0x01_unicast_ieee_interpan_rx_and_tx_wire_format() {
     assert_eq!(pl.len(), 36);
 
     let zcl = make_touchlink_zcl_frame(ZclDirection::ServerToClient, 1, 0x01, &pl);
-    let mut tx_host = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut tx_host = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
     let n = tx_host
         .build_interpan_spinel_into(
@@ -2588,7 +2732,12 @@ fn tl_zcl_device_information_request_0x02_and_response_0x03_wire_formats() {
     let zcl_rsp = make_touchlink_zcl_frame(ZclDirection::ServerToClient, 2, 0x03, &rsp_pl);
 
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
 
     let n1 = coord
@@ -2603,7 +2752,9 @@ fn tl_zcl_device_information_request_0x02_and_response_0x03_wire_formats() {
         )
         .unwrap();
     let sp1 = decode_spinel_frame(&out[..n1]).unwrap();
-    let (ev1, _) = peer.handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000).unwrap();
+    let (ev1, _) = peer
+        .handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::InterPanFrame { payload, .. } if payload == zcl_req));
 
     let n2 = peer
@@ -2618,7 +2769,9 @@ fn tl_zcl_device_information_request_0x02_and_response_0x03_wire_formats() {
         )
         .unwrap();
     let sp2 = decode_spinel_frame(&out[..n2]).unwrap();
-    let (ev2, _) = coord.handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000).unwrap();
+    let (ev2, _) = coord
+        .handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000)
+        .unwrap();
     assert!(matches!(ev2, HostEvent::InterPanFrame { payload, .. } if payload == zcl_rsp));
 }
 
@@ -2627,7 +2780,12 @@ fn tl_zcl_identify_request_0x06_unicast_ieee_wire_format() {
     // BDB 13-0402-13 §8.7 & ZCL §13.3.2.1.3: Identify Request (cmd 0x06):
     // [tx_id(4 LE), identify_duration(2 LE)] for stop (0x0000), 10s (0x000A), default (0xFFFF).
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
     for (seq, &dur) in [0x0000u16, 0x000A, 0xFFFF].iter().enumerate() {
         let mut pl = Vec::new();
@@ -2649,7 +2807,9 @@ fn tl_zcl_identify_request_0x06_unicast_ieee_wire_format() {
         let (ev, _) = peer
             .handle_mac_psdu_rx_with_meta(sp.payload, Some(220), 1000 + seq as u64 * 100)
             .unwrap();
-        assert!(matches!(ev, HostEvent::InterPanFrame { payload, was_broadcast: false, .. } if payload == zcl));
+        assert!(
+            matches!(ev, HostEvent::InterPanFrame { payload, was_broadcast: false, .. } if payload == zcl)
+        );
     }
 }
 
@@ -2663,7 +2823,12 @@ fn tl_zcl_reset_to_factory_new_request_0x07_unicast_ieee_wire_format() {
         &0xDEAD_C0DEu32.to_le_bytes(),
     );
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
     let n = coord
         .build_interpan_spinel_into(
@@ -2677,8 +2842,12 @@ fn tl_zcl_reset_to_factory_new_request_0x07_unicast_ieee_wire_format() {
         )
         .unwrap();
     let sp = decode_spinel_frame(&out[..n]).unwrap();
-    let (ev, _) = peer.handle_mac_psdu_rx_with_meta(sp.payload, Some(230), 5000).unwrap();
-    assert!(matches!(ev, HostEvent::InterPanFrame { payload, was_broadcast: false, .. } if payload == zcl));
+    let (ev, _) = peer
+        .handle_mac_psdu_rx_with_meta(sp.payload, Some(230), 5000)
+        .unwrap();
+    assert!(
+        matches!(ev, HostEvent::InterPanFrame { payload, was_broadcast: false, .. } if payload == zcl)
+    );
 }
 
 #[test]
@@ -2715,21 +2884,46 @@ fn tl_zcl_network_start_request_0x10_and_response_0x11_wire_formats() {
     let zcl_rsp = make_touchlink_zcl_frame(ZclDirection::ServerToClient, 5, 0x11, &rsp_pl);
 
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
 
     let n1 = coord
-        .build_interpan_spinel_into(0xFFFF, 0x03, PEER_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl_req, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            PEER_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl_req,
+            &mut out,
+        )
         .unwrap();
     let sp1 = decode_spinel_frame(&out[..n1]).unwrap();
-    let (ev1, _) = peer.handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000).unwrap();
+    let (ev1, _) = peer
+        .handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::InterPanFrame { payload, .. } if payload == zcl_req));
 
     let n2 = peer
-        .build_interpan_spinel_into(0xFFFF, 0x03, COORD_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl_rsp, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            COORD_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl_rsp,
+            &mut out,
+        )
         .unwrap();
     let sp2 = decode_spinel_frame(&out[..n2]).unwrap();
-    let (ev2, _) = coord.handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000).unwrap();
+    let (ev2, _) = coord
+        .handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000)
+        .unwrap();
     assert!(matches!(ev2, HostEvent::InterPanFrame { payload, .. } if payload == zcl_rsp));
 }
 
@@ -2762,21 +2956,46 @@ fn tl_zcl_network_join_router_request_0x12_and_response_0x13_wire_formats() {
     let zcl_rsp = make_touchlink_zcl_frame(ZclDirection::ServerToClient, 6, 0x13, &rsp_pl);
 
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
 
     let n1 = coord
-        .build_interpan_spinel_into(0xFFFF, 0x03, PEER_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl_req, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            PEER_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl_req,
+            &mut out,
+        )
         .unwrap();
     let sp1 = decode_spinel_frame(&out[..n1]).unwrap();
-    let (ev1, _) = peer.handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000).unwrap();
+    let (ev1, _) = peer
+        .handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::InterPanFrame { payload, .. } if payload == zcl_req));
 
     let n2 = peer
-        .build_interpan_spinel_into(0xFFFF, 0x03, COORD_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl_rsp, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            COORD_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl_rsp,
+            &mut out,
+        )
         .unwrap();
     let sp2 = decode_spinel_frame(&out[..n2]).unwrap();
-    let (ev2, _) = coord.handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000).unwrap();
+    let (ev2, _) = coord
+        .handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000)
+        .unwrap();
     assert!(matches!(ev2, HostEvent::InterPanFrame { payload, .. } if payload == zcl_rsp));
 }
 
@@ -2789,21 +3008,46 @@ fn tl_zcl_network_join_end_device_request_0x14_and_response_0x15_wire_formats() 
     let zcl_rsp = make_touchlink_zcl_frame(ZclDirection::ServerToClient, 7, 0x15, &rsp_pl);
 
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
 
     let n1 = coord
-        .build_interpan_spinel_into(0xFFFF, 0x03, PEER_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl_req, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            PEER_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl_req,
+            &mut out,
+        )
         .unwrap();
     let sp1 = decode_spinel_frame(&out[..n1]).unwrap();
-    let (ev1, _) = peer.handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000).unwrap();
+    let (ev1, _) = peer
+        .handle_mac_psdu_rx_with_meta(sp1.payload, Some(220), 1000)
+        .unwrap();
     assert!(matches!(ev1, HostEvent::InterPanFrame { payload, .. } if payload == zcl_req));
 
     let n2 = peer
-        .build_interpan_spinel_into(0xFFFF, 0x03, COORD_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl_rsp, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            COORD_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl_rsp,
+            &mut out,
+        )
         .unwrap();
     let sp2 = decode_spinel_frame(&out[..n2]).unwrap();
-    let (ev2, _) = coord.handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000).unwrap();
+    let (ev2, _) = coord
+        .handle_mac_psdu_rx_with_meta(sp2.payload, Some(220), 2000)
+        .unwrap();
     assert!(matches!(ev2, HostEvent::InterPanFrame { payload, .. } if payload == zcl_rsp));
 }
 
@@ -2822,13 +3066,28 @@ fn tl_zcl_network_update_request_0x16_wire_format() {
 
     let zcl = make_touchlink_zcl_frame(ZclDirection::ClientToServer, 8, 0x16, &pl);
     let mut coord = make_host();
-    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(FOREIGN_PAN, PEER_IEEE, TEST_NWK_KEY, 15));
+    let mut peer = ZigbeeHost::new(ZigbeeHostConfig::new(
+        FOREIGN_PAN,
+        PEER_IEEE,
+        TEST_NWK_KEY,
+        15,
+    ));
     let mut out = [0u8; 160];
     let n = coord
-        .build_interpan_spinel_into(0xFFFF, 0x03, PEER_IEEE.to_le_bytes(), CLUSTER_TOUCHLINK, PROFILE_ZLL, &zcl, &mut out)
+        .build_interpan_spinel_into(
+            0xFFFF,
+            0x03,
+            PEER_IEEE.to_le_bytes(),
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+            &zcl,
+            &mut out,
+        )
         .unwrap();
     let sp = decode_spinel_frame(&out[..n]).unwrap();
-    let (ev, _) = peer.handle_mac_psdu_rx_with_meta(sp.payload, Some(220), 1000).unwrap();
+    let (ev, _) = peer
+        .handle_mac_psdu_rx_with_meta(sp.payload, Some(220), 1000)
+        .unwrap();
     assert!(matches!(ev, HostEvent::InterPanFrame { payload, .. } if payload == zcl));
 }
 
@@ -2885,7 +3144,10 @@ fn tl_host_tx_short_addr_broadcast_boundary_0xfff7_unicast_vs_0xfff8_to_0xffff_b
             .unwrap();
         let sp = decode_spinel_frame(&out[..n]).unwrap();
         let mac = parse_frame(sp.payload).unwrap();
-        assert_eq!(mac.prefix.fcf.ack_request, expect_unicast, "short=0x{short:04X}");
+        assert_eq!(
+            mac.prefix.fcf.ack_request, expect_unicast,
+            "short=0x{short:04X}"
+        );
         assert!(!mac.prefix.fcf.pan_id_compression);
         let (aps, _) = ApsHeader::parse(&mac.payload[2..]).unwrap();
         if expect_unicast {
@@ -2997,8 +3259,13 @@ fn tl_host_rx_cross_pan_unicast_ieee_accepted_on_own_and_broadcast_pan_rejected_
     let mut host = make_host();
     let mut payload = NWK_INTERPAN_FCF.to_vec();
     payload.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Unicast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     payload.extend_from_slice(&[0x11, 0x01, 0x00]);
 
@@ -3035,8 +3302,13 @@ fn tl_host_rx_wrong_dst_ieee_and_wrong_dst_short_and_addr_none_all_dropped() {
     let mut host = make_host();
     let mut payload = NWK_INTERPAN_FCF.to_vec();
     payload.extend_from_slice(
-        &ApsHeader::interpan(ApsDeliveryMode::Unicast, None, CLUSTER_TOUCHLINK, PROFILE_ZLL)
-            .encode(),
+        &ApsHeader::interpan(
+            ApsDeliveryMode::Unicast,
+            None,
+            CLUSTER_TOUCHLINK,
+            PROFILE_ZLL,
+        )
+        .encode(),
     );
     payload.extend_from_slice(&[0x11, 0x01, 0x00]);
 
@@ -3131,11 +3403,26 @@ fn tl_host_rx_was_broadcast_flag_matrix_mac_and_aps_delivery_modes() {
     // OR APS delivery_mode in {Broadcast, Group}; and verify src_pan_id fallback to dst_pan_id.
     let mut host = make_host();
     let cases: &[(Addr, ApsDeliveryMode, Option<u16>, bool)] = &[
-        (Addr::Extended(COORD_IEEE), ApsDeliveryMode::Unicast, None, false),
+        (
+            Addr::Extended(COORD_IEEE),
+            ApsDeliveryMode::Unicast,
+            None,
+            false,
+        ),
         (Addr::Short(0x0000), ApsDeliveryMode::Unicast, None, false),
         (Addr::Short(0xFFFF), ApsDeliveryMode::Unicast, None, true),
-        (Addr::Extended(COORD_IEEE), ApsDeliveryMode::Broadcast, None, true),
-        (Addr::Extended(COORD_IEEE), ApsDeliveryMode::Group, Some(0x1001), true),
+        (
+            Addr::Extended(COORD_IEEE),
+            ApsDeliveryMode::Broadcast,
+            None,
+            true,
+        ),
+        (
+            Addr::Extended(COORD_IEEE),
+            ApsDeliveryMode::Group,
+            Some(0x1001),
+            true,
+        ),
         (Addr::Short(0xFFFF), ApsDeliveryMode::Broadcast, None, true),
     ];
     for &(mac_dst, aps_mode, gid, expect_bcast) in cases {
@@ -3167,7 +3454,10 @@ fn tl_host_rx_was_broadcast_flag_matrix_mac_and_aps_delivery_modes() {
             } => {
                 assert_eq!(src_pan_id, COORD_PAN);
                 assert_eq!(group_id, gid);
-                assert_eq!(was_broadcast, expect_bcast, "mac_dst={mac_dst:?} aps_mode={aps_mode:?}");
+                assert_eq!(
+                    was_broadcast, expect_bcast,
+                    "mac_dst={mac_dst:?} aps_mode={aps_mode:?}"
+                );
             }
             other => panic!("expected InterPanFrame, got {other:?}"),
         }

@@ -243,7 +243,8 @@ fn build_encrypted_zcl_psdu(
         source_route: None,
     };
     let aux = NwkAuxSecHeader::network_key(nwk_fc, src_ieee, 0);
-    let nwk_buf = encrypt_nwk_frame(&nwk_hdr, &aux, &aps_bytes, &TEST_NWK_KEY).expect("encrypt nwk");
+    let nwk_buf =
+        encrypt_nwk_frame(&nwk_hdr, &aux, &aps_bytes, &TEST_NWK_KEY).expect("encrypt nwk");
 
     let mac = FrameBuilder {
         fcf: FrameControl {
@@ -686,7 +687,9 @@ fn crc16_ccitt_and_hdlc_fcs_standard_check_vectors_and_slice_equivalence() {
     assert_eq!(running, HDLC_FCS_GOOD);
 
     // Byte-by-byte vs slice-by-8 equivalence across lengths 0..=64.
-    let data: Vec<u8> = (0u8..64).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect();
+    let data: Vec<u8> = (0u8..64)
+        .map(|i| i.wrapping_mul(37).wrapping_add(11))
+        .collect();
     for len in 0..=64 {
         let mut by_byte = 0xFFFFu16;
         for &b in &data[..len] {
@@ -890,7 +893,10 @@ fn ncp_stream_raw_tx_ack_req_emits_ch_vs_broadcast_emits_ch_4_0() {
     let uni_psdu_len = u16::from_le_bytes([uni_sp.payload[0], uni_sp.payload[1]]) as usize;
     let uni_psdu = &uni_sp.payload[2..2 + uni_psdu_len];
     let uni_mac = parse_frame(uni_psdu).expect("parse unicast MAC");
-    assert!(uni_mac.prefix.fcf.ack_request, "unicast MAC frame must set ack_req");
+    assert!(
+        uni_mac.prefix.fcf.ack_request,
+        "unicast MAC frame must set ack_req"
+    );
     let uni_meta = &uni_sp.payload[2 + uni_psdu_len..];
     assert_eq!(
         uni_meta,
@@ -946,7 +952,11 @@ fn rssi_to_zigbee_lqi_exhaustive_i8_range_and_fallbacks() {
 
     // Clamp below -90 dBm -> 0
     for r in -127i8..=-90i8 {
-        assert_eq!(rssi_to_zigbee_lqi(r, 123), 0, "RSSI {r} dBm must clamp to 0");
+        assert_eq!(
+            rssi_to_zigbee_lqi(r, 123),
+            0,
+            "RSSI {r} dBm must clamp to 0"
+        );
     }
 
     // Clamp above -45 dBm (up to +126, including 0 dBm) -> 255
@@ -1099,7 +1109,10 @@ fn spinel_tid_zero_on_all_init_and_mac_src_match_control_frames() {
 
     // 1. All init_spinel_frames emitted during FormNetwork must have IID=Zigbee and TID=0.
     let init_raw = ncp.drain_spinel_tx();
-    assert!(!init_raw.is_empty(), "FormNetwork must emit Spinel init frames");
+    assert!(
+        !init_raw.is_empty(),
+        "FormNetwork must emit Spinel init frames"
+    );
     let mut saw_src_match_en = false;
     for raw in &init_raw {
         let sp = decode_spinel_frame(raw).expect("decode init spinel");
@@ -1225,7 +1238,11 @@ fn spinel_tid_1_to_15_wraparound_in_ot_mode() {
     }
     // Check all 15 distinct TIDs were visited and wraparound occurred cleanly.
     let unique: BTreeSet<u8> = seen_tids.iter().copied().collect();
-    assert_eq!(unique.len(), 15, "all 15 TIDs 1..=15 should be cycled: {seen_tids:?}");
+    assert_eq!(
+        unique.len(),
+        15,
+        "all 15 TIDs 1..=15 should be cycled: {seen_tids:?}"
+    );
     assert!(!unique.contains(&0));
 }
 
@@ -1253,7 +1270,11 @@ fn spinel_tid_15_cap_shaper_pause_and_interpan_buffer_full() {
 
     // Every in-flight TID must be unique and in 1..=15; StormShaper must pause around <= 13
     // and MUST NEVER exceed 15 simultaneous occupied TIDs or reuse an occupied TID.
-    let unique_count = in_flight_tids.iter().copied().collect::<BTreeSet<_>>().len();
+    let unique_count = in_flight_tids
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .len();
     assert_eq!(
         unique_count,
         in_flight_tids.len(),
@@ -1436,8 +1457,14 @@ fn spinel_last_status_matrix_1byte_vs_3byte_error_codes_non_ack_af() {
     let matrix: &[(u8, ZnpStatus)] = &[
         (SPINEL_STATUS_OK as u8, ZnpStatus::Success),
         (SPINEL_STATUS_NO_ACK as u8, ZnpStatus::MacNoAck),
-        (SPINEL_STATUS_CCA_FAILURE as u8, ZnpStatus::MacChannelAccessFailure),
-        (SPINEL_STATUS_DROPPED as u8, ZnpStatus::MacChannelAccessFailure),
+        (
+            SPINEL_STATUS_CCA_FAILURE as u8,
+            ZnpStatus::MacChannelAccessFailure,
+        ),
+        (
+            SPINEL_STATUS_DROPPED as u8,
+            ZnpStatus::MacChannelAccessFailure,
+        ),
         (SPINEL_STATUS_FAILURE as u8, ZnpStatus::Failure),
         (SPINEL_STATUS_INVALID_ARGUMENT as u8, ZnpStatus::Failure),
         (SPINEL_STATUS_INVALID_COMMAND as u8, ZnpStatus::Failure),
@@ -1619,7 +1646,11 @@ fn spinel_last_status_no_ack_does_not_abort_af_ack_request_on_first_attempt() {
             if let Ok(sp) = decode_spinel_frame(&raw) {
                 if sp.prop == Some(SpinelProp::StreamRaw) && sp.header.tid != 0 {
                     let _ = ncp.feed_spinel_frame(
-                        &encode_spinel_last_status(Iid::Zigbee, sp.header.tid, SPINEL_STATUS_NO_ACK),
+                        &encode_spinel_last_status(
+                            Iid::Zigbee,
+                            sp.header.tid,
+                            SPINEL_STATUS_NO_ACK,
+                        ),
                         t + 5_000,
                     );
                 }
@@ -1774,10 +1805,7 @@ fn mg24_unsolicited_reset_all_nine_codes_112_to_120_trigger_full_recovery() {
 fn mg24_non_reset_boundary_statuses_111_and_121_do_not_trigger_recovery() {
     for &status in &[111u32, 121] {
         let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
-        let _ = ncp.feed_spinel_frame(
-            &encode_spinel_last_status(Iid::Zigbee, 0, status),
-            50_000,
-        );
+        let _ = ncp.feed_spinel_frame(&encode_spinel_last_status(Iid::Zigbee, 0, status), 50_000);
         let emitted = ncp.drain_spinel_tx();
         assert!(
             emitted.is_empty(),
@@ -1797,7 +1825,13 @@ fn mg24_reset_drains_pending_spinel_tx_and_non_ack_af_confirms_with_cca_failure(
     // Queue 16 non-ACK unicast AF frames: some go directly into `pending_spinel_tx`
     // (in-flight TIDs) and the remaining overflow stay in `pending_non_ack_af_confirms`.
     for i in 0u16..16 {
-        send_unicast_af(&mut ncp, 0x2000 + i, (i as u8) + 1, 0x00, 10_000 + u64::from(i) * 100);
+        send_unicast_af(
+            &mut ncp,
+            0x2000 + i,
+            (i as u8) + 1,
+            0x00,
+            10_000 + u64::from(i) * 100,
+        );
     }
     let _ = ncp.drain_znp_tx();
     let _ = ncp.drain_spinel_tx();
@@ -1903,7 +1937,13 @@ fn on_host_disconnect_preserves_radio_tid_occupancy_and_suppresses_stale_confirm
     // Occupy 5 in-flight TIDs on the radio without returning LAST_STATUS (spaced 50ms for StormShaper).
     let mut pre_disconnect_tids = Vec::new();
     for i in 0u16..5 {
-        send_unicast_af(&mut ncp, 0x4000 + i, (i as u8) + 1, 0x00, 50_000 + u64::from(i) * 50_000);
+        send_unicast_af(
+            &mut ncp,
+            0x4000 + i,
+            (i as u8) + 1,
+            0x00,
+            50_000 + u64::from(i) * 50_000,
+        );
         for raw in ncp.drain_spinel_tx() {
             if let Ok(sp) = decode_spinel_frame(&raw) {
                 if sp.prop == Some(SpinelProp::StreamRaw) {
@@ -2113,7 +2153,10 @@ fn phy_tx_power_spinel_clamped_emission_and_reapplied_after_mg24_reset() {
     }
 
     // Set a specific power (9 dBm) and verify MG24 unsolicited reset automatically re-applies it.
-    ncp.feed_znp_bytes(&SysSetTxPowerReq { tx_power: 9 }.to_frame().encode(), 20_000);
+    ncp.feed_znp_bytes(
+        &SysSetTxPowerReq { tx_power: 9 }.to_frame().encode(),
+        20_000,
+    );
     let _ = ncp.drain_znp_tx();
     let _ = ncp.drain_spinel_tx();
 
@@ -2530,7 +2573,10 @@ fn nvs_fault_matrix_soft_reset_per_item_preserves_fc_monotonicity() {
                 ..Default::default()
             },
         );
-        fault_ncp.feed_znp_bytes(&SysResetReq { reset_type: 0x01 }.to_frame().encode(), 50_000);
+        fault_ncp.feed_znp_bytes(
+            &SysResetReq { reset_type: 0x01 }.to_frame().encode(),
+            50_000,
+        );
         let znp_after_reset = decode_znp_frames(&fault_ncp.drain_znp_tx());
         assert!(
             znp_after_reset
@@ -2993,7 +3039,11 @@ fn spinel_prop_id_table_matches_openthread_spinel_h() {
 
     for &(prop, id) in table {
         assert_eq!(prop.to_u32(), id, "to_u32 mismatch for {prop:?}");
-        assert_eq!(SpinelProp::from_u32(id), prop, "from_u32 mismatch for {id:#x}");
+        assert_eq!(
+            SpinelProp::from_u32(id),
+            prop,
+            "from_u32 mismatch for {id:#x}"
+        );
     }
     assert_eq!(SpinelProp::from_u32(0x1FFFF), SpinelProp::Unknown(0x1FFFF));
 }
@@ -3210,7 +3260,10 @@ fn phy_tx_power_mg24_clamped_readback_updates_server_and_reapplies_on_reset() {
     let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
 
     // Host requests 50 dBm -> NCP sends Spinel PhyTxPower, MG24 replies with clamped readback (20 dBm).
-    ncp.feed_znp_bytes(&SysSetTxPowerReq { tx_power: 50 }.to_frame().encode(), 10_000);
+    ncp.feed_znp_bytes(
+        &SysSetTxPowerReq { tx_power: 50 }.to_frame().encode(),
+        10_000,
+    );
     let _ = ncp.drain_znp_tx();
     let _ = ncp.drain_spinel_tx();
 
@@ -3223,7 +3276,9 @@ fn phy_tx_power_mg24_clamped_readback_updates_server_and_reapplies_on_reset() {
     };
     let mut raw = [0u8; 16];
     let n = encode_spinel_frame(&readback, &mut raw).expect("encode readback");
-    let _ = ncp.feed_spinel_frame(&raw[..n], 12_000).expect("feed readback");
+    let _ = ncp
+        .feed_spinel_frame(&raw[..n], 12_000)
+        .expect("feed readback");
     assert_eq!(
         ncp.server().tx_power(),
         20,
@@ -3254,8 +3309,14 @@ fn phy_tx_power_mg24_clamped_readback_updates_server_and_reapplies_on_reset() {
 fn spinel_last_status_broadcast_non_ack_af_confirm_matrix() {
     let cases: &[(u8, ZnpStatus)] = &[
         (SPINEL_STATUS_OK as u8, ZnpStatus::Success),
-        (SPINEL_STATUS_CCA_FAILURE as u8, ZnpStatus::MacChannelAccessFailure),
-        (SPINEL_STATUS_DROPPED as u8, ZnpStatus::MacChannelAccessFailure),
+        (
+            SPINEL_STATUS_CCA_FAILURE as u8,
+            ZnpStatus::MacChannelAccessFailure,
+        ),
+        (
+            SPINEL_STATUS_DROPPED as u8,
+            ZnpStatus::MacChannelAccessFailure,
+        ),
         (SPINEL_STATUS_NO_ACK as u8, ZnpStatus::MacNoAck),
     ];
 

@@ -158,7 +158,13 @@ fn build_aps_secured_cmd(
     out
 }
 
-fn build_device_annce_aps(aps_cnt: u8, tsn: u8, short_addr: u16, ieee_addr: u64, cap: u8) -> Vec<u8> {
+fn build_device_annce_aps(
+    aps_cnt: u8,
+    tsn: u8,
+    short_addr: u16,
+    ieee_addr: u64,
+    cap: u8,
+) -> Vec<u8> {
     let mut aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, 0x0013, aps_cnt, false).encode();
     aps.push(tsn);
     aps.extend_from_slice(&short_addr.to_le_bytes());
@@ -305,7 +311,9 @@ fn oo3_1_oo3_2_oo10_2_multihop_tc_rejoin_collision_and_key_gating() {
         10,
         &upd_aps,
     );
-    let _ = host.handle_spinel_rx(&upd_rx, 100_000).expect("update_device");
+    let _ = host
+        .handle_spinel_rx(&upd_rx, 100_000)
+        .expect("update_device");
     // OO10-2: No speculative pre-proof source route seeded when router lacks unique TCLK.
     assert!(
         host.source_routes().get_relays(child_new_short).is_none(),
@@ -425,7 +433,10 @@ fn oo4_1_and_oo4_2_network_status_mtorr_and_route_reply_cost() {
     let _ = host
         .handle_spinel_rx(&rr_via_a_rx, 11_000)
         .expect("rr_via_a");
-    assert_eq!(host.source_routes().get_relays(target), Some(&[router_a][..]));
+    assert_eq!(
+        host.source_routes().get_relays(target),
+        Some(&[router_a][..])
+    );
 
     let status_cmd = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_SOURCE_ROUTE_FAILURE,
@@ -496,7 +507,10 @@ fn oo4_1_and_oo4_2_network_status_mtorr_and_route_reply_cost() {
         &reply_a,
     );
     let _ = host.handle_spinel_rx(&rx_a, 510_000).expect("reply_a");
-    assert_eq!(host.source_routes().get_relays(target), Some(&[router_a][..]));
+    assert_eq!(
+        host.source_routes().get_relays(target),
+        Some(&[router_a][..])
+    );
 
     // Second reply arrives with strictly lower cumulative `path_cost = 3` (even with low LQI / high local hop cost).
     let reply_b = build_route_reply_cmd(&RouteReplyCmd {

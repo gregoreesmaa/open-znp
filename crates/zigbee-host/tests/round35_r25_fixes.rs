@@ -272,7 +272,9 @@ fn dd1_1_rejoin_request_invalid_mac_src_rejected() {
 
     for &(bad_short, ieee, seq) in &[(0x0000u16, ieee1, 1u8), (0xFFFFu16, ieee2, 2u8)] {
         let rx = build_unsecured_rejoin_spinel(Addr::Short(bad_short), bad_short, ieee, 0x80, seq);
-        let ev = host.handle_spinel_rx(&rx, t0 + u64::from(seq) * 1_000).unwrap();
+        let ev = host
+            .handle_spinel_rx(&rx, t0 + u64::from(seq) * 1_000)
+            .unwrap();
         assert_eq!(
             ev,
             HostEvent::IgnoredMacFrame(FrameType::Data),
@@ -409,13 +411,8 @@ fn dd1_3_closed_pj_known_sleepy_tc_rejoin_evicts_unknown_denied_slot() {
     }
 
     // Now the known verified-TCLK sleepy device performs an unsecured NWK Rejoin Request.
-    let rejoin = build_unsecured_rejoin_spinel(
-        Addr::Short(known_short),
-        known_short,
-        known_ieee,
-        0x80,
-        10,
-    );
+    let rejoin =
+        build_unsecured_rejoin_spinel(Addr::Short(known_short), known_short, known_ieee, 0x80, 10);
     let _ = host.handle_spinel_rx(&rejoin, t0 + 100_000).unwrap();
     assert!(
         host.indirect_tx_len(known_ieee) >= 2,
@@ -440,7 +437,8 @@ fn dd1_4_preserve_verified_existing_per_device_cap_and_expiry_prune() {
     host.import_backup_device(dev_short, dev_ieee, Some([0x52; 16]));
 
     // Fill per-device denied cap (2 frames: RejoinRsp + TransportKey) via closed-PJ TC rejoin.
-    let rejoin = build_unsecured_rejoin_spinel(Addr::Short(dev_short), dev_short, dev_ieee, 0x80, 1);
+    let rejoin =
+        build_unsecured_rejoin_spinel(Addr::Short(dev_short), dev_short, dev_ieee, 0x80, 1);
     let _ = host.handle_spinel_rx(&rejoin, t0).unwrap();
     assert_eq!(host.indirect_tx_len(dev_ieee), 2);
 

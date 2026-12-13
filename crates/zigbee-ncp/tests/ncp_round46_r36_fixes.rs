@@ -17,12 +17,11 @@ use zigbee_host::aps_zcl::{build_zcl_on_off, OnOffCmd, CLUSTER_ON_OFF};
 use zigbee_host::SNAPSHOT_FC_SAFETY_JUMP;
 use zigbee_ncp::ZigbeeNcp;
 use zigbee_znp::{
-    af_cmd, app_cnf_cmd, bdb_mode, zdo_cmd, AfDataRequestExt, AfIncomingMsg,
-    AfRegisterReq, AppCnfBdbSetChannelReq, AppCnfBdbSetTcRequireKeyExchangeReq,
-    AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys,
-    NvStore, SysOsalNvWriteReq, ZdoMgmtPermitJoinReq, ZnpServer, ZnpStatus, NV_CHANLIST,
-    NV_EXTENDED_PAN_ID, NV_NIB, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, NV_PANID,
-    NV_PRECFGKEY, NV_SYS_ID_OSAL,
+    af_cmd, app_cnf_cmd, bdb_mode, zdo_cmd, AfDataRequestExt, AfIncomingMsg, AfRegisterReq,
+    AppCnfBdbSetChannelReq, AppCnfBdbSetTcRequireKeyExchangeReq, AppCnfBdbStartCommissioningReq,
+    InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, NvStore, SysOsalNvWriteReq,
+    ZdoMgmtPermitJoinReq, ZnpServer, ZnpStatus, NV_CHANLIST, NV_EXTENDED_PAN_ID, NV_NIB, NV_NWKKEY,
+    NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, NV_PANID, NV_PRECFGKEY, NV_SYS_ID_OSAL,
 };
 
 const COORD_IEEE: u64 = 0x0012_4B00_4636_0001;
@@ -202,7 +201,11 @@ fn oo6_1_snapshot_io_err_reconciles_snapshot_fcs_fail_closed() {
     // NV_ITEM_HOST_SNAPSHOT holds the high FCs, AND reading NV_ITEM_HOST_SNAPSHOT
     // transiently fails during boot.
     nv.delete(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0);
-    nv.delete(zigbee_znp::NV_SYS_ID_ZSTACK, zigbee_znp::EX_NWK_SEC_MATERIAL_TABLE, 0);
+    nv.delete(
+        zigbee_znp::NV_SYS_ID_ZSTACK,
+        zigbee_znp::EX_NWK_SEC_MATERIAL_TABLE,
+        0,
+    );
     nv.delete(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID);
     nv.fail_reads_for = Some((NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT));
 
@@ -241,7 +244,12 @@ fn oo6_1_snapshot_io_err_reconciles_snapshot_fcs_fail_closed() {
 #[test]
 fn oo6_2_nib_io_err_blocks_snapshot_write() {
     let mut nv = FaultyNvStore::new();
-    nv.set(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID, &TEST_PAN_ID.to_le_bytes());
+    nv.set(
+        NV_SYS_ID_OSAL,
+        NV_PANID,
+        NV_OSAL_SUB_ID,
+        &TEST_PAN_ID.to_le_bytes(),
+    );
     nv.set(
         NV_SYS_ID_OSAL,
         NV_EXTENDED_PAN_ID,
@@ -304,11 +312,7 @@ fn oo6_3_and_uu3_5_no_zero_key_and_channel_nv_gating() {
     }
     .to_frame();
     let mut rsps = Vec::new();
-    server.handle_frame_ref_with(
-        req.as_ref(),
-        |r| rsps.push(r.payload.to_vec()),
-        |_| {},
-    );
+    server.handle_frame_ref_with(req.as_ref(), |r| rsps.push(r.payload.to_vec()), |_| {});
     assert_eq!(rsps[0], vec![ZnpStatus::NvOperFailed.as_u8()]);
     assert_eq!(server.channel(), before_ch);
     assert_eq!(server.primary_channel_mask(), before_mask);
@@ -461,7 +465,10 @@ fn oo9_2_gp_rx_rssi_zero_dbm_vs_missing_0xff() {
     assert_eq!(inc1.dst_endpoint, ENDPOINT_GREEN_POWER);
     assert_eq!(inc1.cluster_id, CLUSTER_GREEN_POWER);
     let gpp_dist_0dbm = *inc1.data.last().unwrap();
-    assert_ne!(gpp_dist_0dbm, 0xFF, "OO9-2: 0 dBm must encode as valid RSSI");
+    assert_ne!(
+        gpp_dist_0dbm, 0xFF,
+        "OO9-2: 0 dBm must encode as valid RSSI"
+    );
     assert_eq!(gpp_dist_0dbm & 0x3F, 55);
 
     // 2. Bare PSDU (no metadata) -> gpp_distance == 0xFF.
@@ -501,7 +508,10 @@ fn uu2_3_local_mgmt_leave_purges_state_and_queues_sleepy_poll_alias() {
     ncp.host_mut()
         .unwrap()
         .import_backup_device(sed_short, sed_ieee, None);
-    assert!(ncp.host_mut().unwrap().mark_backup_end_device(sed_short, false));
+    assert!(ncp
+        .host_mut()
+        .unwrap()
+        .mark_backup_end_device(sed_short, false));
     ncp.register_group(0x4601, [sed_short]);
 
     let mut payload = Vec::with_capacity(11);

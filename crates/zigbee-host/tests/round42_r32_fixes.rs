@@ -236,9 +236,7 @@ fn fill_immediate_tx_to_headroom(host: &mut ZigbeeHost, t0: u64) {
             i.wrapping_add(1),
             &d[..dl],
         );
-        let _ = host
-            .handle_spinel_rx(&rx, t0 + u64::from(i) * 100)
-            .unwrap();
+        let _ = host.handle_spinel_rx(&rx, t0 + u64::from(i) * 100).unwrap();
     }
 }
 
@@ -480,11 +478,12 @@ fn kk2_2_tick_tclk_timeouts_respects_immediate_tx_headroom_for_direct_non_sleepy
             sp.prop == Some(SpinelProp::StreamRaw)
                 && parse_frame(sp.payload).is_ok_and(|mac| {
                     mac.prefix.dst_addr == Addr::Short(dev_short)
-                        && decrypt_nwk_frame(mac.payload, &NWK_KEY, Some(COORD_IEEE))
-                            .is_ok_and(|dec| {
+                        && decrypt_nwk_frame(mac.payload, &NWK_KEY, Some(COORD_IEEE)).is_ok_and(
+                            |dec| {
                                 dec.header.frame_ctrl.frame_type == NwkFrameType::Command
                                     && dec.payload.first() == Some(&zigbee_host::NWK_CMD_LEAVE)
-                            })
+                            },
+                        )
                 })
         })
     });
@@ -808,7 +807,12 @@ fn kk11_2_verify_key_failure_rate_limit_mac_src_guard_and_sleepy_denied_cap() {
         &aps1,
     );
     let ev1 = host.handle_spinel_rx(&rx1, 1_000_000).unwrap();
-    assert_eq!(ev1, HostEvent::TclkVerifyFailed { device_ieee: dev_ieee });
+    assert_eq!(
+        ev1,
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee
+        }
+    );
     let tx1 = host.tick(1_000_000);
     assert_eq!(tx1.len(), 1);
     let aps_fc_after_1 = host.aps_frame_counter();
@@ -828,7 +832,12 @@ fn kk11_2_verify_key_failure_rate_limit_mac_src_guard_and_sleepy_denied_cap() {
         &aps2,
     );
     let ev2 = host.handle_spinel_rx(&rx2, 1_100_000).unwrap();
-    assert_eq!(ev2, HostEvent::TclkVerifyFailed { device_ieee: dev_ieee });
+    assert_eq!(
+        ev2,
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee
+        }
+    );
     let tx2 = host.tick(1_100_000);
     assert_eq!(
         tx2.len(),

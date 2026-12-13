@@ -55,8 +55,8 @@ use zigbee_host::aps_zcl::{
 use zigbee_host::{
     build_zigbee_nonce, decrypt_nwk_frame, encrypt_nwk_frame, ApsDeliveryMode, ApsFrameType,
     ApsHeader, AttributeReport, HostError, HostEvent, NwkAuxSecHeader, NwkFrameControl, NwkHeader,
-    ZclValue, ZigbeeHost, ZigbeeHostConfig, ZigbeeKeyType, CLUSTER_ON_OFF,
-    SNAPSHOT_FC_SAFETY_JUMP, ZIGBEE_ALLIANCE_09_KEY,
+    ZclValue, ZigbeeHost, ZigbeeHostConfig, ZigbeeKeyType, CLUSTER_ON_OFF, SNAPSHOT_FC_SAFETY_JUMP,
+    ZIGBEE_ALLIANCE_09_KEY,
 };
 
 const PAN_ID: u16 = 0x1A62;
@@ -98,10 +98,7 @@ const CHILD_TCLK_2: [u8; 16] = [
 
 fn new_host() -> ZigbeeHost {
     let mut host = ZigbeeHost::new(ZigbeeHostConfig::new(
-        PAN_ID,
-        COORD_IEEE,
-        NWK_KEY_0,
-        CHANNEL,
+        PAN_ID, COORD_IEEE, NWK_KEY_0, CHANNEL,
     ));
     host.set_tclk_rng_seed([0x5A; 32]);
     host
@@ -465,14 +462,17 @@ fn s1_ccm_star_all_8_security_levels_x_lengths_matrix() {
         assert_eq!(lvl.is_encrypted(), encrypted);
         let nonce = build_nonce(COORD_IEEE, 0x0102_0304, lvl);
         for &plen in &payload_lens {
-            let pt: Vec<u8> = (0..plen).map(|i| (i.wrapping_mul(37) ^ 0xA5) as u8).collect();
+            let pt: Vec<u8> = (0..plen)
+                .map(|i| (i.wrapping_mul(37) ^ 0xA5) as u8)
+                .collect();
             for &alen in &aad_lens {
-                let aad: Vec<u8> = (0..alen).map(|i| (i.wrapping_mul(13) ^ 0x3C) as u8).collect();
+                let aad: Vec<u8> = (0..alen)
+                    .map(|i| (i.wrapping_mul(13) ^ 0x3C) as u8)
+                    .collect();
                 let mut buf = pt.clone();
                 let mut mic = [0u8; 16];
-                let out_mic_len =
-                    ccm_star_encrypt(&key, &nonce, &aad, &mut buf, lvl, &mut mic)
-                        .expect("CCM* encrypt");
+                let out_mic_len = ccm_star_encrypt(&key, &nonce, &aad, &mut buf, lvl, &mut mic)
+                    .expect("CCM* encrypt");
                 assert_eq!(out_mic_len, mic_len);
 
                 if !encrypted {
@@ -515,7 +515,11 @@ fn s1_ccm_star_exhaustive_bitflip_tamper_aad_ciphertext_mic_nonce_key() {
                 bad_aad[byte_idx] ^= 1 << bit;
                 let mut dec = ct;
                 let res = ccm_star_decrypt(&key, &nonce, &bad_aad, &mut dec, &mic[..mic_len], lvl);
-                assert_eq!(res, Err(CcmError::AuthFailed), "AAD byte={byte_idx} bit={bit}");
+                assert_eq!(
+                    res,
+                    Err(CcmError::AuthFailed),
+                    "AAD byte={byte_idx} bit={bit}"
+                );
                 assert_eq!(dec, [0u8; 27], "failed decrypt must zeroize buffer");
             }
         }
@@ -525,7 +529,11 @@ fn s1_ccm_star_exhaustive_bitflip_tamper_aad_ciphertext_mic_nonce_key() {
                 let mut dec = ct;
                 dec[byte_idx] ^= 1 << bit;
                 let res = ccm_star_decrypt(&key, &nonce, &aad, &mut dec, &mic[..mic_len], lvl);
-                assert_eq!(res, Err(CcmError::AuthFailed), "CT byte={byte_idx} bit={bit}");
+                assert_eq!(
+                    res,
+                    Err(CcmError::AuthFailed),
+                    "CT byte={byte_idx} bit={bit}"
+                );
             }
         }
         // 3. Every bit in MIC
@@ -534,9 +542,12 @@ fn s1_ccm_star_exhaustive_bitflip_tamper_aad_ciphertext_mic_nonce_key() {
                 let mut bad_mic = mic;
                 bad_mic[byte_idx] ^= 1 << bit;
                 let mut dec = ct;
-                let res =
-                    ccm_star_decrypt(&key, &nonce, &aad, &mut dec, &bad_mic[..mic_len], lvl);
-                assert_eq!(res, Err(CcmError::AuthFailed), "MIC byte={byte_idx} bit={bit}");
+                let res = ccm_star_decrypt(&key, &nonce, &aad, &mut dec, &bad_mic[..mic_len], lvl);
+                assert_eq!(
+                    res,
+                    Err(CcmError::AuthFailed),
+                    "MIC byte={byte_idx} bit={bit}"
+                );
             }
         }
         // 4. Every bit in Nonce
@@ -545,9 +556,12 @@ fn s1_ccm_star_exhaustive_bitflip_tamper_aad_ciphertext_mic_nonce_key() {
                 let mut bad_nonce = nonce;
                 bad_nonce[byte_idx] ^= 1 << bit;
                 let mut dec = ct;
-                let res =
-                    ccm_star_decrypt(&key, &bad_nonce, &aad, &mut dec, &mic[..mic_len], lvl);
-                assert_eq!(res, Err(CcmError::AuthFailed), "Nonce byte={byte_idx} bit={bit}");
+                let res = ccm_star_decrypt(&key, &bad_nonce, &aad, &mut dec, &mic[..mic_len], lvl);
+                assert_eq!(
+                    res,
+                    Err(CcmError::AuthFailed),
+                    "Nonce byte={byte_idx} bit={bit}"
+                );
             }
         }
         // 5. Every bit in Key
@@ -556,9 +570,12 @@ fn s1_ccm_star_exhaustive_bitflip_tamper_aad_ciphertext_mic_nonce_key() {
                 let mut bad_key = key;
                 bad_key[byte_idx] ^= 1 << bit;
                 let mut dec = ct;
-                let res =
-                    ccm_star_decrypt(&bad_key, &nonce, &aad, &mut dec, &mic[..mic_len], lvl);
-                assert_eq!(res, Err(CcmError::AuthFailed), "Key byte={byte_idx} bit={bit}");
+                let res = ccm_star_decrypt(&bad_key, &nonce, &aad, &mut dec, &mic[..mic_len], lvl);
+                assert_eq!(
+                    res,
+                    Err(CcmError::AuthFailed),
+                    "Key byte={byte_idx} bit={bit}"
+                );
             }
         }
     }
@@ -580,7 +597,9 @@ fn s1_nwk_frame_exhaustive_byte_tamper_header_aux_ciphertext_mic() {
         source_route: None,
     };
     let aux = NwkAuxSecHeader::network_key(0x0000_0123, ROUTER_IEEE, 0x07);
-    let aps_payload = [0x40, 0x01, 0x06, 0x00, 0x04, 0x01, 0x01, 0x11, 0x18, 0x01, 0x0A];
+    let aps_payload = [
+        0x40, 0x01, 0x06, 0x00, 0x04, 0x01, 0x01, 0x11, 0x18, 0x01, 0x0A,
+    ];
     let frame = encrypt_nwk_frame(&hdr, &aux, &aps_payload, &NWK_KEY_0).expect("encrypt NWK");
 
     let dec = decrypt_nwk_frame(&frame, &NWK_KEY_0, Some(ROUTER_IEEE)).expect("baseline decrypt");
@@ -687,9 +706,8 @@ fn s1_nwk_extended_nonce_vs_compact_nonce_and_upper_bits_matrix() {
     let mut hdr_with_src_ieee = hdr_basic.clone();
     hdr_with_src_ieee.frame_ctrl.src_ieee = true;
     hdr_with_src_ieee.src_ieee = Some(ROUTER_IEEE);
-    let enc_compact_hdr =
-        encrypt_nwk_frame(&hdr_with_src_ieee, &aux_compact, payload, &NWK_KEY_0)
-            .expect("enc cmp hdr");
+    let enc_compact_hdr = encrypt_nwk_frame(&hdr_with_src_ieee, &aux_compact, payload, &NWK_KEY_0)
+        .expect("enc cmp hdr");
     let dec_compact_hdr = decrypt_nwk_frame(&enc_compact_hdr, &NWK_KEY_0, None)
         .expect("dec compact using NWK hdr src_ieee");
     assert_eq!(dec_compact_hdr.payload, payload);
@@ -870,8 +888,12 @@ fn s1_c5_3_to_c5_6_official_aes_mmo_65536_bit_boundary_vectors() {
 /// Verify `aes_mmo_hash_slices` streaming equivalence across all block-boundary lengths.
 #[test]
 fn s1_aes_mmo_slices_streaming_equivalence_matrix() {
-    for len in [0usize, 1, 13, 14, 15, 16, 17, 30, 31, 32, 33, 47, 48, 64, 128] {
-        let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(29) ^ 0x55) as u8).collect();
+    for len in [
+        0usize, 1, 13, 14, 15, 16, 17, 30, 31, 32, 33, 47, 48, 64, 128,
+    ] {
+        let data: Vec<u8> = (0..len)
+            .map(|i| (i.wrapping_mul(29) ^ 0x55) as u8)
+            .collect();
         let expected = aes_mmo_hash(&data);
         for split in 0..=len {
             let (a, b) = data.split_at(split);
@@ -1220,7 +1242,9 @@ fn s2_nwk_key_rotation_previous_key_monotonic_rx_fallback() {
     );
     assert!(host.handle_spinel_rx(&sp10, 1_000_000).is_ok());
 
-    let _ = host.rotate_network_key(NWK_KEY_1, 6).expect("rotate 5 -> 6");
+    let _ = host
+        .rotate_network_key(NWK_KEY_1, 6)
+        .expect("rotate 5 -> 6");
 
     let sp11 = build_nwk_data_spinel(
         ROUTER_SHORT,
@@ -1341,7 +1365,9 @@ fn s2_nwk_key_rotation_anti_replay_across_key_switch() {
     );
     assert!(host.handle_spinel_rx(&sp_old_50, 1_000_000).is_ok());
 
-    let _ = host.rotate_network_key(NWK_KEY_1, 2).expect("rotate 1 -> 2");
+    let _ = host
+        .rotate_network_key(NWK_KEY_1, 2)
+        .expect("rotate 1 -> 2");
 
     let sp_new_1 = build_nwk_data_spinel(
         ROUTER_SHORT,
@@ -1389,7 +1415,9 @@ fn s2_nwk_key_rotation_anti_replay_across_key_switch() {
 fn s2_nwk_key_rotation_clear_previous_key_revokes_fallback() {
     let mut host = new_host();
     host.import_backup_device(ROUTER_SHORT, ROUTER_IEEE, Some(ROUTER_TCLK));
-    let _ = host.rotate_network_key(NWK_KEY_1, 1).expect("rotate 0 -> 1");
+    let _ = host
+        .rotate_network_key(NWK_KEY_1, 1)
+        .expect("rotate 0 -> 1");
 
     let sp_old = build_nwk_data_spinel(
         ROUTER_SHORT,
@@ -1460,9 +1488,8 @@ fn s3_transport_key_nwk_codec_and_key_transport_key_ccm_tamper() {
     let (aux, _) = NwkAuxSecHeader::parse(&aps[hdr_len..]).expect("aux");
     assert_eq!(aux.key_type, ZigbeeKeyType::KeyTransportKey);
 
-    let (_parsed_hdr, fc, parsed) =
-        parse_transport_key_aps(&aps, &CHILD_TCLK, Some(COORD_IEEE))
-            .expect("parse Transport-Key(NWK)");
+    let (_parsed_hdr, fc, parsed) = parse_transport_key_aps(&aps, &CHILD_TCLK, Some(COORD_IEEE))
+        .expect("parse Transport-Key(NWK)");
     assert_eq!(parsed, cmd);
     assert_eq!(fc, 7);
 
@@ -1549,9 +1576,12 @@ fn s3_tunnel_data_outer_unencrypted_wrapping_inner_transport_key() {
     let tunnel = parse_aps_tunnel_data(&outer_aps[outer_len..]).expect("Tunnel-Data parse");
     assert_eq!(tunnel.dst_ieee, CHILD_IEEE);
 
-    let (_inner_hdr, inner_fc, inner_tk) =
-        parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE))
-            .expect("inner Transport-Key parse");
+    let (_inner_hdr, inner_fc, inner_tk) = parse_transport_key_aps(
+        &tunnel.inner_aps_frame,
+        &ZIGBEE_ALLIANCE_09_KEY,
+        Some(COORD_IEEE),
+    )
+    .expect("inner Transport-Key parse");
     assert_eq!(inner_fc, 12);
     assert_eq!(inner_tk.network_key, NWK_KEY_0);
     assert_eq!(inner_tk.dst_ieee, CHILD_IEEE);
@@ -1824,7 +1854,11 @@ fn s3_update_device_all_4_statuses_end_to_end_matrix() {
             .handle_update_device(ROUTER_SHORT, upd, 1_000_000)
             .expect("TC Rejoin");
         let txs = host.tick(1_100_000);
-        assert_eq!(txs.len(), 1, "TC Rejoin must emit tunneled Transport-Key(NWK)");
+        assert_eq!(
+            txs.len(),
+            1,
+            "TC Rejoin must emit tunneled Transport-Key(NWK)"
+        );
         let (_nh, _na, outer_aps) = decode_tx_nwk(&txs[0], &NWK_KEY_0);
         let (_oh, olen) = ApsHeader::parse(&outer_aps).expect("outer APS");
         let td = parse_aps_tunnel_data(&outer_aps[olen..]).expect("Tunnel-Data");
@@ -1902,7 +1936,10 @@ fn s3_remove_device_codec_and_aps_encryption_enforcement() {
     let aps = build_remove_device_aps(&cmd, 0x33, 77, COORD_IEEE, &ROUTER_TCLK)
         .expect("build Remove-Device");
     let (hdr, hdr_len) = ApsHeader::parse(&aps).expect("APS hdr");
-    assert!(hdr.security, "Table 4-7: Remove-Device SHALL be APS encrypted");
+    assert!(
+        hdr.security,
+        "Table 4-7: Remove-Device SHALL be APS encrypted"
+    );
     let (aux, _) = NwkAuxSecHeader::parse(&aps[hdr_len..]).expect("aux");
     assert_eq!(aux.key_type, ZigbeeKeyType::DataKey);
 
@@ -1985,11 +2022,7 @@ fn s3_request_key_codec_all_types_and_aps_encryption_enforcement() {
         txs_unenc.len()
     );
 
-    let enc_rk = build_aps_cmd_frame(
-        &enc_tclk,
-        2,
-        Some((&ZIGBEE_ALLIANCE_09_KEY, 1, CHILD_IEEE)),
-    );
+    let enc_rk = build_aps_cmd_frame(&enc_tclk, 2, Some((&ZIGBEE_ALLIANCE_09_KEY, 1, CHILD_IEEE)));
     let sp_enc = build_nwk_data_spinel(
         CHILD_SHORT,
         CHILD_IEEE,
@@ -2407,16 +2440,17 @@ fn s3_confirm_key_codec_and_encrypted_builder() {
         assert!(ConfirmKeyCommand::parse(&raw[..trunc]).is_err());
     }
 
-    let enc = build_confirm_key_aps(&cmd, 0x44, 55, COORD_IEEE, &CHILD_TCLK)
-        .expect("build Confirm-Key");
+    let enc =
+        build_confirm_key_aps(&cmd, 0x44, 55, COORD_IEEE, &CHILD_TCLK).expect("build Confirm-Key");
     let (h1, c1) = decode_confirm_key_aps(&enc, Some(&CHILD_TCLK));
     assert!(h1.security);
     assert_eq!(c1, cmd);
 
     // Wrong key fails
     let (_, hlen) = ApsHeader::parse(&enc).expect("hdr");
-    assert!(decrypt_aps_command_payload(&enc, hlen, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE))
-        .is_err());
+    assert!(
+        decrypt_aps_command_payload(&enc, hlen, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE)).is_err()
+    );
 }
 
 /// `05-3474-23` §4.4.1.2: `decrypt_aps_command_payload` rejects truncated frames,
@@ -2424,9 +2458,7 @@ fn s3_confirm_key_codec_and_encrypted_builder() {
 #[test]
 fn s3_decrypt_aps_command_payload_error_matrix() {
     assert!(decrypt_aps_command_payload(&[], 0, &CHILD_TCLK, Some(COORD_IEEE)).is_err());
-    assert!(
-        decrypt_aps_command_payload(&[0x21, 0x01], 2, &CHILD_TCLK, Some(COORD_IEEE)).is_err()
-    );
+    assert!(decrypt_aps_command_payload(&[0x21, 0x01], 2, &CHILD_TCLK, Some(COORD_IEEE)).is_err());
 
     let unenc = build_aps_cmd_frame(&[APS_CMD_SWITCH_KEY, 0x01], 1, None);
     let (_, hlen) = ApsHeader::parse(&unenc).expect("hdr");
@@ -2580,10 +2612,12 @@ fn s4_bdb_10_3_join_uses_install_code_key_true_policy() {
     let (_, _, tk) = parse_transport_key_aps(&td.inner_aps_frame, &ic_key, Some(COORD_IEEE))
         .expect("Transport-Key(NWK) MUST be encrypted with install-code link key");
     assert_eq!(tk.network_key, NWK_KEY_0);
-    assert!(
-        parse_transport_key_aps(&td.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE))
-            .is_err()
-    );
+    assert!(parse_transport_key_aps(
+        &td.inner_aps_frame,
+        &ZIGBEE_ALLIANCE_09_KEY,
+        Some(COORD_IEEE)
+    )
+    .is_err());
 }
 
 /// BDB `13-0402-13` §10.3.2 step 5 (p. 83): When `bdbJoinUsesInstallCodeKey == false`:
@@ -2618,10 +2652,12 @@ fn s4_bdb_10_3_join_uses_install_code_key_false_fallback_to_global() {
     let (_nh, _na, outer_aps) = decode_tx_nwk(&txs[0], &NWK_KEY_0);
     let (_oh, olen) = ApsHeader::parse(&outer_aps).expect("outer APS");
     let td = parse_aps_tunnel_data(&outer_aps[olen..]).expect("Tunnel-Data");
-    assert!(
-        parse_transport_key_aps(&td.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE))
-            .is_ok()
-    );
+    assert!(parse_transport_key_aps(
+        &td.inner_aps_frame,
+        &ZIGBEE_ALLIANCE_09_KEY,
+        Some(COORD_IEEE)
+    )
+    .is_ok());
 }
 
 /// BDB `13-0402-13` §10.3.2 steps 7, 10, 11 (pp. 83–84): `bdbTrustCenterRequireKeyExchange`:
@@ -2724,9 +2760,12 @@ fn s4_bdb_10_3_full_multihop_join_and_tclk_exchange_end_to_end() {
     let (_nh1, _, outer1) = decode_tx_nwk(&txs1[0], &NWK_KEY_0);
     let (_oh1, olen1) = ApsHeader::parse(&outer1).expect("outer1");
     let td1 = parse_aps_tunnel_data(&outer1[olen1..]).expect("tunnel1");
-    let (_, _, tk_nwk) =
-        parse_transport_key_aps(&td1.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE))
-            .expect("child decrypts NWK key with ZigBeeAlliance09");
+    let (_, _, tk_nwk) = parse_transport_key_aps(
+        &td1.inner_aps_frame,
+        &ZIGBEE_ALLIANCE_09_KEY,
+        Some(COORD_IEEE),
+    )
+    .expect("child decrypts NWK key with ZigBeeAlliance09");
     assert_eq!(tk_nwk.network_key, NWK_KEY_0);
 
     let rk = RequestKeyCommand::trust_center_link_key();
@@ -2778,7 +2817,9 @@ fn s4_bdb_10_3_full_multihop_join_and_tclk_exchange_end_to_end() {
         2,
         &vk_aps,
     );
-    let ev_vk = host.handle_spinel_rx(&sp_vk, 3_000_000).expect("Verify-Key");
+    let ev_vk = host
+        .handle_spinel_rx(&sp_vk, 3_000_000)
+        .expect("Verify-Key");
     assert_eq!(
         ev_vk,
         HostEvent::TclkVerified {
@@ -2800,7 +2841,10 @@ fn s4_bdb_10_3_full_multihop_join_and_tclk_exchange_end_to_end() {
         let (_nh, _, aps) = decode_tx_nwk(sp, &NWK_KEY_0);
         parse_remove_device_aps(&aps, &ROUTER_TCLK, Some(COORD_IEEE)).is_ok()
     });
-    assert!(!any_remove, "Verified device MUST NOT be evicted on timeout");
+    assert!(
+        !any_remove,
+        "Verified device MUST NOT be evicted on timeout"
+    );
 }
 
 /// BDB `13-0402-13` §10.3.3 (pp. 84–85): Factory-reset re-pairing of a known device that already
@@ -2830,9 +2874,12 @@ fn s4_bdb_10_3_3_factory_reset_re_pairing_known_verified_device() {
     let (_oh, olen) = ApsHeader::parse(&outer_aps).expect("outer APS");
     let td = parse_aps_tunnel_data(&outer_aps[olen..]).expect("Tunnel-Data");
 
-    let (_, _, tk) =
-        parse_transport_key_aps(&td.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE))
-            .expect("BDB §10.3.3: factory-reset re-pairing MUST use initial link key");
+    let (_, _, tk) = parse_transport_key_aps(
+        &td.inner_aps_frame,
+        &ZIGBEE_ALLIANCE_09_KEY,
+        Some(COORD_IEEE),
+    )
+    .expect("BDB §10.3.3: factory-reset re-pairing MUST use initial link key");
     assert_eq!(tk.network_key, NWK_KEY_0);
     assert!(parse_transport_key_aps(&td.inner_aps_frame, &CHILD_TCLK, Some(COORD_IEEE)).is_err());
 
@@ -2880,7 +2927,8 @@ fn s4_bdb_10_3_3_factory_reset_re_pairing_known_verified_device() {
         &build_aps_cmd_frame(&vk.encode(), 2, None),
     );
     assert_eq!(
-        host.handle_spinel_rx(&sp_vk, 3_000_000).expect("Verify-Key"),
+        host.handle_spinel_rx(&sp_vk, 3_000_000)
+            .expect("Verify-Key"),
         HostEvent::TclkVerified {
             device_ieee: CHILD_IEEE,
         }
@@ -2909,7 +2957,8 @@ fn s4_bdb_10_3_tc_rejoin_new_short_addr_preserves_tclk_and_resets_nwk_fc() {
         500,
         &build_onoff_report_aps(1, 1, true),
     );
-    host.handle_spinel_rx(&sp_old, 1_000_000).expect("old FC=500");
+    host.handle_spinel_rx(&sp_old, 1_000_000)
+        .expect("old FC=500");
     assert!(host.device_incoming_nwk_fc(CHILD_SHORT) >= 500);
 
     let upd = UpdateDeviceCommand {
@@ -2949,8 +2998,9 @@ fn s4_bdb_10_3_tc_rejoin_new_short_addr_preserves_tclk_and_resets_nwk_fc() {
         1,
         &rk_aps,
     );
-    host.handle_spinel_rx(&sp_rk, 2_500_000)
-        .expect("APS-authenticated Request-Key relayed by ROUTER2 must promote new short and reset NWK FC");
+    host.handle_spinel_rx(&sp_rk, 2_500_000).expect(
+        "APS-authenticated Request-Key relayed by ROUTER2 must promote new short and reset NWK FC",
+    );
     assert_eq!(host.ieee_to_short(CHILD_IEEE), Some(CHILD_NEW_SHORT));
     assert_eq!(host.short_to_ieee(CHILD_NEW_SHORT), Some(CHILD_IEEE));
     assert!(host.has_verified_tclk(CHILD_IEEE));

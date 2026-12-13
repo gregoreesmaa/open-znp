@@ -138,7 +138,10 @@ fn build_gp_pairing_af_data_req(
     // bits 11..13 = sec_key_type
     // bit 14 = fc_present (0)
     // bit 15 = key_present
-    let mut opts: u32 = (1 << 3) | (1 << 5) | (u32::from(sec_level & 0x03) << 9) | (u32::from(sec_key_type & 0x07) << 11);
+    let mut opts: u32 = (1 << 3)
+        | (1 << 5)
+        | (u32::from(sec_level & 0x03) << 9)
+        | (u32::from(sec_key_type & 0x07) << 11);
     if key_present {
         opts |= 1 << 15;
     }
@@ -521,11 +524,7 @@ fn jj8_1_extaddr_reconcile_fail_closed_in_znp_and_ncp_form_network() {
 fn jj12_1_handle_form_network_resets_persistence_and_nv_backoff_state() {
     let fail_extaddr = Arc::new(AtomicBool::new(false));
     let fail_writes = Arc::new(AtomicBool::new(false));
-    let nv = FaultyNv::new(
-        InMemoryNvStore::new(),
-        fail_extaddr,
-        fail_writes.clone(),
-    );
+    let nv = FaultyNv::new(InMemoryNvStore::new(), fail_extaddr, fail_writes.clone());
     let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, None);
 
     // 1. Form network #1 normally.

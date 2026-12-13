@@ -1300,7 +1300,12 @@ impl NeighborTable {
                 } else {
                     e.incoming_cost
                 };
-                (asymmetric_penalty, cost, core::cmp::Reverse(e.lqi), e.short_addr)
+                (
+                    asymmetric_penalty,
+                    cost,
+                    core::cmp::Reverse(e.lqi),
+                    e.short_addr,
+                )
             });
             routers.truncate(max_entries);
         }
@@ -1330,7 +1335,12 @@ impl NeighborTable {
             } else {
                 e.incoming_cost
             };
-            (asymmetric_penalty, cost, core::cmp::Reverse(e.lqi), e.short_addr)
+            (
+                asymmetric_penalty,
+                cost,
+                core::cmp::Reverse(e.lqi),
+                e.short_addr,
+            )
         }
 
         let mut selected = [LinkCand {

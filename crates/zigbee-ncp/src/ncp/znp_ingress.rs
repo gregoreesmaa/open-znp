@@ -22,13 +22,13 @@ use zigbee_znp::{
     UtilAssocFindDeviceRsp, ZnpActionRef, ZnpStatus, MAX_PAYLOAD_LEN,
 };
 
+use super::{
+    flush_host_spinel_into, push_znp_frame_ref_into, FrameQueue, PendingAfConfirm, ZeroizedBytes,
+    ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT,
+    NV_SYS_ID_INTERNAL,
+};
 use crate::zstack_mt_swra198::mt_af::handle_send_af_data;
 use crate::zstack_mt_swra198::mt_zdo::{handle_send_zdo, SendZdoOutcome};
-use super::{
-    FrameQueue, PendingAfConfirm, ZeroizedBytes, ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS,
-    NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL, flush_host_spinel_into,
-    push_znp_frame_ref_into,
-};
 
 /// Maximum number of queued install codes buffered before network formation.
 const MAX_PENDING_INSTALL_CODES: usize = 32;
@@ -1032,12 +1032,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         let tsn = self.zdo_tsn;
                         self.zdo_tsn = self.zdo_tsn.wrapping_add(1);
                         let aps_counter = host.alloc_aps_counter();
-                        let aps = ApsHeader::zdo(
-                            ApsDeliveryMode::Broadcast,
-                            0x0036,
-                            aps_counter,
-                            false,
-                        );
+                        let aps =
+                            ApsHeader::zdo(ApsDeliveryMode::Broadcast, 0x0036, aps_counter, false);
                         let mut aps_buf = [0u8; MAX_PSDU_LEN];
                         let Ok(hdr_len) = aps.try_encode_into(&mut aps_buf) else {
                             self.push_zdo_mgmt_permit_join_rsp(
@@ -1051,11 +1047,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             aps_buf[hdr_len] = tsn;
                             aps_buf[hdr_len + 1] = duration;
                             aps_buf[hdr_len + 2] = tc_significance;
-                            let ok = host.enqueue_aps_broadcast(
-                                dst_addr,
-                                30,
-                                aps_buf[..total].to_vec(),
-                            );
+                            let ok =
+                                host.enqueue_aps_broadcast(dst_addr, 30, aps_buf[..total].to_vec());
                             if ok {
                                 host.permit_join(duration, now_us);
                             }
@@ -1108,10 +1101,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         PROFILE_ZDO,
                         alloc::vec![tsn, duration, tc_significance],
                     ) {
-                        self.push_zdo_mgmt_permit_join_rsp(
-                            dst_addr,
-                            ZnpStatus::BufferFull.as_u8(),
-                        );
+                        self.push_zdo_mgmt_permit_join_rsp(dst_addr, ZnpStatus::BufferFull.as_u8());
                         return;
                     }
                     if tc_significance != 0 {

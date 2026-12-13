@@ -363,14 +363,18 @@ fn gg1_1_direct_pjt_node_desc_req_enforces_denied_indirect_tx_quotas() {
             10 + u32::from(i),
             &aps,
         );
-        let _ = host.handle_spinel_rx(&rx, 1_300_000 + u64::from(i) * 10_000).unwrap();
+        let _ = host
+            .handle_spinel_rx(&rx, 1_300_000 + u64::from(i) * 10_000)
+            .unwrap();
         let _ = host.tick(1_300_000 + u64::from(i) * 10_000);
     }
 
     let mut polled_frames = 0usize;
     for i in 0..8u8 {
         let p = build_mac_data_req(Addr::Extended(victim_ieee), 30 + i);
-        let _ = host.handle_spinel_rx(&p, 1_500_000 + u64::from(i) * 5_000).unwrap();
+        let _ = host
+            .handle_spinel_rx(&p, 1_500_000 + u64::from(i) * 5_000)
+            .unwrap();
         let tx = host.tick(1_500_000 + u64::from(i) * 5_000);
         for f in tx {
             if let Ok(sf) = decode_spinel_frame(&f) {
@@ -630,7 +634,10 @@ fn gg2_3_multihop_tclk_displacement_routes_via_new_parent_without_mutating_stale
     let _ = host.tick(1_100_000);
     // `old_ieee` still owns `shared_short` and its route via `old_parent` until Verify-Key succeeds.
     assert_eq!(host.short_to_ieee(shared_short), Some(old_ieee));
-    assert_eq!(host.source_routes().get_relays(shared_short), Some(&[old_parent][..]));
+    assert_eq!(
+        host.source_routes().get_relays(shared_short),
+        Some(&[old_parent][..])
+    );
 
     // Step 1: `new_ieee` sends relayed Request-Key from `shared_short` via `new_parent`.
     let req_cmd = RequestKeyCommand {
@@ -690,12 +697,17 @@ fn gg2_3_multihop_tclk_displacement_routes_via_new_parent_without_mutating_stale
                         "GG2-3: Transport-Key(TCLK) must route through new_parent"
                     );
                     assert_eq!(
-                        nwk.header.source_route.as_ref().map(|sr| sr.relays.as_slice()),
+                        nwk.header
+                            .source_route
+                            .as_ref()
+                            .map(|sr| sr.relays.as_slice()),
                         Some(&[new_parent][..])
                     );
                     // Decrypt Transport-Key(TCLK) with KLK to extract new_tclk for Verify-Key.
                     let aux_ctrl = nwk.payload[aps_len];
-                    let fc = u32::from_le_bytes(nwk.payload[aps_len + 1..aps_len + 5].try_into().unwrap());
+                    let fc = u32::from_le_bytes(
+                        nwk.payload[aps_len + 1..aps_len + 5].try_into().unwrap(),
+                    );
                     let has_ext = (aux_ctrl & 0x20) != 0;
                     let aux_len = if has_ext { 13 } else { 5 };
                     let mut aad = nwk.payload[..aps_len + aux_len].to_vec();
@@ -720,7 +732,10 @@ fn gg2_3_multihop_tclk_displacement_routes_via_new_parent_without_mutating_stale
             }
         }
     }
-    assert!(saw_tk_via_new_parent, "GG2-3: expected Transport-Key(TCLK) routed via new_parent");
+    assert!(
+        saw_tk_via_new_parent,
+        "GG2-3: expected Transport-Key(TCLK) routed via new_parent"
+    );
 
     // Step 2: `new_ieee` sends relayed Verify-Key via `new_parent`.
     let hash = derive_key_verify_hash(&new_tclk);
@@ -731,7 +746,9 @@ fn gg2_3_multihop_tclk_displacement_routes_via_new_parent_without_mutating_stale
     }
     .encode();
     let mut aps_vk = [0u8; 8];
-    let aps_vk_len = ApsHeader::command(2, false, true).try_encode_into(&mut aps_vk).unwrap();
+    let aps_vk_len = ApsHeader::command(2, false, true)
+        .try_encode_into(&mut aps_vk)
+        .unwrap();
     let mut vk_payload = aps_vk[..aps_vk_len].to_vec();
     vk_payload.extend_from_slice(&vk_cmd);
     let rx_vk = build_nwk_secured_spinel(
@@ -747,7 +764,12 @@ fn gg2_3_multihop_tclk_displacement_routes_via_new_parent_without_mutating_stale
         &vk_payload,
     );
     let ev_vk = host.handle_spinel_rx(&rx_vk, 1_300_000).unwrap();
-    assert_eq!(ev_vk, HostEvent::TclkVerified { device_ieee: new_ieee });
+    assert_eq!(
+        ev_vk,
+        HostEvent::TclkVerified {
+            device_ieee: new_ieee
+        }
+    );
     assert_eq!(host.short_to_ieee(shared_short), Some(new_ieee));
     assert_eq!(
         host.source_routes().get_relays(shared_short),
@@ -855,7 +877,9 @@ fn gg3_2_route_request_rate_limit_does_not_pollute_route_discovery() {
             100 + u32::from(i),
             &rreq,
         );
-        let _ = host.handle_spinel_rx(&rx, 1_100_000 + u64::from(i) * 1_000).unwrap();
+        let _ = host
+            .handle_spinel_rx(&rx, 1_100_000 + u64::from(i) * 1_000)
+            .unwrap();
         let _ = host.tick(1_100_000 + u64::from(i) * 1_000);
     }
 
@@ -966,7 +990,10 @@ fn gg3_4_broadcast_passive_ack_ignores_spoofed_mac_src_short() {
     host.import_backup_device(victim_router, victim_ieee, None);
     host.import_backup_device(other_router, other_ieee, None);
     // Seed both as router neighbors so passive-ACK expects both to relay.
-    for (s, e, seq) in [(victim_router, victim_ieee, 1u8), (other_router, other_ieee, 2u8)] {
+    for (s, e, seq) in [
+        (victim_router, victim_ieee, 1u8),
+        (other_router, other_ieee, 2u8),
+    ] {
         let ls = build_nwk_secured_spinel(
             Addr::Short(s),
             Addr::Short(0xFFFF),
@@ -1088,7 +1115,10 @@ fn gg4_1_read_only_ed_timeout_req_rejects_non_direct_end_device() {
                     })
         })
     });
-    assert!(!has_rsp, "GG4-1: must not emit EndDeviceTimeoutRsp to non-child");
+    assert!(
+        !has_rsp,
+        "GG4-1: must not emit EndDeviceTimeoutRsp to non-child"
+    );
 }
 
 #[test]
@@ -1142,7 +1172,10 @@ fn gg5_3_storm_shaper_on_does_not_cancel_level_zero_across_kept_color_cmd() {
         }
         t += 100_000;
     }
-    assert!(saw_color, "GG5-3: kept cluster-specific Color command must be emitted");
+    assert!(
+        saw_color,
+        "GG5-3: kept cluster-specific Color command must be emitted"
+    );
     assert!(
         saw_level0,
         "GG5-3: MoveToLevelWithOnOff(0) ahead of kept Color command must NOT be canceled by groupcast On"
@@ -1203,15 +1236,7 @@ fn gg11_1_unknown_rejoin_flood_does_not_starve_known_tc_rejoin_or_tclk_router_up
         status: UpdateDeviceStatus::TrustCenterRejoin,
     }
     .encode();
-    let aps_upd = build_aps_secured_cmd(
-        1,
-        true,
-        1,
-        router_ieee,
-        true,
-        &router_tclk,
-        &upd_cmd,
-    );
+    let aps_upd = build_aps_secured_cmd(1, true, 1, router_ieee, true, &router_tclk, &upd_cmd);
     let rx_upd = build_nwk_secured_spinel(
         Addr::Short(router_short),
         Addr::Short(COORD_SHORT),
@@ -1241,7 +1266,9 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
 
     // 1. Unhandled APS command ID (0xEE) with ack_request=true must emit NO APS ACK.
     let mut hdr = [0u8; 8];
-    let hdr_len = ApsHeader::command(1, false, true).try_encode_into(&mut hdr).unwrap();
+    let hdr_len = ApsHeader::command(1, false, true)
+        .try_encode_into(&mut hdr)
+        .unwrap();
     let mut unhandled_aps = hdr[..hdr_len].to_vec();
     unhandled_aps.push(0xEE);
     let rx_unhandled = build_nwk_secured_spinel(
@@ -1329,7 +1356,9 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
             100 + u32::from(i),
             &d[..dl],
         );
-        let _ = host.handle_spinel_rx(&rx_d, 1_300_000 + u64::from(i) * 100).unwrap();
+        let _ = host
+            .handle_spinel_rx(&rx_d, 1_300_000 + u64::from(i) * 100)
+            .unwrap();
     }
     let upd_cmd = UpdateDeviceCommand {
         device_ieee: child_ieee,

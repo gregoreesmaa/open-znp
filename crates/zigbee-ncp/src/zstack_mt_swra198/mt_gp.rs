@@ -102,9 +102,7 @@ pub(crate) fn is_individual_gp_key_type(
 ) -> bool {
     let kt = sec_key_type & 0x07;
     matches!(kt, 4 | 7)
-        || (kt == 0
-            && *key != [0u8; 16]
-            && network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk))))
+        || (kt == 0 && *key != [0u8; 16] && network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk))))
 }
 
 fn has_individual_gp_key_entry(
@@ -159,9 +157,9 @@ fn clear_gp_keys_for_shared_nwk_reconfig(
             }
         }
     };
-    let had_different_key = gp_keys.iter().any(|e| {
-        matches_key_id(e) && network_key.is_none_or(|nk| !bool::from(e.key.ct_eq(nk)))
-    });
+    let had_different_key = gp_keys
+        .iter()
+        .any(|e| matches_key_id(e) && network_key.is_none_or(|nk| !bool::from(e.key.ct_eq(nk))));
     let keys_before = gp_keys.len();
     gp_keys.retain(|e| !matches_key_id(e));
     let mut mutated = gp_keys.len() != keys_before;
@@ -202,8 +200,7 @@ fn upsert_gp_key_and_seed_replay(
     let mut key_is_individual_if_legacy = false;
     if let Some(key) = key_opt {
         if *key != [0u8; 16] {
-            key_is_individual_if_legacy =
-                network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk)));
+            key_is_individual_if_legacy = network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk)));
             if let Some(existing) = gp_keys.iter_mut().find(|e| e.id == key_id) {
                 let rotated = if !bool::from(existing.key.ct_eq(&*key)) {
                     existing.key = key;
@@ -390,9 +387,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let sec_key_type = payload[17] & 0x07;
             let mut key = Zeroizing::new([0u8; 16]);
             key.copy_from_slice(&payload[18..34]);
-            let gpd_sec_fc = (payload.len() >= 38).then(|| {
-                u32::from_le_bytes([payload[34], payload[35], payload[36], payload[37]])
-            });
+            let gpd_sec_fc = (payload.len() >= 38)
+                .then(|| u32::from_le_bytes([payload[34], payload[35], payload[36], payload[37]]));
             let network_key_copy = self.host.as_ref().map(|h| h.config().network_key);
             let mutated = upsert_gp_key_and_seed_replay(
                 &mut self.gp_keys,

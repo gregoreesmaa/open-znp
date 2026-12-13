@@ -303,7 +303,11 @@ fn ll9_3_ll9_4_ll10_2_ll10_4_ll10_6_ll11_2_ncp_protocol_fidelity() {
         .expect("LL10-2: missing NWK Route Request");
     let parsed_rreq = parse_route_request_cmd(&rreq.payload).unwrap();
     assert_eq!(parsed_rreq.dst_addr, target);
-    assert_eq!(parsed_rreq.options & 0x18, 0, "must be unicast RREQ, not MTORR");
+    assert_eq!(
+        parsed_rreq.options & 0x18,
+        0,
+        "must be unicast RREQ, not MTORR"
+    );
     assert_eq!(rreq.header.radius, 15);
 
     // LL10-4: MT_GP_DATA_REQ returns BufferFull (0x11).
@@ -449,5 +453,8 @@ fn ll9_3_ll9_4_ll10_2_ll10_4_ll10_6_ll11_2_ncp_protocol_fidelity() {
     let assoc = UtilAssocFindDeviceRsp::decode(&assoc_f.payload).unwrap();
     assert_eq!(assoc.short_addr, rtr_short);
     assert_eq!(assoc.tx_cost, 1, "LL9-3: live tx_cost must be populated");
-    assert_eq!(assoc.in_frm_cntr, 42, "LL9-3: live in_frm_cntr must be populated");
+    assert_eq!(
+        assoc.in_frm_cntr, 42,
+        "LL9-3: live in_frm_cntr must be populated"
+    );
 }

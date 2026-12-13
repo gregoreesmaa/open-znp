@@ -45,8 +45,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run workspace test suite
+      - name: Run workspace test suite (all features)
         run: cargo test --workspace --all-features
+      - name: Run no_std core crate tests (--no-default-features)
+        run: |
+          cargo test --no-default-features -p ieee802154-core
+          cargo test --no-default-features -p zigbee-host
+          cargo test --no-default-features -p zigbee-znp
 
   no_std:
     name: no_std & ARMv8-M Cross-Check
@@ -65,6 +70,11 @@ jobs:
           cargo check --no-default-features -p zigbee-znp
           cargo check --no-default-features -p zigbee-ncp
           cargo check --no-default-features --features ffi -p zigbee-ncp
+          cargo check --no-default-features --features ffi,small-crc -p zigbee-ncp
+      - name: Check ESP32-S3 shim crate
+        run: cargo check --release --manifest-path firmware/esp32s3-zigbee-ncp-shim/Cargo.toml
+      - name: Check C FFI header syntax
+        run: cc -fsyntax-only -Wall -Wextra -pedantic crates/zigbee-ncp/include/zigbee_ncp_ffi.h
       - name: Cross-check thumbv8m.main-none-eabihf (no_std)
         run: |
           cargo check --target thumbv8m.main-none-eabihf --no-default-features \

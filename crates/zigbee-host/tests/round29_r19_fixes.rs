@@ -22,9 +22,9 @@ use zigbee_host::nwk::{
     NWK_CMD_ROUTE_RECORD, NWK_PASSIVE_ACK_TIMEOUT_US,
 };
 use zigbee_host::{
-    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, HostError, HostEvent,
-    NwkAuxSecHeader, NwkError, NwkFrameControl, NwkFrameType, NwkHeader, ZigbeeHost,
-    ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_SUCCESS,
+    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, HostError, HostEvent, NwkAuxSecHeader,
+    NwkError, NwkFrameControl, NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig,
+    MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_SUCCESS,
 };
 
 const PAN_ID: u16 = 0x1A62;

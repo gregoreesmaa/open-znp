@@ -15,10 +15,10 @@ use zigbee_znp::nv::{
 };
 use zigbee_znp::{NvStore, UtilAssocFindDeviceRsp};
 
-use crate::zstack_mt_swra198::mt_gp::{new_boxed_gp_replay, GpKeyEntry, GpKeyId, MAX_GP_KEYS};
 use super::{
     ZigbeeNcp, COORD_SHORT_ADDR, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
 };
+use crate::zstack_mt_swra198::mt_gp::{new_boxed_gp_replay, GpKeyEntry, GpKeyId, MAX_GP_KEYS};
 
 /// Default fallback 128-bit Zigbee network key when the host forms a network
 /// without first writing `NV_PRECFGKEY` and no `tclk_seed` was supplied.
@@ -121,55 +121,55 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
         // `snapshot_write_blocked`, and `save_snapshot_now`.
-        let (probed_precfg_key, precfg_io_err) = match self.server.nv().try_len(
-            NV_SYS_ID_OSAL,
-            NV_PRECFGKEY,
-            NV_OSAL_SUB_ID,
-        ) {
-            Err(()) => (None, true),
-            Ok(None) => (None, false),
-            Ok(Some(_)) => {
-                let mut buf = Zeroizing::new([0u8; 16]);
-                match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_PRECFGKEY,
-                    NV_OSAL_SUB_ID,
-                    &mut buf[..],
-                ) {
-                    Some(16) if *buf != [0u8; 16] => (Some(buf), false),
-                    Some(_) => (None, false),
-                    None => (None, true),
-                }
-            }
-        };
-        let (probed_active_key, probed_active_key_seq, active_io_err) =
-            match self.server.nv().try_len(
-                NV_SYS_ID_OSAL,
-                NV_NWK_ACTIVE_KEY_INFO,
-                NV_OSAL_SUB_ID,
-            ) {
-                Err(()) => (None, None, true),
-                Ok(None) => (None, None, false),
+        let (probed_precfg_key, precfg_io_err) =
+            match self
+                .server
+                .nv()
+                .try_len(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID)
+            {
+                Err(()) => (None, true),
+                Ok(None) => (None, false),
                 Ok(Some(_)) => {
-                    let mut buf = Zeroizing::new([0u8; 17]);
+                    let mut buf = Zeroizing::new([0u8; 16]);
                     match self.server.nv().get_into(
                         NV_SYS_ID_OSAL,
-                        NV_NWK_ACTIVE_KEY_INFO,
+                        NV_PRECFGKEY,
                         NV_OSAL_SUB_ID,
                         &mut buf[..],
                     ) {
-                        Some(n) if n >= 17 => {
-                            let mut k = Zeroizing::new([0u8; 16]);
-                            k.copy_from_slice(&buf[1..17]);
-                            let k_opt = (*k != [0u8; 16]).then_some(k);
-                            (k_opt, Some(buf[0]), false)
-                        }
-                        Some(n) if n >= 1 => (None, Some(buf[0]), false),
-                        Some(_) => (None, None, false),
-                        None => (None, None, true),
+                        Some(16) if *buf != [0u8; 16] => (Some(buf), false),
+                        Some(_) => (None, false),
+                        None => (None, true),
                     }
                 }
             };
+        let (probed_active_key, probed_active_key_seq, active_io_err) = match self
+            .server
+            .nv()
+            .try_len(NV_SYS_ID_OSAL, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID)
+        {
+            Err(()) => (None, None, true),
+            Ok(None) => (None, None, false),
+            Ok(Some(_)) => {
+                let mut buf = Zeroizing::new([0u8; 17]);
+                match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_NWK_ACTIVE_KEY_INFO,
+                    NV_OSAL_SUB_ID,
+                    &mut buf[..],
+                ) {
+                    Some(n) if n >= 17 => {
+                        let mut k = Zeroizing::new([0u8; 16]);
+                        k.copy_from_slice(&buf[1..17]);
+                        let k_opt = (*k != [0u8; 16]).then_some(k);
+                        (k_opt, Some(buf[0]), false)
+                    }
+                    Some(n) if n >= 1 => (None, Some(buf[0]), false),
+                    Some(_) => (None, None, false),
+                    None => (None, None, true),
+                }
+            }
+        };
         let has_precfg_key = probed_precfg_key.is_some();
         let has_active_key = probed_active_key.is_some();
 
@@ -201,27 +201,28 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
             }
         };
-        let (nwk_update_id, nib_io_err) = match self
-            .server
-            .nv()
-            .try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID)
-        {
-            Err(()) => (0, true),
-            Ok(None) => (0, false),
-            Ok(Some(_)) => {
-                let mut nib_buf = [0u8; 110];
-                match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_NIB,
-                    NV_OSAL_SUB_ID,
-                    &mut nib_buf,
-                ) {
-                    Some(110) => (nib_buf[109], false),
-                    Some(_) => (0, false),
-                    None => (0, true),
+        let (nwk_update_id, nib_io_err) =
+            match self
+                .server
+                .nv()
+                .try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID)
+            {
+                Err(()) => (0, true),
+                Ok(None) => (0, false),
+                Ok(Some(_)) => {
+                    let mut nib_buf = [0u8; 110];
+                    match self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NIB,
+                        NV_OSAL_SUB_ID,
+                        &mut nib_buf,
+                    ) {
+                        Some(110) => (nib_buf[109], false),
+                        Some(_) => (0, false),
+                        None => (0, true),
+                    }
                 }
-            }
-        };
+            };
         self.snapshot_write_blocked = snapshot_io_err
             || extaddr_io_err
             || nwk_cfg_io_err
@@ -510,31 +511,32 @@ impl<N: NvStore> ZigbeeNcp<N> {
             // is present, derive per-device TCLKs for verified entries (keyAttr == 0x02).
             let mut backup_max_aps_fc: u32 = 0;
             let mut tclk_seed = Zeroizing::new([0u8; 16]);
-            let has_tclk_seed = match self.server.nv().try_len(
-                NV_SYS_ID_OSAL,
-                NV_TCLK_SEED,
-                NV_OSAL_SUB_ID,
-            ) {
-                Err(()) => {
-                    self.snapshot_write_blocked = true;
-                    self.fc_needs_reconcile = true;
-                    false
-                }
-                Ok(None) => false,
-                Ok(Some(_)) => match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_TCLK_SEED,
-                    NV_OSAL_SUB_ID,
-                    &mut tclk_seed[..],
-                ) {
-                    Some(n) => n >= 16 && *tclk_seed != [0u8; 16],
-                    None => {
+            let has_tclk_seed =
+                match self
+                    .server
+                    .nv()
+                    .try_len(NV_SYS_ID_OSAL, NV_TCLK_SEED, NV_OSAL_SUB_ID)
+                {
+                    Err(()) => {
                         self.snapshot_write_blocked = true;
                         self.fc_needs_reconcile = true;
                         false
                     }
-                },
-            };
+                    Ok(None) => false,
+                    Ok(Some(_)) => match self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_TCLK_SEED,
+                        NV_OSAL_SUB_ID,
+                        &mut tclk_seed[..],
+                    ) {
+                        Some(n) => n >= 16 && *tclk_seed != [0u8; 16],
+                        None => {
+                            self.snapshot_write_blocked = true;
+                            self.fc_needs_reconcile = true;
+                            false
+                        }
+                    },
+                };
             for sub_id in 0u16..256 {
                 match self
                     .server
@@ -679,11 +681,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         if key_len < 16 {
                             continue;
                         }
-                        match self
-                            .server
-                            .nv()
-                            .try_len(NV_SYS_ID_ZSTACK, EX_ADDRMGR, ami)
-                        {
+                        match self.server.nv().try_len(NV_SYS_ID_ZSTACK, EX_ADDRMGR, ami) {
                             Err(()) => {
                                 self.snapshot_write_blocked = true;
                                 continue;
@@ -781,11 +779,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     Ok(Some(_)) => {}
                 }
                 let mut dev_buf = [0u8; UtilAssocFindDeviceRsp::WIRE_LEN];
-                match self
-                    .server
-                    .nv()
-                    .get_into(NV_SYS_ID_ZSTACK, EX_DEVICE_LIST, sub_id, &mut dev_buf)
-                {
+                match self.server.nv().get_into(
+                    NV_SYS_ID_ZSTACK,
+                    EX_DEVICE_LIST,
+                    sub_id,
+                    &mut dev_buf,
+                ) {
                     None => {
                         self.snapshot_write_blocked = true;
                     }
@@ -963,12 +962,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 Ok(Some(_)) => {}
             }
             let mut tclk_buf = [0u8; 19];
-            let Some(n) = self.server.nv().get_into(
-                NV_SYS_ID_ZSTACK,
-                EX_TCLK_TABLE,
-                sub_id,
-                &mut tclk_buf,
-            ) else {
+            let Some(n) =
+                self.server
+                    .nv()
+                    .get_into(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, sub_id, &mut tclk_buf)
+            else {
                 io_err = true;
                 continue;
             };
@@ -991,24 +989,25 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let tx_fc = u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
             backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
         }
-        let aps_link_key_table_opt = match self.server.nv().try_len(
-            NV_SYS_ID_OSAL,
-            NV_APS_LINK_KEY_TABLE,
-            NV_OSAL_SUB_ID,
-        ) {
-            Err(()) => {
-                io_err = true;
-                None
-            }
-            Ok(None) => None,
-            Ok(Some(_)) => match self.server.nv().get_osal(NV_APS_LINK_KEY_TABLE) {
-                Some(t) => Some(t),
-                None => {
+        let aps_link_key_table_opt =
+            match self
+                .server
+                .nv()
+                .try_len(NV_SYS_ID_OSAL, NV_APS_LINK_KEY_TABLE, NV_OSAL_SUB_ID)
+            {
+                Err(()) => {
                     io_err = true;
                     None
                 }
-            },
-        };
+                Ok(None) => None,
+                Ok(Some(_)) => match self.server.nv().get_osal(NV_APS_LINK_KEY_TABLE) {
+                    Some(t) => Some(t),
+                    None => {
+                        io_err = true;
+                        None
+                    }
+                },
+            };
         if let Some(table) = aps_link_key_table_opt {
             if table.len() >= 2 {
                 let entry_count = usize::from(u16::from_le_bytes([table[0], table[1]]));

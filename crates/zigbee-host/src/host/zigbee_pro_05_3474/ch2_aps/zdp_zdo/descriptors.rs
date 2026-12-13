@@ -73,7 +73,8 @@ impl ZigbeeHost {
             )));
         } else if !is_broadcast {
             let status = self.zdo_non_coord_desc_status(nwk_addr);
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_NODE_DESC_RSP,
                 now_us,
@@ -126,7 +127,8 @@ impl ZigbeeHost {
                 }
                 &ep_buf[..count]
             };
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_ACTIVE_EP_RSP,
                 now_us,
@@ -154,7 +156,8 @@ impl ZigbeeHost {
             )));
         } else if !is_broadcast {
             let status = self.zdo_non_coord_desc_status(nwk_addr);
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_ACTIVE_EP_RSP,
                 now_us,
@@ -228,7 +231,8 @@ impl ZigbeeHost {
             if match_len == 0 && is_broadcast {
                 return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
             }
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_MATCH_DESC_RSP,
                 now_us,
@@ -256,18 +260,13 @@ impl ZigbeeHost {
             )));
         } else if !is_broadcast && nwk_addr_of_interest < 0xFFF8 {
             let status = self.zdo_non_coord_desc_status(nwk_addr_of_interest);
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_MATCH_DESC_RSP,
                 now_us,
                 |_, buf| {
-                    ActiveEpRsp::encode_slice_into(
-                        tsn,
-                        status,
-                        nwk_addr_of_interest,
-                        &[],
-                        buf,
-                    )
+                    ActiveEpRsp::encode_slice_into(tsn, status, nwk_addr_of_interest, &[], buf)
                 },
             );
             return Ok(Some((
@@ -297,7 +296,8 @@ impl ZigbeeHost {
         let (tsn, nwk_addr) = parse_power_desc_req(aps_payload)?;
         if nwk_addr == COORDINATOR_SHORT_ADDR {
             let rsp_bytes = PowerDescRsp::coordinator(tsn).encode();
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_POWER_DESC_RSP,
                 now_us,
@@ -323,7 +323,8 @@ impl ZigbeeHost {
             )));
         } else if !is_broadcast {
             let status = self.zdo_non_coord_desc_status(nwk_addr);
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_POWER_DESC_RSP,
                 now_us,
@@ -368,7 +369,8 @@ impl ZigbeeHost {
             } else {
                 ZDO_STATUS_INVALID_EP
             };
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_SIMPLE_DESC_RSP,
                 now_us,
@@ -432,7 +434,8 @@ impl ZigbeeHost {
             } else {
                 self.zdo_non_coord_desc_status(nwk_addr)
             };
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_SIMPLE_DESC_RSP,
                 now_us,

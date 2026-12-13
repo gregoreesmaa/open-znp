@@ -13,10 +13,9 @@ use ieee802154_core::spinel::{
 };
 use zigbee_host::aps_zcl::{
     build_node_desc_req, build_zcl_on_off, decrypt_aps_command_payload, derive_key_verify_hash,
-    ApsDeliveryMode, ApsHeader, ConfirmKeyCommand, DeviceAnnce, OnOffCmd,
-    UpdateDeviceCommand, UpdateDeviceStatus, VerifyKeyCommand, APS_STATUS_SUCCESS, CLUSTER_ON_OFF,
-    PROFILE_HA, REQUEST_KEY_TYPE_TC_LINK_KEY, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ,
-    ZIGBEE_ALLIANCE_09_KEY,
+    ApsDeliveryMode, ApsHeader, ConfirmKeyCommand, DeviceAnnce, OnOffCmd, UpdateDeviceCommand,
+    UpdateDeviceStatus, VerifyKeyCommand, APS_STATUS_SUCCESS, CLUSTER_ON_OFF, PROFILE_HA,
+    REQUEST_KEY_TYPE_TC_LINK_KEY, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ, ZIGBEE_ALLIANCE_09_KEY,
 };
 use zigbee_host::nwk::{
     build_link_status_cmd, build_rejoin_request_cmd, build_route_reply_cmd,
@@ -196,7 +195,10 @@ fn nn1_2_non_ack_unicast_and_groupcast_cancellation_records_confirms() {
             vec![0x11, 2, 0x00],
         )
         .unwrap();
-    assert_ne!(c1, c2, "NN1-2: replacement must allocate a fresh aps_counter");
+    assert_ne!(
+        c1, c2,
+        "NN1-2: replacement must allocate a fresh aps_counter"
+    );
     assert_eq!(
         shaper.take_canceled_tx_confirms(),
         vec![zigbee_host::CanceledTxConfirm {
@@ -345,8 +347,7 @@ fn nn3_1_custom_link_key_aps_fc_never_rolls_back_on_ignored() {
     );
     let replay_res = host.handle_spinel_rx(&rx2, 20_000);
     assert!(
-        replay_res.is_err()
-            || matches!(replay_res, Ok(HostEvent::DuplicateApsFrame { .. })),
+        replay_res.is_err() || matches!(replay_res, Ok(HostEvent::DuplicateApsFrame { .. })),
         "NN3-1: replay after IgnoredMacFrame must be rejected, got {replay_res:?}"
     );
 }
@@ -468,7 +469,8 @@ fn nn4_1_incoming_btt_allows_more_than_6_originators_via_single_router() {
             &aps,
         );
         if !matches!(
-            host.handle_spinel_rx(&rx, 10_000 + u64::from(i) * 100).unwrap(),
+            host.handle_spinel_rx(&rx, 10_000 + u64::from(i) * 100)
+                .unwrap(),
             HostEvent::IgnoredMacFrame(_)
         ) {
             accepted += 1;
@@ -554,7 +556,10 @@ fn nn4_2_and_nn4_3_route_reply_path_cost_and_originator_discovery_matching() {
         .find(|d| d.payload.first() == Some(&NWK_CMD_ROUTE_REPLY))
         .expect("missing RREP");
     let parsed_rrep = parse_route_reply_cmd(&rrep_frame.payload).unwrap();
-    assert_eq!(parsed_rrep.path_cost, 3, "NN4-2: path_cost must equal link_cost");
+    assert_eq!(
+        parsed_rrep.path_cost, 3,
+        "NN4-2: path_cost must equal link_cost"
+    );
 
     // NN4-3: Unsolicited RREP (no matching RREQ originated) is discarded.
     let unsolicited = build_route_reply_cmd(&RouteReplyCmd {
@@ -809,8 +814,7 @@ fn nn10_1_nn10_2_nn10_3_spec_compliance_restored() {
     // NN10-3: Passive 1-hop binding + Route Record + ZDO Node_Desc_req succeed with PJ closed.
     let new_rtr = 0x6401u16;
     let new_rtr_ieee = 0x0015_8D00_4510_6401u64;
-    let mut nd_aps =
-        ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_NODE_DESC_REQ, 4, false).encode();
+    let mut nd_aps = ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_NODE_DESC_REQ, 4, false).encode();
     nd_aps.extend_from_slice(&build_node_desc_req(4, COORD_SHORT));
     let rx_nd = build_secured_nwk_rx(
         Addr::Short(new_rtr),
@@ -846,7 +850,10 @@ fn nn10_1_nn10_2_nn10_3_spec_compliance_restored() {
         &rr_cmd,
     );
     host.handle_spinel_rx(&rx_rr, 50_000).unwrap();
-    assert_eq!(host.source_routes().get_relays(0x6499), Some(&[new_rtr][..]));
+    assert_eq!(
+        host.source_routes().get_relays(0x6499),
+        Some(&[new_rtr][..])
+    );
 }
 
 /// PR5-1 (`05-3474-23` Table 4-7 & §4.4.7.2.3):

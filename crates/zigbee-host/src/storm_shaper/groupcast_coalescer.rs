@@ -22,7 +22,6 @@ impl StormShaper {
         self.member_to_groups.contains_key(&short_addr)
     }
 
-
     /// Register a Zigbee Group and its member short addresses for automatic burst coalescing.
     pub fn register_group(&mut self, group_id: u16, members: impl IntoIterator<Item = u16>) {
         // Remove stale reverse-index entries if re-registering an existing group.
@@ -47,13 +46,11 @@ impl StormShaper {
         }
     }
 
-
     /// Record a light's known On/Off state at `self.last_tick_us` (backwards-compatible wrapper
     /// around [`Self::update_light_state_at`]).
     pub fn update_light_state(&mut self, short_addr: u16, is_on: bool) {
         self.update_light_state_at(short_addr, is_on, self.last_tick_us);
     }
-
 
     /// Record a light's known On/Off state with an explicit timestamp `now_us` for TTL-bounded
     /// deduplication.
@@ -80,18 +77,15 @@ impl StormShaper {
         self.known_light_states.insert(short_addr, (is_on, now_us));
     }
 
-
     /// Evict a light's cached On/Off state so the next command is never deduplicated.
     pub fn invalidate_light_state(&mut self, short_addr: u16) {
         self.known_light_states.remove(&short_addr);
     }
 
-
     /// Configure the deduplication state cache TTL in microseconds (`0` disables dedup).
     pub fn set_state_ttl_us(&mut self, ttl_us: u64) {
         self.config.state_ttl_us = ttl_us;
     }
-
 
     /// Enable or disable the optional post-Groupcast staggered unicast verification sweep.
     ///
@@ -125,7 +119,6 @@ impl StormShaper {
         }
     }
 
-
     pub(super) fn refresh_verification_wakeup(&mut self) {
         let mut unsent = 0usize;
         let mut min_due = u64::MAX;
@@ -148,12 +141,10 @@ impl StormShaper {
         self.next_verification_expiry_us = min_expiry;
     }
 
-
     /// Return the number of unconfirmed post-Groupcast verification entries currently tracked.
     pub fn pending_verifications(&self) -> usize {
         self.pending_verifications.len()
     }
-
 
     /// Report a light's actual observed On/Off state at `now_us` (e.g., from a ZCL
     /// `ReadAttributesResponse` or `ReportAttributes`).
@@ -214,11 +205,9 @@ impl StormShaper {
         }
     }
 
-
     pub fn known_light_state(&self, short_addr: u16) -> Option<bool> {
         self.known_light_states.get(&short_addr).map(|&(on, _)| on)
     }
-
 
     #[inline]
     fn has_opposing_queued_groupcast(&self, short_addr: u16, target_on: bool) -> bool {
@@ -262,7 +251,6 @@ impl StormShaper {
         }
         false
     }
-
 
     /// O(M + T) two-pointer safety check over sorted `members` and sorted `targets`:
     /// every group member must be either in `targets` or freshly known (within `state_ttl_us`)
@@ -334,7 +322,6 @@ impl StormShaper {
         true
     }
 
-
     #[inline]
     fn is_fresh_state_match(&self, short_addr: u16, target_on: bool, now_us: u64) -> bool {
         if self.config.state_ttl_us == 0 || self.known_light_states.is_empty() {
@@ -374,7 +361,6 @@ impl StormShaper {
         true
     }
 
-
     pub(super) fn cancel_pending_verifications_for(
         &mut self,
         short_addr: u16,
@@ -407,7 +393,6 @@ impl StormShaper {
             self.refresh_verification_wakeup();
         }
     }
-
 
     pub(super) fn cancel_group_verifications_if(
         &mut self,
@@ -444,7 +429,6 @@ impl StormShaper {
             self.refresh_verification_wakeup();
         }
     }
-
 
     /// Enqueue a light `OnOff` command into the coalescing window.
     ///
@@ -578,7 +562,6 @@ impl StormShaper {
         true
     }
 
-
     /// Encode a cluster-specific ZCL command (`disable_default_response = true` per ZCL §2.5.12.2).
     fn encode_coalesced_zcl(&mut self, cmd: &CoalescedZclCmd) -> Vec<u8> {
         let tsn = self.alloc_zcl_tsn();
@@ -590,7 +573,6 @@ impl StormShaper {
         out.extend_from_slice(body);
         out
     }
-
 
     fn invalidate_state_for_level_with_on_off(&mut self, short_addr: u16, cmd: &CoalescedZclCmd) {
         if cmd.cluster_id == CLUSTER_LEVEL_CONTROL
@@ -607,7 +589,6 @@ impl StormShaper {
             self.cancel_pending_verifications_for(short_addr, |v| v.expected_on != implied_on);
         }
     }
-
 
     /// Enqueue a light Level (`0x0008`) or Color (`0x0300`) cluster command into the
     /// full-group coalescing window.
@@ -770,7 +751,6 @@ impl StormShaper {
         true
     }
 
-
     /// Prune only those pending coalescer entries for `dst_addr` that are semantically
     /// superseded by a cluster-specific ZCL unicast `(cluster_id, payload)` on EP 1.
     ///
@@ -875,7 +855,6 @@ impl StormShaper {
             self.coalesce_window_start_us = None;
         }
     }
-
 
     pub(super) fn prune_group_members_for_groupcast(&mut self, sem: GroupcastSemantics) {
         let Some(members) = self.groups.get(&sem.group_id) else {
@@ -1037,8 +1016,11 @@ impl StormShaper {
         }
     }
 
-
-    pub(super) fn prune_group_members_for_state_mutation(&mut self, gid: u16, expected_on: Option<bool>) {
+    pub(super) fn prune_group_members_for_state_mutation(
+        &mut self,
+        gid: u16,
+        expected_on: Option<bool>,
+    ) {
         let Some(members) = self.groups.get(&gid) else {
             return;
         };
@@ -1088,7 +1070,6 @@ impl StormShaper {
             self.coalesce_window_start_us = None;
         }
     }
-
 
     fn enqueue_coalesced_groupcast(
         &mut self,
@@ -1183,7 +1164,8 @@ impl StormShaper {
                         self.broadcast_queue[i].groupcast,
                         Some(GroupcastSemantics { group_id: gid, .. }) if gid == group_id
                     ) {
-                        if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
+                        if let Some(cnt) =
+                            self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
                             record_canceled_tx_confirm(
                                 &mut self.canceled_tx_confirms,
@@ -1236,7 +1218,8 @@ impl StormShaper {
                             kind: GroupcastKind::Off | GroupcastKind::On,
                         }) if gid == group_id
                     ) {
-                        if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
+                        if let Some(cnt) =
+                            self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
                             record_canceled_tx_confirm(
                                 &mut self.canceled_tx_confirms,
@@ -1279,7 +1262,8 @@ impl StormShaper {
                             kind: GroupcastKind::Off | GroupcastKind::Level { .. },
                         }) if gid == group_id
                     ) {
-                        if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
+                        if let Some(cnt) =
+                            self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
                             record_canceled_tx_confirm(
                                 &mut self.canceled_tx_confirms,
@@ -1342,7 +1326,8 @@ impl StormShaper {
                             kind: GroupcastKind::Level { with_on_off: false },
                         }) if gid == group_id
                     ) {
-                        if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
+                        if let Some(cnt) =
+                            self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
                             record_canceled_tx_confirm(
                                 &mut self.canceled_tx_confirms,
@@ -1384,7 +1369,8 @@ impl StormShaper {
                             kind: GroupcastKind::Color(ext),
                         }) if gid == group_id && sub.supersedes(ext)
                     ) {
-                        if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
+                        if let Some(cnt) =
+                            self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
                             record_canceled_tx_confirm(
                                 &mut self.canceled_tx_confirms,
@@ -1461,8 +1447,12 @@ impl StormShaper {
         true
     }
 
-
-    pub(super) fn schedule_group_verifications(&mut self, group_id: u16, expected_on: bool, now_us: u64) {
+    pub(super) fn schedule_group_verifications(
+        &mut self,
+        group_id: u16,
+        expected_on: bool,
+        now_us: u64,
+    ) {
         if !self.config.verification_sweep_enabled {
             return;
         }
@@ -1521,7 +1511,6 @@ impl StormShaper {
         }
     }
 
-
     pub(super) fn flush_coalescer(&mut self, now_us: u64) {
         self.coalesce_window_start_us = None;
 
@@ -1559,7 +1548,6 @@ impl StormShaper {
             self.flush_pending_zcl(now_us);
         }
     }
-
 
     fn flush_pending_zcl(&mut self, now_us: u64) {
         let mut pending = core::mem::take(&mut self.pending_zcl);
@@ -1663,7 +1651,6 @@ impl StormShaper {
         pending.clear();
         self.pending_zcl = pending;
     }
-
 
     fn coalesce_polarity(
         &mut self,
@@ -1796,5 +1783,4 @@ impl StormShaper {
             }
         }
     }
-
 }

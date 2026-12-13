@@ -48,7 +48,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p zigbee-ncp --features std --all-targets -- -D warnings
 
 # 3. Full test suite
-cargo test --workspace
+cargo test --workspace --all-features
 
 # 4. no_std verification (host + ARMv8-M cross-check)
 cargo check --no-default-features -p ieee802154-core

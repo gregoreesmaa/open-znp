@@ -81,10 +81,7 @@ impl ZigbeeHost {
         now_us: u64,
         encode_body: &mut dyn FnMut(&Self, &mut [u8]) -> Result<usize, ApsZclError>,
     ) -> bool {
-        if !rx_ctx.mac_src_ok
-            || src_addr == COORDINATOR_SHORT_ADDR
-            || src_addr >= 0xFFF8
-        {
+        if !rx_ctx.mac_src_ok || src_addr == COORDINATOR_SHORT_ADDR || src_addr >= 0xFFF8 {
             return false;
         }
         const ZDO_REPLY_WINDOW_US: u64 = 1_000_000;
@@ -307,8 +304,12 @@ impl ZigbeeHost {
                 let nwk_hi = aps_payload[2];
                 let has_len_byte = matches!(cluster_id, 0x0010 | 0x0011);
                 let rsp_len = if has_len_byte { 5 } else { 4 };
-                let replied =
-                    self.build_zdo_reply_spinel(rx_ctx, src_addr, cluster_id | 0x8000, now_us, |_, buf| {
+                let replied = self.build_zdo_reply_spinel(
+                    rx_ctx,
+                    src_addr,
+                    cluster_id | 0x8000,
+                    now_us,
+                    |_, buf| {
                         if buf.len() < rsp_len {
                             return Err(ApsZclError::BufferTooSmall);
                         }
@@ -320,7 +321,8 @@ impl ZigbeeHost {
                             buf[4] = 0x00;
                         }
                         Ok(rsp_len)
-                    });
+                    },
+                );
                 return Ok(Some((
                     if replied {
                         HostEvent::ZdoRequestReplied {
@@ -336,15 +338,20 @@ impl ZigbeeHost {
             }
             Some(cluster_id) if !is_broadcast && cluster_id < 0x8000 && !aps_payload.is_empty() => {
                 let tsn = aps_payload[0];
-                let replied =
-                    self.build_zdo_reply_spinel(rx_ctx, src_addr, cluster_id | 0x8000, now_us, |_, buf| {
+                let replied = self.build_zdo_reply_spinel(
+                    rx_ctx,
+                    src_addr,
+                    cluster_id | 0x8000,
+                    now_us,
+                    |_, buf| {
                         if buf.len() < 2 {
                             return Err(ApsZclError::BufferTooSmall);
                         }
                         buf[0] = tsn;
                         buf[1] = ZDO_STATUS_NOT_SUPPORTED;
                         Ok(2)
-                    });
+                    },
+                );
                 return Ok(Some((
                     if replied {
                         HostEvent::ZdoRequestReplied {

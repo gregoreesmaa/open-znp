@@ -252,11 +252,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let drained_spinel = core::mem::take(&mut self.pending_spinel_tx);
         for (_, entry) in drained_spinel {
             if let Some((ep, trans_id)) = entry.af_confirm {
-                self.push_af_data_confirm(
-                    ZnpStatus::MacChannelAccessFailure.as_u8(),
-                    ep,
-                    trans_id,
-                );
+                self.push_af_data_confirm(ZnpStatus::MacChannelAccessFailure.as_u8(), ep, trans_id);
             }
         }
         let drained_non_ack = core::mem::take(&mut self.pending_non_ack_af_confirms);
@@ -326,9 +322,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let znp_status = match status {
             SPINEL_STATUS_OK => ZnpStatus::Success,
             SPINEL_STATUS_NO_ACK => ZnpStatus::MacNoAck,
-            SPINEL_STATUS_DROPPED | SPINEL_STATUS_CCA_FAILURE => {
-                ZnpStatus::MacChannelAccessFailure
-            }
+            SPINEL_STATUS_DROPPED | SPINEL_STATUS_CCA_FAILURE => ZnpStatus::MacChannelAccessFailure,
             _ => ZnpStatus::Failure,
         };
         if let Some((ep, trans_id)) = entry.af_confirm {
@@ -376,7 +370,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
-    pub(super) fn resolve_pending_af_confirms(&mut self, dst_addr: u16, aps_counter: u8, status: u8) {
+    pub(super) fn resolve_pending_af_confirms(
+        &mut self,
+        dst_addr: u16,
+        aps_counter: u8,
+        status: u8,
+    ) {
         let mut i = 0;
         while i < self.pending_af_confirms.len() {
             let entry = self.pending_af_confirms[i];

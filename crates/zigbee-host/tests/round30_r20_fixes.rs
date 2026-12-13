@@ -24,9 +24,9 @@ use zigbee_host::nwk::{
 };
 use zigbee_host::storm_shaper::{StormShaper, StormShaperConfig};
 use zigbee_host::{
-    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, HostEvent,
-    NwkAuxSecHeader, NwkFrameControl, NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig,
-    MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS,
+    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, HostEvent, NwkAuxSecHeader, NwkFrameControl,
+    NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED,
+    MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS,
 };
 
 const PAN_ID: u16 = 0x1A62;

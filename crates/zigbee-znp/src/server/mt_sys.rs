@@ -178,60 +178,59 @@ impl<N: NvStore> ZnpServer<N> {
                 };
                 match parsed {
                     Some((id, item_len, init_data)) => {
-                        let status = match self.nv_try_effective_len(
-                            NV_SYS_ID_OSAL,
-                            id,
-                            NV_OSAL_SUB_ID,
-                        ) {
-                            Err(()) => ZnpStatus::NvOperFailed.as_u8(),
-                            Ok(Some(_)) => ZnpStatus::Success.as_u8(),
-                            Ok(None) => {
-                                let target_len = usize::from(item_len).max(init_data.len());
-                                if target_len > MAX_NV_ITEM_LEN {
-                                    ZnpStatus::NvBadItemLen.as_u8()
-                                } else if target_len <= 256 {
-                                    let mut buf = Zeroizing::new([0u8; 256]);
-                                    let copy_len = init_data.len().min(target_len);
-                                    buf[..copy_len].copy_from_slice(&init_data[..copy_len]);
-                                    if self.nv.try_set(
-                                        NV_SYS_ID_OSAL,
-                                        id,
-                                        NV_OSAL_SUB_ID,
-                                        &buf[..target_len],
-                                    ) {
-                                        self.clear_virtual_nv_tombstone(
+                        let status =
+                            match self.nv_try_effective_len(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID) {
+                                Err(()) => ZnpStatus::NvOperFailed.as_u8(),
+                                Ok(Some(_)) => ZnpStatus::Success.as_u8(),
+                                Ok(None) => {
+                                    let target_len = usize::from(item_len).max(init_data.len());
+                                    if target_len > MAX_NV_ITEM_LEN {
+                                        ZnpStatus::NvBadItemLen.as_u8()
+                                    } else if target_len <= 256 {
+                                        let mut buf = Zeroizing::new([0u8; 256]);
+                                        let copy_len = init_data.len().min(target_len);
+                                        buf[..copy_len].copy_from_slice(&init_data[..copy_len]);
+                                        if self.nv.try_set(
                                             NV_SYS_ID_OSAL,
                                             id,
                                             NV_OSAL_SUB_ID,
-                                        );
-                                        self.sync_from_osal_nv(id, &buf[..target_len]);
-                                        ZnpStatus::NvItemUninit.as_u8()
+                                            &buf[..target_len],
+                                        ) {
+                                            self.clear_virtual_nv_tombstone(
+                                                NV_SYS_ID_OSAL,
+                                                id,
+                                                NV_OSAL_SUB_ID,
+                                            );
+                                            self.sync_from_osal_nv(id, &buf[..target_len]);
+                                            ZnpStatus::NvItemUninit.as_u8()
+                                        } else {
+                                            ZnpStatus::NvOperFailed.as_u8()
+                                        }
                                     } else {
-                                        ZnpStatus::NvOperFailed.as_u8()
+                                        let mut buf = vec![0u8; target_len];
+                                        let copy_len = init_data.len().min(target_len);
+                                        buf[..copy_len].copy_from_slice(&init_data[..copy_len]);
+                                        let status = if self.nv.try_set(
+                                            NV_SYS_ID_OSAL,
+                                            id,
+                                            NV_OSAL_SUB_ID,
+                                            &buf,
+                                        ) {
+                                            self.clear_virtual_nv_tombstone(
+                                                NV_SYS_ID_OSAL,
+                                                id,
+                                                NV_OSAL_SUB_ID,
+                                            );
+                                            self.sync_from_osal_nv(id, &buf);
+                                            ZnpStatus::NvItemUninit.as_u8()
+                                        } else {
+                                            ZnpStatus::NvOperFailed.as_u8()
+                                        };
+                                        buf.as_mut_slice().zeroize();
+                                        status
                                     }
-                                } else {
-                                    let mut buf = vec![0u8; target_len];
-                                    let copy_len = init_data.len().min(target_len);
-                                    buf[..copy_len].copy_from_slice(&init_data[..copy_len]);
-                                    let status = if self
-                                        .nv
-                                        .try_set(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID, &buf)
-                                    {
-                                        self.clear_virtual_nv_tombstone(
-                                            NV_SYS_ID_OSAL,
-                                            id,
-                                            NV_OSAL_SUB_ID,
-                                        );
-                                        self.sync_from_osal_nv(id, &buf);
-                                        ZnpStatus::NvItemUninit.as_u8()
-                                    } else {
-                                        ZnpStatus::NvOperFailed.as_u8()
-                                    };
-                                    buf.as_mut_slice().zeroize();
-                                    status
                                 }
-                            }
-                        };
+                            };
                         emit_status_srsp(
                             MtSubsys::Sys,
                             sys_cmd::OSAL_NV_ITEM_INIT,
@@ -578,7 +577,9 @@ impl<N: NvStore> ZnpServer<N> {
                         } else if offset + value.len() > MAX_NV_ITEM_LEN {
                             ZnpStatus::NvBadItemLen.as_u8()
                         } else if matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(Some(_)))
-                            || self.nv_default_len_active(sys_id, item_id, sub_id).is_some()
+                            || self
+                                .nv_default_len_active(sys_id, item_id, sub_id)
+                                .is_some()
                         {
                             self.write_nv_slice(sys_id, item_id, sub_id, offset, value)
                         } else {

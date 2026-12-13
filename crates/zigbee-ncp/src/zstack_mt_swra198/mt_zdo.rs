@@ -903,7 +903,11 @@ fn build_local_addr_rsp(
             }
             sorted[..total].sort_unstable();
             let mut count = 0u8;
-            for &short_addr in sorted[..total].iter().skip(usize::from(start_index)).take(35) {
+            for &short_addr in sorted[..total]
+                .iter()
+                .skip(usize::from(start_index))
+                .take(35)
+            {
                 out.extend_from_slice(&short_addr.to_le_bytes());
                 count += 1;
             }

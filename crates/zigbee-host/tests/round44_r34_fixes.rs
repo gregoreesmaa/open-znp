@@ -171,7 +171,10 @@ fn mm4_2_route_reply_asymmetric_first_hop_backup_only() {
     host.import_backup_device(healthy_hop, 0x0015_8D00_4434_1111, None);
     host.import_backup_device(asym_hop, asym_ieee, None);
     host.seed_source_route(dst, &[healthy_hop], 1_000);
-    assert_eq!(host.source_routes().get_relays(dst), Some(&[healthy_hop][..]));
+    assert_eq!(
+        host.source_routes().get_relays(dst),
+        Some(&[healthy_hop][..])
+    );
 
     // Teach `asym_hop` as an asymmetric neighbor (outgoing_cost == 0) via an incoming Link Status
     // that omits the coordinator (0x0000).
@@ -258,10 +261,30 @@ fn mm5_1_mm5_3_skip_routing_supersede_and_payload_len() {
     let on_zcl = build_zcl_on_off(1, OnOffCmd::On);
     let off_zcl = build_zcl_on_off(2, OnOffCmd::Off);
     assert!(host
-        .enqueue_unicast_with_skip_routing(dst, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, false, false, 30, on_zcl)
+        .enqueue_unicast_with_skip_routing(
+            dst,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            false,
+            false,
+            30,
+            on_zcl
+        )
         .is_some());
     assert!(host
-        .enqueue_unicast_with_skip_routing(dst, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, false, true, 30, off_zcl)
+        .enqueue_unicast_with_skip_routing(
+            dst,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            false,
+            true,
+            30,
+            off_zcl
+        )
         .is_some());
 
     let tx = host.tick(10_000);
@@ -354,7 +377,10 @@ fn mm5_4_zdo_reply_trust_gate_and_parent_annce_src_addr_guard() {
 fn mm8_1_install_code_keys_bounded_at_32() {
     let mut host = make_host();
     for i in 0..40u64 {
-        host.register_install_code_key(0x0015_8D00_4434_0000 + i, [0xA0u8.wrapping_add(i as u8); 16]);
+        host.register_install_code_key(
+            0x0015_8D00_4434_0000 + i,
+            [0xA0u8.wrapping_add(i as u8); 16],
+        );
     }
     // Re-registering an existing key still succeeds cleanly.
     host.register_install_code_key(0x0015_8D00_4434_0027, [0xFE; 16]);
@@ -673,7 +699,9 @@ fn mm10_2_rx_aps_meta_preserves_was_groupcast() {
         &grp_aps,
     );
     let sp = decode_spinel_frame(&rx).unwrap();
-    let (_, meta) = host.handle_mac_psdu_rx_with_meta(sp.payload, Some(200), 1_000).unwrap();
+    let (_, meta) = host
+        .handle_mac_psdu_rx_with_meta(sp.payload, Some(200), 1_000)
+        .unwrap();
     let meta = meta.expect("missing RxApsMeta for groupcast");
     assert!(meta.was_groupcast);
     assert_eq!(meta.group_id, 0x1234);

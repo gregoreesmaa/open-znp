@@ -325,9 +325,7 @@ fn cc1_1_unsecured_nwk_rejoin_respects_pending_join_indirect_cap() {
     // rather than admitting a device whose indirect response cannot be queued.
     let extra_ieee = 0x0012_4B00_CC11_00FFu64;
     let rejoin = build_unsecured_rejoin_req_spinel(0x2222, extra_ieee, 0x80, 50);
-    let ev = host
-        .handle_spinel_rx(&rejoin, now_us + 2_000_000)
-        .unwrap();
+    let ev = host.handle_spinel_rx(&rejoin, now_us + 2_000_000).unwrap();
     assert!(
         matches!(
             ev,
@@ -569,8 +567,7 @@ fn cc2_2_tclk_request_and_verify_key_preserve_learned_route_record() {
         device_short: dev_short,
         status: UpdateDeviceStatus::StandardUnsecuredJoin,
     };
-    let upd_frame =
-        build_update_device_spinel(router1, router1_ieee, &router1_tclk, &upd, 1, 1, 1);
+    let upd_frame = build_update_device_spinel(router1, router1_ieee, &router1_tclk, &upd, 1, 1, 1);
     let _ = host.handle_spinel_rx(&upd_frame, t0 + 10_000).unwrap();
 
     // Seed a 2-hop learned Route Record [router2, router1].
@@ -588,15 +585,7 @@ fn cc2_2_tclk_request_and_verify_key_preserve_learned_route_record() {
     }
     .encode();
     let rk_aps = encrypt_aps_cmd(2, 1, dev_ieee, &rk_payload, &init_key);
-    let rk_frame = build_nwk_data_spinel(
-        router2,
-        dev_short,
-        COORD_SHORT,
-        dev_ieee,
-        1,
-        &rk_aps,
-        2,
-    );
+    let rk_frame = build_nwk_data_spinel(router2, dev_short, COORD_SHORT, dev_ieee, 1, &rk_aps, 2);
     let ev = host.handle_spinel_rx(&rk_frame, t0 + 50_000).unwrap();
     assert!(matches!(ev, HostEvent::TclkRequested { .. }));
     assert_eq!(
@@ -616,15 +605,7 @@ fn cc2_2_tclk_request_and_verify_key_preserve_learned_route_record() {
     }
     .encode();
     let vk_aps = encrypt_aps_cmd(3, 2, dev_ieee, &vk_payload, &pending_key);
-    let vk_frame = build_nwk_data_spinel(
-        router2,
-        dev_short,
-        COORD_SHORT,
-        dev_ieee,
-        2,
-        &vk_aps,
-        3,
-    );
+    let vk_frame = build_nwk_data_spinel(router2, dev_short, COORD_SHORT, dev_ieee, 2, &vk_aps, 3);
     let ev = host.handle_spinel_rx(&vk_frame, t0 + 80_000).unwrap();
     assert!(matches!(ev, HostEvent::TclkVerified { .. }));
     assert_eq!(
@@ -739,15 +720,8 @@ fn cc4_2_update_device_left_verified_tclk_non_owner_clears_ieee_pending_state() 
         device_short: shared_short,
         status: UpdateDeviceStatus::DeviceLeft,
     };
-    let left_frame = build_update_device_spinel(
-        router_short,
-        router_ieee,
-        &router_tclk,
-        &upd_left,
-        1,
-        1,
-        2,
-    );
+    let left_frame =
+        build_update_device_spinel(router_short, router_ieee, &router_tclk, &upd_left, 1, 1, 2);
     let ev = host.handle_spinel_rx(&left_frame, t0 + 20_000).unwrap();
     assert!(matches!(
         ev,

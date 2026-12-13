@@ -16,8 +16,7 @@ use ieee802154_core::frame::{
     MAX_PSDU_LEN,
 };
 use ieee802154_core::spinel::{
-    decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader,
-    SpinelProp,
+    decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
 };
 use zigbee_host::aps::{ApsExtendedHeader, ZCL_ATTR_ON_OFF};
 use zigbee_host::aps_zcl::{
@@ -38,10 +37,10 @@ use zigbee_host::{
     NwkFrameControl, NwkHeader, OnOffCmd, ScheduledTx, StormShaper, StormShaperConfig, UnicastTx,
     ZclDirection, ZclFrameType, ZclHeader, ZclValue, ZigbeeHost, ZigbeeHostConfig, ZigbeeKeyType,
     APS_DUP_TTL_US, BTT_MAX_ACTIVE, BTT_WINDOW_US, CLUSTER_COLOR_CONTROL, CLUSTER_GROUPS,
-    CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, MAC_CMD_DATA_REQUEST, NWK_BROADCAST_ROUTERS,
-    PROFILE_HA, PROFILE_ZDO, ZCL_CMD_COLOR_MOVE_TO_COLOR,
-    ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION,
-    ZCL_CMD_LEVEL_MOVE_TO_LEVEL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZDO_ACTIVE_EP_REQ,
+    CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, MAC_CMD_DATA_REQUEST, NWK_BROADCAST_ROUTERS, PROFILE_HA,
+    PROFILE_ZDO, ZCL_CMD_COLOR_MOVE_TO_COLOR, ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE,
+    ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION, ZCL_CMD_LEVEL_MOVE_TO_LEVEL,
+    ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZDO_ACTIVE_EP_REQ,
 };
 
 // ============================================================================
@@ -436,7 +435,9 @@ impl MultiPeerFragChannel {
 fn make_tclk(seed: u8) -> [u8; 16] {
     let mut k = [0u8; 16];
     for (i, b) in k.iter_mut().enumerate() {
-        *b = seed.wrapping_mul(17).wrapping_add((i as u8).wrapping_mul(31));
+        *b = seed
+            .wrapping_mul(17)
+            .wrapping_add((i as u8).wrapping_mul(31));
     }
     k
 }
@@ -833,7 +834,9 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     // Peer 0 block 2 -> completes exact reassembled payload!
     now_us += 20_000;
     let ev0 = ch
-        .send_frag(0, PROFILE_HA, 0xFC01, 1, 1, 0x10, true, None, 2, 2, &p0_b2, now_us)
+        .send_frag(
+            0, PROFILE_HA, 0xFC01, 1, 1, 0x10, true, None, 2, 2, &p0_b2, now_us,
+        )
         .unwrap();
     let p0_b2_fc = ch.peers[0].aps_fc;
     assert_eq!(
@@ -967,21 +970,8 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     let fresh_b0 = vec![0x11, 0x09, 0xD0, 0x42];
     let fresh_b1 = vec![0x43, 0x44];
     assert_eq!(
-        ch.send_frag(
-            0,
-            PROFILE_HA,
-            0xFC01,
-            1,
-            1,
-            0x10,
-            true,
-            None,
-            1,
-            2,
-            &fresh_b0,
-            now_us
-        )
-        .unwrap(),
+        ch.send_frag(0, PROFILE_HA, 0xFC01, 1, 1, 0x10, true, None, 1, 2, &fresh_b0, now_us)
+            .unwrap(),
         HostEvent::ApsFragmentReceived {
             src_addr: 0x2001,
             aps_counter: 0x10,
@@ -991,18 +981,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     );
     let ev_fresh = ch
         .send_frag(
-            0,
-            PROFILE_HA,
-            0xFC01,
-            1,
-            1,
-            0x10,
-            true,
-            None,
-            2,
-            1,
-            &fresh_b1,
-            now_us,
+            0, PROFILE_HA, 0xFC01, 1, 1, 0x10, true, None, 2, 1, &fresh_b1, now_us,
         )
         .unwrap();
     assert_eq!(
@@ -1133,7 +1112,14 @@ fn aps_frag_unauthenticated_flood_never_evicts_encrypted_frag_slots() {
                 src_addr: 0x3001 + i as u16,
                 src_ep: 1,
                 cluster_id: 0xFC10,
-                payload: vec![0x11, i as u8, 0xE0, 0xA0 + i as u8, 0xB0 + i as u8, 0xC0 + i as u8],
+                payload: vec![
+                    0x11,
+                    i as u8,
+                    0xE0,
+                    0xA0 + i as u8,
+                    0xB0 + i as u8,
+                    0xC0 + i as u8
+                ],
             }
         );
         now_us += 1_000;
@@ -1157,18 +1143,8 @@ fn aps_frag_single_block_total_blocks_1_under_aps_security_and_invalid_headers()
     let payload = vec![0x11, 0x77, 0x01, 0xDE, 0xAD, 0xBE, 0xEF];
     let ev = ch
         .send_frag(
-            0,
-            PROFILE_HA,
-            0xFC20,
-            1,
-            1,
-            0x61,
-            true,
-            None,
-            1,
-            1, // total_blocks == 1
-            &payload,
-            now_us,
+            0, PROFILE_HA, 0xFC20, 1, 1, 0x61, true, None, 1, 1, // total_blocks == 1
+            &payload, now_us,
         )
         .unwrap();
     let fc_used = ch.peers[0].aps_fc;
@@ -1348,7 +1324,9 @@ fn aps_frag_sleepy_child_acks_routed_to_indirect_tx_not_immediate_tx() {
     // Block 1 arrives -> reassembled payload delivered, ACK queued in indirect_tx!
     now_us += 50_000;
     let ev = ch
-        .send_frag(0, PROFILE_HA, 0xFC30, 1, 1, 0x70, true, None, 2, 1, &b1, now_us)
+        .send_frag(
+            0, PROFILE_HA, 0xFC30, 1, 1, 0x70, true, None, 2, 1, &b1, now_us,
+        )
         .unwrap();
     assert_eq!(
         ev,
@@ -1532,7 +1510,14 @@ fn aps_frag_timeout_and_overflow_zero_buffer_leakage_and_clean_reuse() {
                 src_addr: 0x7001 + i as u16,
                 src_ep: 1,
                 cluster_id: 0xFC42,
-                payload: vec![0x11, 0x50 + i as u8, 0x05, i as u8, 0xD0 + i as u8, 0xE0 + i as u8],
+                payload: vec![
+                    0x11,
+                    0x50 + i as u8,
+                    0x05,
+                    i as u8,
+                    0xD0 + i as u8,
+                    0xE0 + i as u8
+                ],
             }
         );
     }
@@ -1993,7 +1978,13 @@ fn storm_shaper_differential_idempotent_600_cmd_stream_matches_bulb_bank_and_btt
     for step in 0..600usize {
         let dt = (rng.next_u64() % 45_000) + 1_000;
         let next_t = now_us + dt;
-        step_shaper_until(&mut shaper, &mut shaper_bank, &mut now_us, next_t, &mut btt_log);
+        step_shaper_until(
+            &mut shaper,
+            &mut shaper_bank,
+            &mut now_us,
+            next_t,
+            &mut btt_log,
+        );
 
         let kind = rng.next_usize(12);
         tsn = tsn.wrapping_add(1);
@@ -2021,7 +2012,14 @@ fn storm_shaper_differential_idempotent_600_cmd_stream_matches_bulb_bank_and_btt
                     ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
                     &[lvl, 0x05, 0x00],
                 );
-                assert!(shaper.enqueue_unicast(b, 1, 1, CLUSTER_LEVEL_CONTROL, PROFILE_HA, zcl.clone()));
+                assert!(shaper.enqueue_unicast(
+                    b,
+                    1,
+                    1,
+                    CLUSTER_LEVEL_CONTROL,
+                    PROFILE_HA,
+                    zcl.clone()
+                ));
                 ref_bank.apply_unicast(b, 1, CLUSTER_LEVEL_CONTROL, &zcl);
             }
             3 => {
@@ -2201,7 +2199,11 @@ fn storm_shaper_differential_idempotent_600_cmd_stream_matches_bulb_bank_and_btt
         drain_until,
         &mut btt_log,
     );
-    assert_eq!(shaper.next_wakeup_us(now_us), None, "shaper must drain to idle");
+    assert_eq!(
+        shaper.next_wakeup_us(now_us),
+        None,
+        "shaper must drain to idle"
+    );
     assert_eq!(shaper.queued_broadcast_count(), 0);
     assert_eq!(shaper.queued_unicast_count(), 0);
     assert_eq!(shaper.in_flight_count(), 0);
@@ -2248,7 +2250,13 @@ fn storm_shaper_differential_non_coalesceable_zero_drops_and_exact_ordering() {
     for step in 0..550usize {
         let dt = (rng.next_u64() % 30_000) + 500;
         let next_t = now_us + dt;
-        step_shaper_until(&mut shaper, &mut shaper_bank, &mut now_us, next_t, &mut btt_log);
+        step_shaper_until(
+            &mut shaper,
+            &mut shaper_bank,
+            &mut now_us,
+            next_t,
+            &mut btt_log,
+        );
         tsn = tsn.wrapping_add(1);
 
         let kind = rng.next_usize(14);
@@ -2355,7 +2363,14 @@ fn storm_shaper_differential_non_coalesceable_zero_drops_and_exact_ordering() {
                 let zcl = build_zcl_cluster_cmd(true, tsn, 0x05, &body);
                 if rng.next_bool() {
                     let b = all_bulbs[rng.next_usize(all_bulbs.len())];
-                    assert!(shaper.enqueue_unicast(b, 1, 1, CLUSTER_SCENES, PROFILE_HA, zcl.clone()));
+                    assert!(shaper.enqueue_unicast(
+                        b,
+                        1,
+                        1,
+                        CLUSTER_SCENES,
+                        PROFILE_HA,
+                        zcl.clone()
+                    ));
                     ref_bank.apply_unicast(b, 1, CLUSTER_SCENES, &zcl);
                 } else {
                     let cnt = shaper.alloc_aps_counter();
@@ -2469,8 +2484,14 @@ fn storm_shaper_differential_non_coalesceable_zero_drops_and_exact_ordering() {
         let sb = &shaper_bank.bulbs[&b];
         let rb = &ref_bank.bulbs[&b];
         assert_eq!(sb.ep11_on, rb.ep11_on, "EP11 on mismatch on 0x{b:04X}");
-        assert_eq!(sb.ep11_level, rb.ep11_level, "EP11 level mismatch on 0x{b:04X}");
-        assert_eq!(sb.groups, rb.groups, "Groups membership mismatch on 0x{b:04X}");
+        assert_eq!(
+            sb.ep11_level, rb.ep11_level,
+            "EP11 level mismatch on 0x{b:04X}"
+        );
+        assert_eq!(
+            sb.groups, rb.groups,
+            "Groups membership mismatch on 0x{b:04X}"
+        );
     }
 }
 
@@ -2671,7 +2692,13 @@ const ALL_TABLE_2_11_TYPES: &[u8] = &[
     0xFF, // Unknown (0 B)
 ];
 
-fn encode_random_zcl_value(rng: &mut SplitMix64, data_type: u8, depth: u8, max_depth: u8, out: &mut Vec<u8>) {
+fn encode_random_zcl_value(
+    rng: &mut SplitMix64,
+    data_type: u8,
+    depth: u8,
+    max_depth: u8,
+    out: &mut Vec<u8>,
+) {
     match data_type {
         0x00 | 0xFF => {}
         0x08..=0x0F => {
@@ -2871,10 +2898,7 @@ fn zcl_differential_fuzzer_scan_vs_parse_exact_parity_report_and_read_rsp() {
                 scanned_last, parsed_last,
                 "ReadAttributesResponse parity mismatch at case={case}, is_mfr={is_mfr}"
             );
-            assert_eq!(
-                scanned_last,
-                if is_mfr { None } else { Some(trailing_on) }
-            );
+            assert_eq!(scanned_last, if is_mfr { None } else { Some(trailing_on) });
         } else {
             let (parsed_hdr, reports) =
                 parse_zcl_report_attributes(&frame).expect("valid ReportAttributes");
@@ -2900,10 +2924,7 @@ fn zcl_differential_fuzzer_scan_vs_parse_exact_parity_report_and_read_rsp() {
                 scanned_last, parsed_last,
                 "ReportAttributes parity mismatch at case={case}, is_mfr={is_mfr}"
             );
-            assert_eq!(
-                scanned_last,
-                if is_mfr { None } else { Some(trailing_on) }
-            );
+            assert_eq!(scanned_last, if is_mfr { None } else { Some(trailing_on) });
         }
     }
 }

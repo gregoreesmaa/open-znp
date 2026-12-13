@@ -299,7 +299,7 @@ fn s1_aps_fcf_bit_positions_exact_per_figure_2_4() {
     // bits 0-1: FrameType, bits 2-3: DeliveryMode, bit 4: ack_format,
     // bit 5: security, bit 6: ack_request, bit 7: extended_header.
     let hdr = ApsHeader {
-        frame_type: ApsFrameType::Ack,          // 0b10 -> 0x02
+        frame_type: ApsFrameType::Ack,           // 0b10 -> 0x02
         delivery_mode: ApsDeliveryMode::Unicast, // 0b00 -> 0x00
         ack_format: true,                        // bit 4 -> 0x10
         security: true,                          // bit 5 -> 0x20
@@ -428,7 +428,10 @@ fn s1_aps_ack_format_0_data_ack_vs_1_cmd_ack() {
     let data_ack = parse_aps_ack(&data_ack_wire).expect("data ACK parses");
     assert_eq!(data_ack.frame_type, ApsFrameType::Ack);
     assert!(!data_ack.ack_format);
-    assert!(!data_ack.ack_request, "§2.2.8.4.3: ACK MUST NOT set ack_request");
+    assert!(
+        !data_ack.ack_request,
+        "§2.2.8.4.3: ACK MUST NOT set ack_request"
+    );
     assert_eq!(data_ack.dst_endpoint, Some(0x0B));
     assert_eq!(data_ack.src_endpoint, Some(0x01));
     assert_eq!(data_ack.cluster_id, Some(CLUSTER_ON_OFF));
@@ -442,7 +445,10 @@ fn s1_aps_ack_format_0_data_ack_vs_1_cmd_ack() {
     let cmd_ack = parse_aps_ack(&cmd_ack_buf[..cmd_ack_len]).expect("command ACK parses");
     assert_eq!(cmd_ack.frame_type, ApsFrameType::Ack);
     assert!(cmd_ack.ack_format);
-    assert!(!cmd_ack.ack_request, "§2.2.8.4.3: ACK MUST NOT set ack_request");
+    assert!(
+        !cmd_ack.ack_request,
+        "§2.2.8.4.3: ACK MUST NOT set ack_request"
+    );
     assert_eq!(cmd_ack.dst_endpoint, None);
     assert_eq!(cmd_ack.src_endpoint, None);
     assert_eq!(cmd_ack.cluster_id, None);
@@ -638,7 +644,11 @@ fn s1_aps_counter_wrap_fe_ff_00_01() {
     let mut last_two = (0u8, first);
     for _ in 0..260 {
         let cur = host.alloc_aps_counter();
-        assert_eq!(cur, prev.wrapping_add(1), "APS counter must increment mod 256");
+        assert_eq!(
+            cur,
+            prev.wrapping_add(1),
+            "APS counter must increment mod 256"
+        );
         if last_two == (0xFE, 0xFF) && cur == 0x00 {
             saw_fe_ff_00 = true;
         }
@@ -669,11 +679,17 @@ fn s2_aps_dup_table_basic_insert_reject_and_contains() {
     assert_eq!(tbl.len(), 0);
     assert!(!tbl.contains(0x1234, 0x05, 1_000));
 
-    assert!(!tbl.check_and_insert(0x1234, 0x05, 1_000), "first insert is new");
+    assert!(
+        !tbl.check_and_insert(0x1234, 0x05, 1_000),
+        "first insert is new"
+    );
     assert!(!tbl.is_empty());
     assert_eq!(tbl.len(), 1);
     assert!(tbl.contains(0x1234, 0x05, 1_000));
-    assert!(tbl.check_and_insert(0x1234, 0x05, 2_000), "repeat within TTL is dup");
+    assert!(
+        tbl.check_and_insert(0x1234, 0x05, 2_000),
+        "repeat within TTL is dup"
+    );
 
     assert!(!tbl.check_and_insert(0x1234, 0x06, 2_000));
     assert!(!tbl.check_and_insert(0x5678, 0x05, 2_000));
@@ -796,9 +812,7 @@ fn s2_aps_dup_host_e2e_ack_request_true_reemits_ack_without_redelivery() {
 
     // Duplicate retry within 8 s (newer NWK FC = 2, same APS counter = 0x55, AR=1)
     let rx2 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &aps);
-    let ev2 = host
-        .handle_spinel_rx(&rx2, t0 + 1_600_000)
-        .expect("rx2");
+    let ev2 = host.handle_spinel_rx(&rx2, t0 + 1_600_000).expect("rx2");
     assert_eq!(
         ev2,
         HostEvent::DuplicateApsFrame {
@@ -894,13 +908,23 @@ fn s2_aps_dup_host_e2e_distinct_sources_same_counter_both_delivered() {
     );
     assert!(matches!(
         host.handle_spinel_rx(&rx_a, t0).expect("rx_a"),
-        HostEvent::AttributeReports { src_addr: 0x3001, .. }
-            | HostEvent::ZclFrame { src_addr: 0x3001, .. }
+        HostEvent::AttributeReports {
+            src_addr: 0x3001,
+            ..
+        } | HostEvent::ZclFrame {
+            src_addr: 0x3001,
+            ..
+        }
     ));
     assert!(matches!(
         host.handle_spinel_rx(&rx_b, t0 + 1000).expect("rx_b"),
-        HostEvent::AttributeReports { src_addr: 0x3002, .. }
-            | HostEvent::ZclFrame { src_addr: 0x3002, .. }
+        HostEvent::AttributeReports {
+            src_addr: 0x3002,
+            ..
+        } | HostEvent::ZclFrame {
+            src_addr: 0x3002,
+            ..
+        }
     ));
 }
 
@@ -927,7 +951,9 @@ fn s2_aps_dup_host_e2e_zdo_duplicate_suppressed() {
         }
     ));
     let tx1 = drain_tx(&mut host, t0);
-    assert!(tx1.iter().any(|f| f.aps_hdr.cluster_id == Some(ZDO_NODE_DESC_RSP)));
+    assert!(tx1
+        .iter()
+        .any(|f| f.aps_hdr.cluster_id == Some(ZDO_NODE_DESC_RSP)));
 
     // Same APS counter 0x44 within 8s -> DuplicateApsFrame, no second Node_Desc_rsp!
     let rx2 = build_device_nwk_data_spinel(req_short, req_ieee, COORD_SHORT, COORD_SHORT, 2, &aps);
@@ -1059,7 +1085,10 @@ fn s3_aps_frag_host_two_block_reassembly_and_window1_acks() {
         .filter(|f| f.aps_hdr.frame_type == ApsFrameType::Ack)
         .collect();
     assert_eq!(acks1.len(), 1, "final block must emit fragmented APS ACK");
-    let eh1 = acks1[0].aps_hdr.ext_hdr.expect("final frag ACK has ext_hdr");
+    let eh1 = acks1[0]
+        .aps_hdr
+        .ext_hdr
+        .expect("final frag ACK has ext_hdr");
     assert_eq!(eh1.block_number, Some(1));
     assert_eq!(eh1.ack_bitfield, Some(0xFF));
 }
@@ -1160,7 +1189,16 @@ fn s3_aps_frag_host_total_blocks_exceeds_max_rejected() {
     let src_ieee = 0x0015_8D00_4104_0001u64;
 
     for (fc, total) in [(1u32, 5u8), (2, 16), (3, 0xFF)] {
-        let aps = build_frag_aps(1, 1, 0x0000, PROFILE_HA, 0x20 + (fc as u8), 1, total, &[0x01; 10]);
+        let aps = build_frag_aps(
+            1,
+            1,
+            0x0000,
+            PROFILE_HA,
+            0x20 + (fc as u8),
+            1,
+            total,
+            &[0x01; 10],
+        );
         let rx =
             build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, fc, &aps);
         assert!(
@@ -1198,10 +1236,15 @@ fn s3_aps_frag_host_out_of_order_block_1_before_block_0() {
     let rx0 = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 2, &aps0);
     assert!(matches!(
         host.handle_spinel_rx(&rx0, t0 + 50_000).expect("block 0"),
-        HostEvent::ApsFragmentReceived { block_number: 0, total_blocks: 2, .. }
+        HostEvent::ApsFragmentReceived {
+            block_number: 0,
+            total_blocks: 2,
+            ..
+        }
     ));
     let _ = drain_tx(&mut host, t0 + 50_000);
-    let rx1b = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 3, &aps1);
+    let rx1b =
+        build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 3, &aps1);
     let ev = host.handle_spinel_rx(&rx1b, t0 + 100_000).expect("block 1");
     let mut expected = b0;
     expected.extend_from_slice(&b1);
@@ -1227,15 +1270,20 @@ fn s3_aps_frag_host_duplicate_block_does_not_corrupt_reassembly() {
     let b1 = vec![0x22; 25];
 
     let aps0 = build_frag_aps(1, 1, 0x0000, PROFILE_HA, 0x44, 1, 2, &b0);
-    let rx0a = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 1, &aps0);
+    let rx0a =
+        build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 1, &aps0);
     assert!(matches!(
         host.handle_spinel_rx(&rx0a, t0).expect("block 0 first"),
-        HostEvent::ApsFragmentReceived { block_number: 0, .. }
+        HostEvent::ApsFragmentReceived {
+            block_number: 0,
+            ..
+        }
     ));
     let _ = drain_tx(&mut host, t0);
 
     // Retransmission of block 0 (same APS counter, newer NWK FC)
-    let rx0b = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 2, &aps0);
+    let rx0b =
+        build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 2, &aps0);
     let _ = host
         .handle_spinel_rx(&rx0b, t0 + 100_000)
         .expect("duplicate block 0 handled");
@@ -1243,7 +1291,11 @@ fn s3_aps_frag_host_duplicate_block_does_not_corrupt_reassembly() {
         .into_iter()
         .filter(|f| f.aps_hdr.frame_type == ApsFrameType::Ack)
         .collect();
-    assert_eq!(acks.len(), 1, "duplicate fragment block 0 must re-emit frag ACK");
+    assert_eq!(
+        acks.len(),
+        1,
+        "duplicate fragment block 0 must re-emit frag ACK"
+    );
 
     let aps1 = build_frag_aps(1, 1, 0x0000, PROFILE_HA, 0x44, 2, 1, &b1);
     let rx1 = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 3, &aps1);
@@ -1311,7 +1363,10 @@ fn s3_aps_frag_host_oversize_reassembly_rejected() {
             break;
         }
     }
-    assert!(rejected, "oversize (>230 B) fragmented reassembly MUST be rejected cleanly");
+    assert!(
+        rejected,
+        "oversize (>230 B) fragmented reassembly MUST be rejected cleanly"
+    );
 }
 
 #[test]
@@ -1393,11 +1448,17 @@ fn s3_aps_frag_host_concurrent_transactions_isolated() {
 
     assert!(matches!(
         host.handle_spinel_rx(&rx_a0, t0).expect("a0"),
-        HostEvent::ApsFragmentReceived { src_addr: 0x4201, .. }
+        HostEvent::ApsFragmentReceived {
+            src_addr: 0x4201,
+            ..
+        }
     ));
     assert!(matches!(
         host.handle_spinel_rx(&rx_b0, t0 + 10_000).expect("b0"),
-        HostEvent::ApsFragmentReceived { src_addr: 0x4202, .. }
+        HostEvent::ApsFragmentReceived {
+            src_addr: 0x4202,
+            ..
+        }
     ));
 
     let ev_a = host.handle_spinel_rx(&rx_a1, t0 + 20_000).expect("a1");
@@ -1444,7 +1505,9 @@ fn s3_aps_frag_host_ext_hdr_frag_0_delivered_as_normal_unfragmented() {
     let payload = vec![0x18, 0x01, 0x00, 0x04, 0x00];
     aps.extend_from_slice(&payload);
     let rx = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 1, &aps);
-    let ev = host.handle_spinel_rx(&rx, 10_000_000).expect("frag=0 normal");
+    let ev = host
+        .handle_spinel_rx(&rx, 10_000_000)
+        .expect("frag=0 normal");
     assert_eq!(
         ev,
         HostEvent::ZclFrame {
@@ -1953,7 +2016,11 @@ fn s4_zdo_node_desc_req_self_and_unknown_nwk_addr() {
     assert_eq!(rsp.tsn, 0x41);
     assert_eq!(rsp.status, ZDO_STATUS_SUCCESS);
     assert_eq!(rsp.nwk_addr_of_interest, COORD_SHORT);
-    assert_eq!(rsp.descriptor.logical_type(), 0, "coordinator logical_type MUST be 0");
+    assert_eq!(
+        rsp.descriptor.logical_type(),
+        0,
+        "coordinator logical_type MUST be 0"
+    );
     assert_ne!(
         rsp.descriptor.aps_flags_and_band & 0x40,
         0,
@@ -2754,7 +2821,11 @@ fn s4_zdo_system_server_discovery_req_matching_and_non_matching_bits() {
     let matched = u16::from_le_bytes([f.aps_payload[2], f.aps_payload[3]]);
     assert_ne!(matched & 0x0001, 0, "Primary Trust Center bit should match");
     assert_ne!(matched & 0x0040, 0, "Network Manager bit should match");
-    assert_eq!(matched & 0x0002, 0, "Backup TC bit should NOT be set on coordinator");
+    assert_eq!(
+        matched & 0x0002,
+        0,
+        "Backup TC bit should NOT be set on coordinator"
+    );
 
     let mut payload_miss = [0u8; 3];
     payload_miss[0] = 0xB2;
@@ -2865,7 +2936,11 @@ fn s5_zdo_mgmt_lqi_req_pagination_stable_ordering_and_past_end() {
             break;
         }
     }
-    assert_eq!(collected.len(), 5, "pagination must yield all 5 unique neighbors");
+    assert_eq!(
+        collected.len(),
+        5,
+        "pagination must yield all 5 unique neighbors"
+    );
 
     // StartIndex = 3 must return exact same entries [3..5] (stable ordering!)
     let (_, rep3) = send_zdo_and_collect_replies(
@@ -3243,7 +3318,10 @@ fn s6_zdo_node_desc_and_power_desc_codec_roundtrip_and_errors() {
         parse_node_desc_req(&build_node_desc_req(0x11, 0x2233)),
         Ok((0x11, 0x2233))
     );
-    assert_eq!(parse_node_desc_req(&[0x11, 0x22]), Err(ApsZclError::TooShort));
+    assert_eq!(
+        parse_node_desc_req(&[0x11, 0x22]),
+        Err(ApsZclError::TooShort)
+    );
 
     let nd = NodeDescriptor {
         logical_type_and_flags: 0x01,
@@ -3260,7 +3338,10 @@ fn s6_zdo_node_desc_and_power_desc_codec_roundtrip_and_errors() {
     assert_eq!(nd_wire.len(), 13);
     assert_eq!(NodeDescriptor::parse(&nd_wire), Ok(nd));
     for n in 0..13 {
-        assert_eq!(NodeDescriptor::parse(&nd_wire[..n]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            NodeDescriptor::parse(&nd_wire[..n]),
+            Err(ApsZclError::TooShort)
+        );
     }
 
     let rsp = NodeDescRsp {
@@ -3374,7 +3455,10 @@ fn s6_zdo_addr_req_rsp_and_parent_annce_codecs() {
     let nr_wire = nr.encode();
     assert_eq!(nr_wire.len(), 11);
     assert_eq!(NwkAddrReq::parse(&nr_wire), Ok(nr));
-    assert_eq!(NwkAddrReq::parse(&nr_wire[..10]), Err(ApsZclError::TooShort));
+    assert_eq!(
+        NwkAddrReq::parse(&nr_wire[..10]),
+        Err(ApsZclError::TooShort)
+    );
 
     let ir = IeeeAddrReq {
         tsn: 0x11,
@@ -3385,7 +3469,10 @@ fn s6_zdo_addr_req_rsp_and_parent_annce_codecs() {
     let ir_wire = ir.encode();
     assert_eq!(ir_wire.len(), 5);
     assert_eq!(IeeeAddrReq::parse(&ir_wire), Ok(ir));
-    assert_eq!(IeeeAddrReq::parse(&ir_wire[..4]), Err(ApsZclError::TooShort));
+    assert_eq!(
+        IeeeAddrReq::parse(&ir_wire[..4]),
+        Err(ApsZclError::TooShort)
+    );
 
     let ar_ext = AddrRsp {
         tsn: 0x12,

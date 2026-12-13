@@ -25,13 +25,13 @@ use zigbee_znp::nv::{
     NV_APS_LINK_KEY_TABLE, NV_NIB, NV_OSAL_SUB_ID, NV_PRECFGKEY, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
 };
 use zigbee_znp::{
-    af_cmd, bdb_mode, rpc_err, sys_cmd, util_cmd, zdo_cmd, AfDataConfirm,
-    AfDataRequest, AfDataRequestExt, AfDataRequestSrcRtg, AfIncomingMsg, AfRegisterReq,
-    AppCnfBdbSetChannelReq, AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtCmdType, MtFrame,
-    MtFrameDecoder, MtSubsys, SysNvKeyReq, SysNvReadReq, SysNvReadRsp, SysOsalNvLengthReq,
-    SysOsalNvReadExtReq, SysOsalNvReadReq, SysOsalNvWriteReq, SysResetReq,
-    UtilAddrMgrExtAddrLookupReq, UtilAssocFindDeviceRsp, ZdoExtAddGroupReq, ZdoMgmtPermitJoinReq,
-    ZdoMsgCbIncoming, ZdoMsgCbRegisterReq, ZdoStartupFromAppReq, ZnpStatus, SOF,
+    af_cmd, bdb_mode, rpc_err, sys_cmd, util_cmd, zdo_cmd, AfDataConfirm, AfDataRequest,
+    AfDataRequestExt, AfDataRequestSrcRtg, AfIncomingMsg, AfRegisterReq, AppCnfBdbSetChannelReq,
+    AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys,
+    SysNvKeyReq, SysNvReadReq, SysNvReadRsp, SysOsalNvLengthReq, SysOsalNvReadExtReq,
+    SysOsalNvReadReq, SysOsalNvWriteReq, SysResetReq, UtilAddrMgrExtAddrLookupReq,
+    UtilAssocFindDeviceRsp, ZdoExtAddGroupReq, ZdoMgmtPermitJoinReq, ZdoMsgCbIncoming,
+    ZdoMsgCbRegisterReq, ZdoStartupFromAppReq, ZnpStatus, SOF,
 };
 
 const COORD_IEEE: u64 = 0x0012_4B00_14A5_0001;
@@ -151,8 +151,13 @@ fn build_device_annce_spinel(
     annce.extend_from_slice(&ieee.to_le_bytes());
     annce.push(capability);
 
-    let mut aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, 0x0013, frame_counter as u8, false)
-        .encode();
+    let mut aps = ApsHeader::zdo(
+        ApsDeliveryMode::Broadcast,
+        0x0013,
+        frame_counter as u8,
+        false,
+    )
+    .encode();
     aps.extend_from_slice(&annce);
 
     let nwk_hdr = NwkHeader {
@@ -167,7 +172,14 @@ fn build_device_annce_spinel(
         source_route: None,
     };
     let aux = NwkAuxSecHeader::network_key(frame_counter, ieee, 0);
-    wrap_nwk_as_spinel(pan_id, short_addr, &nwk_hdr, &aux, &aps, frame_counter as u8)
+    wrap_nwk_as_spinel(
+        pan_id,
+        short_addr,
+        &nwk_hdr,
+        &aux,
+        &aps,
+        frame_counter as u8,
+    )
 }
 
 fn build_route_record_spinel(
@@ -196,7 +208,14 @@ fn build_route_record_spinel(
         source_route: None,
     };
     let aux = NwkAuxSecHeader::network_key(frame_counter, mac_src_ieee, 0);
-    wrap_nwk_as_spinel(pan_id, mac_src_short, &nwk_hdr, &aux, &cmd, frame_counter as u8)
+    wrap_nwk_as_spinel(
+        pan_id,
+        mac_src_short,
+        &nwk_hdr,
+        &aux,
+        &cmd,
+        frame_counter as u8,
+    )
 }
 
 fn build_nwk_leave_spinel(
@@ -237,8 +256,8 @@ fn build_groupcast_zcl_spinel(
     zcl_payload: &[u8],
     frame_counter: u32,
 ) -> Vec<u8> {
-    let mut aps = ApsHeader::groupcast_ha(group_id, src_ep, cluster_id, frame_counter as u8)
-        .encode();
+    let mut aps =
+        ApsHeader::groupcast_ha(group_id, src_ep, cluster_id, frame_counter as u8).encode();
     aps.extend_from_slice(zcl_payload);
 
     let nwk_hdr = NwkHeader {
@@ -752,11 +771,7 @@ impl TableMirrorInvariantChecker {
         self.non_ep1_groups.retain(|_, m| !m.is_empty());
     }
 
-    fn lookup_short_via_util(
-        ncp: &mut ZigbeeNcp<InMemoryNvStore>,
-        ieee: u64,
-        now_us: u64,
-    ) -> u16 {
+    fn lookup_short_via_util(ncp: &mut ZigbeeNcp<InMemoryNvStore>, ieee: u64, now_us: u64) -> u16 {
         let req = UtilAddrMgrExtAddrLookupReq {
             ext_addr: ieee.to_le_bytes(),
         }
@@ -822,7 +837,9 @@ impl TableMirrorInvariantChecker {
             let mut expected_in_shaper: BTreeSet<u16> = BTreeSet::new();
             for (&gid, ep1_members) in &self.ep1_groups {
                 let tainted = self.non_ep1_groups.get(&gid).is_some_and(|non_ep1| {
-                    non_ep1.iter().any(|&(m, _)| host.short_to_ieee(m).is_some())
+                    non_ep1
+                        .iter()
+                        .any(|&(m, _)| host.short_to_ieee(m).is_some())
                 });
                 if !tainted {
                     for &m in ep1_members {
@@ -916,7 +933,8 @@ impl TableMirrorInvariantChecker {
 // ===========================================================================
 
 #[test]
-fn wire_monitor_herdsman_full_lifecycle_all_slicing_boundaries_with_fcs_corruption_and_midstream_spinel() {
+fn wire_monitor_herdsman_full_lifecycle_all_slicing_boundaries_with_fcs_corruption_and_midstream_spinel(
+) {
     let modes = [
         WireSliceMode::Fixed(1),
         WireSliceMode::Fixed(2),
@@ -1024,9 +1042,9 @@ fn wire_monitor_herdsman_full_lifecycle_all_slicing_boundaries_with_fcs_corrupti
             startup_srsp.payload
         );
         assert!(
-            startup_areqs.iter().any(|f| {
-                f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::STATE_CHANGE_IND
-            }),
+            startup_areqs
+                .iter()
+                .any(|f| { f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::STATE_CHANGE_IND }),
             "expected ZDO_STATE_CHANGE_IND AREQ after STARTUP_FROM_APP SRSP (mode={mode:?})"
         );
         let _ = ncp.drain_spinel_tx();
@@ -1117,9 +1135,9 @@ fn wire_monitor_herdsman_full_lifecycle_all_slicing_boundaries_with_fcs_corrupti
         );
         assert_eq!(pj_srsp.payload, vec![ZnpStatus::Success.as_u8()]);
         assert!(
-            pj_areqs.iter().any(|f| {
-                f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::PERMIT_JOIN_IND
-            }),
+            pj_areqs
+                .iter()
+                .any(|f| { f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::PERMIT_JOIN_IND }),
             "expected ZDO_PERMIT_JOIN_IND AREQ after MGMT_PERMIT_JOIN_REQ SRSP"
         );
         now_us += 1_000;
@@ -1224,14 +1242,8 @@ fn wire_monitor_unknown_subsys_and_cmd1_mt_rpc_err_recovery() {
     // Unsupported subsystems: MAC (0x02), NWK (0x03), DEBUG (0x08)
     for subsys in [MtSubsys::Mac, MtSubsys::Nwk, MtSubsys::Unknown(0x08)] {
         let req = MtFrame::sreq(subsys, 0x01, vec![0xAA]);
-        let (srsp, areqs) = monitor.send_sreq_checked(
-            &mut ncp,
-            &req,
-            WireSliceMode::Fixed(2),
-            true,
-            None,
-            now_us,
-        );
+        let (srsp, areqs) =
+            monitor.send_sreq_checked(&mut ncp, &req, WireSliceMode::Fixed(2), true, None, now_us);
         assert!(areqs.is_empty());
         assert_eq!(srsp.cmd_type, MtCmdType::Srsp);
         assert_eq!(srsp.subsys, MtSubsys::RpcError);
@@ -1252,14 +1264,8 @@ fn wire_monitor_unknown_subsys_and_cmd1_mt_rpc_err_recovery() {
         (MtSubsys::AppCnf, 0x77u8),
     ] {
         let req = MtFrame::sreq(subsys, bad_cmd1, vec![]);
-        let (srsp, areqs) = monitor.send_sreq_checked(
-            &mut ncp,
-            &req,
-            WireSliceMode::Fixed(1),
-            true,
-            None,
-            now_us,
-        );
+        let (srsp, areqs) =
+            monitor.send_sreq_checked(&mut ncp, &req, WireSliceMode::Fixed(1), true, None, now_us);
         assert!(areqs.is_empty());
         assert_eq!(srsp.subsys, MtSubsys::RpcError);
         assert_eq!(srsp.cmd1, 0x00);
@@ -1363,11 +1369,8 @@ fn chunked_live_nv_overlay_exact_ground_truth_agreement() {
     let dev_count = ncp.host_mut().unwrap().export_device_count();
     assert_eq!(dev_count, devices.len());
     for idx in 0..dev_count {
-        let (short_addr, ext_addr, _) = ncp
-            .host_mut()
-            .unwrap()
-            .export_device_entry_at(idx)
-            .unwrap();
+        let (short_addr, ext_addr, _) =
+            ncp.host_mut().unwrap().export_device_entry_at(idx).unwrap();
         let mut expected = [0u8; 11];
         expected[0] = 0x01; // ADDRMGR_USER_ASSOC
         expected[1..3].copy_from_slice(&short_addr.to_le_bytes());
@@ -1487,8 +1490,8 @@ fn chunked_live_nv_overlay_exact_ground_truth_agreement() {
         .to_frame(),
         now_us,
     );
-    let tbl_len = u16::from_le_bytes([osal_len_rsp[0].payload[0], osal_len_rsp[0].payload[1]])
-        as usize;
+    let tbl_len =
+        u16::from_le_bytes([osal_len_rsp[0].payload[0], osal_len_rsp[0].payload[1]]) as usize;
     assert!(tbl_len >= 2 + 64 * 5);
 
     let mut reassembled_ext = Vec::with_capacity(tbl_len);
@@ -1528,7 +1531,11 @@ fn chunked_live_nv_overlay_exact_ground_truth_agreement() {
 // AREA 2 TESTS: ZDO Pagination Under Churn & OTA <-> TI MT Wire Translation
 // ===========================================================================
 
-fn walk_mgmt_lqi(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, now_us: u64) -> Vec<u16> {
+fn walk_mgmt_lqi(
+    ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+    expected_total: usize,
+    now_us: u64,
+) -> Vec<u16> {
     let mut collected = Vec::new();
     let mut start_index = 0u8;
     loop {
@@ -1551,7 +1558,10 @@ fn walk_mgmt_lqi(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, no
         assert_eq!(areq.payload[2], ZnpStatus::Success.as_u8());
         let total = usize::from(areq.payload[3]);
         assert_eq!(total, expected_total, "Mgmt_Lqi total mismatch");
-        assert_eq!(areq.payload[4], start_index, "Mgmt_Lqi start_index echo mismatch");
+        assert_eq!(
+            areq.payload[4], start_index,
+            "Mgmt_Lqi start_index echo mismatch"
+        );
         let count = usize::from(areq.payload[5]);
         assert_eq!(areq.payload.len(), 6 + count * 22);
         for i in 0..count {
@@ -1566,7 +1576,11 @@ fn walk_mgmt_lqi(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, no
     }
 
     // Boundary probes: total, total + 1, 255
-    for probe in [expected_total as u8, (expected_total + 1).min(255) as u8, 255u8] {
+    for probe in [
+        expected_total as u8,
+        (expected_total + 1).min(255) as u8,
+        255u8,
+    ] {
         let req = MtFrame::sreq(
             MtSubsys::Zdo,
             zdo_cmd::MGMT_LQI_REQ,
@@ -1579,13 +1593,20 @@ fn walk_mgmt_lqi(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, no
             .unwrap();
         assert_eq!(areq.payload[3] as usize, expected_total);
         assert_eq!(areq.payload[4], probe);
-        assert_eq!(areq.payload[5], 0, "Mgmt_Lqi boundary probe {probe} must return 0 entries");
+        assert_eq!(
+            areq.payload[5], 0,
+            "Mgmt_Lqi boundary probe {probe} must return 0 entries"
+        );
         assert_eq!(areq.payload.len(), 6);
     }
     collected
 }
 
-fn walk_mgmt_rtg(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, now_us: u64) -> Vec<u16> {
+fn walk_mgmt_rtg(
+    ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+    expected_total: usize,
+    now_us: u64,
+) -> Vec<u16> {
     let mut collected = Vec::new();
     let mut start_index = 0u8;
     loop {
@@ -1608,7 +1629,10 @@ fn walk_mgmt_rtg(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, no
         assert_eq!(areq.payload[2], ZnpStatus::Success.as_u8());
         let total = usize::from(areq.payload[3]);
         assert_eq!(total, expected_total, "Mgmt_Rtg total mismatch");
-        assert_eq!(areq.payload[4], start_index, "Mgmt_Rtg start_index echo mismatch");
+        assert_eq!(
+            areq.payload[4], start_index,
+            "Mgmt_Rtg start_index echo mismatch"
+        );
         let count = usize::from(areq.payload[5]);
         assert_eq!(areq.payload.len(), 6 + count * 5);
         for i in 0..count {
@@ -1622,7 +1646,11 @@ fn walk_mgmt_rtg(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, no
         start_index = start_index.checked_add(count as u8).unwrap();
     }
 
-    for probe in [expected_total as u8, (expected_total + 1).min(255) as u8, 255u8] {
+    for probe in [
+        expected_total as u8,
+        (expected_total + 1).min(255) as u8,
+        255u8,
+    ] {
         let req = MtFrame::sreq(
             MtSubsys::Zdo,
             zdo_cmd::MGMT_RTG_REQ,
@@ -1635,7 +1663,10 @@ fn walk_mgmt_rtg(ncp: &mut ZigbeeNcp<InMemoryNvStore>, expected_total: usize, no
             .unwrap();
         assert_eq!(areq.payload[3] as usize, expected_total);
         assert_eq!(areq.payload[4], probe);
-        assert_eq!(areq.payload[5], 0, "Mgmt_Rtg boundary probe {probe} must return 0 entries");
+        assert_eq!(
+            areq.payload[5], 0,
+            "Mgmt_Rtg boundary probe {probe} must return 0 entries"
+        );
         assert_eq!(areq.payload.len(), 6);
     }
     collected
@@ -1684,7 +1715,10 @@ fn walk_extended_addr_rsp(
         assert_eq!(areq.payload.len(), 13 + count * 2);
         for i in 0..count {
             let base = 13 + i * 2;
-            collected.push(u16::from_le_bytes([areq.payload[base], areq.payload[base + 1]]));
+            collected.push(u16::from_le_bytes([
+                areq.payload[base],
+                areq.payload[base + 1],
+            ]));
         }
         if count == 0 {
             break;
@@ -1692,7 +1726,11 @@ fn walk_extended_addr_rsp(
         start_index = start_index.checked_add(count as u8).unwrap();
     }
 
-    for probe in [expected_total as u8, (expected_total + 1).min(255) as u8, 255u8] {
+    for probe in [
+        expected_total as u8,
+        (expected_total + 1).min(255) as u8,
+        255u8,
+    ] {
         let req = if use_nwk_addr_req {
             let mut p = COORD_IEEE.to_le_bytes().to_vec();
             p.push(0x01);
@@ -1711,7 +1749,10 @@ fn walk_extended_addr_rsp(
             .find(|f| f.cmd_type == MtCmdType::Areq && f.cmd1 == rsp_cmd1)
             .unwrap();
         assert_eq!(areq.payload[11], probe);
-        assert_eq!(areq.payload[12], 0, "addr rsp boundary probe {probe} must return 0");
+        assert_eq!(
+            areq.payload[12], 0,
+            "addr rsp boundary probe {probe} must return 0"
+        );
         assert_eq!(areq.payload.len(), 13);
     }
     collected
@@ -1795,7 +1836,12 @@ fn zdo_pagination_under_mid_walk_table_churn() {
         .unwrap();
     assert_eq!(areq0.payload[5], 3);
     let p0_shorts: Vec<u16> = (0..3)
-        .map(|i| u16::from_le_bytes([areq0.payload[6 + i * 22 + 16], areq0.payload[6 + i * 22 + 17]]))
+        .map(|i| {
+            u16::from_le_bytes([
+                areq0.payload[6 + i * 22 + 16],
+                areq0.payload[6 + i * 22 + 17],
+            ])
+        })
         .collect();
     assert_eq!(p0_shorts, vec![0x3000, 0x3002, 0x3004]);
 
@@ -1886,13 +1932,21 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
 
         // Case A: Truncated 2-byte OTA payload [TSN, Status=0x82] -> zero-padded to SWRA198 min_len
         let trunc_ota = [0x41u8, 0x82];
-        let frames = inject_remote_zdo(&mut ncp, src_short, src_ieee, cluster_id, &trunc_ota, fc, now_us);
+        let frames = inject_remote_zdo(
+            &mut ncp, src_short, src_ieee, cluster_id, &trunc_ota, fc, now_us,
+        );
         fc += 1;
         now_us += 1_000;
         let typed = frames
             .iter()
-            .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Zdo && f.cmd1 == expected_cmd1)
-            .unwrap_or_else(|| panic!("missing typed AREQ 0x{expected_cmd1:02X} for cluster 0x{cluster_id:04X}"));
+            .find(|f| {
+                f.cmd_type == MtCmdType::Areq
+                    && f.subsys == MtSubsys::Zdo
+                    && f.cmd1 == expected_cmd1
+            })
+            .unwrap_or_else(|| {
+                panic!("missing typed AREQ 0x{expected_cmd1:02X} for cluster 0x{cluster_id:04X}")
+            });
         assert_eq!(
             typed.payload.len(),
             min_len,
@@ -1933,7 +1987,11 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
         now_us += 1_000;
         let typed = frames
             .iter()
-            .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Zdo && f.cmd1 == expected_cmd1)
+            .find(|f| {
+                f.cmd_type == MtCmdType::Areq
+                    && f.subsys == MtSubsys::Zdo
+                    && f.cmd1 == expected_cmd1
+            })
             .unwrap();
 
         if is_addr_rsp {
@@ -1942,7 +2000,10 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
             assert_eq!(&typed.payload[1..9], &src_ieee.to_le_bytes());
             assert_eq!(&typed.payload[9..11], &src_short.to_le_bytes());
             assert_eq!(typed.payload[11], 0x03, "MT byte 11 must be StartIndex");
-            assert_eq!(typed.payload[12], 0x04, "MT byte 12 NumAssocDev must clamp to available 4 entries");
+            assert_eq!(
+                typed.payload[12], 0x04,
+                "MT byte 12 NumAssocDev must clamp to available 4 entries"
+            );
             assert_eq!(&typed.payload[13..21], &ota[14..22]);
         } else {
             assert_eq!(&typed.payload[0..2], &src_short.to_le_bytes());
@@ -1951,10 +2012,22 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
     }
 
     // Specific ZDO_MSG_CB_REGISTER(0x8005) -> emits 0x45FF ONLY for 0x8005, not 0x8004
-    let _ = send_znp(&mut ncp, &ZdoMsgCbRegisterReq { cluster_id: 0x8005 }.to_frame(), now_us);
+    let _ = send_znp(
+        &mut ncp,
+        &ZdoMsgCbRegisterReq { cluster_id: 0x8005 }.to_frame(),
+        now_us,
+    );
     now_us += 1_000;
 
-    let f_hit = inject_remote_zdo(&mut ncp, src_short, src_ieee, 0x8005, &[0x99, 0x00, 0x56, 0x34, 0x01, 0x01], fc, now_us);
+    let f_hit = inject_remote_zdo(
+        &mut ncp,
+        src_short,
+        src_ieee,
+        0x8005,
+        &[0x99, 0x00, 0x56, 0x34, 0x01, 0x01],
+        fc,
+        now_us,
+    );
     fc += 1;
     now_us += 1_000;
     let cb_hit = f_hit
@@ -1967,7 +2040,15 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
     assert_eq!(decoded_cb.seq_num, 0x99);
     assert_eq!(decoded_cb.data, vec![0x00, 0x56, 0x34, 0x01, 0x01]);
 
-    let f_miss = inject_remote_zdo(&mut ncp, src_short, src_ieee, 0x8004, &[0x9A, 0x00], fc, now_us);
+    let f_miss = inject_remote_zdo(
+        &mut ncp,
+        src_short,
+        src_ieee,
+        0x8004,
+        &[0x9A, 0x00],
+        fc,
+        now_us,
+    );
     fc += 1;
     now_us += 1_000;
     assert!(!f_miss.iter().any(|f| f.cmd1 == zdo_cmd::MSG_CB_INCOMING));
@@ -1975,26 +2056,54 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
     // Remove 0x8005 -> stops emitting 0x45FF
     let _ = send_znp(
         &mut ncp,
-        &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MSG_CB_REMOVE, 0x8005u16.to_le_bytes().to_vec()),
+        &MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::MSG_CB_REMOVE,
+            0x8005u16.to_le_bytes().to_vec(),
+        ),
         now_us,
     );
     now_us += 1_000;
-    let f_after_rm = inject_remote_zdo(&mut ncp, src_short, src_ieee, 0x8005, &[0x9B, 0x00], fc, now_us);
+    let f_after_rm = inject_remote_zdo(
+        &mut ncp,
+        src_short,
+        src_ieee,
+        0x8005,
+        &[0x9B, 0x00],
+        fc,
+        now_us,
+    );
     fc += 1;
     now_us += 1_000;
-    assert!(!f_after_rm.iter().any(|f| f.cmd1 == zdo_cmd::MSG_CB_INCOMING));
+    assert!(!f_after_rm
+        .iter()
+        .any(|f| f.cmd1 == zdo_cmd::MSG_CB_INCOMING));
 
     // Wildcard 0xFFFF -> emits 0x45FF for BOTH mapped (0x8021) AND unmapped (0x8039) clusters
-    let _ = send_znp(&mut ncp, &ZdoMsgCbRegisterReq { cluster_id: 0xFFFF }.to_frame(), now_us);
+    let _ = send_znp(
+        &mut ncp,
+        &ZdoMsgCbRegisterReq { cluster_id: 0xFFFF }.to_frame(),
+        now_us,
+    );
     now_us += 1_000;
     for cl in [0x8021u16, 0x8039u16] {
-        let frames = inject_remote_zdo(&mut ncp, src_short, src_ieee, cl, &[0xAB, 0x00, 0xEE], fc, now_us);
+        let frames = inject_remote_zdo(
+            &mut ncp,
+            src_short,
+            src_ieee,
+            cl,
+            &[0xAB, 0x00, 0xEE],
+            fc,
+            now_us,
+        );
         fc += 1;
         now_us += 1_000;
         let cb = frames
             .iter()
             .find(|f| f.cmd_type == MtCmdType::Areq && f.cmd1 == zdo_cmd::MSG_CB_INCOMING)
-            .unwrap_or_else(|| panic!("wildcard 0xFFFF must emit ZDO_MSG_CB_INCOMING for 0x{cl:04X}"));
+            .unwrap_or_else(|| {
+                panic!("wildcard 0xFFFF must emit ZDO_MSG_CB_INCOMING for 0x{cl:04X}")
+            });
         let parsed = ZdoMsgCbIncoming::decode(&cb.payload).unwrap();
         assert_eq!(parsed.cluster_id, cl);
         assert_eq!(parsed.seq_num, 0xAB);
@@ -2069,7 +2178,9 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
         (dev_b_short, dev_b_ieee, &mut fc_b),
         (dev_c_short, dev_c_ieee, &mut fc_c),
     ] {
-        ncp.host_mut().unwrap().import_backup_device(short, ieee, None);
+        ncp.host_mut()
+            .unwrap()
+            .import_backup_device(short, ieee, None);
         let sp = build_device_annce_spinel(pan_id, short, ieee, 0x8E, *fc);
         *fc += 1;
         ncp.feed_spinel_frame(&sp, now_us).unwrap();
@@ -2088,30 +2199,26 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
 
     // STEP 2: ZCL AddGroup on EP1 (clean) & EP11 (taints group 0x1001)
     // ZCL AddGroup payload: [frame_ctrl=0x01, seq, cmd_id=0x00, group_id_lo, group_id_hi, name_len=0]
-    let send_add_group = |ncp: &mut ZigbeeNcp<InMemoryNvStore>,
-                          dst: u16,
-                          dst_ep: u8,
-                          gid: u16,
-                          tid: u8,
-                          ts: u64| {
-        let g = gid.to_le_bytes();
-        let _ = send_znp(
-            ncp,
-            &AfDataRequest {
-                dst_addr: dst,
-                dst_endpoint: dst_ep,
-                src_endpoint: 1,
-                cluster_id: CLUSTER_GROUPS,
-                trans_id: tid,
-                options: 0x00,
-                radius: 30,
-                data: vec![0x01, tid, 0x00, g[0], g[1], 0x00],
-            }
-            .to_frame(),
-            ts,
-        );
-        let _ = ncp.drain_spinel_tx();
-    };
+    let send_add_group =
+        |ncp: &mut ZigbeeNcp<InMemoryNvStore>, dst: u16, dst_ep: u8, gid: u16, tid: u8, ts: u64| {
+            let g = gid.to_le_bytes();
+            let _ = send_znp(
+                ncp,
+                &AfDataRequest {
+                    dst_addr: dst,
+                    dst_endpoint: dst_ep,
+                    src_endpoint: 1,
+                    cluster_id: CLUSTER_GROUPS,
+                    trans_id: tid,
+                    options: 0x00,
+                    radius: 30,
+                    data: vec![0x01, tid, 0x00, g[0], g[1], 0x00],
+                }
+                .to_frame(),
+                ts,
+            );
+            let _ = ncp.drain_spinel_tx();
+        };
 
     // Add A to 0x1002 EP1 (clean group)
     send_add_group(&mut ncp, dev_a_old, 1, 0x1002, 0x20, now_us);
@@ -2246,7 +2353,10 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
     let _ = ncp.drain_spinel_tx();
     // Stale old short dev_a_old is pruned from groups on address reassignment
     checker.record_remove_short_from_all_groups(dev_a_old);
-    assert_eq!(ncp.host().unwrap().ieee_to_short(dev_a_ieee), Some(dev_a_new));
+    assert_eq!(
+        ncp.host().unwrap().ieee_to_short(dev_a_ieee),
+        Some(dev_a_new)
+    );
     assert_eq!(ncp.host().unwrap().short_to_ieee(dev_a_old), None);
     checker.assert_all(&mut ncp, "after-tc-rejoin-new-short", None, now_us);
     now_us += 1_000;
@@ -2275,7 +2385,11 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
         .to_frame(),
         now_us,
     );
-    assert_eq!(ack_rsp.len(), 1, "AF_ACK_REQUEST must defer AF_DATA_CONFIRM");
+    assert_eq!(
+        ack_rsp.len(),
+        1,
+        "AF_ACK_REQUEST must defer AF_DATA_CONFIRM"
+    );
     let _ = ncp.drain_spinel_tx();
     now_us += 50_000;
 
@@ -2331,7 +2445,10 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
     // Assert ALL 4 tables purged for dev_a_new / dev_a_ieee
     assert_eq!(ncp.host().unwrap().ieee_to_short(dev_a_ieee), None);
     assert_eq!(ncp.host().unwrap().short_to_ieee(dev_a_new), None);
-    assert_eq!(ncp.host().unwrap().source_routes().get_relays(dev_a_new), None);
+    assert_eq!(
+        ncp.host().unwrap().source_routes().get_relays(dev_a_new),
+        None
+    );
     assert!(!ncp.host().unwrap().is_in_registered_group(dev_a_new));
     assert!(!ncp.server().assoc_devices().contains(&dev_a_new));
     checker.assert_all(&mut ncp, "after-leave-rejoin-false", None, now_us);
@@ -2339,9 +2456,17 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
 
     // STEP 7: SYS_RESET_REQ + restore
     ncp.flush_persistence(now_us);
-    let _ = send_znp(&mut ncp, &SysResetReq { reset_type: 0x01 }.to_frame(), now_us);
+    let _ = send_znp(
+        &mut ncp,
+        &SysResetReq { reset_type: 0x01 }.to_frame(),
+        now_us,
+    );
     now_us += 10_000;
-    let _ = send_znp(&mut ncp, &ZdoStartupFromAppReq { start_delay: 100 }.to_frame(), now_us);
+    let _ = send_znp(
+        &mut ncp,
+        &ZdoStartupFromAppReq { start_delay: 100 }.to_frame(),
+        now_us,
+    );
     let _ = ncp.drain_spinel_tx();
     let _ = ncp.drain_znp_tx();
     now_us += 10_000;
@@ -2349,8 +2474,14 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
     // After soft reset + restore, B and C remain mapped consistently, A stays purged,
     // and group/address/fan-out invariants hold!
     assert_eq!(ncp.host().unwrap().ieee_to_short(dev_a_ieee), None);
-    assert_eq!(ncp.host().unwrap().ieee_to_short(dev_b_ieee), Some(dev_b_short));
-    assert_eq!(ncp.host().unwrap().ieee_to_short(dev_c_ieee), Some(dev_c_short));
+    assert_eq!(
+        ncp.host().unwrap().ieee_to_short(dev_b_ieee),
+        Some(dev_b_short)
+    );
+    assert_eq!(
+        ncp.host().unwrap().ieee_to_short(dev_c_ieee),
+        Some(dev_c_short)
+    );
     checker.assert_all(
         &mut ncp,
         "after-sys-reset-and-restore",
@@ -2410,7 +2541,9 @@ fn four_way_table_mirror_leave_rejoin_false_and_sys_reset_restore() {
         (dev_b_short, dev_b_ieee),
         (dev_c_short, dev_c_ieee),
     ] {
-        ncp.host_mut().unwrap().import_backup_device(short, ieee, None);
+        ncp.host_mut()
+            .unwrap()
+            .import_backup_device(short, ieee, None);
         let sp = build_device_annce_spinel(pan_id, short, ieee, 0x8E, 1);
         ncp.feed_spinel_frame(&sp, now_us).unwrap();
         let _ = ncp.drain_znp_tx();
@@ -2468,7 +2601,10 @@ fn four_way_table_mirror_leave_rejoin_false_and_sys_reset_restore() {
 
     assert_eq!(ncp.host().unwrap().ieee_to_short(dev_a_ieee), None);
     assert_eq!(ncp.host().unwrap().short_to_ieee(dev_a_short), None);
-    assert_eq!(ncp.host().unwrap().source_routes().get_relays(dev_a_short), None);
+    assert_eq!(
+        ncp.host().unwrap().source_routes().get_relays(dev_a_short),
+        None
+    );
     assert!(!ncp.host().unwrap().is_in_registered_group(dev_a_short));
     assert!(!ncp.server().assoc_devices().contains(&dev_a_short));
     checker.assert_all(&mut ncp, "after-mgmt-leave-false", None, now_us);
@@ -2476,16 +2612,30 @@ fn four_way_table_mirror_leave_rejoin_false_and_sys_reset_restore() {
 
     // SYS_RESET_REQ + STARTUP_FROM_APP restore
     ncp.flush_persistence(now_us);
-    let _ = send_znp(&mut ncp, &SysResetReq { reset_type: 0x01 }.to_frame(), now_us);
+    let _ = send_znp(
+        &mut ncp,
+        &SysResetReq { reset_type: 0x01 }.to_frame(),
+        now_us,
+    );
     now_us += 10_000;
-    let _ = send_znp(&mut ncp, &ZdoStartupFromAppReq { start_delay: 100 }.to_frame(), now_us);
+    let _ = send_znp(
+        &mut ncp,
+        &ZdoStartupFromAppReq { start_delay: 100 }.to_frame(),
+        now_us,
+    );
     let _ = ncp.drain_spinel_tx();
     let _ = ncp.drain_znp_tx();
     now_us += 10_000;
 
     assert_eq!(ncp.host().unwrap().ieee_to_short(dev_a_ieee), None);
-    assert_eq!(ncp.host().unwrap().ieee_to_short(dev_b_ieee), Some(dev_b_short));
-    assert_eq!(ncp.host().unwrap().ieee_to_short(dev_c_ieee), Some(dev_c_short));
+    assert_eq!(
+        ncp.host().unwrap().ieee_to_short(dev_b_ieee),
+        Some(dev_b_short)
+    );
+    assert_eq!(
+        ncp.host().unwrap().ieee_to_short(dev_c_ieee),
+        Some(dev_c_short)
+    );
     checker.assert_all(
         &mut ncp,
         "after-sys-reset-and-restore",

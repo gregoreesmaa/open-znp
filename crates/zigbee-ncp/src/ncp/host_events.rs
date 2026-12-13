@@ -217,8 +217,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     .is_some_and(ZigbeeHost::take_addr_table_dirty)
                 {
                     self.prune_stale_assoc_and_groups();
-                    if let Some(new_short) =
-                        self.host.as_ref().and_then(|h| h.ieee_to_short(*device_ieee))
+                    if let Some(new_short) = self
+                        .host
+                        .as_ref()
+                        .and_then(|h| h.ieee_to_short(*device_ieee))
                     {
                         if !self.server.assoc_devices().contains(&new_short) {
                             let parent_short = self
@@ -387,19 +389,18 @@ impl<N: NvStore> ZigbeeNcp<N> {
     fn collect_and_prune_stale_assoc(&mut self, keep_short: Option<u16>) -> Vec<u16> {
         let mut invalidated: Vec<u16> = Vec::new();
         if let Some(host) = self.host.as_ref() {
-            while let Some(stale) = self
-                .server
-                .assoc_devices()
-                .iter()
-                .copied()
-                .find(|&existing| {
-                    keep_short != Some(existing)
-                        && (host.short_to_ieee(existing).is_none()
-                            || self
-                                .assoc_device_ieee
-                                .get(&existing)
-                                .is_some_and(|&prev| host.short_to_ieee(existing) != Some(prev)))
-                })
+            while let Some(stale) =
+                self.server
+                    .assoc_devices()
+                    .iter()
+                    .copied()
+                    .find(|&existing| {
+                        keep_short != Some(existing)
+                            && (host.short_to_ieee(existing).is_none()
+                                || self.assoc_device_ieee.get(&existing).is_some_and(|&prev| {
+                                    host.short_to_ieee(existing) != Some(prev)
+                                }))
+                    })
             {
                 self.server.remove_assoc_short_addr(stale);
                 self.assoc_device_ieee.remove(&stale);
@@ -539,7 +540,9 @@ pub(crate) fn register_group_in(
         if m != COORD_SHORT_ADDR
             && m < 0xFFF8
             && !entry.contains(&m)
-            && !host.as_deref().is_some_and(|h| h.short_to_ieee(m).is_none())
+            && !host
+                .as_deref()
+                .is_some_and(|h| h.short_to_ieee(m).is_none())
         {
             entry.push(m);
         }

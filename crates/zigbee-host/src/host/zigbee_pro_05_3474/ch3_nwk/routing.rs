@@ -767,8 +767,7 @@ impl ZigbeeHost {
                     30,
                     &reply_bytes,
                 ) {
-                    self.route_reply_window_count =
-                        self.route_reply_window_count.saturating_add(1);
+                    self.route_reply_window_count = self.route_reply_window_count.saturating_add(1);
                     self.enqueue_reply_spinel(mac_dst, frame, now_us);
                 }
             }
@@ -1068,7 +1067,9 @@ impl ZigbeeHost {
             && src_addr != COORDINATOR_SHORT_ADDR
             && src_addr < 0xFFF8
             && rx_ctx.mac_src_ok
-            && self.ieee_to_short(auth_src_ieee).is_none_or(|s| s == src_addr)
+            && self
+                .ieee_to_short(auth_src_ieee)
+                .is_none_or(|s| s == src_addr)
         {
             if self.neighbors.get(src_addr).is_none() {
                 self.upsert_neighbor(NeighborEntry {

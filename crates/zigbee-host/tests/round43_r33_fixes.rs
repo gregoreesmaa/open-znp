@@ -298,7 +298,10 @@ fn ll11_3_closed_pj_direct_sed_roam_clears_stale_source_route_and_promotes_child
     let dead_parent = 0x2210u16;
     host.import_backup_device(sed_short, sed_ieee, Some([0x41; 16]));
     host.seed_source_route(sed_short, &[dead_parent], 1_000);
-    assert_eq!(host.source_routes().get_relays(sed_short), Some(&[dead_parent][..]));
+    assert_eq!(
+        host.source_routes().get_relays(sed_short),
+        Some(&[dead_parent][..])
+    );
 
     // 1. Permit-Join is CLOSED. SED sends direct Unsecured TC Rejoin (sleepy RFD 0x80).
     let rejoin = build_unsecured_rejoin_rx(sed_short, sed_ieee, 0x80, 1);
@@ -552,8 +555,7 @@ fn ll7_1_and_ll7_2_unbound_sender_blocked_from_network_status_and_parent_annce()
     );
 
     // Unbound attacker sends ZDO_PARENT_ANNCE -> must be IgnoredMacFrame.
-    let mut pa_aps =
-        ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_PARENT_ANNCE, 1, false).encode();
+    let mut pa_aps = ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_PARENT_ANNCE, 1, false).encode();
     pa_aps.extend_from_slice(
         &ParentAnnce {
             tsn: 1,
@@ -630,7 +632,11 @@ fn ll3_1_ll3_2_ll7_4_route_request_multicast_ieee_and_per_src_rate_limit() {
         &mcast_req,
     );
     host.handle_spinel_rx(&rx_mcast, 10_000).unwrap();
-    assert_eq!(count_route_replies(&host.tick(10_000)), 0, "LL3-1: multicast RREQ must be ignored");
+    assert_eq!(
+        count_route_replies(&host.tick(10_000)),
+        0,
+        "LL3-1: multicast RREQ must be ignored"
+    );
 
     // LL3-2: Mismatched dst_ieee -> 0 replies.
     let bad_ieee_req = build_route_request_cmd(&RouteRequestCmd {
@@ -683,10 +689,14 @@ fn ll3_1_ll3_2_ll7_4_route_request_multicast_ieee_and_per_src_rate_limit() {
             10 + i,
             &req,
         );
-        host.handle_spinel_rx(&rx, 100_000 + u64::from(i) * 1_000).unwrap();
+        host.handle_spinel_rx(&rx, 100_000 + u64::from(i) * 1_000)
+            .unwrap();
         replies += count_route_replies(&host.tick(100_000 + u64::from(i) * 1_000));
     }
-    assert_eq!(replies, 4, "LL7-4: single src_addr must be capped at 4 Route Replies/s");
+    assert_eq!(
+        replies, 4,
+        "LL7-4: single src_addr must be capped at 4 Route Replies/s"
+    );
 }
 
 /// LL11-1 & LL11-2: Dead router eviction in `tick_link_status` invalidates its source routes;
@@ -740,7 +750,9 @@ fn ll11_1_and_ll11_2_dead_router_eviction_and_asymmetric_link_protection() {
     }
     assert!(host.neighbors().get(good_rtr).is_none());
     assert!(
-        host.source_routes().get_relays(leaf).is_none_or(|r| !r.contains(&good_rtr)),
+        host.source_routes()
+            .get_relays(leaf)
+            .is_none_or(|r| !r.contains(&good_rtr)),
         "LL11-1: evicting dead router must invalidate source routes relaying through it"
     );
 

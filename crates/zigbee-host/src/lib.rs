@@ -5,8 +5,9 @@
 //! - `MAX_END_DEVICE_CHILDREN = 0` (`end_device_capacity = false` in beacons) so sleepy end
 //!   devices attach to mains-powered routers instead of the MultiPAN coordinator.
 //! - ZCL `disable_default_response = true` by default to cut Zigbee airtime by ~40%.
-//! - Storm Shaper with 2s token-bucket NWK broadcast limiter, 100 ms multi-bulb Groupcast
-//!   coalescer, state-aware deduplication, and paced APS unicast queue with bounded retries.
+//! - Storm Shaper with Two-Gear 9 s BTT sliding-window broadcast governor (`<= 7` multi-hop
+//!   broadcasts / 9 s), absolute-only semantic Groupcast coalescing (100 ms window), state-aware
+//!   deduplication, and paced APS unicast queue with bounded retries.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -230,12 +231,12 @@ pub use persist::{
     SNAPSHOT_VERSION,
 };
 pub use storm_shaper::{
-    BroadcastTx, CoalescedZclCmd, ScheduledTx, StormShaper, StormShaperConfig, StormShaperStats,
-    UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US, DEFAULT_VERIFICATION_DELAY_US,
-    DEFAULT_VERIFICATION_STAGGER_US, DEFAULT_VERIFICATION_TIMEOUT_US, GENERAL_BCAST_MAX_ACTIVE,
-    GENERAL_BCAST_SPACING_US, INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US,
-    INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES,
-    PRIORITY_BCAST_SPACING_US, CanceledTxConfirm,
+    BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaper, StormShaperConfig,
+    StormShaperStats, UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US,
+    DEFAULT_VERIFICATION_DELAY_US, DEFAULT_VERIFICATION_STAGGER_US,
+    DEFAULT_VERIFICATION_TIMEOUT_US, GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US,
+    INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US,
+    LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
 };
 
 #[cfg(test)]
@@ -6872,7 +6873,8 @@ mod tests {
             &req_aps_after_reset,
         );
         assert_eq!(
-            host.handle_spinel_rx(&req_rx_after_reset, 1_500_200).unwrap(),
+            host.handle_spinel_rx(&req_rx_after_reset, 1_500_200)
+                .unwrap(),
             HostEvent::TclkRequested {
                 src_addr: 0x3334,
                 device_ieee: dev_ieee,

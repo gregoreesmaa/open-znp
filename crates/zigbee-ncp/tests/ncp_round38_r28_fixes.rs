@@ -409,7 +409,7 @@ fn gg7_1_fc_only_gp_sec_rsp_with_individual_key_type_seeds_individual_replay_flo
     rsp[3..7].copy_from_slice(&src_id.to_le_bytes());
     rsp[16] = 0x02; // sec_level = 2 (Full4ByteFc4ByteMic)
     rsp[17] = 0x04; // sec_key_type = 4 (individual!)
-    // rsp[18..34] = [0; 16] (FC-only, no key bytes)
+                    // rsp[18..34] = [0; 16] (FC-only, no key bytes)
     rsp[34..38].copy_from_slice(&500u32.to_le_bytes());
     let gp_sec_rsp = MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, rsp);
     ncp.feed_znp_bytes(&gp_sec_rsp.encode(), 1_100_000);

@@ -260,7 +260,8 @@ fn pp3_1_replayed_nwk_only_verify_key_does_not_mutate_topology() {
         device_short: new_short,
         status: UpdateDeviceStatus::TrustCenterRejoin,
     };
-    host.handle_update_device(router_short, upd, 100_000).unwrap();
+    host.handle_update_device(router_short, upd, 100_000)
+        .unwrap();
     let _ = host.tick(100_000);
     assert_eq!(host.ieee_to_short(dev_ieee), Some(dev_short));
 
@@ -319,7 +320,15 @@ fn pp4_1_and_pp4_2_route_reply_validation_and_direct_zero_hop() {
     host.import_backup_device(good_relay, good_relay_ieee, None);
 
     // Seed initial multi-hop route to dst_short via good_relay.
-    seed_route_record(&mut host, dst_short, dst_ieee, good_relay, good_relay_ieee, 1, 10_000);
+    seed_route_record(
+        &mut host,
+        dst_short,
+        dst_ieee,
+        good_relay,
+        good_relay_ieee,
+        1,
+        10_000,
+    );
     assert_eq!(
         host.source_routes().get_relays(dst_short),
         Some(&[good_relay][..])
@@ -518,7 +527,13 @@ fn pp7_3_and_pp7_4_ha12_router_update_device_and_router_secured_rejoin() {
         device_short: child_short,
         status: UpdateDeviceStatus::DeviceLeft,
     };
-    let aps_left = encrypt_aps_cmd(1, 1, ha_router_ieee, &ZIGBEE_ALLIANCE_09_KEY, &upd_left.encode());
+    let aps_left = encrypt_aps_cmd(
+        1,
+        1,
+        ha_router_ieee,
+        &ZIGBEE_ALLIANCE_09_KEY,
+        &upd_left.encode(),
+    );
     let rx_left = build_secured_nwk_rx_ex(
         Addr::Short(ha_router_short),
         Addr::Short(COORD_SHORT),
@@ -770,7 +785,9 @@ fn pp9_1_and_pp9_4_shaper_invariants_and_mac_disassoc_cleanup() {
     let leaf_ieee = 0x0015_8D00_7102_0001u64;
     host.import_backup_device(dev_short, dev_ieee, None);
     host.import_backup_device(leaf_short, leaf_ieee, None);
-    seed_route_record(&mut host, leaf_short, leaf_ieee, dev_short, dev_ieee, 1, 10_000);
+    seed_route_record(
+        &mut host, leaf_short, leaf_ieee, dev_short, dev_ieee, 1, 10_000,
+    );
     assert_eq!(
         host.source_routes().get_relays(leaf_short),
         Some(&[dev_short][..])
@@ -911,7 +928,8 @@ fn pp5_1_zdo_mgmt_lqi_and_ieee_addr_pagination_sorted_ascending() {
     );
 
     // Query IEEE_addr_req(extended, start_index = 0) for coordinator -> associated devices sorted ascending.
-    let mut aps_ieee = ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_IEEE_ADDR_REQ, 10, false).encode();
+    let mut aps_ieee =
+        ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_IEEE_ADDR_REQ, 10, false).encode();
     aps_ieee.push(20);
     aps_ieee.extend_from_slice(&COORD_SHORT.to_le_bytes());
     aps_ieee.push(0x01);

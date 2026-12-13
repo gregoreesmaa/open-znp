@@ -9,9 +9,7 @@ use crate::aps_zcl::{
     ZDO_PARENT_ANNCE, ZDO_PARENT_ANNCE_RSP, ZDO_STATUS_DEVICE_NOT_FOUND,
     ZDO_STATUS_INV_REQUESTTYPE, ZDO_STATUS_SUCCESS,
 };
-use crate::host::{
-    HostError, HostEvent, RxApsMeta, RxContext, ZigbeeHost, COORDINATOR_SHORT_ADDR,
-};
+use crate::host::{HostError, HostEvent, RxApsMeta, RxContext, ZigbeeHost, COORDINATOR_SHORT_ADDR};
 use crate::nwk::{DeviceType, NeighborEntry, NwkHeader};
 
 /// Input snapshot for validating an incoming ZDO `Device_annce` (`05-3474-23` §2.4.3.1.11.2).
@@ -99,14 +97,13 @@ impl ZigbeeHost {
         _src_addr: u16,
     ) -> Result<Option<(HostEvent, Option<RxApsMeta>)>, HostError> {
         let annce = DeviceAnnce::parse(aps_payload)?;
-        let is_direct_hop = mac_src == Addr::Short(annce.nwk_addr)
-            || mac_src == Addr::Extended(annce.ieee_addr);
+        let is_direct_hop =
+            mac_src == Addr::Short(annce.nwk_addr) || mac_src == Addr::Extended(annce.ieee_addr);
         let tc_rejoin_parent = self
             .pending_tc_rejoin_fc_reset
             .get(&annce.ieee_addr)
             .filter(|e| {
-                now_us.saturating_sub(e.ts_us)
-                    <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                now_us.saturating_sub(e.ts_us) <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
             })
             .and_then(|e| e.tc_rejoin_new_short)
             .filter(|&(new_short, _)| new_short == annce.nwk_addr)
@@ -131,9 +128,7 @@ impl ZigbeeHost {
             existing_short_owner_has_tclk,
             is_permit_join_open: self.is_permit_join_open(now_us),
             has_tc_rejoin_parent: tc_rejoin_parent.is_some(),
-            is_direct_end_device_child: self
-                .end_device_children
-                .contains(&annce.ieee_addr),
+            is_direct_end_device_child: self.end_device_children.contains(&annce.ieee_addr),
         }) != DeviceAnnceDecision::Accept
         {
             return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
@@ -142,18 +137,10 @@ impl ZigbeeHost {
         let mut cleared_sleepy = false;
         if let Some(parent_short) = tc_rejoin_parent {
             self.handle_direct_child_roamed(parent_short, annce.nwk_addr, annce.ieee_addr);
-            if !self.bind_short_to_ieee_with_eviction(
-                annce.nwk_addr,
-                annce.ieee_addr,
-                true,
-            ) {
+            if !self.bind_short_to_ieee_with_eviction(annce.nwk_addr, annce.ieee_addr, true) {
                 return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
             }
-            self.seed_fallback_source_route_from_parent(
-                parent_short,
-                annce.nwk_addr,
-                now_us,
-            );
+            self.seed_fallback_source_route_from_parent(parent_short, annce.nwk_addr, now_us);
             if let Some(entry) = self.pending_tc_rejoin_fc_reset.get_mut(&annce.ieee_addr) {
                 entry.tc_rejoin_new_short = None;
             }
@@ -218,11 +205,7 @@ impl ZigbeeHost {
                         .is_some()
             });
         let bound = (!displaces_verified_tclk
-            && self.bind_short_to_ieee_with_eviction(
-                annce.nwk_addr,
-                annce.ieee_addr,
-                true,
-            ))
+            && self.bind_short_to_ieee_with_eviction(annce.nwk_addr, annce.ieee_addr, true))
             || (self.short_to_ieee.get(&annce.nwk_addr) == Some(&annce.ieee_addr)
                 && self.ieee_to_short(annce.ieee_addr) == Some(annce.nwk_addr));
         if !bound {
@@ -239,8 +222,7 @@ impl ZigbeeHost {
                     child_state_changed = true;
                     cleared_sleepy = true;
                 }
-                child_state_changed |=
-                    self.end_device_timeouts.remove(&annce.nwk_addr).is_some();
+                child_state_changed |= self.end_device_timeouts.remove(&annce.nwk_addr).is_some();
                 DeviceType::Router
             } else {
                 DeviceType::EndDevice
@@ -250,19 +232,17 @@ impl ZigbeeHost {
             if is_direct_hop {
                 if dev_type == DeviceType::EndDevice
                     && !self.end_device_children.contains(&annce.ieee_addr)
-                    && (self.restore_pending_rejoin_sleepy_on_device_annce(
-                        annce.ieee_addr,
-                        now_us,
-                    ) || (had_pending_tc_rejoin
-                        && tc_rejoin_parent.is_none()
-                        && self.config.max_end_device_children > 0
-                        && self.end_device_children.len()
-                            < usize::from(self.config.max_end_device_children)
-                        && self
-                            .neighbors
-                            .get(annce.nwk_addr)
-                            .is_none_or(|n| n.device_type != DeviceType::Router)
-                        && self.add_end_device_child(annce.ieee_addr)))
+                    && (self.restore_pending_rejoin_sleepy_on_device_annce(annce.ieee_addr, now_us)
+                        || (had_pending_tc_rejoin
+                            && tc_rejoin_parent.is_none()
+                            && self.config.max_end_device_children > 0
+                            && self.end_device_children.len()
+                                < usize::from(self.config.max_end_device_children)
+                            && self
+                                .neighbors
+                                .get(annce.nwk_addr)
+                                .is_none_or(|n| n.device_type != DeviceType::Router)
+                            && self.add_end_device_child(annce.ieee_addr)))
                 {
                     self.child_keepalive_received.insert(annce.ieee_addr);
                     child_state_changed = true;
@@ -273,13 +253,12 @@ impl ZigbeeHost {
                     true
                 };
                 if allow_neighbor {
-                    let has_seeded_source_route = annce.is_ffd()
-                        && self.source_routes.get_relays(annce.nwk_addr).is_some();
+                    let has_seeded_source_route =
+                        annce.is_ffd() && self.source_routes.get_relays(annce.nwk_addr).is_some();
                     if !has_seeded_source_route {
                         self.source_routes.remove(annce.nwk_addr);
                     }
-                    let rx_on_when_idle =
-                        dev_type == DeviceType::Router || annce.rx_on_when_idle();
+                    let rx_on_when_idle = dev_type == DeviceType::Router || annce.rx_on_when_idle();
                     if self.set_neighbor_rx_on_when_idle(annce.nwk_addr, rx_on_when_idle) {
                         child_state_changed = true;
                         if rx_on_when_idle {
@@ -312,11 +291,7 @@ impl ZigbeeHost {
                         && mac_hop != annce.nwk_addr
                         && self.short_to_ieee.get(&mac_hop) == Some(&auth_src_ieee)
                     {
-                        self.handle_direct_child_roamed(
-                            mac_hop,
-                            annce.nwk_addr,
-                            annce.ieee_addr,
-                        );
+                        self.handle_direct_child_roamed(mac_hop, annce.nwk_addr, annce.ieee_addr);
                         self.seed_fallback_source_route_from_parent(
                             mac_hop,
                             annce.nwk_addr,
@@ -369,7 +344,8 @@ impl ZigbeeHost {
                 if is_broadcast {
                     return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
                 }
-                let replied = self.build_zdo_reply_spinel(rx_ctx, 
+                let replied = self.build_zdo_reply_spinel(
+                    rx_ctx,
                     src_addr,
                     ZDO_NWK_ADDR_RSP,
                     now_us,
@@ -396,7 +372,8 @@ impl ZigbeeHost {
                     None,
                 )));
             }
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_NWK_ADDR_RSP,
                 now_us,
@@ -438,7 +415,8 @@ impl ZigbeeHost {
                 None,
             )));
         } else if !is_broadcast {
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_NWK_ADDR_RSP,
                 now_us,
@@ -484,9 +462,8 @@ impl ZigbeeHost {
                 .get(req.nwk_addr_of_interest)
                 .filter(|n| n.device_type == DeviceType::EndDevice)
                 .and_then(|n| {
-                    n.ext_addr.or_else(|| {
-                        self.short_to_ieee.get(&req.nwk_addr_of_interest).copied()
-                    })
+                    n.ext_addr
+                        .or_else(|| self.short_to_ieee.get(&req.nwk_addr_of_interest).copied())
                 })
         };
         if let Some(ieee_addr) = resolved {
@@ -494,7 +471,8 @@ impl ZigbeeHost {
                 if is_broadcast {
                     return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
                 }
-                let replied = self.build_zdo_reply_spinel(rx_ctx, 
+                let replied = self.build_zdo_reply_spinel(
+                    rx_ctx,
                     src_addr,
                     ZDO_IEEE_ADDR_RSP,
                     now_us,
@@ -521,16 +499,15 @@ impl ZigbeeHost {
                     None,
                 )));
             }
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_IEEE_ADDR_RSP,
                 now_us,
                 |host, buf| {
                     if req.request_type == 0x01 {
-                        let (num_assoc, page_buf, page_len) = host.collect_assoc_dev_page(
-                            req.nwk_addr_of_interest,
-                            req.start_index,
-                        );
+                        let (num_assoc, page_buf, page_len) =
+                            host.collect_assoc_dev_page(req.nwk_addr_of_interest, req.start_index);
                         AddrRsp::encode_extended_into(
                             req.tsn,
                             ZDO_STATUS_SUCCESS,
@@ -565,7 +542,8 @@ impl ZigbeeHost {
                 None,
             )));
         } else if !is_broadcast {
-            let replied = self.build_zdo_reply_spinel(rx_ctx, 
+            let replied = self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_IEEE_ADDR_RSP,
                 now_us,
@@ -602,10 +580,7 @@ impl ZigbeeHost {
         now_us: u64,
         src_addr: u16,
     ) -> Result<Option<(HostEvent, Option<RxApsMeta>)>, HostError> {
-        if !rx_ctx.mac_src_ok
-            || src_addr == COORDINATOR_SHORT_ADDR
-            || src_addr >= 0xFFF8
-        {
+        if !rx_ctx.mac_src_ok || src_addr == COORDINATOR_SHORT_ADDR || src_addr >= 0xFFF8 {
             return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
         }
         let (tsn, _count, child_bytes) = parse_parent_annce_header(aps_payload)?;
@@ -620,9 +595,7 @@ impl ZigbeeHost {
         let mut seen_overflow: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
         for chunk in child_bytes.as_chunks::<8>().0 {
             let child_ieee = u64::from_le_bytes(*chunk);
-            if seen_ieees[..seen_len].contains(&child_ieee)
-                || seen_overflow.contains(&child_ieee)
-            {
+            if seen_ieees[..seen_len].contains(&child_ieee) || seen_overflow.contains(&child_ieee) {
                 continue;
             }
             if seen_len < seen_ieees.len() {
@@ -647,7 +620,8 @@ impl ZigbeeHost {
                 chunk_buf[chunk_len] = child_ieee;
                 chunk_len += 1;
                 if chunk_len == max_chunk {
-                    if self.build_zdo_reply_spinel(rx_ctx, 
+                    if self.build_zdo_reply_spinel(
+                        rx_ctx,
                         src_addr,
                         ZDO_PARENT_ANNCE_RSP,
                         now_us,
@@ -688,7 +662,8 @@ impl ZigbeeHost {
             self.addr_table_dirty = true;
         }
         if chunk_len > 0
-            && self.build_zdo_reply_spinel(rx_ctx, 
+            && self.build_zdo_reply_spinel(
+                rx_ctx,
                 src_addr,
                 ZDO_PARENT_ANNCE_RSP,
                 now_us,
@@ -736,17 +711,16 @@ impl ZigbeeHost {
             return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
         }
         let matched_bytes = matched.to_le_bytes();
-        let replied =
-            self.build_zdo_reply_spinel(rx_ctx, src_addr, 0x8015, now_us, |_, buf| {
-                if buf.len() < 4 {
-                    return Err(ApsZclError::BufferTooSmall);
-                }
-                buf[0] = tsn;
-                buf[1] = ZDO_STATUS_SUCCESS;
-                buf[2] = matched_bytes[0];
-                buf[3] = matched_bytes[1];
-                Ok(4)
-            });
+        let replied = self.build_zdo_reply_spinel(rx_ctx, src_addr, 0x8015, now_us, |_, buf| {
+            if buf.len() < 4 {
+                return Err(ApsZclError::BufferTooSmall);
+            }
+            buf[0] = tsn;
+            buf[1] = ZDO_STATUS_SUCCESS;
+            buf[2] = matched_bytes[0];
+            buf[3] = matched_bytes[1];
+            Ok(4)
+        });
         return Ok(Some((
             if replied {
                 HostEvent::ZdoRequestReplied {

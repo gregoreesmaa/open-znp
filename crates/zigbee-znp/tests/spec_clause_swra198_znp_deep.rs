@@ -24,15 +24,14 @@ use zigbee_znp::{
     AppCnfBdbSetChannelReq, AppCnfBdbSetJoinUsesInstallCodeKeyReq,
     AppCnfBdbSetTcRequireKeyExchangeReq, AppCnfBdbStartCommissioningReq, AssocDeviceTelemetry,
     CodecError, FrameError, GpDataIndRef, InMemoryNvStore, InterPanCtlCmd, MtCmdType, MtFrame,
-    MtFrameDecoder, MtSubsys, NvStore, SapiReadConfigurationReq,
-    SapiReadConfigurationRsp, SapiWriteConfigurationReq, SysGetExtAddrRsp, SysNvCreateReq,
-    SysNvKeyReq, SysNvReadReq, SysNvReadRsp, SysNvUpdateReq, SysNvWriteReq, SysOsalNvDeleteReq,
-    SysOsalNvItemInitReq, SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq,
-    SysOsalNvWriteExtReq, SysOsalNvWriteReq, SysPingRsp, SysResetInd, SysResetReq,
-    SysSetExtAddrReq, SysSetTxPowerReq, SysStackTuneReq, SysVersionRsp,
-    UtilAddrMgrExtAddrLookupReq, UtilAssocFindDeviceReq, UtilAssocFindDeviceRsp,
-    UtilGetDeviceInfoRsp, UtilGetNvInfoRsp, UtilLedControlReq, ZdoDeviceState,
-    ZdoEndDeviceAnnceInd, ZdoExtAddGroupReq, ZdoExtFindGroupRsp, ZdoExtNwkInfoRsp,
+    MtFrameDecoder, MtSubsys, NvStore, SapiReadConfigurationReq, SapiReadConfigurationRsp,
+    SapiWriteConfigurationReq, SysGetExtAddrRsp, SysNvCreateReq, SysNvKeyReq, SysNvReadReq,
+    SysNvReadRsp, SysNvUpdateReq, SysNvWriteReq, SysOsalNvDeleteReq, SysOsalNvItemInitReq,
+    SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq, SysOsalNvWriteExtReq,
+    SysOsalNvWriteReq, SysPingRsp, SysResetInd, SysResetReq, SysSetExtAddrReq, SysSetTxPowerReq,
+    SysStackTuneReq, SysVersionRsp, UtilAddrMgrExtAddrLookupReq, UtilAssocFindDeviceReq,
+    UtilAssocFindDeviceRsp, UtilGetDeviceInfoRsp, UtilGetNvInfoRsp, UtilLedControlReq,
+    ZdoDeviceState, ZdoEndDeviceAnnceInd, ZdoExtAddGroupReq, ZdoExtFindGroupRsp, ZdoExtNwkInfoRsp,
     ZdoExtRemoveGroupReq, ZdoLeaveInd, ZdoMgmtPermitJoinReq, ZdoMgmtPermitJoinRsp,
     ZdoMsgCbIncoming, ZdoMsgCbRegisterReq, ZdoPermitJoinInd, ZdoSrcRtgInd, ZdoStartupFromAppReq,
     ZdoStateChangeInd, ZdoTcDevInd, ZnpAction, ZnpOutput, ZnpServer, ZnpStatus, EX_ADDRMGR,
@@ -40,8 +39,8 @@ use zigbee_znp::{
     EX_NWK_SEC_MATERIAL_TABLE, EX_TCLK_IC_TABLE, EX_TCLK_TABLE, MAX_FRAME_LEN, MAX_PAYLOAD_LEN,
     MIN_FRAME_LEN, NV_APS_LINK_KEY_TABLE, NV_BDBNODEISONANETWORK, NV_CHANLIST, NV_EXTADDR,
     NV_EXTENDED_PAN_ID, NV_NIB, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_NWK_ALTERN_KEY_INFO,
-    NV_PANID, NV_PRECFGKEY, NV_SECURITY_LEVEL, NV_STARTUP_OPTION,
-    NV_SYS_ID_ZSTACK, NV_ZNP_HAS_CONFIGURED_ZSTACK1, NV_ZNP_HAS_CONFIGURED_ZSTACK3, SOF,
+    NV_PANID, NV_PRECFGKEY, NV_SECURITY_LEVEL, NV_STARTUP_OPTION, NV_SYS_ID_ZSTACK,
+    NV_ZNP_HAS_CONFIGURED_ZSTACK1, NV_ZNP_HAS_CONFIGURED_ZSTACK3, SOF,
 };
 
 const COORD_IEEE: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
@@ -352,7 +351,11 @@ fn swra198_2_1_2_encode_into_exact_and_minus_one_buffer_lengths() {
 
 #[test]
 fn swra198_2_1_1_fcs_corruption_every_byte_position_rejected() {
-    let frame = MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_NWK_INFO, vec![0x11, 0x22, 0x33, 0x44]);
+    let frame = MtFrame::sreq(
+        MtSubsys::Zdo,
+        zdo_cmd::EXT_NWK_INFO,
+        vec![0x11, 0x22, 0x33, 0x44],
+    );
     let valid = frame.try_encode().unwrap();
 
     // Flip every single bit of every byte from LEN (index 1) through FCS (last index).
@@ -405,7 +408,11 @@ fn swra198_2_1_1_resync_embedded_sof_in_cmd0_reserved_type_and_bad_fcs() {
 fn swra198_2_1_1_streaming_decoder_all_chunk_sizes_and_zero_len_chunks() {
     let expected = vec![
         MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]),
-        MtFrame::srsp(MtSubsys::Sys, sys_cmd::VERSION, vec![2, 1, 2, 7, 1, 1, 2, 3, 4]),
+        MtFrame::srsp(
+            MtSubsys::Sys,
+            sys_cmd::VERSION,
+            vec![2, 1, 2, 7, 1, 1, 2, 3, 4],
+        ),
         MtFrame::areq(MtSubsys::Af, af_cmd::INCOMING_MSG, vec![0xFE; 64]),
         MtFrame::sreq(MtSubsys::Util, util_cmd::GET_DEVICE_INFO, vec![]),
     ];
@@ -490,7 +497,10 @@ fn swra198_2_2_spec_example_sys_ping_req_and_rsp_exact_bytes() {
     // SYS_PING SREQ: 0xFE 0x00 0x21 0x01 0x20
     // SYS_PING SRSP: 0xFE 0x02 0x61 0x01 0x11 0x00 0x73
     let req = MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]);
-    assert_eq!(req.try_encode().unwrap(), vec![0xFE, 0x00, 0x21, 0x01, 0x20]);
+    assert_eq!(
+        req.try_encode().unwrap(),
+        vec![0xFE, 0x00, 0x21, 0x01, 0x20]
+    );
 
     let rsp = SysPingRsp {
         capabilities: 0x0011,
@@ -528,7 +538,10 @@ fn swra198_2_1_1_decoder_reset_mid_header_mid_payload_mid_fcs() {
 fn swra198_3_8_1_1_sys_reset_req_hard_soft_empty_payload_and_reason_byte() {
     let mut server = new_server();
     assert_eq!(register_endpoint(&mut server, 1, 0x0104, vec![], vec![]), 0);
-    let _ = wire_dispatch(&mut server, ZdoMsgCbRegisterReq { cluster_id: 0x8005 }.to_frame());
+    let _ = wire_dispatch(
+        &mut server,
+        ZdoMsgCbRegisterReq { cluster_id: 0x8005 }.to_frame(),
+    );
     let _ = wire_dispatch(
         &mut server,
         AppCnfBdbSetTcRequireKeyExchangeReq {
@@ -575,7 +588,10 @@ fn swra198_3_8_1_1_sys_reset_req_hard_soft_empty_payload_and_reason_byte() {
     assert_eq!(ind.reason, 0x01);
 
     // Empty payload defaults to soft reset (0x01).
-    let out = wire_dispatch(&mut server, MtFrame::areq(MtSubsys::Sys, sys_cmd::RESET_REQ, vec![]));
+    let out = wire_dispatch(
+        &mut server,
+        MtFrame::areq(MtSubsys::Sys, sys_cmd::RESET_REQ, vec![]),
+    );
     let ind = SysResetInd::decode(&out.responses[0].payload).unwrap();
     assert_eq!(ind.reason, 0x01);
     assert_eq!(
@@ -605,13 +621,25 @@ fn swra198_3_8_1_1_sys_reset_req_startup_option_bits_0_1_both_and_high_bits() {
         server.nv_mut().set_osal(NV_STARTUP_OPTION, &[opt]);
         server.nv_mut().set_osal(NV_PANID, &0x4455u16.to_le_bytes());
         server.nv_mut().set_osal(NV_PRECFGKEY, &[0x77; 16]);
-        server.nv_mut().set_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK3, &[0x55]);
-        server.nv_mut().set_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK1, &[0x55]);
+        server
+            .nv_mut()
+            .set_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK3, &[0x55]);
+        server
+            .nv_mut()
+            .set_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK1, &[0x55]);
         server.nv_mut().set_osal(NV_BDBNODEISONANETWORK, &[0x01]);
-        server.nv_mut().set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0, &[0xAA; 19]);
-        server.nv_mut().set(NV_SYS_ID_ZSTACK, EX_BINDING_TABLE, 1, &[0xBB; 14]);
-        server.nv_mut().set(NV_SYS_ID_ZSTACK, EX_DEVICE_LIST, 2, &[0xCC; 12]);
-        server.nv_mut().set(NV_SYS_ID_ZSTACK, EX_TCLK_IC_TABLE, 3, &[0xDD; 16]);
+        server
+            .nv_mut()
+            .set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0, &[0xAA; 19]);
+        server
+            .nv_mut()
+            .set(NV_SYS_ID_ZSTACK, EX_BINDING_TABLE, 1, &[0xBB; 14]);
+        server
+            .nv_mut()
+            .set(NV_SYS_ID_ZSTACK, EX_DEVICE_LIST, 2, &[0xCC; 12]);
+        server
+            .nv_mut()
+            .set(NV_SYS_ID_ZSTACK, EX_TCLK_IC_TABLE, 3, &[0xDD; 16]);
         server.register_device_addr([0x99; 8], 0x1234);
 
         let out = wire_dispatch(&mut server, SysResetReq { reset_type: 1 }.to_frame());
@@ -631,7 +659,10 @@ fn swra198_3_8_1_1_sys_reset_req_startup_option_bits_0_1_both_and_high_bits() {
             assert_eq!(server.nv().get_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK1), None);
             assert_eq!(server.nv().get_osal(NV_NWKKEY), Some(vec![0u8; 21]));
         } else {
-            assert_eq!(server.nv().get_osal(NV_BDBNODEISONANETWORK), Some(vec![0x01]));
+            assert_eq!(
+                server.nv().get_osal(NV_BDBNODEISONANETWORK),
+                Some(vec![0x01])
+            );
         }
 
         if expect_cfg {
@@ -639,7 +670,10 @@ fn swra198_3_8_1_1_sys_reset_req_startup_option_bits_0_1_both_and_high_bits() {
             assert_eq!(server.nv().get_osal(NV_PANID), None);
         } else {
             assert_eq!(server.nv().get_osal(NV_PRECFGKEY), Some(vec![0x77; 16]));
-            assert_eq!(server.nv().get_osal(NV_PANID), Some(0x4455u16.to_le_bytes().to_vec()));
+            assert_eq!(
+                server.nv().get_osal(NV_PANID),
+                Some(0x4455u16.to_le_bytes().to_vec())
+            );
         }
 
         if expect_state {
@@ -650,7 +684,10 @@ fn swra198_3_8_1_1_sys_reset_req_startup_option_bits_0_1_both_and_high_bits() {
             assert_eq!(server.nv().get(NV_SYS_ID_ZSTACK, EX_TCLK_IC_TABLE, 3), None);
         } else {
             assert_eq!(server.assoc_devices(), &[0x1234]);
-            assert!(server.nv().get(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0).is_some());
+            assert!(server
+                .nv()
+                .get(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0)
+                .is_some());
         }
     }
 }
@@ -658,7 +695,10 @@ fn swra198_3_8_1_1_sys_reset_req_startup_option_bits_0_1_both_and_high_bits() {
 #[test]
 fn swra198_3_8_1_2_sys_ping_capabilities_bitmask_and_codec_truncation() {
     let mut server = new_server();
-    let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]));
+    let out = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]),
+    );
     assert_eq!(out.responses.len(), 1);
     assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
     assert_eq!(out.responses[0].subsys, MtSubsys::Sys);
@@ -682,7 +722,10 @@ fn swra198_3_8_1_2_sys_ping_capabilities_bitmask_and_codec_truncation() {
 #[test]
 fn swra198_3_8_1_3_sys_version_5byte_and_9byte_variants_and_truncation() {
     let mut server = new_server();
-    let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Sys, sys_cmd::VERSION, vec![]));
+    let out = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(MtSubsys::Sys, sys_cmd::VERSION, vec![]),
+    );
     assert_eq!(out.responses[0].payload.len(), 9);
     let ver = SysVersionRsp::decode(&out.responses[0].payload).unwrap();
     assert_eq!(ver, SysVersionRsp::zstack_3x0_default());
@@ -697,16 +740,28 @@ fn swra198_3_8_1_3_sys_version_5byte_and_9byte_variants_and_truncation() {
         revision: None,
     };
     server.set_version(short_ver);
-    let out5 = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Sys, sys_cmd::VERSION, vec![]));
+    let out5 = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(MtSubsys::Sys, sys_cmd::VERSION, vec![]),
+    );
     assert_eq!(out5.responses[0].payload.len(), 5);
-    assert_eq!(SysVersionRsp::decode(&out5.responses[0].payload).unwrap(), short_ver);
+    assert_eq!(
+        SysVersionRsp::decode(&out5.responses[0].payload).unwrap(),
+        short_ver
+    );
 
     // Truncated 0..=4 bytes rejected; 6..=8 bytes accepted with revision=None.
     for len in 0..=4 {
-        assert_eq!(SysVersionRsp::decode(&vec![0u8; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            SysVersionRsp::decode(&vec![0u8; len]),
+            Err(CodecError::Truncated)
+        );
     }
     for len in 5..=8 {
-        assert_eq!(SysVersionRsp::decode(&vec![1u8; len]).unwrap().revision, None);
+        assert_eq!(
+            SysVersionRsp::decode(&vec![1u8; len]).unwrap().revision,
+            None
+        );
     }
 }
 
@@ -720,13 +775,19 @@ fn swra198_3_8_1_4_sys_set_extaddr_and_3_8_1_5_get_extaddr_boundaries() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::SET_EXTADDR, vec![0xAA; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert_eq!(server.ieee_addr(), COORD_IEEE);
     }
 
     // Valid 8-byte IEEE address.
     let new_ieee = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18];
-    let out = wire_dispatch(&mut server, SysSetExtAddrReq { ext_addr: new_ieee }.to_frame());
+    let out = wire_dispatch(
+        &mut server,
+        SysSetExtAddrReq { ext_addr: new_ieee }.to_frame(),
+    );
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert_eq!(server.ieee_addr(), new_ieee);
     assert_eq!(server.nv().get_osal(NV_EXTADDR), Some(new_ieee.to_vec()));
@@ -738,7 +799,10 @@ fn swra198_3_8_1_4_sys_set_extaddr_and_3_8_1_5_get_extaddr_boundaries() {
     );
     let rsp = SysGetExtAddrRsp::decode(&get_out.responses[0].payload).unwrap();
     assert_eq!(rsp.ext_addr, new_ieee);
-    assert_eq!(SysGetExtAddrRsp::decode(&[0; 7]), Err(CodecError::Truncated));
+    assert_eq!(
+        SysGetExtAddrRsp::decode(&[0; 7]),
+        Err(CodecError::Truncated)
+    );
 }
 
 #[test]
@@ -747,8 +811,17 @@ fn swra198_3_8_1_4_sys_set_extaddr_nv_write_failure_returns_nv_oper_failed() {
     server.nv_mut().fail_try_set = true;
 
     let attempted = [0x99; 8];
-    let out = wire_dispatch(&mut server, SysSetExtAddrReq { ext_addr: attempted }.to_frame());
-    assert_eq!(out.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    let out = wire_dispatch(
+        &mut server,
+        SysSetExtAddrReq {
+            ext_addr: attempted,
+        }
+        .to_frame(),
+    );
+    assert_eq!(
+        out.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
     assert_eq!(server.ieee_addr(), COORD_IEEE);
 }
 
@@ -762,7 +835,10 @@ fn swra198_3_8_1_10_sys_osal_nv_item_init_length_boundaries_and_statuses() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_ITEM_INIT, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Declared init_len exceeds remaining payload -> InvalidParam.
@@ -772,7 +848,10 @@ fn swra198_3_8_1_10_sys_osal_nv_item_init_length_boundaries_and_statuses() {
         vec![0x10, 0x04, 0x04, 0x00, 0x05, 0xAA, 0xBB],
     );
     let out = wire_dispatch(&mut server, bad_init);
-    assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        out.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
 
     // Fresh item with init_data shorter than item_len -> NvItemUninit (0x09) + zero-padded tail.
     let out = wire_dispatch(
@@ -784,7 +863,10 @@ fn swra198_3_8_1_10_sys_osal_nv_item_init_length_boundaries_and_statuses() {
         }
         .to_frame(),
     );
-    assert_eq!(out.responses[0].payload, vec![ZnpStatus::NvItemUninit.as_u8()]);
+    assert_eq!(
+        out.responses[0].payload,
+        vec![ZnpStatus::NvItemUninit.as_u8()]
+    );
     assert_eq!(
         server.nv().get_osal(0x0401),
         Some(vec![0xDE, 0xAD, 0, 0, 0, 0, 0, 0])
@@ -807,7 +889,12 @@ fn swra198_3_8_1_10_sys_osal_nv_item_init_length_boundaries_and_statuses() {
     );
 
     // Boundary lengths: 0, 256 (stack path), 257 (heap path), 4096 (max), 4097 (rejected).
-    for (idx, len) in [(0x0410u16, 0u16), (0x0411, 256), (0x0412, 257), (0x0413, 4096)] {
+    for (idx, len) in [
+        (0x0410u16, 0u16),
+        (0x0411, 256),
+        (0x0412, 257),
+        (0x0413, 4096),
+    ] {
         let out = wire_dispatch(
             &mut server,
             SysOsalNvItemInitReq {
@@ -817,7 +904,10 @@ fn swra198_3_8_1_10_sys_osal_nv_item_init_length_boundaries_and_statuses() {
             }
             .to_frame(),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::NvItemUninit.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::NvItemUninit.as_u8()]
+        );
         assert_eq!(server.nv().len_osal(idx), Some(usize::from(len)));
     }
 
@@ -830,7 +920,10 @@ fn swra198_3_8_1_10_sys_osal_nv_item_init_length_boundaries_and_statuses() {
         }
         .to_frame(),
     );
-    assert_eq!(over.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+    assert_eq!(
+        over.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()]
+    );
     assert_eq!(server.nv().len_osal(0x0414), None);
 }
 
@@ -926,7 +1019,10 @@ fn swra198_3_8_1_9_sys_osal_nv_write_boundaries_and_partial_offset() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_WRITE, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Declared len > remaining payload -> InvalidParam.
@@ -969,7 +1065,10 @@ fn swra198_3_8_1_9_sys_osal_nv_write_boundaries_and_partial_offset() {
             .payload,
         vec![ZnpStatus::Success.as_u8()]
     );
-    assert_eq!(server.nv().get_osal(0x0460), Some(vec![1, 2, 0xAA, 0xBB, 0xCC]));
+    assert_eq!(
+        server.nv().get_osal(0x0460),
+        Some(vec![1, 2, 0xAA, 0xBB, 0xCC])
+    );
 
     // Writing NV_PANID / NV_CHANLIST / NV_EXTENDED_PAN_ID syncs server state.
     let _ = wire_dispatch(
@@ -1015,7 +1114,10 @@ fn swra198_3_8_1_11_sys_osal_nv_delete_exists_uninit_bad_len_and_virtual() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_DELETE, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Missing item -> NvItemUninit (0x09).
@@ -1027,7 +1129,10 @@ fn swra198_3_8_1_11_sys_osal_nv_delete_exists_uninit_bad_len_and_virtual() {
         }
         .to_frame(),
     );
-    assert_eq!(out.responses[0].payload, vec![ZnpStatus::NvItemUninit.as_u8()]);
+    assert_eq!(
+        out.responses[0].payload,
+        vec![ZnpStatus::NvItemUninit.as_u8()]
+    );
 
     // Existing item: wrong len -> NvBadItemLen (0x0C); exact len -> Success.
     server.nv_mut().set_osal(0x0470, &[1, 2, 3, 4]);
@@ -1040,7 +1145,10 @@ fn swra198_3_8_1_11_sys_osal_nv_delete_exists_uninit_bad_len_and_virtual() {
             }
             .to_frame(),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::NvBadItemLen.as_u8()]
+        );
     }
     let ok = wire_dispatch(
         &mut server,
@@ -1062,7 +1170,10 @@ fn swra198_3_8_1_11_sys_osal_nv_delete_exists_uninit_bad_len_and_virtual() {
         }
         .to_frame(),
     );
-    assert_eq!(v_bad.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+    assert_eq!(
+        v_bad.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()]
+    );
 
     let v_ok = wire_dispatch(
         &mut server,
@@ -1082,7 +1193,10 @@ fn swra198_3_8_1_11_sys_osal_nv_delete_exists_uninit_bad_len_and_virtual() {
         }
         .to_frame(),
     );
-    assert_eq!(v_again.responses[0].payload, vec![ZnpStatus::NvItemUninit.as_u8()]);
+    assert_eq!(
+        v_again.responses[0].payload,
+        vec![ZnpStatus::NvItemUninit.as_u8()]
+    );
 }
 
 #[test]
@@ -1113,7 +1227,10 @@ fn swra198_3_8_1_12_sys_osal_nv_length_existing_missing_virtual_and_truncated() 
     assert_eq!(virt.responses[0].payload, 322u16.to_le_bytes());
 
     // Seeded NV_EXTADDR -> 8u16; NV_NWKKEY -> 21u16.
-    let ext = wire_dispatch(&mut server, SysOsalNvLengthReq { id: NV_EXTADDR }.to_frame());
+    let ext = wire_dispatch(
+        &mut server,
+        SysOsalNvLengthReq { id: NV_EXTADDR }.to_frame(),
+    );
     assert_eq!(ext.responses[0].payload, 8u16.to_le_bytes());
     let nwk = wire_dispatch(&mut server, SysOsalNvLengthReq { id: NV_NWKKEY }.to_frame());
     assert_eq!(nwk.responses[0].payload, 21u16.to_le_bytes());
@@ -1137,7 +1254,10 @@ fn swra198_3_8_1_osal_nv_read_ext_and_write_ext_16bit_offsets_and_4096_boundary(
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_WRITE_EXT, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Write up to exact 4096-byte boundary using 16-bit offset.
@@ -1176,7 +1296,10 @@ fn swra198_3_8_1_osal_nv_read_ext_and_write_ext_16bit_offsets_and_4096_boundary(
         }
         .to_frame(),
     );
-    assert_eq!(w_over.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+    assert_eq!(
+        w_over.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()]
+    );
 
     // Extreme u16 offset 65535 + 2 bytes -> NvBadItemLen.
     let w_huge = wire_dispatch(
@@ -1188,7 +1311,10 @@ fn swra198_3_8_1_osal_nv_read_ext_and_write_ext_16bit_offsets_and_4096_boundary(
         }
         .to_frame(),
     );
-    assert_eq!(w_huge.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+    assert_eq!(
+        w_huge.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()]
+    );
 }
 
 #[test]
@@ -1198,7 +1324,10 @@ fn swra198_3_8_1_21_sys_set_tx_power_all_i8_boundaries_and_truncation() {
         &mut server,
         MtFrame::sreq(MtSubsys::Sys, sys_cmd::SET_TX_POWER, vec![]),
     );
-    assert_eq!(empty.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        empty.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
     assert!(empty.actions.is_empty());
 
     for dbm in [i8::MIN, -20, -1, 0, 5, 20, i8::MAX] {
@@ -1274,7 +1403,10 @@ fn swra198_3_8_1_27_sys_nv_create_boundaries_duplicate_oversize_and_fault() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_CREATE, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Valid lengths: 0, 1, 256 (static zeros), 257 (heap zeros), 4096 (max).
@@ -1307,7 +1439,10 @@ fn swra198_3_8_1_27_sys_nv_create_boundaries_duplicate_oversize_and_fault() {
         }
         .to_frame(),
     );
-    assert_eq!(dup.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        dup.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
 
     // Oversize 4097 and u32::MAX -> NvBadItemLen.
     for bad_len in [4097u32, u32::MAX] {
@@ -1321,7 +1456,10 @@ fn swra198_3_8_1_27_sys_nv_create_boundaries_duplicate_oversize_and_fault() {
             }
             .to_frame(),
         );
-        assert_eq!(over.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+        assert_eq!(
+            over.responses[0].payload,
+            vec![ZnpStatus::NvBadItemLen.as_u8()]
+        );
     }
 
     // Fault injection: try_len error and try_set error both return NvOperFailed.
@@ -1336,7 +1474,10 @@ fn swra198_3_8_1_27_sys_nv_create_boundaries_duplicate_oversize_and_fault() {
         }
         .to_frame(),
     );
-    assert_eq!(f1.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        f1.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
     server.nv_mut().fail_try_len = false;
 
     server.nv_mut().fail_try_set = true;
@@ -1350,7 +1491,10 @@ fn swra198_3_8_1_27_sys_nv_create_boundaries_duplicate_oversize_and_fault() {
         }
         .to_frame(),
     );
-    assert_eq!(f2.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        f2.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
 }
 
 #[test]
@@ -1363,7 +1507,10 @@ fn swra198_3_8_1_28_sys_nv_delete_existing_missing_virtual_and_fault() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_DELETE, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Missing non-virtual item -> NvOperFailed.
@@ -1376,7 +1523,10 @@ fn swra198_3_8_1_28_sys_nv_delete_existing_missing_virtual_and_fault() {
         }
         .to_frame(sys_cmd::NV_DELETE),
     );
-    assert_eq!(miss.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        miss.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
 
     // Virtual EX_TCLK_TABLE sub 0 -> first delete succeeds (tombstoned), second -> NvOperFailed.
     let v1 = wire_dispatch(
@@ -1398,7 +1548,10 @@ fn swra198_3_8_1_28_sys_nv_delete_existing_missing_virtual_and_fault() {
         }
         .to_frame(sys_cmd::NV_DELETE),
     );
-    assert_eq!(v2.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        v2.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
 
     // Existing item with delete() fault -> NvOperFailed.
     server.nv_mut().set(NV_SYS_ID_ZSTACK, 0x0099, 1, &[1, 2]);
@@ -1412,7 +1565,10 @@ fn swra198_3_8_1_28_sys_nv_delete_existing_missing_virtual_and_fault() {
         }
         .to_frame(sys_cmd::NV_DELETE),
     );
-    assert_eq!(f.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        f.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
 }
 
 #[test]
@@ -1560,7 +1716,9 @@ fn swra198_3_8_1_30_sys_nv_read_boundaries_zero_len_offset_gt_len_and_248_cap() 
         .to_frame(),
     );
     assert_eq!(
-        SysNvReadRsp::decode(&r_gt.responses[0].payload).unwrap().status,
+        SysNvReadRsp::decode(&r_gt.responses[0].payload)
+            .unwrap()
+            .status,
         ZnpStatus::InvalidParam.as_u8()
     );
 }
@@ -1575,7 +1733,10 @@ fn swra198_3_8_1_31_sys_nv_write_uninit_bounds_overflow_and_virtual_materializat
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_WRITE, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Uninitialized item -> NvItemUninit (0x09).
@@ -1590,7 +1751,10 @@ fn swra198_3_8_1_31_sys_nv_write_uninit_bounds_overflow_and_virtual_materializat
         }
         .to_frame(),
     );
-    assert_eq!(uninit.responses[0].payload, vec![ZnpStatus::NvItemUninit.as_u8()]);
+    assert_eq!(
+        uninit.responses[0].payload,
+        vec![ZnpStatus::NvItemUninit.as_u8()]
+    );
 
     // Writing to virtual item (EX_TCLK_TABLE sub 5) materializes it in NV.
     let v_write = wire_dispatch(
@@ -1604,7 +1768,10 @@ fn swra198_3_8_1_31_sys_nv_write_uninit_bounds_overflow_and_virtual_materializat
         }
         .to_frame(),
     );
-    assert_eq!(v_write.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        v_write.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     let stored = server.nv().get(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 5).unwrap();
     assert_eq!(stored.len(), 19);
     assert_eq!(&stored[2..4], &[0xDE, 0xAD]);
@@ -1621,7 +1788,10 @@ fn swra198_3_8_1_31_sys_nv_write_uninit_bounds_overflow_and_virtual_materializat
         }
         .to_frame(),
     );
-    assert_eq!(over.responses[0].payload, vec![ZnpStatus::NvBadItemLen.as_u8()]);
+    assert_eq!(
+        over.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()]
+    );
 }
 
 #[test]
@@ -1634,7 +1804,10 @@ fn swra198_3_8_1_32_sys_nv_update_create_overwrite_osal_sync_and_fault() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_UPDATE, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Create + overwrite (grow and shrink).
@@ -1686,7 +1859,10 @@ fn swra198_3_8_1_32_sys_nv_update_create_overwrite_osal_sync_and_fault() {
         }
         .to_frame(),
     );
-    assert_eq!(f.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        f.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
     assert_eq!(server.pan_id(), prev_pan);
 }
 
@@ -1811,7 +1987,9 @@ fn swra198_3_8_nv_fault_injection_reconcile_extaddr_and_nwk_cfg() {
     store.inner.set_osal(NV_EXTADDR, &persisted_ieee);
     store.inner.set_osal(NV_PANID, &0x7788u16.to_le_bytes());
     store.inner.set_osal(NV_EXTENDED_PAN_ID, &persisted_ext_pan);
-    store.inner.set_osal(NV_CHANLIST, &(1u32 << 25).to_le_bytes());
+    store
+        .inner
+        .set_osal(NV_CHANLIST, &(1u32 << 25).to_le_bytes());
     store.fail_try_len = true;
     store.fail_get = true;
 
@@ -1875,14 +2053,20 @@ fn swra198_3_2_1_1_af_register_latency_req_and_cluster_list_boundaries() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::REGISTER, vec![0x01; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Declared num_in_clusters exceeds remaining bytes -> InvalidParam.
     let bad_in = vec![1, 0x04, 0x01, 0x05, 0x00, 0, 0, 2, 0x00, 0x00];
     assert_eq!(
-        wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Af, af_cmd::REGISTER, bad_in))
-            .responses[0]
+        wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Af, af_cmd::REGISTER, bad_in)
+        )
+        .responses[0]
             .payload,
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
@@ -1890,8 +2074,11 @@ fn swra198_3_2_1_1_af_register_latency_req_and_cluster_list_boundaries() {
     // Declared num_out_clusters exceeds remaining bytes -> InvalidParam.
     let bad_out = vec![1, 0x04, 0x01, 0x05, 0x00, 0, 0, 0, 2, 0x19, 0x00];
     assert_eq!(
-        wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Af, af_cmd::REGISTER, bad_out))
-            .responses[0]
+        wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Af, af_cmd::REGISTER, bad_out)
+        )
+        .responses[0]
             .payload,
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
@@ -1930,7 +2117,10 @@ fn swra198_3_2_1_af_delete_endpoint_0_to_255_and_side_effects() {
         &mut server,
         MtFrame::sreq(MtSubsys::Af, af_cmd::DELETE, vec![]),
     );
-    assert_eq!(empty.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        empty.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
 
     // Unregistered endpoint -> Failure (0x01).
     for ep in [0u8, 1, 242, 255] {
@@ -1939,8 +2129,14 @@ fn swra198_3_2_1_af_delete_endpoint_0_to_255_and_side_effects() {
     }
 
     // Register ep 10 and ep 11, bind Inter-PAN to ep 10, add groups to both.
-    assert_eq!(register_endpoint(&mut server, 10, 0x0104, vec![], vec![]), 0);
-    assert_eq!(register_endpoint(&mut server, 11, 0x0104, vec![], vec![]), 0);
+    assert_eq!(
+        register_endpoint(&mut server, 10, 0x0104, vec![], vec![]),
+        0
+    );
+    assert_eq!(
+        register_endpoint(&mut server, 11, 0x0104, vec![], vec![]),
+        0
+    );
     let _ = wire_dispatch(
         &mut server,
         AfInterPanCtlReq {
@@ -1990,15 +2186,24 @@ fn swra198_3_2_1_2_af_data_request_length_boundaries_0_min_max_truncated() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
 
     // Declared data len > remaining bytes -> InvalidParam.
     let mut bad = vec![0x34, 0x12, 1, 1, 0x06, 0x00, 1, 0x30, 30, 5];
     bad.extend_from_slice(&[0xAA; 4]);
-    let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, bad));
-    assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    let out = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, bad),
+    );
+    assert_eq!(
+        out.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
     assert!(out.actions.is_empty());
 
     // Valid payload sizes: 0 (min 10 B), 1, 128, 240 (max fitting in 250 B MT frame).
@@ -2147,7 +2352,10 @@ fn swra198_3_2_1_3_af_data_request_ext_length_boundaries_and_16bit_len() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST_EXT, vec![0x02; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
 
@@ -2160,7 +2368,10 @@ fn swra198_3_2_1_3_af_data_request_ext_length_boundaries_and_16bit_len() {
         &mut server,
         MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST_EXT, bad),
     );
-    assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        out.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
 
     // Valid data lengths: 0 (min 20 B), 128, 230 (max fitting 250 B MT frame) + Inter-PAN dst_pan_id.
     for (data_len, pan_id) in [(0usize, 0x0000u16), (128, 0xFFFF), (230, 0x1234)] {
@@ -2256,7 +2467,10 @@ fn swra198_3_2_1_4_af_data_request_src_rtg_min_len_and_broadcast_addr_mode() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST_SRC_RTG, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Min valid 11 B (0 relays, 0 data) + broadcast address 0xFFFC -> dst_addr_mode 0x0F.
@@ -2284,7 +2498,10 @@ fn swra198_3_2_1_4_af_data_request_src_rtg_min_len_and_broadcast_addr_mode() {
 #[test]
 fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
     let mut server = new_server();
-    assert_eq!(register_endpoint(&mut server, 12, 0xC05E, vec![], vec![]), 0);
+    assert_eq!(
+        register_endpoint(&mut server, 12, 0xC05E, vec![], vec![]),
+        0
+    );
 
     // Empty payload -> InvalidParam.
     assert_eq!(
@@ -2312,7 +2529,10 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::INTER_PAN_CTL, vec![1, bad_ch]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
     for ch in 11u8..=26 {
@@ -2324,9 +2544,9 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
         assert_eq!(server.interpan_channel(), Some(ch));
         assert_eq!(
             out.actions,
-            vec![ZnpAction::InterPanCtl(
-                zigbee_znp::InterPanCtlAction::Set { channel: ch },
-            )]
+            vec![ZnpAction::InterPanCtl(zigbee_znp::InterPanCtlAction::Set {
+                channel: ch
+            },)]
         );
     }
 
@@ -2348,7 +2568,10 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::INTER_PAN_CTL, payload),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
     let reg = wire_dispatch(
         &mut server,
@@ -2363,13 +2586,20 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::INTER_PAN_CTL, payload),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
     let own_pan = server.pan_id().to_le_bytes();
     assert_eq!(
         wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::Af, af_cmd::INTER_PAN_CTL, vec![3, own_pan[0], own_pan[1], 0xFE])
+            MtFrame::sreq(
+                MtSubsys::Af,
+                af_cmd::INTER_PAN_CTL,
+                vec![3, own_pan[0], own_pan[1], 0xFE]
+            )
         )
         .responses[0]
             .payload,
@@ -2378,7 +2608,11 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
     assert_eq!(
         wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::Af, af_cmd::INTER_PAN_CTL, vec![3, own_pan[0], own_pan[1], 1])
+            MtFrame::sreq(
+                MtSubsys::Af,
+                af_cmd::INTER_PAN_CTL,
+                vec![3, own_pan[0], own_pan[1], 1]
+            )
         )
         .responses[0]
             .payload,
@@ -2410,7 +2644,10 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
             &mut server,
             MtFrame::sreq(MtSubsys::Af, af_cmd::INTER_PAN_CTL, vec![cmd]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 }
 
@@ -2441,7 +2678,10 @@ fn swra198_3_2_2_1_af_data_confirm_codec_roundtrip_and_truncation() {
         }
     );
     for len in 0..=2 {
-        assert_eq!(AfDataConfirm::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            AfDataConfirm::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
 }
 
@@ -2478,7 +2718,10 @@ fn swra198_3_2_2_3_af_incoming_msg_with_and_without_zstack3_tail_and_borrowed_re
     // Borrowed ref exact buffer vs minus-1 buffer.
     let req_len = msg_with_tail.as_ref().payload_len();
     let mut exact = vec![0u8; req_len];
-    assert_eq!(msg_with_tail.as_ref().encode_payload_into(&mut exact), Ok(req_len));
+    assert_eq!(
+        msg_with_tail.as_ref().encode_payload_into(&mut exact),
+        Ok(req_len)
+    );
     assert_eq!(exact, f2.payload);
 
     let mut short = vec![0u8; req_len - 1];
@@ -2492,7 +2735,10 @@ fn swra198_3_2_2_3_af_incoming_msg_with_and_without_zstack3_tail_and_borrowed_re
 
     // Truncation at every offset < 17 header bytes.
     for len in 0..17 {
-        assert_eq!(AfIncomingMsg::decode(&f1.payload[..len]), Err(CodecError::Truncated));
+        assert_eq!(
+            AfIncomingMsg::decode(&f1.payload[..len]),
+            Err(CodecError::Truncated)
+        );
     }
 }
 
@@ -2548,7 +2794,10 @@ fn swra198_3_2_2_4_af_incoming_msg_ext_all_addr_modes_and_borrowed_encode_errors
         Err(FrameError::PayloadTooLong(251))
     );
     for len in 0..27 {
-        assert_eq!(AfIncomingMsgExt::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            AfIncomingMsgExt::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
 }
 
@@ -2611,7 +2860,10 @@ fn swra198_3_12_1_1_zdo_nwk_addr_req_length_boundaries_0_9_10_11() {
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NWK_ADDR_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
     for len in [10usize, 11] {
@@ -2639,7 +2891,10 @@ fn swra198_3_12_1_2_zdo_ieee_addr_req_length_boundaries_0_3_4_5() {
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::IEEE_ADDR_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
     for len in [4usize, 5] {
@@ -2667,7 +2922,10 @@ fn swra198_3_12_1_3_zdo_node_desc_req_local_mismatch_remote_and_truncated() {
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NODE_DESC_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
 
@@ -2686,27 +2944,44 @@ fn swra198_3_12_1_3_zdo_node_desc_req_local_mismatch_remote_and_truncated() {
     assert_eq!(areq.payload[5], 0x00); // Coordinator
     assert_eq!(areq.payload[6], 0x40); // 2.4 GHz band
     assert_eq!(areq.payload[7], 0x8F); // MAC cap flags
-    assert_eq!(u16::from_le_bytes([areq.payload[13], areq.payload[14]]), 0x2C41);
+    assert_eq!(
+        u16::from_le_bytes([areq.payload[13], areq.payload[14]]),
+        0x2C41
+    );
     assert!(local.actions.is_empty());
 
     // Local dst=0x0000 with mismatched nwk_addr_of_interest=0x1234 -> 0x81 (ZDO_DEVICE_NOT_FOUND).
     let mismatch = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NODE_DESC_REQ, vec![0, 0, 0x34, 0x12]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::NODE_DESC_REQ,
+            vec![0, 0, 0x34, 0x12],
+        ),
     );
     assert_eq!(mismatch.responses[1].payload[2], 0x81);
     assert_eq!(
-        u16::from_le_bytes([mismatch.responses[1].payload[3], mismatch.responses[1].payload[4]]),
+        u16::from_le_bytes([
+            mismatch.responses[1].payload[3],
+            mismatch.responses[1].payload[4]
+        ]),
         0x1234
     );
 
     // Remote dst=0x1234 -> SendZdo action.
     let remote = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::NODE_DESC_REQ, vec![0x34, 0x12, 0x34, 0x12]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::NODE_DESC_REQ,
+            vec![0x34, 0x12, 0x34, 0x12],
+        ),
     );
     assert_eq!(remote.responses.len(), 1);
-    assert_eq!(remote.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        remote.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert_eq!(
         remote.actions,
         vec![ZnpAction::SendZdo {
@@ -2724,7 +2999,10 @@ fn swra198_3_12_1_4_zdo_power_desc_req_local_mismatch_remote_and_truncated() {
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::POWER_DESC_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Local 0x0000 / 0x0000 -> 7-byte ZDO_POWER_DESC_RSP with 0xC110.
@@ -2737,19 +3015,30 @@ fn swra198_3_12_1_4_zdo_power_desc_req_local_mismatch_remote_and_truncated() {
     assert_eq!(areq.cmd1, zdo_cmd::POWER_DESC_RSP);
     assert_eq!(areq.payload.len(), 7);
     assert_eq!(areq.payload[2], ZnpStatus::Success.as_u8());
-    assert_eq!(u16::from_le_bytes([areq.payload[5], areq.payload[6]]), 0xC110);
+    assert_eq!(
+        u16::from_le_bytes([areq.payload[5], areq.payload[6]]),
+        0xC110
+    );
 
     // Local mismatch -> 0x81.
     let mismatch = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::POWER_DESC_REQ, vec![0, 0, 0x78, 0x56]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::POWER_DESC_REQ,
+            vec![0, 0, 0x78, 0x56],
+        ),
     );
     assert_eq!(mismatch.responses[1].payload[2], 0x81);
 
     // Remote -> SendZdo(0x0003).
     let remote = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::POWER_DESC_REQ, vec![0x78, 0x56, 0x78, 0x56]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::POWER_DESC_REQ,
+            vec![0x78, 0x56, 0x78, 0x56],
+        ),
     );
     assert_eq!(
         remote.actions,
@@ -2774,7 +3063,10 @@ fn swra198_3_12_1_5_zdo_simple_desc_req_local_active_inactive_invalid_ep_and_rem
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Active endpoint 1 -> Success + full descriptor.
@@ -2794,7 +3086,11 @@ fn swra198_3_12_1_5_zdo_simple_desc_req_local_active_inactive_invalid_ep_and_rem
     for ep in [2u8, 240, 242] {
         let out = wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, vec![0, 0, 0, 0, ep]),
+            MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::SIMPLE_DESC_REQ,
+                vec![0, 0, 0, 0, ep],
+            ),
         );
         assert_eq!(out.responses[1].payload[2], 0x83, "ep={ep}");
     }
@@ -2803,7 +3099,11 @@ fn swra198_3_12_1_5_zdo_simple_desc_req_local_active_inactive_invalid_ep_and_rem
     for ep in [0u8, 241, 243, 255] {
         let out = wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, vec![0, 0, 0, 0, ep]),
+            MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::SIMPLE_DESC_REQ,
+                vec![0, 0, 0, 0, ep],
+            ),
         );
         assert_eq!(out.responses[1].payload[2], 0x82, "ep={ep}");
     }
@@ -2811,14 +3111,22 @@ fn swra198_3_12_1_5_zdo_simple_desc_req_local_active_inactive_invalid_ep_and_rem
     // Local mismatch -> 0x81.
     let mismatch = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, vec![0, 0, 0x11, 0x22, 1]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::SIMPLE_DESC_REQ,
+            vec![0, 0, 0x11, 0x22, 1],
+        ),
     );
     assert_eq!(mismatch.responses[1].payload[2], 0x81);
 
     // Remote -> SendZdo(0x0004).
     let remote = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::SIMPLE_DESC_REQ, vec![0x11, 0x22, 0x11, 0x22, 1]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::SIMPLE_DESC_REQ,
+            vec![0x11, 0x22, 0x11, 0x22, 1],
+        ),
     );
     assert_eq!(
         remote.actions,
@@ -2837,7 +3145,10 @@ fn swra198_3_12_1_6_zdo_active_ep_req_local_sorted_eps_mismatch_remote_and_trunc
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::ACTIVE_EP_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // 0 endpoints initially.
@@ -2848,27 +3159,44 @@ fn swra198_3_12_1_6_zdo_active_ep_req_local_sorted_eps_mismatch_remote_and_trunc
     assert_eq!(empty.responses[1].payload, vec![0, 0, 0, 0, 0, 0]);
 
     // Register out of order -> returned sorted ascending.
-    assert_eq!(register_endpoint(&mut server, 242, 0xA1E0, vec![], vec![]), 0);
+    assert_eq!(
+        register_endpoint(&mut server, 242, 0xA1E0, vec![], vec![]),
+        0
+    );
     assert_eq!(register_endpoint(&mut server, 1, 0x0104, vec![], vec![]), 0);
-    assert_eq!(register_endpoint(&mut server, 11, 0x0104, vec![], vec![]), 0);
+    assert_eq!(
+        register_endpoint(&mut server, 11, 0x0104, vec![], vec![]),
+        0
+    );
 
     let populated = wire_dispatch(
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::ACTIVE_EP_REQ, vec![0, 0, 0, 0]),
     );
-    assert_eq!(populated.responses[1].payload, vec![0, 0, 0, 0, 0, 3, 1, 11, 242]);
+    assert_eq!(
+        populated.responses[1].payload,
+        vec![0, 0, 0, 0, 0, 3, 1, 11, 242]
+    );
 
     // Local mismatch -> 0x81.
     let mismatch = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::ACTIVE_EP_REQ, vec![0, 0, 0x99, 0x88]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::ACTIVE_EP_REQ,
+            vec![0, 0, 0x99, 0x88],
+        ),
     );
     assert_eq!(mismatch.responses[1].payload[2], 0x81);
 
     // Remote -> SendZdo(0x0005).
     let remote = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::ACTIVE_EP_REQ, vec![0x99, 0x88, 0x99, 0x88]),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::ACTIVE_EP_REQ,
+            vec![0x99, 0x88, 0x99, 0x88],
+        ),
     );
     assert_eq!(
         remote.actions,
@@ -2882,8 +3210,14 @@ fn swra198_3_12_1_6_zdo_active_ep_req_local_sorted_eps_mismatch_remote_and_trunc
 #[test]
 fn swra198_3_12_1_7_zdo_match_desc_req_profile_wildcard_in_out_broadcast_and_truncated() {
     let mut server = new_server();
-    assert_eq!(register_endpoint(&mut server, 1, 0x0104, vec![0x0006], vec![0x0019]), 0);
-    assert_eq!(register_endpoint(&mut server, 2, 0xC05E, vec![0x1000], vec![]), 0);
+    assert_eq!(
+        register_endpoint(&mut server, 1, 0x0104, vec![0x0006], vec![0x0019]),
+        0
+    );
+    assert_eq!(
+        register_endpoint(&mut server, 2, 0xC05E, vec![0x1000], vec![]),
+        0
+    );
 
     // Truncated 0..=7 bytes -> InvalidParam.
     for len in 0..=7 {
@@ -2891,21 +3225,30 @@ fn swra198_3_12_1_7_zdo_match_desc_req_profile_wildcard_in_out_broadcast_and_tru
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MATCH_DESC_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Truncated in-cluster list and truncated out-cluster list -> InvalidParam.
     let bad_in = vec![0, 0, 0, 0, 0x04, 0x01, 2, 0x06, 0x00, 0];
     assert_eq!(
-        wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MATCH_DESC_REQ, bad_in))
-            .responses[0]
+        wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MATCH_DESC_REQ, bad_in)
+        )
+        .responses[0]
             .payload,
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
     let bad_out = vec![0, 0, 0, 0, 0x04, 0x01, 0, 2, 0x19, 0x00];
     assert_eq!(
-        wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MATCH_DESC_REQ, bad_out))
-            .responses[0]
+        wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MATCH_DESC_REQ, bad_out)
+        )
+        .responses[0]
             .payload,
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
@@ -2945,8 +3288,14 @@ fn swra198_3_12_1_14_zdo_bind_req_every_addr_mode_0x00_to_0xff_and_exact_lengths
         if len > 13 {
             p[13] = 0x01;
         }
-        let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p));
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        let out = wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p),
+        );
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
     let mut p16 = vec![0u8; 16];
@@ -2968,8 +3317,14 @@ fn swra198_3_12_1_14_zdo_bind_req_every_addr_mode_0x00_to_0xff_and_exact_lengths
     for len in 16..=22 {
         let mut p = vec![0u8; len];
         p[13] = 0x03;
-        let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p));
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        let out = wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p),
+        );
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
     let mut p23 = vec![0u8; 23];
@@ -2994,7 +3349,10 @@ fn swra198_3_12_1_14_zdo_bind_req_every_addr_mode_0x00_to_0xff_and_exact_lengths
         }
         let mut p = vec![0u8; 23];
         p[13] = mode;
-        let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p));
+        let out = wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::BIND_REQ, p),
+        );
         assert_eq!(
             out.responses[0].payload,
             vec![ZnpStatus::InvalidParam.as_u8()],
@@ -3026,8 +3384,11 @@ fn swra198_3_12_1_15_zdo_unbind_req_every_addr_mode_0x00_to_0xff_and_exact_lengt
     let mut p22 = vec![0u8; 22];
     p22[13] = 0x03;
     assert_eq!(
-        wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::UNBIND_REQ, p22))
-            .responses[0]
+        wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::UNBIND_REQ, p22)
+        )
+        .responses[0]
             .payload,
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
@@ -3053,8 +3414,14 @@ fn swra198_3_12_1_15_zdo_unbind_req_every_addr_mode_0x00_to_0xff_and_exact_lengt
         }
         let mut p = vec![0u8; 23];
         p[13] = mode;
-        let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::UNBIND_REQ, p));
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        let out = wire_dispatch(
+            &mut server,
+            MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::UNBIND_REQ, p),
+        );
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 }
 
@@ -3067,13 +3434,22 @@ fn swra198_3_12_1_17_to_19_zdo_mgmt_lqi_rtg_bind_req_length_boundaries_0_2_3_4()
         zdo_cmd::MGMT_BIND_REQ,
     ] {
         for len in 0..=2 {
-            let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0; len]));
-            assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+            let out = wire_dispatch(
+                &mut server,
+                MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0; len]),
+            );
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::InvalidParam.as_u8()]
+            );
             assert!(out.actions.is_empty());
         }
         for len in [3usize, 4] {
             let payload = vec![0x33; len];
-            let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, cmd1, payload.clone()));
+            let out = wire_dispatch(
+                &mut server,
+                MtFrame::sreq(MtSubsys::Zdo, cmd1, payload.clone()),
+            );
             assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
             assert_eq!(
                 out.actions,
@@ -3094,7 +3470,10 @@ fn swra198_3_12_1_20_zdo_mgmt_leave_req_length_boundaries_0_10_11_12() {
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_LEAVE_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
     for len in [11usize, 12] {
@@ -3122,7 +3501,10 @@ fn swra198_3_12_1_22_zdo_mgmt_permit_join_req_length_boundaries_and_255_clamp() 
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_PERMIT_JOIN_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
 
@@ -3158,11 +3540,16 @@ fn swra198_3_12_1_23_zdo_mgmt_nwk_update_req_remaps_cmd1_0x37_to_ota_cluster_0x0
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_NWK_UPDATE_REQ, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
 
-    let payload = vec![0xFC, 0xFF, 0x0F, 0x00, 0x80, 0x00, 0x00, 0xFE, 0x01, 0x00, 0x00];
+    let payload = vec![
+        0xFC, 0xFF, 0x0F, 0x00, 0x80, 0x00, 0x00, 0xFE, 0x01, 0x00, 0x00,
+    ];
     let out = wire_dispatch(
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_NWK_UPDATE_REQ, payload.clone()),
@@ -3186,7 +3573,10 @@ fn swra198_3_12_1_25_zdo_startup_from_app_new_vs_restored_and_truncation() {
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::STARTUP_FROM_APP, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out.actions.is_empty());
     }
 
@@ -3197,16 +3587,25 @@ fn swra198_3_12_1_25_zdo_startup_from_app_new_vs_restored_and_truncation() {
     );
     assert_eq!(fresh.responses[0].payload, vec![0x01]);
     assert_eq!(server.device_state(), ZdoDeviceState::CoordStarting);
-    assert!(matches!(fresh.actions.as_slice(), [ZnpAction::FormNetwork { .. }]));
+    assert!(matches!(
+        fresh.actions.as_slice(),
+        [ZnpAction::FormNetwork { .. }]
+    ));
 
     // NV_BDBNODEISONANETWORK = [0] -> still 0x01.
     server.nv_mut().set_osal(NV_BDBNODEISONANETWORK, &[0x00]);
-    let zero = wire_dispatch(&mut server, ZdoStartupFromAppReq { start_delay: 0 }.to_frame());
+    let zero = wire_dispatch(
+        &mut server,
+        ZdoStartupFromAppReq { start_delay: 0 }.to_frame(),
+    );
     assert_eq!(zero.responses[0].payload, vec![0x01]);
 
     // NV_BDBNODEISONANETWORK = [1] -> 0x00 (RestoredNetworkState).
     server.nv_mut().set_osal(NV_BDBNODEISONANETWORK, &[0x01]);
-    let restored = wire_dispatch(&mut server, ZdoStartupFromAppReq { start_delay: 0 }.to_frame());
+    let restored = wire_dispatch(
+        &mut server,
+        ZdoStartupFromAppReq { start_delay: 0 }.to_frame(),
+    );
     assert_eq!(restored.responses[0].payload, vec![0x00]);
 }
 
@@ -3217,8 +3616,14 @@ fn swra198_3_12_1_26_zdo_msg_cb_register_and_remove_table_0_to_65_and_wildcard()
     // Truncated 0, 1 bytes -> InvalidParam for both REGISTER and REMOVE.
     for cmd1 in [zdo_cmd::MSG_CB_REGISTER, zdo_cmd::MSG_CB_REMOVE] {
         for len in [0usize, 1] {
-            let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0; len]));
-            assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+            let out = wire_dispatch(
+                &mut server,
+                MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0; len]),
+            );
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::InvalidParam.as_u8()]
+            );
         }
     }
 
@@ -3252,16 +3657,30 @@ fn swra198_3_12_1_26_zdo_msg_cb_register_and_remove_table_0_to_65_and_wildcard()
     // Removing missing cluster -> Failure (0x01).
     let rem_miss = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MSG_CB_REMOVE, 0x9999u16.to_le_bytes().to_vec()),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::MSG_CB_REMOVE,
+            0x9999u16.to_le_bytes().to_vec(),
+        ),
     );
-    assert_eq!(rem_miss.responses[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+    assert_eq!(
+        rem_miss.responses[0].payload,
+        vec![ZnpStatus::Failure.as_u8()]
+    );
 
     // Removing an existing cluster frees a slot, allowing wildcard 0xFFFF registration.
     let rem_ok = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MSG_CB_REMOVE, 0x8000u16.to_le_bytes().to_vec()),
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::MSG_CB_REMOVE,
+            0x8000u16.to_le_bytes().to_vec(),
+        ),
     );
-    assert_eq!(rem_ok.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        rem_ok.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
     assert!(!server.has_zdo_callback(0x8000));
 
     let wild = wire_dispatch(
@@ -3299,7 +3718,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_ADD_GROUP, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
     for len in 0..=2 {
         let f_out = wire_dispatch(
@@ -3314,7 +3736,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
             &mut server,
             MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_REMOVE_GROUP, vec![0; len]),
         );
-        assert_eq!(r_out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            r_out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Fill 64 distinct groups (0..64) -> Success.
@@ -3342,7 +3767,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         }
         .to_frame(),
     );
-    assert_eq!(dup.responses[0].payload, vec![ZnpStatus::DuplicateEntry.as_u8()]);
+    assert_eq!(
+        dup.responses[0].payload,
+        vec![ZnpStatus::DuplicateEntry.as_u8()]
+    );
 
     // 65th distinct group (even on different endpoint) -> MemError (0x10).
     let full = wire_dispatch(
@@ -3370,7 +3798,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         &mut server,
         MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_FIND_GROUP, vec![2, 0x05, 0x01]),
     );
-    assert_eq!(find_miss.responses[0].payload[0], ZnpStatus::Failure.as_u8());
+    assert_eq!(
+        find_miss.responses[0].payload[0],
+        ZnpStatus::Failure.as_u8()
+    );
 
     // Remove missing -> Failure; remove existing -> Success, allowing 65th add on ep 2.
     let rem_miss = wire_dispatch(
@@ -3381,7 +3812,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         }
         .to_frame(),
     );
-    assert_eq!(rem_miss.responses[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+    assert_eq!(
+        rem_miss.responses[0].payload,
+        vec![ZnpStatus::Failure.as_u8()]
+    );
 
     let rem_ok = wire_dispatch(
         &mut server,
@@ -3391,7 +3825,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         }
         .to_frame(),
     );
-    assert_eq!(rem_ok.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        rem_ok.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
 
     let add_after = wire_dispatch(
         &mut server,
@@ -3402,7 +3839,10 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         }
         .to_frame(),
     );
-    assert_eq!(add_after.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        add_after.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
+    );
 }
 
 #[test]
@@ -3430,7 +3870,10 @@ fn swra198_3_12_1_48_zdo_ext_nwk_info_before_and_after_network_formed() {
     assert_eq!(info1.pan_id, 0x4321);
     assert_eq!(info1.extended_pan_id, epan);
     assert_eq!(info1.channel, 25);
-    assert_eq!(ZdoExtNwkInfoRsp::decode(&[0; 23]), Err(CodecError::Truncated));
+    assert_eq!(
+        ZdoExtNwkInfoRsp::decode(&[0; 23]),
+        Err(CodecError::Truncated)
+    );
 }
 
 #[test]
@@ -3443,7 +3886,10 @@ fn swra198_3_12_2_22_zdo_state_change_ind_all_device_states_0x00_to_0x0a_and_inv
         assert_eq!(frame.cmd_type, MtCmdType::Areq);
         assert_eq!(frame.subsys, MtSubsys::Zdo);
         assert_eq!(frame.cmd1, zdo_cmd::STATE_CHANGE_IND);
-        assert_eq!(ZdoStateChangeInd::decode(&frame.payload).unwrap().state, raw);
+        assert_eq!(
+            ZdoStateChangeInd::decode(&frame.payload).unwrap().state,
+            raw
+        );
         assert_eq!(server.device_state(), state);
     }
     for invalid in 0x0Bu8..=0xFF {
@@ -3477,7 +3923,10 @@ fn swra198_3_12_2_23_zdo_end_device_annce_ind_codec_and_addr_mgr_update() {
     assert_eq!(lookup.responses[0].payload, 0x3344u16.to_le_bytes());
 
     for len in 0..=12 {
-        assert_eq!(ZdoEndDeviceAnnceInd::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            ZdoEndDeviceAnnceInd::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
 }
 
@@ -3495,7 +3944,10 @@ fn swra198_3_12_2_26_zdo_src_rtg_ind_0_to_16_relays_and_truncation() {
         assert_eq!(ZdoSrcRtgInd::decode(&frame.payload).unwrap(), ind);
     }
     for len in 0..=2 {
-        assert_eq!(ZdoSrcRtgInd::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            ZdoSrcRtgInd::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
     // Claims 2 relays (4 bytes) but only 2 bytes follow.
     assert_eq!(
@@ -3539,7 +3991,10 @@ fn swra198_3_12_2_30_zdo_leave_ind_rejoin_0_vs_1_addr_cleanup_and_truncation() {
     assert_eq!(lookup.responses[0].payload, 0xFFFEu16.to_le_bytes());
 
     for len in 0..=12 {
-        assert_eq!(ZdoLeaveInd::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            ZdoLeaveInd::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
 }
 
@@ -3557,7 +4012,10 @@ fn swra198_3_12_2_31_zdo_msg_cb_incoming_borrowed_encode_and_filtering() {
     };
     assert!(server.build_zdo_msg_cb_incoming(&msg).is_none());
 
-    let _ = wire_dispatch(&mut server, ZdoMsgCbRegisterReq { cluster_id: 0x8002 }.to_frame());
+    let _ = wire_dispatch(
+        &mut server,
+        ZdoMsgCbRegisterReq { cluster_id: 0x8002 }.to_frame(),
+    );
     let frame = server.build_zdo_msg_cb_incoming(&msg).expect("registered");
     assert_eq!(frame.cmd1, zdo_cmd::MSG_CB_INCOMING);
     assert_eq!(ZdoMsgCbIncoming::decode(&frame.payload).unwrap(), msg);
@@ -3586,7 +4044,10 @@ fn swra198_3_12_2_31_zdo_msg_cb_incoming_borrowed_encode_and_filtering() {
         Err(FrameError::PayloadTooLong(251))
     );
     for len in 0..9 {
-        assert_eq!(ZdoMsgCbIncoming::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            ZdoMsgCbIncoming::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
 }
 
@@ -3606,7 +4067,10 @@ fn swra198_3_12_2_32_zdo_tc_dev_ind_and_3_12_2_33_permit_join_ind_and_rsp() {
 
     let pj_ind = server.build_zdo_permit_join_ind(180);
     assert_eq!(pj_ind.cmd1, zdo_cmd::PERMIT_JOIN_IND);
-    assert_eq!(ZdoPermitJoinInd::decode(&pj_ind.payload).unwrap().duration, 180);
+    assert_eq!(
+        ZdoPermitJoinInd::decode(&pj_ind.payload).unwrap().duration,
+        180
+    );
     assert_eq!(ZdoPermitJoinInd::decode(&[]), Err(CodecError::Truncated));
 
     let pj_rsp = server.build_zdo_mgmt_permit_join_rsp(0x0000, ZnpStatus::Success.as_u8());
@@ -3618,7 +4082,10 @@ fn swra198_3_12_2_32_zdo_tc_dev_ind_and_3_12_2_33_permit_join_ind_and_rsp() {
             status: ZnpStatus::Success.as_u8()
         }
     );
-    assert_eq!(ZdoMgmtPermitJoinRsp::decode(&[0; 2]), Err(CodecError::Truncated));
+    assert_eq!(
+        ZdoMgmtPermitJoinRsp::decode(&[0; 2]),
+        Err(CodecError::Truncated)
+    );
 }
 
 #[test]
@@ -3720,7 +4187,10 @@ fn swra198_3_10_1_1_util_get_device_info_header_and_assoc_list_0_to_118() {
     assert_eq!(info118.assoc_devices[0], 1);
     assert_eq!(info118.assoc_devices[117], 118);
 
-    assert_eq!(UtilGetDeviceInfoRsp::decode(&[0; 13]), Err(CodecError::Truncated));
+    assert_eq!(
+        UtilGetDeviceInfoRsp::decode(&[0; 13]),
+        Err(CodecError::Truncated)
+    );
 }
 
 #[test]
@@ -3751,7 +4221,10 @@ fn swra198_3_10_1_2_util_get_nv_info_with_and_without_precfgkey_and_sec_level() 
     assert_eq!(nv1.status, ZnpStatus::Success.as_u8());
     assert_eq!(nv1.security_level, 0x04);
     assert_eq!(nv1.preconfig_key, key);
-    assert_eq!(UtilGetNvInfoRsp::decode(&[0; 31]), Err(CodecError::Truncated));
+    assert_eq!(
+        UtilGetNvInfoRsp::decode(&[0; 31]),
+        Err(CodecError::Truncated)
+    );
 }
 
 #[test]
@@ -3762,7 +4235,10 @@ fn swra198_3_10_1_10_util_led_control_valid_and_truncated_0_1_bytes() {
             &mut server,
             MtFrame::sreq(MtSubsys::Util, util_cmd::LED_CONTROL, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
     for (led_id, mode) in [(1u8, 0u8), (1, 1), (2, 1), (0xFF, 0xFF)] {
         let out = wire_dispatch(&mut server, UtilLedControlReq { led_id, mode }.to_frame());
@@ -3778,7 +4254,11 @@ fn swra198_3_10_1_19_util_addrmgr_ext_addr_lookup_coord_device_unknown_external_
     for len in 0..=7 {
         let out = wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::Util, util_cmd::ADDRMGR_EXT_ADDR_LOOKUP, vec![0; len]),
+            MtFrame::sreq(
+                MtSubsys::Util,
+                util_cmd::ADDRMGR_EXT_ADDR_LOOKUP,
+                vec![0; len],
+            ),
         );
         assert_eq!(out.responses[0].payload, 0xFFFEu16.to_le_bytes());
     }
@@ -3804,7 +4284,10 @@ fn swra198_3_10_1_19_util_addrmgr_ext_addr_lookup_coord_device_unknown_external_
 
     let unknown = wire_dispatch(
         &mut server,
-        UtilAddrMgrExtAddrLookupReq { ext_addr: [0xEE; 8] }.to_frame(),
+        UtilAddrMgrExtAddrLookupReq {
+            ext_addr: [0xEE; 8],
+        }
+        .to_frame(),
     );
     assert_eq!(unknown.responses[0].payload, 0xFFFEu16.to_le_bytes());
 
@@ -3876,13 +4359,19 @@ fn swra198_3_10_1_25_util_assoc_find_device_index_bounds_telemetry_and_truncated
 
     // Out-of-range index 1 and 255 -> not_found().
     for idx in [1u8, 255] {
-        let out = wire_dispatch(&mut server, UtilAssocFindDeviceReq { number: idx }.to_frame());
+        let out = wire_dispatch(
+            &mut server,
+            UtilAssocFindDeviceReq { number: idx }.to_frame(),
+        );
         assert_eq!(
             UtilAssocFindDeviceRsp::decode(&out.responses[0].payload).unwrap(),
             UtilAssocFindDeviceRsp::not_found()
         );
     }
-    assert_eq!(UtilAssocFindDeviceRsp::decode(&[0; 27]), Err(CodecError::Truncated));
+    assert_eq!(
+        UtilAssocFindDeviceRsp::decode(&[0; 27]),
+        Err(CodecError::Truncated)
+    );
 }
 
 #[test]
@@ -3895,7 +4384,11 @@ fn swra198_3_10_1_26_util_assoc_get_with_address_ieee_first_nwk_fallback_and_tru
     for len in 0..=9 {
         let out = wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::Util, util_cmd::ASSOC_GET_WITH_ADDRESS, vec![0; len]),
+            MtFrame::sreq(
+                MtSubsys::Util,
+                util_cmd::ASSOC_GET_WITH_ADDRESS,
+                vec![0; len],
+            ),
         );
         assert_eq!(
             UtilAssocFindDeviceRsp::decode(&out.responses[0].payload).unwrap(),
@@ -3909,10 +4402,16 @@ fn swra198_3_10_1_26_util_assoc_get_with_address_ieee_first_nwk_fallback_and_tru
     p_ieee[8..10].copy_from_slice(&0xFFFEu16.to_le_bytes());
     let out1 = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Util, util_cmd::ASSOC_GET_WITH_ADDRESS, p_ieee.to_vec()),
+        MtFrame::sreq(
+            MtSubsys::Util,
+            util_cmd::ASSOC_GET_WITH_ADDRESS,
+            p_ieee.to_vec(),
+        ),
     );
     assert_eq!(
-        UtilAssocFindDeviceRsp::decode(&out1.responses[0].payload).unwrap().short_addr,
+        UtilAssocFindDeviceRsp::decode(&out1.responses[0].payload)
+            .unwrap()
+            .short_addr,
         0x2468
     );
 
@@ -3921,10 +4420,16 @@ fn swra198_3_10_1_26_util_assoc_get_with_address_ieee_first_nwk_fallback_and_tru
     p_nwk[8..10].copy_from_slice(&0x2468u16.to_le_bytes());
     let out2 = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::Util, util_cmd::ASSOC_GET_WITH_ADDRESS, p_nwk.to_vec()),
+        MtFrame::sreq(
+            MtSubsys::Util,
+            util_cmd::ASSOC_GET_WITH_ADDRESS,
+            p_nwk.to_vec(),
+        ),
     );
     assert_eq!(
-        UtilAssocFindDeviceRsp::decode(&out2.responses[0].payload).unwrap().short_addr,
+        UtilAssocFindDeviceRsp::decode(&out2.responses[0].payload)
+            .unwrap()
+            .short_addr,
         0x2468
     );
 
@@ -3948,9 +4453,16 @@ fn swra198_3_13_1_5_app_cnf_bdb_start_commissioning_all_modes_and_truncation() {
     let mut server = new_server();
     let empty = wire_dispatch(
         &mut server,
-        MtFrame::sreq(MtSubsys::AppCnf, app_cnf_cmd::BDB_START_COMMISSIONING, vec![]),
+        MtFrame::sreq(
+            MtSubsys::AppCnf,
+            app_cnf_cmd::BDB_START_COMMISSIONING,
+            vec![],
+        ),
     );
-    assert_eq!(empty.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        empty.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
     assert!(empty.actions.is_empty());
 
     // INITIALIZATION (0x00) -> FormNetwork.
@@ -3962,7 +4474,10 @@ fn swra198_3_13_1_5_app_cnf_bdb_start_commissioning_all_modes_and_truncation() {
         .to_frame(),
     );
     assert_eq!(init.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-    assert!(matches!(init.actions.as_slice(), [ZnpAction::FormNetwork { .. }]));
+    assert!(matches!(
+        init.actions.as_slice(),
+        [ZnpAction::FormNetwork { .. }]
+    ));
 
     // TOUCHLINK (0x01) -> Success, no FormNetwork/StartNetworkSteering.
     let tl = wire_dispatch(
@@ -4019,7 +4534,10 @@ fn swra198_3_13_1_6_app_cnf_bdb_set_channel_primary_secondary_nv_fault_and_trunc
             &mut server,
             MtFrame::sreq(MtSubsys::AppCnf, app_cnf_cmd::BDB_SET_CHANNEL, vec![0; len]),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Primary channel mask with multiple bits (ch 20 + ch 25) -> selects lowest set channel (20).
@@ -4035,7 +4553,10 @@ fn swra198_3_13_1_6_app_cnf_bdb_set_channel_primary_secondary_nv_fault_and_trunc
     assert_eq!(ok.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert_eq!(server.primary_channel_mask(), mask);
     assert_eq!(server.channel(), 20);
-    assert_eq!(server.nv().get_osal(NV_CHANLIST), Some(mask.to_le_bytes().to_vec()));
+    assert_eq!(
+        server.nv().get_osal(NV_CHANLIST),
+        Some(mask.to_le_bytes().to_vec())
+    );
 
     // Secondary channel mask does NOT modify primary channel or NV_CHANLIST.
     let sec = wire_dispatch(
@@ -4060,7 +4581,10 @@ fn swra198_3_13_1_6_app_cnf_bdb_set_channel_primary_secondary_nv_fault_and_trunc
         }
         .to_frame(),
     );
-    assert_eq!(fault.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        fault.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
     assert_eq!(server.primary_channel_mask(), mask);
     assert_eq!(server.channel(), 20);
 }
@@ -4072,7 +4596,9 @@ fn swra198_3_13_1_7_app_cnf_bdb_add_installcode_format01_all_4_lengths_crc_and_b
 
     // Valid BDB install code lengths: 6+2=8, 8+2=10, 12+2=14, 16+2=18 bytes.
     for body_len in [6usize, 8, 12, 16] {
-        let body: Vec<u8> = (0..body_len).map(|i| (i as u8).wrapping_mul(11) ^ 0x3C).collect();
+        let body: Vec<u8> = (0..body_len)
+            .map(|i| (i as u8).wrapping_mul(11) ^ 0x3C)
+            .collect();
         let crc = crc16_x25(&body);
         let mut code = body.clone();
         code.extend_from_slice(&crc.to_le_bytes());
@@ -4108,7 +4634,10 @@ fn swra198_3_13_1_7_app_cnf_bdb_add_installcode_format01_all_4_lengths_crc_and_b
             }
             .to_frame(),
         );
-        assert_eq!(out_bad.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out_bad.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
         assert!(out_bad.actions.is_empty());
     }
 
@@ -4145,9 +4674,16 @@ fn swra198_3_13_1_7_app_cnf_bdb_add_installcode_format02_derived_key_and_reserve
     for len in 0..=9 {
         let out = wire_dispatch(
             &mut server,
-            MtFrame::sreq(MtSubsys::AppCnf, app_cnf_cmd::BDB_ADD_INSTALLCODE, vec![0x02; len]),
+            MtFrame::sreq(
+                MtSubsys::AppCnf,
+                app_cnf_cmd::BDB_ADD_INSTALLCODE,
+                vec![0x02; len],
+            ),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Format 0x02 (derived key): exact 16 bytes -> Success; 15 or 17 bytes -> InvalidParam.
@@ -4181,7 +4717,10 @@ fn swra198_3_13_1_7_app_cnf_bdb_add_installcode_format02_derived_key_and_reserve
             }
             .to_frame(),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Reserved formats 0x00, 0x03, 0xFF -> InvalidParam.
@@ -4195,7 +4734,10 @@ fn swra198_3_13_1_7_app_cnf_bdb_add_installcode_format02_derived_key_and_reserve
             }
             .to_frame(),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 }
 
@@ -4210,7 +4752,10 @@ fn swra198_3_13_1_8_app_cnf_bdb_set_tc_require_key_exchange_toggle_and_truncatio
             vec![],
         ),
     );
-    assert_eq!(empty.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        empty.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
     assert!(empty.actions.is_empty());
 
     for (raw, expected) in [(0x01u8, true), (0x00, false), (0xFF, true)] {
@@ -4223,7 +4768,10 @@ fn swra198_3_13_1_8_app_cnf_bdb_set_tc_require_key_exchange_toggle_and_truncatio
             ),
         );
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-        assert_eq!(out.actions, vec![ZnpAction::SetTcRequireKeyExchange(expected)]);
+        assert_eq!(
+            out.actions,
+            vec![ZnpAction::SetTcRequireKeyExchange(expected)]
+        );
         assert_eq!(server.tc_require_key_exchange(), expected);
     }
 }
@@ -4239,7 +4787,10 @@ fn swra198_3_13_1_9_app_cnf_bdb_set_join_uses_install_code_key_toggle_and_trunca
             vec![],
         ),
     );
-    assert_eq!(empty.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    assert_eq!(
+        empty.responses[0].payload,
+        vec![ZnpStatus::InvalidParam.as_u8()]
+    );
     assert!(empty.actions.is_empty());
 
     for (raw, expected) in [(0x01u8, true), (0x00, false), (0x42, true)] {
@@ -4252,7 +4803,10 @@ fn swra198_3_13_1_9_app_cnf_bdb_set_join_uses_install_code_key_toggle_and_trunca
             ),
         );
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-        assert_eq!(out.actions, vec![ZnpAction::SetJoinUsesInstallCodeKey(expected)]);
+        assert_eq!(
+            out.actions,
+            vec![ZnpAction::SetJoinUsesInstallCodeKey(expected)]
+        );
         assert_eq!(server.join_uses_install_code_key(), expected);
     }
 }
@@ -4348,7 +4902,11 @@ fn swra198_3_9_sapi_read_configuration_existing_missing_virtual_clamp_and_trunca
     );
     assert_eq!(
         fault.responses[0].payload,
-        vec![ZnpStatus::NvOperFailed.as_u8(), NV_APS_LINK_KEY_TABLE as u8, 0]
+        vec![
+            ZnpStatus::NvOperFailed.as_u8(),
+            NV_APS_LINK_KEY_TABLE as u8,
+            0
+        ]
     );
 }
 
@@ -4362,7 +4920,10 @@ fn swra198_3_9_sapi_write_configuration_boundaries_osal_sync_and_nv_fault() {
             &mut server,
             MtFrame::sreq(MtSubsys::Sapi, sapi_cmd::WRITE_CONFIGURATION, payload),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
     }
 
     // Valid write to NV_PANID (0x83) and NV_CHANLIST (0x84) syncs server state.
@@ -4406,7 +4967,10 @@ fn swra198_3_9_sapi_write_configuration_boundaries_osal_sync_and_nv_fault() {
         }
         .to_frame(),
     );
-    assert_eq!(fault.responses[0].payload, vec![ZnpStatus::NvOperFailed.as_u8()]);
+    assert_eq!(
+        fault.responses[0].payload,
+        vec![ZnpStatus::NvOperFailed.as_u8()]
+    );
     assert_eq!(server.pan_id(), 0x5566);
 }
 
@@ -4419,30 +4983,32 @@ fn swra198_3_14_1_1_gp_data_req_and_3_14_1_2_gp_sec_rsp_sreq_vs_areq_and_unknown
         &mut server,
         MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]),
     );
-    assert_eq!(sreq_data.responses[0].payload, vec![ZnpStatus::BufferFull.as_u8()]);
-    assert!(
-        wire_dispatch(
-            &mut server,
-            MtFrame::areq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01])
-        )
-        .responses
-        .is_empty()
+    assert_eq!(
+        sreq_data.responses[0].payload,
+        vec![ZnpStatus::BufferFull.as_u8()]
     );
+    assert!(wire_dispatch(
+        &mut server,
+        MtFrame::areq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01])
+    )
+    .responses
+    .is_empty());
 
     // GP_SEC_RSP (0x02) SREQ -> Success (0x00); AREQ -> no SRSP.
     let sreq_sec = wire_dispatch(
         &mut server,
         MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 24]),
     );
-    assert_eq!(sreq_sec.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-    assert!(
-        wire_dispatch(
-            &mut server,
-            MtFrame::areq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00])
-        )
-        .responses
-        .is_empty()
+    assert_eq!(
+        sreq_sec.responses[0].payload,
+        vec![ZnpStatus::Success.as_u8()]
     );
+    assert!(wire_dispatch(
+        &mut server,
+        MtFrame::areq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00])
+    )
+    .responses
+    .is_empty());
 
     // Unknown GP SREQ cmd1 -> RpcError(COMMAND_ID_NOT_SUPPORTED).
     for cmd1 in [0x00u8, 0x06, 0xFF] {
@@ -4522,7 +5088,10 @@ fn swra198_3_14_2_3_gp_data_ind_ref_wire_layout_length_boundaries_and_errors() {
 
     // Truncated 0..=35 bytes -> Truncated.
     for len in 0..36 {
-        assert_eq!(GpDataIndRef::decode(&vec![0; len]), Err(CodecError::Truncated));
+        assert_eq!(
+            GpDataIndRef::decode(&vec![0; len]),
+            Err(CodecError::Truncated)
+        );
     }
 
     // BufferTooSmall on exact - 1.
@@ -4551,7 +5120,9 @@ fn swra198_3_8_set_network_formed_nv_nib_key_seq_fc_and_fault_closed_semantics()
     let mut active_info = [0u8; 17];
     active_info[0] = 7;
     active_info[1..17].copy_from_slice(&key);
-    server.nv_mut().set_osal(NV_NWK_ACTIVE_KEY_INFO, &active_info);
+    server
+        .nv_mut()
+        .set_osal(NV_NWK_ACTIVE_KEY_INFO, &active_info);
     let mut sec_mat = [0u8; 12];
     sec_mat[0..4].copy_from_slice(&0x0001_0000u32.to_le_bytes());
     sec_mat[4..12].copy_from_slice(&epan);
@@ -4584,7 +5155,10 @@ fn swra198_3_8_set_network_formed_nv_nib_key_seq_fc_and_fault_closed_semantics()
         u32::from_le_bytes([nwk_key[17], nwk_key[18], nwk_key[19], nwk_key[20]]),
         0x0001_0000
     );
-    assert_eq!(server.nv().get_osal(NV_NWK_ALTERN_KEY_INFO), Some(active_info.to_vec()));
+    assert_eq!(
+        server.nv().get_osal(NV_NWK_ALTERN_KEY_INFO),
+        Some(active_info.to_vec())
+    );
 
     // Now inject a transient read fault on EX_NWK_SEC_MATERIAL_TABLE and call set_network_formed again:
     // it must fail closed and NOT overwrite NV_NWKKEY with a zeroed frame counter.

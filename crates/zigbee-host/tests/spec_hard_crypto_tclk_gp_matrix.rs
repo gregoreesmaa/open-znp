@@ -341,7 +341,13 @@ fn build_unsecured_rejoin_req_spinel(
     let mut nwk = nwk_hdr.encode();
     let cmd = build_rejoin_request_cmd(&RejoinRequestCmd { capability });
     nwk.extend_from_slice(&cmd);
-    build_mac_data_spinel(PAN_ID, Addr::Short(COORD_SHORT), Addr::Short(src_short), seq, &nwk)
+    build_mac_data_spinel(
+        PAN_ID,
+        Addr::Short(COORD_SHORT),
+        Addr::Short(src_short),
+        seq,
+        &nwk,
+    )
 }
 
 fn incoming_aps_fc_of(host: &ZigbeeHost, ieee: u64) -> Option<u32> {
@@ -454,12 +460,7 @@ fn tclk_dual_key_cartesian_matrix_sweep() {
                     MatrixCmd::UpdateDevice,
                     MatrixCmd::UnknownCmd,
                 ] {
-                    for rx_key in [
-                        RxKey::Verified,
-                        RxKey::Pending,
-                        RxKey::Ic,
-                        RxKey::WellKnown,
-                    ] {
+                    for rx_key in [RxKey::Verified, RxKey::Pending, RxKey::Ic, RxKey::WellKnown] {
                         cases_run += 1;
                         let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
                         cfg.tc_require_key_exchange = false;
@@ -1060,13 +1061,19 @@ fn tclk_timeouts_eviction_frame_type_across_all_three_topologies() {
         other => panic!("unexpected FFD assoc event: {other:?}"),
     };
     let _ = host
-        .handle_spinel_rx(&build_data_req_spinel(Addr::Extended(FFD_IEEE), 2), T0 + 10_000)
+        .handle_spinel_rx(
+            &build_data_req_spinel(Addr::Extended(FFD_IEEE), 2),
+            T0 + 10_000,
+        )
         .expect("FFD poll");
     let _ = host.tick(T0 + 20_000);
 
     // Topology 2: Direct Sleepy SED (cap = 0x80: RFD + rx_on_when_idle=0 + alloc_addr).
     let sed_assoc = build_assoc_req_spinel(SED_IEEE, 0x80, 3);
-    let sed_short = match host.handle_spinel_rx(&sed_assoc, T0 + 30_000).expect("SED assoc") {
+    let sed_short = match host
+        .handle_spinel_rx(&sed_assoc, T0 + 30_000)
+        .expect("SED assoc")
+    {
         HostEvent::AssociationResponded {
             assigned_short,
             status,
@@ -1079,10 +1086,16 @@ fn tclk_timeouts_eviction_frame_type_across_all_three_topologies() {
     };
     // Poll twice to drain Association Response + Transport-Key(NWK).
     let _ = host
-        .handle_spinel_rx(&build_data_req_spinel(Addr::Extended(SED_IEEE), 4), T0 + 40_000)
+        .handle_spinel_rx(
+            &build_data_req_spinel(Addr::Extended(SED_IEEE), 4),
+            T0 + 40_000,
+        )
         .expect("SED poll 1");
     let _ = host
-        .handle_spinel_rx(&build_data_req_spinel(Addr::Extended(SED_IEEE), 5), T0 + 50_000)
+        .handle_spinel_rx(
+            &build_data_req_spinel(Addr::Extended(SED_IEEE), 5),
+            T0 + 50_000,
+        )
         .expect("SED poll 2");
     let _ = host.tick(T0 + 60_000);
     assert!(
@@ -1143,7 +1156,10 @@ fn tclk_timeouts_eviction_frame_type_across_all_three_topologies() {
         }
     }
 
-    assert!(saw_ffd_leave, "Direct FFD timeout must emit immediate NWK Leave");
+    assert!(
+        saw_ffd_leave,
+        "Direct FFD timeout must emit immediate NWK Leave"
+    );
     assert!(
         !saw_sed_immediate_leave,
         "Direct sleepy SED timeout must NOT transmit NWK Leave immediately"
@@ -1331,8 +1347,12 @@ fn adversarial_multihop_update_device_spoofing_preserves_victim_tclk_and_fc() {
         device_short: VICTIM_SHORT,
         status: UpdateDeviceStatus::DeviceLeft,
     };
-    let aps_a2 =
-        build_unencrypted_aps_cmd(2, true, ApsDeliveryMode::Unicast, &upd_left_wrong_parent.encode());
+    let aps_a2 = build_unencrypted_aps_cmd(
+        2,
+        true,
+        ApsDeliveryMode::Unicast,
+        &upd_left_wrong_parent.encode(),
+    );
     let rx_a2 = build_nwk_data_spinel(
         ROUTER_A_SHORT,
         ROUTER_A_SHORT,
@@ -1521,7 +1541,7 @@ fn deferred_tc_rejoin_promotion_ttl_expiry_out_of_order_and_roaming_sed() {
         SED_NEW_SHORT,  // NWK originator = SED's new short addr
         COORD_SHORT,
         Some(SED_IEEE),
-        ROUTER_B_IEEE,  // NWK aux src = relaying Router B
+        ROUTER_B_IEEE, // NWK aux src = relaying Router B
         11,
         0,
         &aps_vk,
@@ -1807,7 +1827,11 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
         host.handle_spinel_rx(&wrong_pan, T0 + 10_000),
         Ok(HostEvent::IgnoredMacFrame(FrameType::Data))
     );
-    assert_eq!(snap_full(&host), baseline, "A1 wrong PAN must have zero side effects");
+    assert_eq!(
+        snap_full(&host),
+        baseline,
+        "A1 wrong PAN must have zero side effects"
+    );
 
     // A2: Unsecured NWK Data frame -> SecurityNotEnabled.
     let mut fcf_unsec = NwkFrameControl::data_secured();
@@ -1836,7 +1860,11 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
         host.handle_spinel_rx(&unsec_data_rx, T0 + 20_000),
         Err(HostError::Nwk(NwkError::SecurityNotEnabled))
     );
-    assert_eq!(snap_full(&host), baseline, "A2 unsecured NWK Data must have zero side effects");
+    assert_eq!(
+        snap_full(&host),
+        baseline,
+        "A2 unsecured NWK Data must have zero side effects"
+    );
 
     // A3: Unsecured NWK Command (non-Rejoin, e.g. NWK Leave) -> SecurityNotEnabled.
     let mut fcf_cmd_unsec = NwkFrameControl::command_secured();
@@ -1869,7 +1897,11 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
         host.handle_spinel_rx(&unsec_leave_rx, T0 + 30_000),
         Err(HostError::Nwk(NwkError::SecurityNotEnabled))
     );
-    assert_eq!(snap_full(&host), baseline, "A3 unsecured NWK Leave must have zero side effects");
+    assert_eq!(
+        snap_full(&host),
+        baseline,
+        "A3 unsecured NWK Leave must have zero side effects"
+    );
 
     // A4: NWK Aux KeyId confusion (DataKey / KeyTransportKey / KeyLoadKey on NWK layer).
     for bad_kt in [
@@ -1898,7 +1930,11 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
             Err(HostError::Nwk(NwkError::InvalidKeyType(bad_kt as u8))),
             "A4 NWK KeyId confusion ({bad_kt:?}) must fail InvalidKeyType"
         );
-        assert_eq!(snap_full(&host), baseline, "A4 NWK KeyId confusion must have zero side effects");
+        assert_eq!(
+            snap_full(&host),
+            baseline,
+            "A4 NWK KeyId confusion must have zero side effects"
+        );
     }
 
     // A5: NWK Aux wrong key_seq_num -> InvalidKeySeqNum.
@@ -1916,7 +1952,11 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
         host.handle_spinel_rx(&bad_seq_rx, T0 + 50_000),
         Err(HostError::Nwk(NwkError::InvalidKeySeqNum(1)))
     );
-    assert_eq!(snap_full(&host), baseline, "A5 wrong NWK key_seq_num must have zero side effects");
+    assert_eq!(
+        snap_full(&host),
+        baseline,
+        "A5 wrong NWK key_seq_num must have zero side effects"
+    );
 
     // A6: Tampered NWK MIC -> AuthFailed.
     let mut tampered_nwk = nwk_enc.clone();
@@ -1932,7 +1972,11 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
         host.handle_spinel_rx(&tampered_nwk_rx, T0 + 60_000),
         Err(HostError::Nwk(NwkError::Crypto(CcmError::AuthFailed)))
     );
-    assert_eq!(snap_full(&host), baseline, "A6 tampered NWK MIC must have zero side effects");
+    assert_eq!(
+        snap_full(&host),
+        baseline,
+        "A6 tampered NWK MIC must have zero side effects"
+    );
 
     // --- Group B: Post-NWK-decrypt / APS-layer downgrade & spoofing mutations ---
     // Track Router B / Router A / Victim NWK FCs independently; assert Victim's NWK FC,
@@ -2099,12 +2143,8 @@ fn cross_layer_security_downgrade_mutator_zero_side_effect_oracle() {
 
     // B5: Non-unicast APS commands (Broadcast delivery mode / Broadcast NWK dst) for
     //     Update-Device, Request-Key, and Verify-Key.
-    let bcast_upd = build_unencrypted_aps_cmd(
-        13,
-        false,
-        ApsDeliveryMode::Broadcast,
-        &upd_fake.encode(),
-    );
+    let bcast_upd =
+        build_unencrypted_aps_cmd(13, false, ApsDeliveryMode::Broadcast, &upd_fake.encode());
     let rx_b5a = build_nwk_data_spinel(
         ROUTER_A_SHORT,
         ROUTER_A_SHORT,
@@ -2268,13 +2308,7 @@ fn ccm_star_tamper_output_buffer_scrubbing_nwk_aps_gp() {
     *enc_aps.last_mut().unwrap() ^= 0x01; // tamper MIC
     let mut aps_out = [0xBBu8; 64];
     assert_eq!(
-        decrypt_aps_command_payload_into(
-            &enc_aps,
-            aps_hdr_len,
-            &VERIFIED_TCLK,
-            None,
-            &mut aps_out
-        ),
+        decrypt_aps_command_payload_into(&enc_aps, aps_hdr_len, &VERIFIED_TCLK, None, &mut aps_out),
         Err(ApsZclError::Crypto(CcmError::AuthFailed))
     );
     assert!(
@@ -2574,7 +2608,10 @@ fn install_code_join_storm_preemption_and_full_tclk_completion() {
             }
         }
     }
-    assert!(saw_confirm, "Confirm-Key(SUCCESS) must be emitted under promoted TCLK");
+    assert!(
+        saw_confirm,
+        "Confirm-Key(SUCCESS) must be emitted under promoted TCLK"
+    );
 }
 
 /// `13-0402-13` §10.1: `bdbJoinUsesInstallCodeKey = true` MUST be enforced across ALL 4
@@ -2892,9 +2929,17 @@ fn gp_four_quadrant_nonces_sec_levels_2_and_3_with_tamper_zeroization() {
     let payload = [0x11u8, 0x22, 0x33, 0x44, 0x55];
 
     let quadrants = [
-        (GpAppId::SrcId, GpDirection::FromZgpd, GP_CCM_SECURITY_CONTROL),
+        (
+            GpAppId::SrcId,
+            GpDirection::FromZgpd,
+            GP_CCM_SECURITY_CONTROL,
+        ),
         (GpAppId::SrcId, GpDirection::ToZgpd, GP_CCM_SECURITY_CONTROL),
-        (GpAppId::Ieee, GpDirection::FromZgpd, GP_CCM_SECURITY_CONTROL),
+        (
+            GpAppId::Ieee,
+            GpDirection::FromZgpd,
+            GP_CCM_SECURITY_CONTROL,
+        ),
         (
             GpAppId::Ieee,
             GpDirection::ToZgpd,
@@ -3120,13 +3165,7 @@ fn gp_ieee_wildcard_endpoint_key_transition_and_replay_matrix() {
     let mut full = GpReplayTable::new();
     for i in 0..GP_REPLAY_CAP {
         assert_eq!(
-            full.check_and_update_ep_with_key_type(
-                GpAppId::SrcId,
-                0x1000 + i as u64,
-                0,
-                1,
-                true
-            ),
+            full.check_and_update_ep_with_key_type(GpAppId::SrcId, 0x1000 + i as u64, 0, 1, true),
             Ok(())
         );
     }
@@ -3143,42 +3182,38 @@ fn gp_ieee_wildcard_endpoint_key_transition_and_replay_matrix() {
     //    - Reserved EP 0xF1..=0xFE dropped; wildcard 0x00 / 0xFF accepted
     //    - Unsecured duplicate dropped within GP_DUPLICATE_TIMEOUT_US (2s), accepted after 2s
     let mut host = ZigbeeHost::new(ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL));
-    let send_gp = |host: &mut ZigbeeHost,
-                   dir: GpDirection,
-                   ep: u8,
-                   mac_seq: u8,
-                   now_us: u64|
-     -> HostEvent {
-        let gp = GpFrame {
-            nwk_fcf: 0,
-            frame_type: GpFrameType::Data,
-            auto_commissioning: false,
-            ext_nwk_fcf_present: true,
-            app_id: GpAppId::Ieee,
-            security_level: GpSecurityLevel::NoSecurity,
-            security_key: false,
-            rx_after_tx: false,
-            direction: dir,
-            src_id: None,
-            src_ieee: Some(IEEE_A),
-            endpoint: Some(ep),
-            sec_frame_counter: None,
-            payload_offset: 0,
-            command_id: 0x20,
-            command_payload: &[],
-            mic: None,
+    let send_gp =
+        |host: &mut ZigbeeHost, dir: GpDirection, ep: u8, mac_seq: u8, now_us: u64| -> HostEvent {
+            let gp = GpFrame {
+                nwk_fcf: 0,
+                frame_type: GpFrameType::Data,
+                auto_commissioning: false,
+                ext_nwk_fcf_present: true,
+                app_id: GpAppId::Ieee,
+                security_level: GpSecurityLevel::NoSecurity,
+                security_key: false,
+                rx_after_tx: false,
+                direction: dir,
+                src_id: None,
+                src_ieee: Some(IEEE_A),
+                endpoint: Some(ep),
+                sec_frame_counter: None,
+                payload_offset: 0,
+                command_id: 0x20,
+                command_payload: &[],
+                mic: None,
+            };
+            let mut wire = [0u8; 64];
+            let len = encrypt_gp_frame_into(&gp, &[0u8; 16], &mut wire).expect("GP encode");
+            let rx = build_mac_data_spinel(
+                0xFFFF,
+                Addr::Short(0xFFFF),
+                Addr::Extended(IEEE_A),
+                mac_seq,
+                &wire[..len],
+            );
+            host.handle_spinel_rx(&rx, now_us).expect("GP RX handled")
         };
-        let mut wire = [0u8; 64];
-        let len = encrypt_gp_frame_into(&gp, &[0u8; 16], &mut wire).expect("GP encode");
-        let rx = build_mac_data_spinel(
-            0xFFFF,
-            Addr::Short(0xFFFF),
-            Addr::Extended(IEEE_A),
-            mac_seq,
-            &wire[..len],
-        );
-        host.handle_spinel_rx(&rx, now_us).expect("GP RX handled")
-    };
 
     assert_eq!(
         send_gp(&mut host, GpDirection::ToZgpd, 0x00, 1, 1_000_000),
@@ -3198,7 +3233,13 @@ fn gp_ieee_wildcard_endpoint_key_transition_and_replay_matrix() {
         "Wildcard GP endpoint 0xFF FromZgpd must be accepted"
     );
     assert_eq!(
-        send_gp(&mut host, GpDirection::FromZgpd, 0xFF, 3, 1_000_000 + GP_DUPLICATE_TIMEOUT_US - 1),
+        send_gp(
+            &mut host,
+            GpDirection::FromZgpd,
+            0xFF,
+            3,
+            1_000_000 + GP_DUPLICATE_TIMEOUT_US - 1
+        ),
         HostEvent::IgnoredMacFrame(FrameType::Data),
         "Duplicate unsecured GPDF within gpDuplicateTimeout (2s) must be dropped"
     );

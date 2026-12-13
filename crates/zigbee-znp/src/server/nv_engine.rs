@@ -42,7 +42,12 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     #[inline]
-    pub(super) fn nv_default_len_active(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
+    pub(super) fn nv_default_len_active(
+        &self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+    ) -> Option<usize> {
         if self.is_virtual_nv_deleted(sys_id, item_id, sub_id) {
             None
         } else {
@@ -188,7 +193,13 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     #[inline(never)]
-    pub(super) fn set_nv_if_changed(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) -> bool {
+    pub(super) fn set_nv_if_changed(
+        &mut self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        value: &[u8],
+    ) -> bool {
         if value.len() <= 256 {
             let mut buf = Zeroizing::new([0u8; 257]);
             if let Some(existing_len) = self.nv.get_into(sys_id, item_id, sub_id, &mut buf[..]) {
@@ -438,7 +449,12 @@ const fn nv_default_len(sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> 
 
 /// Populate `out` with the virtual empty-table default for `(sys_id, item_id, sub_id)`,
 /// returning the full default byte length if a virtual default exists.
-pub(super) fn fill_nv_default(sys_id: u8, item_id: u16, sub_id: u16, out: &mut [u8]) -> Option<usize> {
+pub(super) fn fill_nv_default(
+    sys_id: u8,
+    item_id: u16,
+    sub_id: u16,
+    out: &mut [u8],
+) -> Option<usize> {
     let len = nv_default_len(sys_id, item_id, sub_id)?;
     let n = len.min(out.len());
     if sys_id == NV_SYS_ID_OSAL && item_id == NV_APS_LINK_KEY_TABLE && sub_id == NV_OSAL_SUB_ID {

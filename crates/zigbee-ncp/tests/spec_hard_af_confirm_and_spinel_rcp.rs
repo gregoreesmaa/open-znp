@@ -222,7 +222,8 @@ fn build_encrypted_zcl_psdu(
         source_route: None,
     };
     let aux = NwkAuxSecHeader::network_key(nwk_fc, src_ieee, 0);
-    let nwk_buf = encrypt_nwk_frame(&nwk_hdr, &aux, &aps_bytes, &TEST_NWK_KEY).expect("encrypt nwk");
+    let nwk_buf =
+        encrypt_nwk_frame(&nwk_hdr, &aux, &aps_bytes, &TEST_NWK_KEY).expect("encrypt nwk");
     build_mac_data_psdu(pan_id, src_short, nwk_seq, &nwk_buf)
 }
 
@@ -388,9 +389,14 @@ fn build_ready_ncp(ot_meta: bool, channel: u8) -> ZigbeeNcp<InMemoryNvStore> {
         .encode(),
         1_030,
     );
-    for (idx, &(ep, prof)) in [(1u8, PROFILE_HA), (2u8, PROFILE_HA), (3u8, PROFILE_HA), (12u8, PROFILE_ZLL)]
-        .iter()
-        .enumerate()
+    for (idx, &(ep, prof)) in [
+        (1u8, PROFILE_HA),
+        (2u8, PROFILE_HA),
+        (3u8, PROFILE_HA),
+        (12u8, PROFILE_ZLL),
+    ]
+    .iter()
+    .enumerate()
     {
         ncp.feed_znp_bytes(
             &AfRegisterReq {
@@ -423,12 +429,7 @@ fn build_ready_ncp(ot_meta: bool, channel: u8) -> ZigbeeNcp<InMemoryNvStore> {
     ncp
 }
 
-fn add_direct_router<N: NvStore>(
-    ncp: &mut ZigbeeNcp<N>,
-    short: u16,
-    ieee: u64,
-    now_us: u64,
-) {
+fn add_direct_router<N: NvStore>(ncp: &mut ZigbeeNcp<N>, short: u16, ieee: u64, now_us: u64) {
     ncp.host_mut()
         .expect("host formed")
         .import_backup_device(short, ieee, None);
@@ -500,8 +501,7 @@ fn inspect_stream_raw_tx(raw_spinel: &[u8], ot_meta: bool) -> Option<InspectedSt
         Addr::Short(s) => s,
         _ => 0xFFFF,
     };
-    let is_interpan = parsed_mac.payload.len() >= 2
-        && parsed_mac.payload[0..2] == NWK_INTERPAN_FCF;
+    let is_interpan = parsed_mac.payload.len() >= 2 && parsed_mac.payload[0..2] == NWK_INTERPAN_FCF;
 
     let aps_tx = if !is_interpan && parsed_mac.prefix.fcf.frame_type == FrameType::Data {
         decrypt_nwk_frame(parsed_mac.payload, &TEST_NWK_KEY, Some(COORD_IEEE))
@@ -1056,7 +1056,11 @@ impl AfConfirmShadowLedger {
 
 #[test]
 fn chaos_exact_once_af_confirm_conservation_250_events_multi_seed() {
-    for &seed in &[0xCAFE_BABE_0001u64, 0xDEAD_BEEF_0002u64, 0x1337_C0DE_0003u64] {
+    for &seed in &[
+        0xCAFE_BABE_0001u64,
+        0xDEAD_BEEF_0002u64,
+        0x1337_C0DE_0003u64,
+    ] {
         let mut rng = SplitMix64::new(seed);
         let mut ncp = build_ready_ncp(true, HOME_CHANNEL);
         let mut ledger = AfConfirmShadowLedger::new();
@@ -1079,33 +1083,34 @@ fn chaos_exact_once_af_confirm_conservation_250_events_multi_seed() {
         let mut pending_ota_acks: VecDeque<(u16, u8, u8, u16, u16, u8)> = VecDeque::new();
         let mut now_us: u64 = 100_000;
 
-        let drain_spinel = |ncp: &mut ZigbeeNcp<InMemoryNvStore>,
-                            in_flight: &mut VecDeque<u8>,
-                            ota_acks: &mut VecDeque<(u16, u8, u8, u16, u16, u8)>| {
-            for raw in ncp.drain_spinel_tx() {
-                if let Some(insp) = inspect_stream_raw_tx(&raw, true) {
-                    if insp.tid != 0 {
-                        in_flight.push_back(insp.tid);
-                    }
-                    if let Some(aps) = insp.aps_tx {
-                        if aps.aps_frame_type == ApsFrameType::Data
-                            && aps.aps_ack_req
-                            && aps.nwk_dst != 0x0000
-                            && aps.nwk_dst < 0xFFF8
-                        {
-                            ota_acks.push_back((
-                                aps.nwk_dst,
-                                aps.src_ep.unwrap_or(1),
-                                aps.dst_ep.unwrap_or(1),
-                                aps.cluster_id.unwrap_or(CLUSTER_ON_OFF),
-                                aps.profile_id.unwrap_or(PROFILE_HA),
-                                aps.aps_counter,
-                            ));
+        let drain_spinel =
+            |ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+             in_flight: &mut VecDeque<u8>,
+             ota_acks: &mut VecDeque<(u16, u8, u8, u16, u16, u8)>| {
+                for raw in ncp.drain_spinel_tx() {
+                    if let Some(insp) = inspect_stream_raw_tx(&raw, true) {
+                        if insp.tid != 0 {
+                            in_flight.push_back(insp.tid);
+                        }
+                        if let Some(aps) = insp.aps_tx {
+                            if aps.aps_frame_type == ApsFrameType::Data
+                                && aps.aps_ack_req
+                                && aps.nwk_dst != 0x0000
+                                && aps.nwk_dst < 0xFFF8
+                            {
+                                ota_acks.push_back((
+                                    aps.nwk_dst,
+                                    aps.src_ep.unwrap_or(1),
+                                    aps.dst_ep.unwrap_or(1),
+                                    aps.cluster_id.unwrap_or(CLUSTER_ON_OFF),
+                                    aps.profile_id.unwrap_or(PROFILE_HA),
+                                    aps.aps_counter,
+                                ));
+                            }
                         }
                     }
                 }
-            }
-        };
+            };
 
         for step in 0..260usize {
             let ctx = format!("seed={seed:#x} step={step} now={now_us}");
@@ -1270,7 +1275,11 @@ fn chaos_exact_once_af_confirm_conservation_250_events_multi_seed() {
                         ),
                     };
 
-                    let req_ep = if kind == AfRequestKind::InterPan { 12 } else { ep };
+                    let req_ep = if kind == AfRequestKind::InterPan {
+                        12
+                    } else {
+                        ep
+                    };
                     // Ensure key not already pending (for ep=12 Inter-PAN).
                     if ledger.pending.contains_key(&(req_ep, trans_id)) {
                         continue;
@@ -1337,7 +1346,8 @@ fn chaos_exact_once_af_confirm_conservation_250_events_multi_seed() {
                             );
                             let sp = wrap_stream_raw_rx(&psdu, None);
                             let _ = ncp.feed_spinel_frame(&sp, now_us);
-                            ledger.observe_znp_frames(&decode_znp_frames(&ncp.drain_znp_tx()), &ctx);
+                            ledger
+                                .observe_znp_frames(&decode_znp_frames(&ncp.drain_znp_tx()), &ctx);
                             drain_spinel(&mut ncp, &mut in_flight_spinel, &mut pending_ota_acks);
                         }
                     }
@@ -1361,14 +1371,8 @@ fn chaos_exact_once_af_confirm_conservation_250_events_multi_seed() {
                     *fc += 1;
                     let seq = dev_nwk_seq.entry(short).or_insert(10);
                     *seq = seq.wrapping_add(1);
-                    let psdu = build_encrypted_nwk_leave_psdu(
-                        TEST_PAN_ID,
-                        short,
-                        ieee,
-                        *fc,
-                        *seq,
-                        rejoin,
-                    );
+                    let psdu =
+                        build_encrypted_nwk_leave_psdu(TEST_PAN_ID, short, ieee, *fc, *seq, rejoin);
                     let sp = wrap_stream_raw_rx(&psdu, None);
                     let _ = ncp.feed_spinel_frame(&sp, now_us);
                     ledger.observe_znp_frames(&decode_znp_frames(&ncp.drain_znp_tx()), &ctx);
@@ -1564,7 +1568,11 @@ fn af_opt_en_security_0x40_fails_closed_all_request_variants() {
         let rsps = decode_znp_frames(&ncp.drain_znp_tx());
         let cnfs: Vec<AfDataConfirm> = rsps
             .iter()
-            .filter(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+            .filter(|f| {
+                f.cmd_type == MtCmdType::Areq
+                    && f.subsys == MtSubsys::Af
+                    && f.cmd1 == af_cmd::DATA_CONFIRM
+            })
             .map(|f| AfDataConfirm::decode(&f.payload).unwrap())
             .collect();
         assert_eq!(cnfs.len(), 1, "{label}: expected exactly 1 AF_DATA_CONFIRM");
@@ -1636,10 +1644,19 @@ fn af_opt_skip_routing_0x80_exact_mtu_boundary_and_nwk_frame() {
     let insp1 = inspect_stream_raw_tx(&tx1[0], true).expect("valid StreamRaw TX");
     assert!(insp1.psdu.len() <= MAX_PSDU_LEN);
     let aps1 = insp1.aps_tx.expect("decoded NWK/APS");
-    assert!(aps1.has_source_route, "without SKIP_ROUTING must include source route");
-    assert_eq!(aps1.mac_dst, relay2, "first hop must be last relay in source route");
+    assert!(
+        aps1.has_source_route,
+        "without SKIP_ROUTING must include source route"
+    );
+    assert_eq!(
+        aps1.mac_dst, relay2,
+        "first hop must be last relay in source route"
+    );
     // Complete TID
-    let _ = ncp.feed_spinel_frame(&encode_spinel_last_status_3byte(insp1.tid, 0, 0, 0), now_us + 1_000);
+    let _ = ncp.feed_spinel_frame(
+        &encode_spinel_last_status_3byte(insp1.tid, 0, 0, 0),
+        now_us + 1_000,
+    );
     let _ = ncp.drain_znp_tx();
 
     // 2. max_with_sr + 1 WITHOUT skip_routing -> immediate InvalidParam, zero Spinel TX.
@@ -1662,7 +1679,11 @@ fn af_opt_skip_routing_0x80_exact_mtu_boundary_and_nwk_frame() {
     let rsps2 = decode_znp_frames(&ncp.drain_znp_tx());
     let cnf2 = rsps2
         .iter()
-        .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+        .find(|f| {
+            f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+        })
         .map(|f| AfDataConfirm::decode(&f.payload).unwrap())
         .expect("max_with_sr + 1 must emit immediate AF_DATA_CONFIRM");
     assert_eq!(cnf2.status, ZnpStatus::InvalidParam.as_u8());
@@ -1687,13 +1708,26 @@ fn af_opt_skip_routing_0x80_exact_mtu_boundary_and_nwk_frame() {
     );
     let _ = ncp.drain_znp_tx();
     let tx3 = ncp.drain_spinel_tx();
-    assert_eq!(tx3.len(), 1, "max_skip_sr with SKIP_ROUTING must emit 1 Spinel TX");
+    assert_eq!(
+        tx3.len(),
+        1,
+        "max_skip_sr with SKIP_ROUTING must emit 1 Spinel TX"
+    );
     let insp3 = inspect_stream_raw_tx(&tx3[0], true).expect("valid StreamRaw TX");
     assert!(insp3.psdu.len() <= MAX_PSDU_LEN);
     let aps3 = insp3.aps_tx.expect("decoded NWK/APS");
-    assert!(!aps3.has_source_route, "AF_OPT_SKIP_ROUTING must suppress source route");
-    assert_eq!(aps3.mac_dst, dst_short, "AF_OPT_SKIP_ROUTING must transmit directly to dst_short");
-    let _ = ncp.feed_spinel_frame(&encode_spinel_last_status_3byte(insp3.tid, 0, 0, 0), now_us + 1_000);
+    assert!(
+        !aps3.has_source_route,
+        "AF_OPT_SKIP_ROUTING must suppress source route"
+    );
+    assert_eq!(
+        aps3.mac_dst, dst_short,
+        "AF_OPT_SKIP_ROUTING must transmit directly to dst_short"
+    );
+    let _ = ncp.feed_spinel_frame(
+        &encode_spinel_last_status_3byte(insp3.tid, 0, 0, 0),
+        now_us + 1_000,
+    );
     let _ = ncp.drain_znp_tx();
 
     // 4. max_skip_sr + 1 WITH AF_OPT_SKIP_ROUTING (0x80) -> immediate InvalidParam, zero Spinel TX.
@@ -1716,7 +1750,11 @@ fn af_opt_skip_routing_0x80_exact_mtu_boundary_and_nwk_frame() {
     let rsps4 = decode_znp_frames(&ncp.drain_znp_tx());
     let cnf4 = rsps4
         .iter()
-        .find(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+        .find(|f| {
+            f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+        })
         .map(|f| AfDataConfirm::decode(&f.payload).unwrap())
         .expect("max_skip_sr + 1 must emit immediate AF_DATA_CONFIRM");
     assert_eq!(cnf4.status, ZnpStatus::InvalidParam.as_u8());
@@ -1759,7 +1797,10 @@ fn af_trans_id_wraparound_256_and_cross_endpoint_reuse() {
         now_us += 25_000;
         rcp.service_due(&mut ncp, now_us);
         ncp.tick(now_us);
-        ledger.observe_znp_frames(&decode_znp_frames(&ncp.drain_znp_tx()), "wraparound service");
+        ledger.observe_znp_frames(
+            &decode_znp_frames(&ncp.drain_znp_tx()),
+            "wraparound service",
+        );
     }
     ledger.assert_quiescent("300 wraparound requests");
 
@@ -1797,7 +1838,11 @@ fn af_trans_id_wraparound_256_and_cross_endpoint_reuse() {
         ncp.tick(now_us);
         ledger.observe_znp_frames(&decode_znp_frames(&ncp.drain_znp_tx()), "cross-ep tx done");
     }
-    assert_eq!(sent_aps_counters.len(), 3, "all 3 cross-endpoint ACK unicasts must transmit");
+    assert_eq!(
+        sent_aps_counters.len(),
+        3,
+        "all 3 cross-endpoint ACK unicasts must transmit"
+    );
 
     // Deliver OTA APS ACKs in reverse order (ep 3, ep 2, ep 1) and verify exact per-ep resolution.
     let mut fc = 50u32;
@@ -1823,11 +1868,18 @@ fn af_trans_id_wraparound_256_and_cross_endpoint_reuse() {
         let rsps = decode_znp_frames(&ncp.drain_znp_tx());
         let cnfs: Vec<AfDataConfirm> = rsps
             .iter()
-            .filter(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+            .filter(|f| {
+                f.cmd_type == MtCmdType::Areq
+                    && f.subsys == MtSubsys::Af
+                    && f.cmd1 == af_cmd::DATA_CONFIRM
+            })
             .map(|f| AfDataConfirm::decode(&f.payload).unwrap())
             .collect();
         assert_eq!(cnfs.len(), 1);
-        assert_eq!(cnfs[0].endpoint, ep, "APS ACK must resolve exact endpoint {ep}");
+        assert_eq!(
+            cnfs[0].endpoint, ep,
+            "APS ACK must resolve exact endpoint {ep}"
+        );
         assert_eq!(cnfs[0].trans_id, shared_tid);
         assert_eq!(cnfs[0].status, ZnpStatus::Success.as_u8());
         ledger.observe_znp_frames(&rsps, "cross-ep ack");
@@ -1891,7 +1943,10 @@ fn virtual_rcp_16_slot_burst_30_devices_sed_polls_and_concurrent_aps_acks() {
             .encode(),
             now_us,
         );
-        ledger.observe_znp_frames(&decode_znp_frames(&ncp.drain_znp_tx()), "30-dev router burst");
+        ledger.observe_znp_frames(
+            &decode_znp_frames(&ncp.drain_znp_tx()),
+            "30-dev router burst",
+        );
         rcp.pump_ncp_to_rcp(&mut ncp, now_us);
     }
 
@@ -2017,9 +2072,10 @@ fn virtual_rcp_16_slot_burst_30_devices_sed_polls_and_concurrent_aps_acks() {
         rcp.max_queue_depth
     );
     assert!(
-        rcp.tx_history
-            .iter()
-            .any(|t| t.aps_tx.as_ref().is_some_and(|a| a.aps_frame_type == ApsFrameType::Ack)),
+        rcp.tx_history.iter().any(|t| t
+            .aps_tx
+            .as_ref()
+            .is_some_and(|a| a.aps_frame_type == ApsFrameType::Ack)),
         "expected coordinator fire-and-forget APS ACKs (sent {inbound_ack_zcl_sent} ACK-req ZCLs)"
     );
     assert_eq!(
@@ -2039,7 +2095,10 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
         let mut ledger = AfConfirmShadowLedger::new();
 
         // Configure TX power so we verify PhyTxPower restoration in the exact recovery sequence.
-        ncp.feed_znp_bytes(&SysSetTxPowerReq { tx_power: 10 }.to_frame().encode(), 6_000);
+        ncp.feed_znp_bytes(
+            &SysSetTxPowerReq { tx_power: 10 }.to_frame().encode(),
+            6_000,
+        );
         let _ = ncp.drain_znp_tx();
         rcp.pump_ncp_to_rcp(&mut ncp, 6_000);
         // Simulate MG24 clamped PhyTxPower readback (8 dBm).
@@ -2136,7 +2195,10 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
         // Verify all in-flight pending confirms drained with MacChannelAccessFailure.
         let post_reset_znp = decode_znp_frames(&ncp.drain_znp_tx());
         for f in &post_reset_znp {
-            if f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM {
+            if f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+            {
                 let cnf = AfDataConfirm::decode(&f.payload).unwrap();
                 assert_eq!(
                     cnf.status,
@@ -2146,7 +2208,9 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
             }
         }
         ledger.observe_znp_frames(&post_reset_znp, &format!("reset {reset_code}"));
-        ledger.assert_quiescent(&format!("reset {reset_code} drained all in-flight confirms"));
+        ledger.assert_quiescent(&format!(
+            "reset {reset_code} drained all in-flight confirms"
+        ));
 
         // Verify exact ordered recovery sequence on RCP (all TID = 0 already enforced by Virtual RCP!).
         let props: Vec<SpinelProp> = rcp.prop_log.iter().map(|&(_, p)| p).collect();
@@ -2264,7 +2328,11 @@ fn virtual_rcp_hdlc_lite_special_byte_escaping_and_fcs_corruption() {
             decoded.push(res.expect("valid back-to-back HDLC frame").to_vec());
         }
     }
-    assert_eq!(decoded.len(), 2, "back-to-back shared-flag HDLC frames must decode 2 frames");
+    assert_eq!(
+        decoded.len(),
+        2,
+        "back-to-back shared-flag HDLC frames must decode 2 frames"
+    );
     assert_eq!(decoded[0].as_slice(), raw_slice);
     assert_eq!(decoded[1].as_slice(), raw_slice);
 
@@ -2322,7 +2390,11 @@ fn send_interpan_clr(ncp: &mut ZigbeeNcp<InMemoryNvStore>, now_us: u64) {
     let _ = ncp.drain_znp_tx();
 }
 
-fn send_interpan_touchlink_tx(ncp: &mut ZigbeeNcp<InMemoryNvStore>, trans_id: u8, now_us: u64) -> Vec<MtFrame> {
+fn send_interpan_touchlink_tx(
+    ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+    trans_id: u8,
+    now_us: u64,
+) -> Vec<MtFrame> {
     ncp.feed_znp_bytes(
         &AfDataRequestExt {
             dst_addr_mode: 0x0F,
@@ -2399,7 +2471,10 @@ fn interpan_race_matrix_mgmt_nwk_update_9s_expiry_all_channels() {
 
         let mut now_us = 100_000u64;
         // 1. Schedule Mgmt_NWK_Update 9 s channel switch to channel 26.
-        ncp.feed_znp_bytes(&build_mgmt_nwk_update_channel_switch(new_home_ch).encode(), now_us);
+        ncp.feed_znp_bytes(
+            &build_mgmt_nwk_update_channel_switch(new_home_ch).encode(),
+            now_us,
+        );
         let _ = ncp.drain_znp_tx();
         rcp.pump_ncp_to_rcp(&mut ncp, now_us);
         now_us += 10_000;
@@ -2410,7 +2485,11 @@ fn interpan_race_matrix_mgmt_nwk_update_9s_expiry_all_channels() {
         now_us += 1_000_000;
         send_interpan_set(&mut ncp, ip_ch, now_us);
         rcp.pump_ncp_to_rcp(&mut ncp, now_us);
-        assert_eq!(rcp.phy_chan_history, vec![ip_ch], "ip_ch={ip_ch}: must emit PhyChan({ip_ch})");
+        assert_eq!(
+            rcp.phy_chan_history,
+            vec![ip_ch],
+            "ip_ch={ip_ch}: must emit PhyChan({ip_ch})"
+        );
 
         // 3. Queue intra-PAN unicast & broadcast while held -> ZERO intra-PAN may emit on ip_ch!
         let tx_before_intra = rcp.tx_history.len();
@@ -2427,7 +2506,11 @@ fn interpan_race_matrix_mgmt_nwk_update_9s_expiry_all_channels() {
         rcp.pump_ncp_to_rcp(&mut ncp, now_us + 60_000);
         let ip_tx = rcp.tx_history.last().expect("Inter-PAN TX must emit");
         assert!(ip_tx.is_interpan);
-        assert_eq!(ip_tx.channel, Some(ip_ch), "Inter-PAN StreamRaw channel byte must be {ip_ch}");
+        assert_eq!(
+            ip_tx.channel,
+            Some(ip_ch),
+            "Inter-PAN StreamRaw channel byte must be {ip_ch}"
+        );
         rcp.service_due(&mut ncp, now_us + 70_000);
         let _ = ncp.drain_znp_tx();
 
@@ -2603,9 +2686,9 @@ fn interpan_race_matrix_host_disconnect_all_channels() {
         rcp.complete_one_with_status(&mut ncp, SPINEL_STATUS_OK, true, now_us + 5_000);
         let after_dc_znp = decode_znp_frames(&ncp.drain_znp_tx());
         assert!(
-            !after_dc_znp
-                .iter()
-                .any(|f| f.cmd_type == MtCmdType::Areq && f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+            !after_dc_znp.iter().any(|f| f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM),
             "ip_ch={ip_ch}: zero ghost AF_DATA_CONFIRM allowed after on_host_disconnect"
         );
 
@@ -2623,7 +2706,10 @@ fn interpan_race_matrix_host_disconnect_all_channels() {
             let _ = ncp.drain_znp_tx();
         }
         let resumed = &rcp.tx_history[tx_before_resume..];
-        assert!(resumed.len() >= 2, "ip_ch={ip_ch}: intra-PAN queues must resume after disconnect");
+        assert!(
+            resumed.len() >= 2,
+            "ip_ch={ip_ch}: intra-PAN queues must resume after disconnect"
+        );
         for tx in resumed {
             assert!(!tx.is_interpan);
             assert_eq!(tx.channel, Some(HOME_CHANNEL));
@@ -2717,10 +2803,11 @@ fn interpan_race_matrix_clr_and_foreign_no_ack_preserves_own_pan_source_routes()
         let resumed = &rcp.tx_history[tx_before_resume..];
         assert!(resumed.len() >= 2);
         assert!(
-            resumed.iter().any(|tx| tx
-                .aps_tx
-                .as_ref()
-                .is_some_and(|a| a.nwk_dst == dst_short && a.has_source_route && a.mac_dst == relay2)),
+            resumed.iter().any(
+                |tx| tx.aps_tx.as_ref().is_some_and(|a| a.nwk_dst == dst_short
+                    && a.has_source_route
+                    && a.mac_dst == relay2)
+            ),
             "ip_ch={ip_ch}: resumed unicast must still use intact own-PAN source route"
         );
         for tx in resumed {
@@ -2841,7 +2928,11 @@ fn interpan_race_matrix_15_of_15_tid_saturation_all_channels_and_recoveries() {
             let ip_tx = rcp.tx_history.last().unwrap();
             assert!(ip_tx.is_interpan);
             assert_eq!(ip_tx.channel, Some(ip_ch));
-            assert_eq!(ip_tx.tid, freed.tid, "must reuse the exact freed TID {}", freed.tid);
+            assert_eq!(
+                ip_tx.tid, freed.tid,
+                "must reuse the exact freed TID {}",
+                freed.tid
+            );
 
             // Execute recovery path and drain held TIDs so suspended intra-PAN queues can resume.
             now_us += 10_000;

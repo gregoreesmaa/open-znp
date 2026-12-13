@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to `zigbee-host` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-13
+
+Initial public release of the clean-room `#![no_std]` Rust Zigbee 3.0 coordinator and Z-Stack 3.x.0 ZNP Network Co-Processor (NCP) stack for OpenThread Multi-IID Spinel (`IID 1`).
+
+### Added
+- **Four `#![no_std]` workspace crates** (`ieee802154-core`, `zigbee-host`, `zigbee-znp`, `zigbee-ncp`) with `#![forbid(unsafe_code)]` across all protocol logic (`unsafe` confined strictly to `zigbee-ncp::ffi` and the ESP32-S3 allocator shim).
+- **Full Zigbee 3.0 Coordinator Protocol Stack** organized along official specifications (`specs/INDEX.md`):
+  - **IEEE 802.15.4-2015** MAC framing, beacons, association, indirect TX, constant-time AES-128-CCM\* (`aes` + `subtle` + `zeroize`), CRC-16 (`small-crc` option), and OpenThread Multi-IID Spinel / HDLC-Lite (`IID 1`).
+  - **Zigbee PRO (`05-3474-23`)** NWK framing, source routing, cold-boot (`+2 s`) & rate-limited failover MTORR, 15 s Link Status, neighbor tables, End Device Child Aging, APS framing/dedup/fragmentation/tunneling, ZDP/ZDO discovery & management, and NWK/APS CCM\* security.
+  - **Base Device Behavior (`13-0402-13`)** per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`), BDB Install Codes (CRC-16 + AES-MMO-128), and Inter-PAN / Touchlink commissioning with per-frame `PROP_STREAM_RAW` channel metadata.
+  - **Zigbee Green Power (`14-0563-19`)** Stub NWK (`AppId::SrcId` & `AppId::Ieee`), CCM\* `MIC-32`/`ENC-MIC-32` security, persisted `GpReplayTable` + `gp_keys`, and EP 242 GP Proxy Basic (`0x0021`).
+  - **Zigbee Cluster Library (`07-5123-08` r8)** attribute read/report codecs and core lighting/group clusters with `disable_default_response = true`.
+- **Onboard MultiPAN `StormShaper`:**
+  - Two-Gear 9 s BTT sliding-window broadcast governor (`<= 7` multi-hop broadcasts / 9 s).
+  - Absolute-only semantic Groupcast coalescing (100 ms window for `On`/`Off`/`Level`/`Color` while preserving relative `Step`/`Move`/`Toggle`).
+  - State-aware deduplication and paced APS unicast queue with bounded retries and `PendingAfConfirm` (`0xB7 APS_NO_ACK`).
+  - Direct SED `EX_DEVICE_LIST` restore & hardening while keeping `MAX_END_DEVICE_CHILDREN = 0` for new joins.
+- **Z-Stack 3.x.0 ZNP (`SWRA198`) Compatibility:**
+  - Works out of the box with stock **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`)**, including full `coordinator_backup.json` restore and symmetric export.
+- **Security & Persistence Hardening (R10–R37):**
+  - Fail-closed `NV_ITEM_HOST_FC` frame-counter persistence (step=512, TX hard-block at unpersisted delta 960 < +1024 restore jump).
+  - Fail-closed `tclk_seed` persistence and fail-closed NULL NV vtable when `ffi-nv-fallback` is disabled.
+  - `VERIFIED_KEY` NWK-only `Verify-Key` compliance and broadcast `Verify-Key` rejection.
+  - 30-minute coalesced `rx_fc_dirty` flush cadence for ~30x embedded NOR flash wear reduction.
+- **Dual Deployment Targets:**
+  - Host daemon (`zigbee-ncp-host`) with atomic CRC32-verified file-backed NV store and systemd unit.
+  - Prebuilt ESP32-S3 static library (`firmware/esp32s3-zigbee-ncp-shim` -> `libzigbee_ncp.a` + `zigbee_ncp_ffi.h`) for onboard ZBT-2 MultiPAN firmware (`open-multipan`).

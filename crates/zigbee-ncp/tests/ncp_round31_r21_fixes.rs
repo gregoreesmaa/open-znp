@@ -319,10 +319,7 @@ fn r21_z6_2_and_z7_1_inbound_gp_pairing_and_snapshot_dirty() {
         .unwrap();
     let snap2 = decode_snapshot(&snap2_bytes).unwrap();
     assert!(
-        !snap2
-            .gp_keys
-            .iter()
-            .any(|k| k.device_id == 0x1122_3344),
+        !snap2.gp_keys.iter().any(|k| k.device_id == 0x1122_3344),
         "AA11-1: inbound OTA GP Pairing on EP 242 must NOT mutate gp_keys"
     );
 

@@ -362,7 +362,11 @@ fn s1_01_aps_fcf_exhaustive_all_256_bytes_parse_and_rejection_matrix() {
             panic!("FCF 0x{fc:02X} should parse cleanly, got {e:?}");
         });
         assert_eq!(hdr.frame_control_byte(), fc, "FCF roundtrip 0x{fc:02X}");
-        assert_eq!(hdr.encoded_len(), consumed, "consumed == encoded_len for 0x{fc:02X}");
+        assert_eq!(
+            hdr.encoded_len(),
+            consumed,
+            "consumed == encoded_len for 0x{fc:02X}"
+        );
         assert_eq!(hdr.ack_format, ack_fmt);
         assert_eq!(hdr.security, sec);
         assert_eq!(hdr.ack_request, ack_req);
@@ -401,7 +405,9 @@ fn s1_03_aps_fcf_reserved_delivery_mode_01_all_64_bytes_rejected() {
     for fc in 0x00u8..=0xFF {
         if ((fc >> 2) & 0x03) == 0x01 {
             count += 1;
-            let buf = [fc, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B];
+            let buf = [
+                fc, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+            ];
             assert_eq!(
                 ApsHeader::parse(&buf),
                 Err(ApsZclError::InvalidDeliveryMode(1)),
@@ -700,7 +706,10 @@ fn s1_10_aps_header_encoded_len_and_try_encode_into_exact_boundary_all_variants(
     for (hdr, expected_len) in variants {
         assert_eq!(hdr.encoded_len(), expected_len);
         let mut small = vec![0u8; expected_len - 1];
-        assert_eq!(hdr.try_encode_into(&mut small), Err(ApsZclError::BufferTooSmall));
+        assert_eq!(
+            hdr.try_encode_into(&mut small),
+            Err(ApsZclError::BufferTooSmall)
+        );
         let mut exact = vec![0u8; expected_len];
         assert_eq!(hdr.try_encode_into(&mut exact), Ok(expected_len));
         let (parsed, consumed) = ApsHeader::parse(&exact).expect("exact roundtrip");
@@ -783,7 +792,11 @@ fn s1_13_aps_header_parse_truncation_every_offset_ack_variants() {
     let frag_len = build_aps_frag_ack_into(&data_hdr, 0, 0xFF, &mut frag_ack);
     assert_eq!(frag_len, 11);
 
-    for wire in [data_ack.as_slice(), cmd_ack.as_slice(), &frag_ack[..frag_len]] {
+    for wire in [
+        data_ack.as_slice(),
+        cmd_ack.as_slice(),
+        &frag_ack[..frag_len],
+    ] {
         for len in 0..wire.len() {
             assert_eq!(
                 ApsHeader::parse(&wire[..len]),
@@ -804,7 +817,10 @@ fn s1_14_aps_header_constructors_endianness_and_defaults() {
     let g = ApsHeader::groupcast_ha(0xBEEF, 0x02, 0x0006, 0xCD);
     assert!(!g.ack_request);
     assert_eq!(g.dst_endpoint, None);
-    assert_eq!(g.encode(), [0x0C, 0xEF, 0xBE, 0x06, 0x00, 0x04, 0x01, 0x02, 0xCD]);
+    assert_eq!(
+        g.encode(),
+        [0x0C, 0xEF, 0xBE, 0x06, 0x00, 0x04, 0x01, 0x02, 0xCD]
+    );
 
     let z = ApsHeader::zdo(ApsDeliveryMode::Broadcast, ZDO_DEVICE_ANNCE, 0xEF, false);
     assert_eq!(z.encode(), [0x08, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0xEF]);
@@ -877,7 +893,10 @@ fn s1_18_aps_tunnel_data_codec_roundtrip_empty_and_truncation() {
 
     // Truncated 0..=8 bytes
     for len in 0..9 {
-        assert_eq!(parse_aps_tunnel_data(&wire[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            parse_aps_tunnel_data(&wire[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
 }
 
@@ -976,11 +995,15 @@ fn s2_22_aps_frag_ack_block_0_uses_frag_1_and_subsequent_blocks_use_frag_2() {
 fn s2_23_aps_parse_aps_ack_rejects_non_ack_and_accepts_all_ack_formats() {
     let data = ApsHeader::unicast_ha(1, 1, CLUSTER_ON_OFF, 1, true).encode();
     let cmd = ApsHeader::command(2, false, true).encode();
-    let interpan = ApsHeader::interpan(ApsDeliveryMode::Unicast, None, 0x1000, PROFILE_ZLL).encode();
+    let interpan =
+        ApsHeader::interpan(ApsDeliveryMode::Unicast, None, 0x1000, PROFILE_ZLL).encode();
 
     assert_eq!(parse_aps_ack(&data), Err(ApsZclError::InvalidFrameType(0)));
     assert_eq!(parse_aps_ack(&cmd), Err(ApsZclError::InvalidFrameType(1)));
-    assert_eq!(parse_aps_ack(&interpan), Err(ApsZclError::InvalidFrameType(3)));
+    assert_eq!(
+        parse_aps_ack(&interpan),
+        Err(ApsZclError::InvalidFrameType(3))
+    );
 
     let data_ack = build_aps_ack(&ApsHeader::unicast_ha(1, 2, CLUSTER_ON_OFF, 3, true));
     let cmd_ack = build_aps_ack(&ApsHeader::command(4, false, true));
@@ -1069,14 +1092,8 @@ fn s2_26_aps_host_rx_broadcast_data_with_ack_request_true_suppresses_ack() {
         }
         .encode();
         aps.extend_from_slice(&[0x11, 0x01, 0x02]);
-        let rx = build_device_nwk_data_spinel(
-            dev_short,
-            dev_ieee,
-            dst,
-            0xFFFF,
-            1 + idx as u32,
-            &aps,
-        );
+        let rx =
+            build_device_nwk_data_spinel(dev_short, dev_ieee, dst, 0xFFFF, 1 + idx as u32, &aps);
         let _ = host
             .handle_spinel_rx(&rx, 10_000_000 + (idx as u64) * 100_000)
             .expect("broadcast rx ok");
@@ -1152,7 +1169,8 @@ fn s2_28_aps_host_rx_incoming_data_ack_matches_in_flight_unicast() {
         .expect("unicast transmitted");
 
     let ack_wire = build_aps_ack(&sent.aps_hdr);
-    let rx = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &ack_wire);
+    let rx =
+        build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &ack_wire);
     let ev = host.handle_spinel_rx(&rx, 10_060_000).expect("ack rx ok");
     assert_eq!(
         ev,
@@ -1193,7 +1211,14 @@ fn s2_29_aps_host_rx_incoming_data_ack_mismatched_counter_or_cluster_unmatched()
         aps_cnt.wrapping_add(1),
         true,
     ));
-    let rx1 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &bad_cnt_ack);
+    let rx1 = build_device_nwk_data_spinel(
+        dev_short,
+        dev_ieee,
+        COORD_SHORT,
+        COORD_SHORT,
+        1,
+        &bad_cnt_ack,
+    );
     let ev1 = host.handle_spinel_rx(&rx1, 10_060_000).expect("rx1");
     assert_eq!(
         ev1,
@@ -1212,8 +1237,14 @@ fn s2_29_aps_host_rx_incoming_data_ack_mismatched_counter_or_cluster_unmatched()
         aps_cnt,
         true,
     ));
-    let rx2 =
-        build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &bad_cluster_ack);
+    let rx2 = build_device_nwk_data_spinel(
+        dev_short,
+        dev_ieee,
+        COORD_SHORT,
+        COORD_SHORT,
+        2,
+        &bad_cluster_ack,
+    );
     let ev2 = host.handle_spinel_rx(&rx2, 10_070_000).expect("rx2");
     assert_eq!(
         ev2,
@@ -1247,7 +1278,8 @@ fn s2_30_aps_host_rx_command_ack_does_not_match_in_flight_data() {
     let _ = drain_tx(&mut host, 10_000_000);
 
     let cmd_ack = build_aps_ack(&ApsHeader::command(aps_cnt, false, true));
-    let rx = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &cmd_ack);
+    let rx =
+        build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &cmd_ack);
     let ev = host.handle_spinel_rx(&rx, 10_060_000).expect("cmd ack rx");
     assert_eq!(
         ev,
@@ -1264,8 +1296,10 @@ fn s2_31_aps_host_rx_interpan_frame_on_normal_nwk_data_rejected() {
     let mut host = new_test_host();
     let dev_short = 0x2008u16;
     let dev_ieee = 0x0015_8D00_2008_0001u64;
-    let interpan = ApsHeader::interpan(ApsDeliveryMode::Unicast, None, 0x1000, PROFILE_ZLL).encode();
-    let rx = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &interpan);
+    let interpan =
+        ApsHeader::interpan(ApsDeliveryMode::Unicast, None, 0x1000, PROFILE_ZLL).encode();
+    let rx =
+        build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &interpan);
     let err = host
         .handle_spinel_rx(&rx, 10_000_000)
         .expect_err("InterPan inside normal NWK Data must fail");
@@ -1465,7 +1499,9 @@ fn s3_37_aps_frag_w1_single_block_total_blocks_1_fast_path_and_dup_reject() {
         }
     );
     let tx1 = drain_tx(&mut host, 10_000_000);
-    assert!(tx1.iter().any(|f| f.aps_hdr.frame_type == ApsFrameType::Ack));
+    assert!(tx1
+        .iter()
+        .any(|f| f.aps_hdr.frame_type == ApsFrameType::Ack));
 
     // Retransmit same 1-block transaction -> DuplicateApsFrame + re-ACK
     let rx2 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &aps);
@@ -1478,7 +1514,9 @@ fn s3_37_aps_frag_w1_single_block_total_blocks_1_fast_path_and_dup_reject() {
         }
     );
     let tx2 = drain_tx(&mut host, 10_200_000);
-    assert!(tx2.iter().any(|f| f.aps_hdr.frame_type == ApsFrameType::Ack));
+    assert!(tx2
+        .iter()
+        .any(|f| f.aps_hdr.frame_type == ApsFrameType::Ack));
 }
 
 #[test]
@@ -1486,7 +1524,14 @@ fn s3_38_aps_frag_w1_total_blocks_0_rejected_no_ack() {
     let mut host = new_test_host();
     let dev_short = 0x3004u16;
     let dev_ieee = 0x0015_8D00_3004_0001u64;
-    let aps = build_frag_aps(ApsDeliveryMode::Unicast, 0x40, true, 1, 0, &[0x11, 0x01, 0x01]);
+    let aps = build_frag_aps(
+        ApsDeliveryMode::Unicast,
+        0x40,
+        true,
+        1,
+        0,
+        &[0x11, 0x01, 0x01],
+    );
     let rx = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &aps);
     assert_eq!(
         host.handle_spinel_rx(&rx, 10_000_000),
@@ -1545,7 +1590,14 @@ fn s3_41_aps_frag_w1_ack_request_false_rejected_no_ack() {
     let mut host = new_test_host();
     let dev_short = 0x3007u16;
     let dev_ieee = 0x0015_8D00_3007_0001u64;
-    let aps = build_frag_aps(ApsDeliveryMode::Unicast, 0x46, false, 1, 2, &[0x11, 0x01, 0x01]);
+    let aps = build_frag_aps(
+        ApsDeliveryMode::Unicast,
+        0x46,
+        false,
+        1,
+        2,
+        &[0x11, 0x01, 0x01],
+    );
     let rx = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &aps);
     assert_eq!(
         host.handle_spinel_rx(&rx, 10_000_000),
@@ -1561,14 +1613,16 @@ fn s3_42_aps_frag_w1_broadcast_and_groupcast_rejected_no_ack() {
     let dev_ieee = 0x0015_8D00_3008_0001u64;
 
     let bcast_aps = build_frag_aps(ApsDeliveryMode::Broadcast, 0x47, true, 1, 2, &[0x11, 0x01]);
-    let rx1 = build_device_nwk_data_spinel(dev_short, dev_ieee, NWK_BCAST_RX_ON, 0xFFFF, 1, &bcast_aps);
+    let rx1 =
+        build_device_nwk_data_spinel(dev_short, dev_ieee, NWK_BCAST_RX_ON, 0xFFFF, 1, &bcast_aps);
     assert_eq!(
         host.handle_spinel_rx(&rx1, 10_000_000),
         Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader))
     );
 
     let grp_aps = build_frag_aps(ApsDeliveryMode::Group, 0x48, true, 1, 2, &[0x11, 0x01]);
-    let rx2 = build_device_nwk_data_spinel(dev_short, dev_ieee, NWK_BCAST_RX_ON, 0xFFFF, 2, &grp_aps);
+    let rx2 =
+        build_device_nwk_data_spinel(dev_short, dev_ieee, NWK_BCAST_RX_ON, 0xFFFF, 2, &grp_aps);
     assert_eq!(
         host.handle_spinel_rx(&rx2, 10_100_000),
         Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader))
@@ -1588,7 +1642,9 @@ fn s3_43_aps_frag_w1_orphan_subsequent_block_without_block_0_dropped_no_ack() {
     let dev_ieee = 0x0015_8D00_3009_0001u64;
     let aps = build_frag_aps(ApsDeliveryMode::Unicast, 0x49, true, 2, 1, &[0xAA, 0xBB]);
     let rx = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &aps);
-    let ev = host.handle_spinel_rx(&rx, 10_000_000).expect("orphan handled");
+    let ev = host
+        .handle_spinel_rx(&rx, 10_000_000)
+        .expect("orphan handled");
     assert_eq!(ev, HostEvent::IgnoredMacFrame(FrameType::Data));
     assert!(
         drain_tx(&mut host, 10_000_000).is_empty(),
@@ -1604,20 +1660,37 @@ fn s3_44_aps_frag_w1_out_of_window_block_2_dropped_no_ack_then_recovery() {
     host.import_backup_device(dev_short, dev_ieee, None);
 
     // Block 0 (total=3)
-    let aps0 = build_frag_aps(ApsDeliveryMode::Unicast, 0x50, true, 1, 3, &[0x11, 0x01, 0x01]);
+    let aps0 = build_frag_aps(
+        ApsDeliveryMode::Unicast,
+        0x50,
+        true,
+        1,
+        3,
+        &[0x11, 0x01, 0x01],
+    );
     let rx0 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &aps0);
     assert!(matches!(
         host.handle_spinel_rx(&rx0, 10_000_000).expect("blk0"),
-        HostEvent::ApsFragmentReceived { block_number: 0, .. }
+        HostEvent::ApsFragmentReceived {
+            block_number: 0,
+            ..
+        }
     ));
     let _ = drain_tx(&mut host, 10_000_000);
 
     // Out-of-window block 2 while expecting 1 -> dropped with NO ACK (§2.2.8.4.5.4)
     let aps2_early = build_frag_aps(ApsDeliveryMode::Unicast, 0x50, true, 2, 2, &[0x33, 0x34]);
-    let rx_early =
-        build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &aps2_early);
+    let rx_early = build_device_nwk_data_spinel(
+        dev_short,
+        dev_ieee,
+        COORD_SHORT,
+        COORD_SHORT,
+        2,
+        &aps2_early,
+    );
     assert_eq!(
-        host.handle_spinel_rx(&rx_early, 10_100_000).expect("early blk2"),
+        host.handle_spinel_rx(&rx_early, 10_100_000)
+            .expect("early blk2"),
         HostEvent::IgnoredMacFrame(FrameType::Data)
     );
     assert!(drain_tx(&mut host, 10_100_000).is_empty());
@@ -1627,11 +1700,21 @@ fn s3_44_aps_frag_w1_out_of_window_block_2_dropped_no_ack_then_recovery() {
     let rx1 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 3, &aps1);
     assert!(matches!(
         host.handle_spinel_rx(&rx1, 10_200_000).expect("blk1"),
-        HostEvent::ApsFragmentReceived { block_number: 1, .. }
+        HostEvent::ApsFragmentReceived {
+            block_number: 1,
+            ..
+        }
     ));
     let _ = drain_tx(&mut host, 10_200_000);
 
-    let rx2 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 4, &aps2_early);
+    let rx2 = build_device_nwk_data_spinel(
+        dev_short,
+        dev_ieee,
+        COORD_SHORT,
+        COORD_SHORT,
+        4,
+        &aps2_early,
+    );
     assert_eq!(
         host.handle_spinel_rx(&rx2, 10_300_000).expect("blk2"),
         HostEvent::ZclFrame {
@@ -1650,15 +1733,24 @@ fn s3_45_aps_frag_w1_duplicate_block_0_re_acks_when_expecting_block_1() {
     let dev_ieee = 0x0015_8D00_300B_0001u64;
     host.import_backup_device(dev_short, dev_ieee, None);
 
-    let aps0 = build_frag_aps(ApsDeliveryMode::Unicast, 0x51, true, 1, 3, &[0x11, 0x01, 0xAA]);
+    let aps0 = build_frag_aps(
+        ApsDeliveryMode::Unicast,
+        0x51,
+        true,
+        1,
+        3,
+        &[0x11, 0x01, 0xAA],
+    );
     let rx0 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 1, &aps0);
     let _ = host.handle_spinel_rx(&rx0, 10_000_000).expect("blk0");
     let _ = drain_tx(&mut host, 10_000_000);
 
     // Retransmit block 0 (simulating lost ACK for block 0)
-    let rx0_dup = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &aps0);
+    let rx0_dup =
+        build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 2, &aps0);
     assert_eq!(
-        host.handle_spinel_rx(&rx0_dup, 10_100_000).expect("dup blk0"),
+        host.handle_spinel_rx(&rx0_dup, 10_100_000)
+            .expect("dup blk0"),
         HostEvent::DuplicateApsFrame {
             src_addr: dev_short,
             aps_counter: 0x51,
@@ -1889,7 +1981,14 @@ fn s3_50_aps_frag_w1_payload_overflow_exceeds_max_payload_clears_slot() {
     let chunk = [0xAAu8; 65];
     for i in 0u8..3 {
         let (frag, blk_field) = if i == 0 { (1u8, 4u8) } else { (2u8, i) };
-        let aps = build_frag_aps(ApsDeliveryMode::Unicast, 0x56, true, frag, blk_field, &chunk);
+        let aps = build_frag_aps(
+            ApsDeliveryMode::Unicast,
+            0x56,
+            true,
+            frag,
+            blk_field,
+            &chunk,
+        );
         let rx = build_device_nwk_data_spinel(
             dev_short,
             dev_ieee,
@@ -1916,7 +2015,8 @@ fn s3_50_aps_frag_w1_payload_overflow_exceeds_max_payload_clears_slot() {
     let rx3_again =
         build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 5, &aps3);
     assert_eq!(
-        host.handle_spinel_rx(&rx3_again, 10_250_000).expect("orphan after clear"),
+        host.handle_spinel_rx(&rx3_again, 10_250_000)
+            .expect("orphan after clear"),
         HostEvent::IgnoredMacFrame(FrameType::Data)
     );
 }
@@ -1958,7 +2058,11 @@ fn s4_51_zdo_nwk_addr_req_coord_single_response_exact_12_bytes() {
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_NWK_ADDR_RSP))
         .expect("NWK_addr_rsp");
-    assert_eq!(f.aps_payload.len(), 12, "§2.4.4.2.1 single response is exactly 12 bytes");
+    assert_eq!(
+        f.aps_payload.len(),
+        12,
+        "§2.4.4.2.1 single response is exactly 12 bytes"
+    );
     let rsp = AddrRsp::parse(&f.aps_payload).expect("parse AddrRsp");
     assert_eq!(rsp.tsn, 0x11);
     assert_eq!(rsp.status, ZDO_STATUS_SUCCESS);
@@ -2208,8 +2312,21 @@ fn s4_56_zdo_nwk_addr_req_truncated_0_to_10_bytes_rejected() {
         assert_eq!(NwkAddrReq::parse(&valid[..len]), Err(ApsZclError::TooShort));
     }
     let mut host = new_test_host();
-    let aps = build_zdo_req_aps(ApsDeliveryMode::Unicast, ZDO_NWK_ADDR_REQ, 1, true, &valid[..10]);
-    let rx = build_device_nwk_data_spinel(0x4006, 0x0015_8D00_4006_0001, COORD_SHORT, COORD_SHORT, 1, &aps);
+    let aps = build_zdo_req_aps(
+        ApsDeliveryMode::Unicast,
+        ZDO_NWK_ADDR_REQ,
+        1,
+        true,
+        &valid[..10],
+    );
+    let rx = build_device_nwk_data_spinel(
+        0x4006,
+        0x0015_8D00_4006_0001,
+        COORD_SHORT,
+        COORD_SHORT,
+        1,
+        &aps,
+    );
     assert_eq!(
         host.handle_spinel_rx(&rx, 10_000_000),
         Err(HostError::ApsZcl(ApsZclError::TooShort))
@@ -2418,7 +2535,10 @@ fn s4_60_zdo_ieee_addr_req_truncated_0_to_4_bytes_rejected() {
     .encode();
     assert_eq!(valid.len(), 5);
     for len in 0..5 {
-        assert_eq!(IeeeAddrReq::parse(&valid[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            IeeeAddrReq::parse(&valid[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
 }
 
@@ -2440,7 +2560,11 @@ fn s4_61_zdo_node_desc_exact_bitfields_tables_2_32_2_33_fig_2_16_stack_rev_22() 
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_NODE_DESC_RSP))
         .expect("Node_Desc_rsp");
-    assert_eq!(f.aps_payload.len(), 17, "§2.4.4.2.3 Node_Desc_rsp SUCCESS is 17 bytes");
+    assert_eq!(
+        f.aps_payload.len(),
+        17,
+        "§2.4.4.2.3 Node_Desc_rsp SUCCESS is 17 bytes"
+    );
 
     let rsp = NodeDescRsp::parse(&f.aps_payload).expect("parse NodeDescRsp");
     assert_eq!(rsp.tsn, 0x31);
@@ -2453,7 +2577,11 @@ fn s4_61_zdo_node_desc_exact_bitfields_tables_2_32_2_33_fig_2_16_stack_rev_22() 
     assert_eq!(d.logical_type_and_flags & 0xF8, 0x00);
     // §2.3.2.3.5 & §2.3.2.3.6 Table 2-33: APS flags (bits 0..2) = 0, Freq Band bit 3 (2.4 GHz) -> bit 6 = 0x40
     assert_eq!(d.aps_flags_and_band & 0x07, 0x00, "APS flags SHALL be 0");
-    assert_eq!((d.aps_flags_and_band >> 3) & 0x1F, 0b01000, "2400-2483.5 MHz bit 3");
+    assert_eq!(
+        (d.aps_flags_and_band >> 3) & 0x1F,
+        0b01000,
+        "2400-2483.5 MHz bit 3"
+    );
     // §2.3.2.3.7 Fig 2-16: MAC caps = AltPAN(0x01) | FFD(0x02) | Mains(0x04) | RxOn(0x08) | AllocAddr(0x80) = 0x8F
     assert_eq!(d.mac_capability_flags, 0x8F);
     assert_eq!(d.manufacturer_code, 0x0000);
@@ -2486,7 +2614,10 @@ fn s4_62_zdo_node_desc_req_unknown_addr_unicast_4_bytes_vs_broadcast_silent() {
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_NODE_DESC_RSP))
         .expect("4B error Node_Desc_rsp");
-    assert_eq!(f.aps_payload, [0x32, ZDO_STATUS_DEVICE_NOT_FOUND, 0x77, 0x77]);
+    assert_eq!(
+        f.aps_payload,
+        [0x32, ZDO_STATUS_DEVICE_NOT_FOUND, 0x77, 0x77]
+    );
 
     let (_, rep_b) = send_zdo_and_collect_replies(
         &mut host,
@@ -2541,7 +2672,10 @@ fn s4_64_zdo_node_desc_req_and_rsp_truncation_every_boundary() {
     }
     let desc = NodeDescriptor::coordinator_z30(0x115F).encode();
     for len in 0..13 {
-        assert_eq!(NodeDescriptor::parse(&desc[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            NodeDescriptor::parse(&desc[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
     let rsp = NodeDescRsp::coordinator_z30(0x01, 0x115F).encode();
     for len in 0..17 {
@@ -2554,7 +2688,10 @@ fn s4_64_zdo_node_desc_req_and_rsp_truncation_every_boundary() {
     // Non-SUCCESS 4-byte response parses cleanly; 0..3 bytes fail
     let err_rsp = [0x01, ZDO_STATUS_DEVICE_NOT_FOUND, 0x34, 0x12];
     for len in 0..4 {
-        assert_eq!(NodeDescRsp::parse(&err_rsp[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            NodeDescRsp::parse(&err_rsp[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
     let parsed_err = NodeDescRsp::parse(&err_rsp).expect("4B error rsp parses");
     assert_eq!(parsed_err.status, ZDO_STATUS_DEVICE_NOT_FOUND);
@@ -2590,7 +2727,10 @@ fn s4_65_zdo_power_desc_exact_bitfields_tables_2_36_to_2_39_and_host_reply() {
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_POWER_DESC_RSP))
         .expect("Power_Desc_rsp");
-    assert_eq!(f.aps_payload, [0x41, ZDO_STATUS_SUCCESS, 0x00, 0x00, 0x10, 0xC1]);
+    assert_eq!(
+        f.aps_payload,
+        [0x41, ZDO_STATUS_SUCCESS, 0x00, 0x00, 0x10, 0xC1]
+    );
     let rsp = PowerDescRsp::parse(&f.aps_payload).expect("parse");
     assert_eq!(rsp.power_descriptor, COORDINATOR_POWER_DESC);
 }
@@ -2613,7 +2753,10 @@ fn s4_66_zdo_power_desc_req_non_coord_unicast_vs_broadcast_and_truncation() {
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_POWER_DESC_RSP))
         .expect("4B error Power_Desc_rsp");
-    assert_eq!(f.aps_payload, [0x42, ZDO_STATUS_DEVICE_NOT_FOUND, 0x55, 0x55]);
+    assert_eq!(
+        f.aps_payload,
+        [0x42, ZDO_STATUS_DEVICE_NOT_FOUND, 0x55, 0x55]
+    );
 
     let (_, rep_b) = send_zdo_and_collect_replies(
         &mut host,
@@ -2632,7 +2775,10 @@ fn s4_66_zdo_power_desc_req_non_coord_unicast_vs_broadcast_and_truncation() {
 
     let req = build_power_desc_req(0x44, 0x0000);
     for len in 0..3 {
-        assert_eq!(parse_power_desc_req(&req[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            parse_power_desc_req(&req[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
     let rsp = PowerDescRsp::coordinator(0x44).encode();
     for len in 0..6 {
@@ -2764,7 +2910,10 @@ fn s4_69_zdo_simple_desc_req_non_coord_invalid_ep_vs_device_not_found_and_trunca
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_SIMPLE_DESC_RSP))
         .expect("rsp1");
-    assert_eq!(f1.aps_payload, [0x63, ZDO_STATUS_INVALID_EP, 0x88, 0x88, 0x00]);
+    assert_eq!(
+        f1.aps_payload,
+        [0x63, ZDO_STATUS_INVALID_EP, 0x88, 0x88, 0x00]
+    );
 
     // Non-coord with valid EP 1 -> DEVICE_NOT_FOUND (0x81)
     let (_, rep2) = send_zdo_and_collect_replies(
@@ -2782,7 +2931,10 @@ fn s4_69_zdo_simple_desc_req_non_coord_invalid_ep_vs_device_not_found_and_trunca
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(ZDO_SIMPLE_DESC_RSP))
         .expect("rsp2");
-    assert_eq!(f2.aps_payload, [0x64, ZDO_STATUS_DEVICE_NOT_FOUND, 0x88, 0x88, 0x00]);
+    assert_eq!(
+        f2.aps_payload,
+        [0x64, ZDO_STATUS_DEVICE_NOT_FOUND, 0x88, 0x88, 0x00]
+    );
 
     // Broadcast non-coord -> silent
     let (_, rep3) = send_zdo_and_collect_replies(
@@ -2802,7 +2954,10 @@ fn s4_69_zdo_simple_desc_req_non_coord_invalid_ep_vs_device_not_found_and_trunca
 
     let req = build_simple_desc_req(0x66, 0x0000, 1);
     for len in 0..4 {
-        assert_eq!(parse_simple_desc_req(&req[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            parse_simple_desc_req(&req[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
 }
 
@@ -2889,9 +3044,14 @@ fn s4_70_zdo_active_ep_req_default_custom_non_coord_and_truncation() {
 #[test]
 fn s4_71_zdo_match_desc_req_coord_and_all_three_broadcast_nwk_addrs_of_interest() {
     let mut host = new_test_host();
-    for (idx, target) in [COORD_SHORT, NWK_BCAST_RX_ON, NWK_BCAST_ROUTERS, NWK_BCAST_ALL]
-        .into_iter()
-        .enumerate()
+    for (idx, target) in [
+        COORD_SHORT,
+        NWK_BCAST_RX_ON,
+        NWK_BCAST_ROUTERS,
+        NWK_BCAST_ALL,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let req = MatchDescReq {
             tsn: 0x80 + idx as u8,
@@ -3010,8 +3170,18 @@ fn s4_74_zdo_device_annce_rejects_invalid_addresses_and_origin_mismatch_no_reply
     let mut host = new_test_host();
     let bad_cases: [(u16, u64, u16, u64); 6] = [
         // annce_nwk, annce_ieee, nwk_src, auth_ieee
-        (COORD_SHORT, 0x0015_8D00_4015_0001, 0x4015, 0x0015_8D00_4015_0001),
-        (NWK_BCAST_RX_ON, 0x0015_8D00_4015_0002, 0x4015, 0x0015_8D00_4015_0002),
+        (
+            COORD_SHORT,
+            0x0015_8D00_4015_0001,
+            0x4015,
+            0x0015_8D00_4015_0001,
+        ),
+        (
+            NWK_BCAST_RX_ON,
+            0x0015_8D00_4015_0002,
+            0x4015,
+            0x0015_8D00_4015_0002,
+        ),
         (0x4015, 0, 0x4015, 0x0015_8D00_4015_0003),
         (0x4015, u64::MAX, 0x4015, 0x0015_8D00_4015_0004),
         (0x4015, COORD_IEEE, 0x4015, 0x0015_8D00_4015_0005),
@@ -3061,9 +3231,17 @@ fn s4_75_zdo_parent_annce_deduplicates_repeated_child_ieees_and_rejects_truncati
             value: ZclValue::Bool(true),
         }],
     ));
-    let ka_rx =
-        build_device_nwk_data_spinel(child_short, child_ieee, COORD_SHORT, COORD_SHORT, 1, &ka_aps);
-    let _ = host.handle_spinel_rx(&ka_rx, 10_000_000).expect("keepalive");
+    let ka_rx = build_device_nwk_data_spinel(
+        child_short,
+        child_ieee,
+        COORD_SHORT,
+        COORD_SHORT,
+        1,
+        &ka_aps,
+    );
+    let _ = host
+        .handle_spinel_rx(&ka_rx, 10_000_000)
+        .expect("keepalive");
 
     // Parent_annce lists the SAME child IEEE three times + one unknown IEEE
     let pa = ParentAnnce {
@@ -3133,7 +3311,10 @@ fn s4_76_zdo_system_server_discovery_req_0x0015_all_16_bits_and_truncation() {
             let f = rsp_frame.unwrap_or_else(|| panic!("bit {bit} MUST reply with 0x8015"));
             assert_eq!(f.aps_payload[0], tsn);
             assert_eq!(f.aps_payload[1], ZDO_STATUS_SUCCESS);
-            assert_eq!(u16::from_le_bytes([f.aps_payload[2], f.aps_payload[3]]), mask);
+            assert_eq!(
+                u16::from_le_bytes([f.aps_payload[2], f.aps_payload[3]]),
+                mask
+            );
         } else {
             assert!(
                 rsp_frame.is_none(),
@@ -3205,7 +3386,10 @@ fn s5_77_zdo_deprecated_complex_desc_0x0010_unicast_5b_not_supported_vs_bcast_dr
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(0x8010))
         .expect("Complex_Desc_rsp 0x8010");
-    assert_eq!(f.aps_payload, [0x11, ZDO_STATUS_NOT_SUPPORTED, 0x00, 0x00, 0x00]);
+    assert_eq!(
+        f.aps_payload,
+        [0x11, ZDO_STATUS_NOT_SUPPORTED, 0x00, 0x00, 0x00]
+    );
 
     let (_, rep_b) = send_zdo_and_collect_replies(
         &mut host,
@@ -3239,7 +3423,10 @@ fn s5_78_zdo_deprecated_user_desc_0x0011_unicast_5b_not_supported_vs_bcast_drop(
         .iter()
         .find(|f| f.aps_hdr.cluster_id == Some(0x8011))
         .expect("User_Desc_rsp 0x8011");
-    assert_eq!(f.aps_payload, [0x13, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12, 0x00]);
+    assert_eq!(
+        f.aps_payload,
+        [0x13, ZDO_STATUS_NOT_SUPPORTED, 0x34, 0x12, 0x00]
+    );
 
     let (_, rep_b) = send_zdo_and_collect_replies(
         &mut host,
@@ -3466,7 +3653,11 @@ fn s5_83_zdo_mgmt_lqi_req_0x0031_entry_flags_router_vs_sleepy_ed_and_bcast_suppr
     assert_eq!(e1.network_addr, ed_short);
     assert_eq!(e1.extended_addr, ed_ieee);
     assert_eq!(e1.flags1 & 0x03, 0x02, "EndDevice type");
-    assert_eq!((e1.flags1 >> 2) & 0x03, 0x00, "RxOnWhenIdle=0 for sleepy ED");
+    assert_eq!(
+        (e1.flags1 >> 2) & 0x03,
+        0x00,
+        "RxOnWhenIdle=0 for sleepy ED"
+    );
     assert_eq!((e1.flags1 >> 4) & 0x07, 0x01, "Relationship=Child");
     assert_eq!(e1.flags2 & 0x03, 0x00, "PermitJoining=0 for ED");
 
@@ -3568,8 +3759,7 @@ fn s5_85_zdo_mgmt_rtg_req_0x0032_populated_source_routes_pagination_and_bcast_su
         source_route: None,
     };
     let aux = NwkAuxSecHeader::network_key(1, relay_ieee, 0);
-    let enc_nwk =
-        encrypt_nwk_frame(&nwk_hdr, &aux, &rr_cmd, &TEST_NWK_KEY).expect("NWK encrypt");
+    let enc_nwk = encrypt_nwk_frame(&nwk_hdr, &aux, &rr_cmd, &TEST_NWK_KEY).expect("NWK encrypt");
     let mut psdu = [0u8; MAX_PSDU_LEN];
     let psdu_len = build_frame(
         &FrameBuilder {
@@ -3598,7 +3788,9 @@ fn s5_85_zdo_mgmt_rtg_req_0x0032_populated_source_routes_pagination_and_bcast_su
     )
     .expect("MAC frame builds");
     let rr_rx = wrap_psdu_in_spinel(&psdu[..psdu_len]);
-    let _ = host.handle_spinel_rx(&rr_rx, 10_000_000).expect("route record rx");
+    let _ = host
+        .handle_spinel_rx(&rr_rx, 10_000_000)
+        .expect("route record rx");
 
     let (_, rep) = send_zdo_and_collect_replies(
         &mut host,
@@ -3718,7 +3910,10 @@ fn s5_86_zdo_mgmt_leave_req_0x0034_unicast_vs_broadcast_suppression() {
 fn s5_87_zdo_mgmt_permit_joining_req_0x0036_codec_truncation_and_local_clamp() {
     let wire = build_zdo_mgmt_permit_joining_req(0x91, 180, true);
     assert_eq!(wire, [0x91, 180, 1]);
-    assert_eq!(parse_zdo_mgmt_permit_joining_req(&wire), Ok((0x91, 180, true)));
+    assert_eq!(
+        parse_zdo_mgmt_permit_joining_req(&wire),
+        Ok((0x91, 180, true))
+    );
     assert_eq!(
         parse_zdo_mgmt_permit_joining_req(&[0x91, 0, 0]),
         Ok((0x91, 0, false))
@@ -3825,7 +4020,8 @@ fn s5_89_zdo_all_response_clusters_0x8000_to_0x8038_never_emit_reply_loop() {
         );
         fc += 1;
         assert!(
-            rep.iter().all(|f| f.aps_hdr.frame_type == ApsFrameType::Ack),
+            rep.iter()
+                .all(|f| f.aps_hdr.frame_type == ApsFrameType::Ack),
             "ZDO response cluster 0x{cid:04X} MUST NEVER trigger a ZDO reply"
         );
     }
@@ -3845,7 +4041,9 @@ fn s5_90_zdo_empty_payload_unsupported_cluster_no_panic_no_reply() {
         &[],
         10_000_000,
     );
-    assert!(rep.iter().all(|f| f.aps_hdr.frame_type == ApsFrameType::Ack));
+    assert!(rep
+        .iter()
+        .all(|f| f.aps_hdr.frame_type == ApsFrameType::Ack));
 }
 
 #[test]
@@ -3870,7 +4068,12 @@ fn s5_91_zdo_future_unknown_clusters_0x007f_0x1234_0x7fff_unicast_vs_bcast() {
         let f = rep_u
             .iter()
             .find(|f| f.aps_hdr.cluster_id == Some(cid | 0x8000))
-            .unwrap_or_else(|| panic!("future cluster 0x{cid:04X} must emit 0x{:04X}", cid | 0x8000));
+            .unwrap_or_else(|| {
+                panic!(
+                    "future cluster 0x{cid:04X} must emit 0x{:04X}",
+                    cid | 0x8000
+                )
+            });
         assert_eq!(f.aps_payload, [tsn, ZDO_STATUS_NOT_SUPPORTED]);
 
         let (_, rep_b) = send_zdo_and_collect_replies(
@@ -3977,7 +4180,10 @@ fn s5_94_zdo_reply_rate_limiter_32_per_second_and_next_window_recovery() {
         &build_power_desc_req(0xEE, COORD_SHORT),
         t0 + 1_000_000,
     );
-    assert!(matches!(ev_next, HostEvent::ZdoRequestReplied { tsn: 0xEE, .. }));
+    assert!(matches!(
+        ev_next,
+        HostEvent::ZdoRequestReplied { tsn: 0xEE, .. }
+    ));
     assert!(rep_next
         .iter()
         .any(|f| f.aps_hdr.cluster_id == Some(ZDO_POWER_DESC_RSP)));
@@ -4124,7 +4330,10 @@ fn s6_98_zdo_parent_annce_and_rsp_codec_buffer_boundaries_and_truncation() {
         Ok(19)
     );
     for len in 0..19 {
-        assert_eq!(ParentAnnceRsp::parse(&exact[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            ParentAnnceRsp::parse(&exact[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
     let parsed = ParentAnnceRsp::parse(&exact).expect("parse ParentAnnceRsp");
     assert_eq!(parsed.children, children);
@@ -4164,7 +4373,10 @@ fn s6_99_zdo_simple_desc_rsp_encode_descriptor_into_and_truncation_every_offset(
     .expect("exact 17B");
     assert_eq!(written, 17);
     for len in 0..17 {
-        assert_eq!(SimpleDescRsp::parse(&exact[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            SimpleDescRsp::parse(&exact[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
     let parsed = SimpleDescRsp::parse(&exact).expect("parse SimpleDescRsp");
     let sd = parsed.descriptor.expect("sd");
@@ -4195,8 +4407,14 @@ fn s6_100_zdo_active_ep_rsp_and_match_desc_rsp_boundaries_and_truncation() {
         Ok(9)
     );
     for len in 0..9 {
-        assert_eq!(ActiveEpRsp::parse(&exact[..len]), Err(ApsZclError::TooShort));
-        assert_eq!(MatchDescRsp::parse(&exact[..len]), Err(ApsZclError::TooShort));
+        assert_eq!(
+            ActiveEpRsp::parse(&exact[..len]),
+            Err(ApsZclError::TooShort)
+        );
+        assert_eq!(
+            MatchDescRsp::parse(&exact[..len]),
+            Err(ApsZclError::TooShort)
+        );
     }
     let ae = ActiveEpRsp::parse(&exact).expect("ActiveEpRsp");
     let md = MatchDescRsp::parse(&exact).expect("MatchDescRsp");

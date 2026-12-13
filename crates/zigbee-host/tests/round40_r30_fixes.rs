@@ -695,7 +695,10 @@ fn ii5_1_cancel_actuator_unicasts_color_control_blocks_level_control() {
     for step in 0..20u64 {
         for tx in shaper.tick(100_000 + step * 50_000) {
             if let ScheduledTx::Unicast(u) = tx {
-                if u.dst_addr == dst && u.cluster_id == CLUSTER_LEVEL_CONTROL && u.payload.get(3) == Some(&50) {
+                if u.dst_addr == dst
+                    && u.cluster_id == CLUSTER_LEVEL_CONTROL
+                    && u.payload.get(3) == Some(&50)
+                {
                     level_50_seen = true;
                 }
                 if u.dst_addr == dst && u.cluster_id == CLUSTER_COLOR_CONTROL {
@@ -1072,9 +1075,7 @@ fn ii11_3_unassoc_request_key_prioritization_and_rate_limit() {
         src_ieee: first_prio_ieee,
         initiator_hash: derive_key_verify_hash(&first_prio_key),
     };
-    let (verified, _) = host2
-        .handle_tclk_verify_key(0x7300, &verify_cmd)
-        .unwrap();
+    let (verified, _) = host2.handle_tclk_verify_key(0x7300, &verify_cmd).unwrap();
     assert!(
         verified,
         "II11-3: oldest prioritized pending_tclk_keys entry must not have been evicted"

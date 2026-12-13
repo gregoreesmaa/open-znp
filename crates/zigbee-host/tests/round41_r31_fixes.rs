@@ -203,9 +203,7 @@ fn fill_immediate_tx_to_headroom(host: &mut ZigbeeHost, t0: u64) {
             i.wrapping_add(1),
             &d[..dl],
         );
-        let _ = host
-            .handle_spinel_rx(&rx, t0 + u64::from(i) * 100)
-            .unwrap();
+        let _ = host.handle_spinel_rx(&rx, t0 + u64::from(i) * 100).unwrap();
     }
 }
 
@@ -279,7 +277,8 @@ fn jj1_1_direct_from_auth_src_enforces_binding_on_mac_short() {
         partner_ieee: None,
     }
     .encode();
-    let req_aps = build_aps_secured_cmd(2, false, 1, victim_ieee, &ZIGBEE_ALLIANCE_09_KEY, &req_cmd);
+    let req_aps =
+        build_aps_secured_cmd(2, false, 1, victim_ieee, &ZIGBEE_ALLIANCE_09_KEY, &req_cmd);
     let spoofed_rx = build_secured_nwk_rx(
         Addr::Short(other_short),
         Addr::Short(COORD_SHORT),
@@ -419,7 +418,9 @@ fn jj1_2_sleepy_secured_rejoin_rate_limit_ffd_check_and_no_fc_burn() {
             (k as u8) + 1,
             &sed_rejoin,
         );
-        let _ = host2.handle_spinel_rx(&rx, 10_000 + u64::from(k) * 1_000).unwrap();
+        let _ = host2
+            .handle_spinel_rx(&rx, 10_000 + u64::from(k) * 1_000)
+            .unwrap();
     }
     assert_eq!(host2.indirect_tx_len(dev_ieee), 2);
     let fc_before = host2.nwk_frame_counter();
@@ -464,14 +465,7 @@ fn jj5_1_storm_shaper_color_control_barrier_for_level_control() {
         PROFILE_HA,
         color1.clone(),
     ));
-    assert!(shaper.enqueue_unicast(
-        addr,
-        1,
-        1,
-        CLUSTER_LEVEL_CONTROL,
-        PROFILE_HA,
-        level.clone(),
-    ));
+    assert!(shaper.enqueue_unicast(addr, 1, 1, CLUSTER_LEVEL_CONTROL, PROFILE_HA, level.clone(),));
     assert!(shaper.enqueue_unicast(
         addr,
         1,
@@ -518,22 +512,8 @@ fn jj5_2_enqueue_light_on_off_has_slot_respects_on_off_barrier() {
     // [1] ColorControl cluster-specific (acts as OnOff barrier, so [0] cannot be cancelled by On!)
     let level_zero = vec![0x11, 0x01, 0x04, 0x00, 0x00, 0x00];
     let color_cmd = vec![0x11, 0x02, 0x0A, 0xFA, 0x00, 0x00, 0x00];
-    assert!(shaper.enqueue_unicast(
-        addr,
-        1,
-        1,
-        CLUSTER_LEVEL_CONTROL,
-        PROFILE_HA,
-        level_zero,
-    ));
-    assert!(shaper.enqueue_unicast(
-        addr,
-        1,
-        1,
-        CLUSTER_COLOR_CONTROL,
-        PROFILE_HA,
-        color_cmd,
-    ));
+    assert!(shaper.enqueue_unicast(addr, 1, 1, CLUSTER_LEVEL_CONTROL, PROFILE_HA, level_zero,));
+    assert!(shaper.enqueue_unicast(addr, 1, 1, CLUSTER_COLOR_CONTROL, PROFILE_HA, color_cmd,));
 
     // Enqueue ungrouped `On` while queue is full (2/2): since [0] is behind ColorControl barrier,
     // it cannot be cancelled, so `has_slot` MUST be false and `enqueue_light_on_off` returns false
@@ -558,7 +538,13 @@ fn jj5_3_register_group_empty_does_not_insert_zombie_key() {
     assert!(shaper.enqueue_light_on_off(0x5302, true, 1_500));
     let txs = shaper.tick(200_000);
     assert!(
-        txs.iter().any(|t| matches!(t, ScheduledTx::GroupcastOnOff { group_id: 0x0100, on: true })),
+        txs.iter().any(|t| matches!(
+            t,
+            ScheduledTx::GroupcastOnOff {
+                group_id: 0x0100,
+                on: true
+            }
+        )),
         "JJ5-3: real group must still coalesce after many empty register_group calls: {txs:?}"
     );
 }

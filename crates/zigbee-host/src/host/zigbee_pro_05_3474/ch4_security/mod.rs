@@ -251,13 +251,12 @@ impl ZigbeeHost {
         }
         if aps.security {
             let mut aps_dec_buf = Zeroizing::new([0u8; MAX_PSDU_LEN]);
-            let (aps_fc, dec_len, key_source) = match self
-                .decrypt_aps_with_device_key(
-                    nwk_payload,
-                    aps_len,
-                    aps_originator_ieee,
-                    aps_dec_buf.as_mut_slice(),
-                ) {
+            let (aps_fc, dec_len, key_source) = match self.decrypt_aps_with_device_key(
+                nwk_payload,
+                aps_len,
+                aps_originator_ieee,
+                aps_dec_buf.as_mut_slice(),
+            ) {
                 Ok((fc, len)) => (fc, len, ApsKeySource::DeviceKey),
                 Err(err) => {
                     let pending_res = if let Some((_, _, pending_key)) =
@@ -382,9 +381,12 @@ impl ZigbeeHost {
                     if deferred_nwk_fc.is_none()
                         && aps_fc == rec.incoming_aps_fc
                         && aps.ack_request
-                        && self
-                            .aps_dup_table
-                            .contains_with_security(src_addr, aps.aps_counter, true, now_us)
+                        && self.aps_dup_table.contains_with_security(
+                            src_addr,
+                            aps.aps_counter,
+                            true,
+                            now_us,
+                        )
                     {
                         // Never suppress Request-Key / Verify-Key retries: re-dispatch so
                         // Transport-Key(TCLK) or Confirm-Key(SUCCESS) is re-transmitted.
@@ -430,9 +432,12 @@ impl ZigbeeHost {
             // with strictly increasing `aps_fc` (LL2-1).
             if !is_tclk_cmd
                 && !unique_key_strictly_fresh
-                && self
-                    .aps_dup_table
-                    .contains_with_security(src_addr, aps.aps_counter, true, now_us)
+                && self.aps_dup_table.contains_with_security(
+                    src_addr,
+                    aps.aps_counter,
+                    true,
+                    now_us,
+                )
             {
                 self.rollback_aps_fc(
                     aps_originator_ieee,
@@ -620,9 +625,12 @@ impl ZigbeeHost {
                                     <= crate::host::VERIFY_KEY_RETRY_GRACE_US
                         })));
             if !bypass_aps_dup
-                && self
-                    .aps_dup_table
-                    .contains_with_security(src_addr, aps.aps_counter, false, now_us)
+                && self.aps_dup_table.contains_with_security(
+                    src_addr,
+                    aps.aps_counter,
+                    false,
+                    now_us,
+                )
             {
                 self.record_tclk_diag(
                     DIAG_APS_CMD_DUP,
@@ -677,8 +685,8 @@ impl ZigbeeHost {
                     return Err(err);
                 }
             };
-            let skip_dup_insert = cmd_id == APS_CMD_REQUEST_KEY
-                || matches!(res.0, HostEvent::IgnoredMacFrame(_));
+            let skip_dup_insert =
+                cmd_id == APS_CMD_REQUEST_KEY || matches!(res.0, HostEvent::IgnoredMacFrame(_));
             if !skip_dup_insert {
                 self.aps_dup_table.check_and_insert_with_security(
                     src_addr,
@@ -1022,15 +1030,30 @@ mod tests {
     #[test]
     fn decide_aps_fc_rollback_matrix() {
         // Custom/unique link key: NEVER roll back incoming_aps_fc (05-3474-23 §4.4.1.2).
-        assert_eq!(decide_aps_fc_rollback(true, false, false), ApsFcPostAction::Keep);
-        assert_eq!(decide_aps_fc_rollback(true, false, true), ApsFcPostAction::Keep);
+        assert_eq!(
+            decide_aps_fc_rollback(true, false, false),
+            ApsFcPostAction::Keep
+        );
+        assert_eq!(
+            decide_aps_fc_rollback(true, false, true),
+            ApsFcPostAction::Keep
+        );
         assert_eq!(
             decide_aps_fc_rollback(true, true, false),
             ApsFcPostAction::KeepAndInsertDup
         );
         // Well-known/global key: roll back on IgnoredMacFrame or Err, keep on Ok.
-        assert_eq!(decide_aps_fc_rollback(false, false, false), ApsFcPostAction::Keep);
-        assert_eq!(decide_aps_fc_rollback(false, false, true), ApsFcPostAction::Rollback);
-        assert_eq!(decide_aps_fc_rollback(false, true, false), ApsFcPostAction::Rollback);
+        assert_eq!(
+            decide_aps_fc_rollback(false, false, false),
+            ApsFcPostAction::Keep
+        );
+        assert_eq!(
+            decide_aps_fc_rollback(false, false, true),
+            ApsFcPostAction::Rollback
+        );
+        assert_eq!(
+            decide_aps_fc_rollback(false, true, false),
+            ApsFcPostAction::Rollback
+        );
     }
 }

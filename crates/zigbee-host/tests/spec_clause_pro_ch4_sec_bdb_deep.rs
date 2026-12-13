@@ -13,12 +13,11 @@ use ieee802154_core::frame::{
     MAX_PSDU_LEN,
 };
 use ieee802154_core::spinel::{
-    decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader,
-    SpinelProp,
+    decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
 };
 use zigbee_host::aps_zcl::{
-    aes_mmo_hash, aes_mmo_hash_slices, build_aps_ack, build_aps_tunnel_data,
-    build_confirm_key_aps, build_remove_device_aps, build_switch_key_aps, build_transport_key_aps,
+    aes_mmo_hash, aes_mmo_hash_slices, build_aps_ack, build_aps_tunnel_data, build_confirm_key_aps,
+    build_remove_device_aps, build_switch_key_aps, build_transport_key_aps,
     build_transport_link_key_aps, build_zcl_on_off, decrypt_aps_command_payload,
     decrypt_aps_command_payload_into, derive_install_code_link_key, derive_key_load_key,
     derive_key_transport_key, derive_key_verify_hash, parse_aps_tunnel_data,
@@ -186,7 +185,15 @@ fn build_aps_cmd_secured(
     let nonce = build_zigbee_nonce(src_ieee, aps_fc, aux.sec_ctrl_crypto());
     let mut ct = plaintext.to_vec();
     let mut mic = [0u8; 4];
-    ccm_star_encrypt(key, &nonce, &aad, &mut ct, SecurityLevel::EncMic32, &mut mic).unwrap();
+    ccm_star_encrypt(
+        key,
+        &nonce,
+        &aad,
+        &mut ct,
+        SecurityLevel::EncMic32,
+        &mut mic,
+    )
+    .unwrap();
     let mut out = aps_hdr_bytes;
     out.extend_from_slice(&aux.encode_wire());
     out.extend_from_slice(&ct);
@@ -1076,8 +1083,7 @@ fn pro_4_4_11_1_transport_key_aps_parse_rejects_wrong_frame_type_and_unencrypted
         parse_transport_key_aps(&unenc_nwk, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE)),
         Err(ApsZclError::SecurityNotEnabled)
     );
-    let unenc_tclk =
-        build_aps_cmd_unsecured(1, true, ApsDeliveryMode::Unicast, &tclk_cmd.encode());
+    let unenc_tclk = build_aps_cmd_unsecured(1, true, ApsDeliveryMode::Unicast, &tclk_cmd.encode());
     assert_eq!(
         parse_transport_link_key_aps(&unenc_tclk, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE)),
         Err(ApsZclError::SecurityNotEnabled)
@@ -1097,8 +1103,7 @@ fn pro_4_4_11_1_transport_key_aps_parse_rejects_wrong_frame_type_and_unencrypted
     );
 
     // Swapped key types: KLK frame passed to parse_transport_key_aps, KTK frame to parse_transport_link_key_aps.
-    let klk_frame =
-        build_transport_link_key_aps(&tclk_cmd, 1, 1, &ZIGBEE_ALLIANCE_09_KEY).unwrap();
+    let klk_frame = build_transport_link_key_aps(&tclk_cmd, 1, 1, &ZIGBEE_ALLIANCE_09_KEY).unwrap();
     assert_eq!(
         parse_transport_key_aps(&klk_frame, &ZIGBEE_ALLIANCE_09_KEY, Some(COORD_IEEE)),
         Err(ApsZclError::Nwk(NwkError::InvalidKeyType(
@@ -1281,7 +1286,9 @@ fn pro_4_4_11_2_update_device_unsecured_join_parent_coordinator_vs_router() {
         status: UpdateDeviceStatus::StandardUnsecuredJoin,
     };
     assert_eq!(
-        host_direct.handle_update_device(0x0000, upd, 2_000).unwrap(),
+        host_direct
+            .handle_update_device(0x0000, upd, 2_000)
+            .unwrap(),
         HostEvent::UpdateDevice {
             parent_short: 0x0000,
             cmd: upd
@@ -1316,7 +1323,9 @@ fn pro_4_4_11_2_update_device_unsecured_join_parent_coordinator_vs_router() {
     assert!(!outer_aps.security);
     let tunnel = parse_aps_tunnel_data(&nwk_r.payload[outer_len..]).unwrap();
     assert_eq!(tunnel.dst_ieee, DEV_IEEE);
-    assert!(parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_ok());
+    assert!(
+        parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_ok()
+    );
 }
 
 #[test]
@@ -1545,14 +1554,18 @@ fn pro_4_4_11_2_update_device_tc_rejoin_policy_matrix() {
     let nwk = decrypt_nwk_frame(mac.payload, &NWK_KEY_1, Some(COORD_IEEE)).unwrap();
     let (_, outer_len) = ApsHeader::parse(&nwk.payload).unwrap();
     let tunnel = parse_aps_tunnel_data(&nwk.payload[outer_len..]).unwrap();
-    assert!(parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_ok());
+    assert!(
+        parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_ok()
+    );
 
     // Case 3: Verified-TCLK device with permit_join closed & allow_rejoins_with_well_known_key = false ->
     // accepted, Transport-Key encrypted under device's unique DEV_TCLK!
     let mut host2 = new_host();
     host2.import_backup_device(DEV_SHORT, DEV_IEEE, Some(DEV_TCLK));
     assert_eq!(
-        host2.handle_update_device(ROUTER_SHORT, upd, 4_000).unwrap(),
+        host2
+            .handle_update_device(ROUTER_SHORT, upd, 4_000)
+            .unwrap(),
         HostEvent::UpdateDevice {
             parent_short: ROUTER_SHORT,
             cmd: upd
@@ -1564,7 +1577,9 @@ fn pro_4_4_11_2_update_device_tc_rejoin_policy_matrix() {
     let (_, outer_len2) = ApsHeader::parse(&nwk2.payload).unwrap();
     let tunnel2 = parse_aps_tunnel_data(&nwk2.payload[outer_len2..]).unwrap();
     assert!(parse_transport_key_aps(&tunnel2.inner_aps_frame, &DEV_TCLK, None).is_ok());
-    assert!(parse_transport_key_aps(&tunnel2.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_err());
+    assert!(
+        parse_transport_key_aps(&tunnel2.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_err()
+    );
 }
 
 #[test]
@@ -1644,7 +1659,10 @@ fn pro_4_4_11_4_request_key_wire_layout_all_key_types_and_truncation() {
     // TCLK request (0x04): 2 bytes, partner_ieee = None.
     let tclk_req = RequestKeyCommand::trust_center_link_key();
     let raw_tclk = tclk_req.encode();
-    assert_eq!(raw_tclk, vec![APS_CMD_REQUEST_KEY, REQUEST_KEY_TYPE_TC_LINK_KEY]);
+    assert_eq!(
+        raw_tclk,
+        vec![APS_CMD_REQUEST_KEY, REQUEST_KEY_TYPE_TC_LINK_KEY]
+    );
     assert_eq!(RequestKeyCommand::parse(&raw_tclk).unwrap(), tclk_req);
 
     // App Link Key request (0x02): 10 bytes, partner_ieee = Some.
@@ -1735,7 +1753,8 @@ fn pro_4_4_11_4_request_key_non_tclk_key_types_ignored_on_rx() {
             &aps,
         );
         assert_eq!(
-            host.handle_spinel_rx(&rx, 1_000 + i as u64 * 1_000).unwrap(),
+            host.handle_spinel_rx(&rx, 1_000 + i as u64 * 1_000)
+                .unwrap(),
             HostEvent::IgnoredMacFrame(FrameType::Data)
         );
     }
@@ -1936,11 +1955,10 @@ fn pro_4_4_7_2_3_verify_key_status_0x00_success_promotes_pending_and_resets_aps_
     );
     // Promoted to DEV_TCLK_2 and incoming_aps_fc reset to 0 (§4.4.8.1.3 step 7).
     assert_eq!(host.device_link_key(DEV_IEEE), DEV_TCLK_2);
-    assert!(
-        host.export_incoming_aps_frame_counters()
-            .into_iter()
-            .all(|(ieee, _)| ieee != DEV_IEEE)
-    );
+    assert!(host
+        .export_incoming_aps_frame_counters()
+        .into_iter()
+        .all(|(ieee, _)| ieee != DEV_IEEE));
     let tx = host.tick(10_000);
     let (hdr, confirm) = find_confirm_key_in_tx(&tx, &NWK_KEY_1, Some(&DEV_TCLK_2))
         .expect("Confirm-Key encrypted under newly promoted DEV_TCLK_2");
@@ -2085,7 +2103,10 @@ fn pro_4_4_7_2_3_verify_key_status_0xa3_app_link_key_on_tc_unencrypted_confirm()
 
 #[test]
 fn pro_4_4_7_2_3_verify_key_status_0xaa_all_unsupported_key_types() {
-    for (i, kt) in [0x00u8, 0x01, 0x02, 0x05, 0xB0, 0xFF].into_iter().enumerate() {
+    for (i, kt) in [0x00u8, 0x01, 0x02, 0x05, 0xB0, 0xFF]
+        .into_iter()
+        .enumerate()
+    {
         let mut host = new_host();
         host.import_backup_device(DEV_SHORT, DEV_IEEE, Some(DEV_TCLK));
         let vk = VerifyKeyCommand {
@@ -2093,7 +2114,8 @@ fn pro_4_4_7_2_3_verify_key_status_0xaa_all_unsupported_key_types() {
             src_ieee: DEV_IEEE,
             initiator_hash: [0x55; 16],
         };
-        let aps = build_aps_cmd_unsecured(1 + i as u8, true, ApsDeliveryMode::Unicast, &vk.encode());
+        let aps =
+            build_aps_cmd_unsecured(1 + i as u8, true, ApsDeliveryMode::Unicast, &vk.encode());
         let rx = build_nwk_data_spinel_full(
             DEV_SHORT,
             DEV_SHORT,
@@ -2484,11 +2506,17 @@ fn pro_4_5_1_1_aux_sec_header_encoded_lengths_all_combinations() {
 fn pro_4_5_1_1_aux_sec_header_parse_truncation_all_boundaries() {
     // < 5 bytes always TooShort.
     for len in 0..5 {
-        assert_eq!(NwkAuxSecHeader::parse(&[0u8; 4][..len]), Err(NwkError::TooShort));
+        assert_eq!(
+            NwkAuxSecHeader::parse(&[0u8; 4][..len]),
+            Err(NwkError::TooShort)
+        );
     }
     // NetworkKey compact needs 6 bytes -> 5 bytes is TooShort.
     let nwk_compact = [0x08u8, 1, 0, 0, 0];
-    assert_eq!(NwkAuxSecHeader::parse(&nwk_compact), Err(NwkError::TooShort));
+    assert_eq!(
+        NwkAuxSecHeader::parse(&nwk_compact),
+        Err(NwkError::TooShort)
+    );
 
     // DataKey ext_nonce=1 needs 13 bytes -> 5..=12 bytes is TooShort.
     let data_ext = [0x20u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -2519,10 +2547,7 @@ fn pro_4_5_1_1_aux_sec_header_try_encode_into_buffer_too_small() {
         Err(NwkError::BufferTooSmall)
     );
     let mut exact = [0u8; 14];
-    assert_eq!(
-        aux.try_encode_into(aux.sec_ctrl_wire(), &mut exact),
-        Ok(14)
-    );
+    assert_eq!(aux.try_encode_into(aux.sec_ctrl_wire(), &mut exact), Ok(14));
 }
 
 #[test]
@@ -2609,7 +2634,13 @@ fn pro_4_5_1_1_nwk_encrypt_rejects_security_disabled_and_missing_src_ieee() {
     );
     let mut out = [0u8; MAX_PSDU_LEN];
     assert_eq!(
-        encrypt_nwk_frame_into(&hdr_no_sec, &aux_ok, b"x", &Aes128::new(&NWK_KEY_1), &mut out),
+        encrypt_nwk_frame_into(
+            &hdr_no_sec,
+            &aux_ok,
+            b"x",
+            &Aes128::new(&NWK_KEY_1),
+            &mut out
+        ),
         Err(NwkError::SecurityNotEnabled)
     );
 
@@ -2851,7 +2882,9 @@ fn pro_4_3_1_1_nwk_frame_counter_u32_max_exhaustion_encrypt_and_decrypt() {
     let aux_ok = NwkAuxSecHeader::network_key(u32::MAX - 1, COORD_IEEE, 0);
     let enc_ok = encrypt_nwk_frame(&hdr, &aux_ok, b"last-valid", &NWK_KEY_1).unwrap();
     assert_eq!(
-        decrypt_nwk_frame(&enc_ok, &NWK_KEY_1, None).unwrap().payload,
+        decrypt_nwk_frame(&enc_ok, &NWK_KEY_1, None)
+            .unwrap()
+            .payload,
         b"last-valid"
     );
 
@@ -2863,7 +2896,13 @@ fn pro_4_3_1_1_nwk_frame_counter_u32_max_exhaustion_encrypt_and_decrypt() {
     );
     let mut out = [0u8; MAX_PSDU_LEN];
     assert_eq!(
-        encrypt_nwk_frame_into(&hdr, &aux_max, b"exhausted", &Aes128::new(&NWK_KEY_1), &mut out),
+        encrypt_nwk_frame_into(
+            &hdr,
+            &aux_max,
+            b"exhausted",
+            &Aes128::new(&NWK_KEY_1),
+            &mut out
+        ),
         Err(NwkError::FrameCounterExhausted)
     );
 
@@ -3456,7 +3495,9 @@ fn pro_4_3_1_2_nwk_fc_zero_initial_frame_accepted_then_zero_replayed_rejected() 
 #[test]
 fn bdb_10_1_install_code_all_4_valid_lengths_6_8_12_16_bytes() {
     for body_len in [6usize, 8, 12, 16] {
-        let body: Vec<u8> = (0..body_len).map(|i| (i as u8).wrapping_mul(17) ^ 0xA5).collect();
+        let body: Vec<u8> = (0..body_len)
+            .map(|i| (i as u8).wrapping_mul(17) ^ 0xA5)
+            .collect();
         let ic = make_install_code(&body);
         assert_eq!(ic.len(), body_len + 2);
         let derived = derive_install_code_link_key(&ic).unwrap();
@@ -3601,7 +3642,9 @@ fn bdb_10_1_install_code_key_used_for_transport_key_nwk_and_request_key_tclk() {
     let (_, outer_len) = ApsHeader::parse(&nwk1.payload).unwrap();
     let tunnel = parse_aps_tunnel_data(&nwk1.payload[outer_len..]).unwrap();
     assert!(parse_transport_key_aps(&tunnel.inner_aps_frame, &ic_key, None).is_ok());
-    assert!(parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_err());
+    assert!(
+        parse_transport_key_aps(&tunnel.inner_aps_frame, &ZIGBEE_ALLIANCE_09_KEY, None).is_err()
+    );
 
     // 2. Request-Key(TCLK) encrypted under DataKey(ic_key) -> Transport-Key(TCLK) encrypted under KLK(ic_key).
     let req_aps = build_aps_cmd_secured(
@@ -3645,7 +3688,10 @@ fn bdb_10_1_install_code_key_used_for_transport_key_nwk_and_request_key_tclk() {
             found_tlk = true;
         }
     }
-    assert!(found_tlk, "Transport-Key(TCLK) must be encrypted under KLK(ic_key)");
+    assert!(
+        found_tlk,
+        "Transport-Key(TCLK) must be encrypted under KLK(ic_key)"
+    );
 }
 
 #[test]
@@ -3733,7 +3779,10 @@ fn bdb_10_1_join_uses_install_code_key_true_allows_mac_assoc_with_ic() {
             }
         }
     }
-    assert!(saw_success, "MAC Assoc Response must succeed for registered IC");
+    assert!(
+        saw_success,
+        "MAC Assoc Response must succeed for registered IC"
+    );
     assert!(saw_tk_ic, "Direct Transport-Key must use KTK(ic_key)");
 }
 
@@ -3837,7 +3886,10 @@ fn bdb_10_2_5_tc_node_join_timeout_exact_boundary_15s_direct_ffd() {
             }
         }
     }
-    assert!(saw_leave, "Direct FFD must receive NWK Leave at 15 s TCLK timeout");
+    assert!(
+        saw_leave,
+        "Direct FFD must receive NWK Leave at 15 s TCLK timeout"
+    );
 }
 
 #[test]
@@ -3851,7 +3903,9 @@ fn bdb_10_2_5_tc_node_join_timeout_multihop_sends_remove_device_to_parent() {
         device_short: DEV_SHORT,
         status: UpdateDeviceStatus::StandardUnsecuredJoin,
     };
-    let _ = host.handle_update_device(ROUTER_SHORT, upd, 10_000).unwrap();
+    let _ = host
+        .handle_update_device(ROUTER_SHORT, upd, 10_000)
+        .unwrap();
     let _ = host.tick(10_000);
     let _ = host.tick(720_000); // drain 700 ms Tunnel-Data retry
 
@@ -4029,10 +4083,9 @@ fn bdb_10_3_2_handle_tclk_request_key_rejects_zero_wellknown_and_same_key() {
         host.handle_tclk_request_key_with_new_key(DEV_SHORT, DEV_IEEE, DEV_TCLK),
         expected
     );
-    assert!(
-        host.handle_tclk_request_key_with_new_key(DEV_SHORT, DEV_IEEE, DEV_TCLK_2)
-            .is_ok()
-    );
+    assert!(host
+        .handle_tclk_request_key_with_new_key(DEV_SHORT, DEV_IEEE, DEV_TCLK_2)
+        .is_ok());
 }
 
 #[test]
@@ -4397,14 +4450,18 @@ fn bdb_10_3_multihop_tclk_tunnel_retry_at_700ms_and_cancel_on_request_key() {
         device_short: DEV_SHORT,
         status: UpdateDeviceStatus::StandardUnsecuredJoin,
     };
-    let _ = host1.handle_update_device(ROUTER_SHORT, upd, 10_000).unwrap();
+    let _ = host1
+        .handle_update_device(ROUTER_SHORT, upd, 10_000)
+        .unwrap();
     let tx0 = host1.tick(10_000);
     assert_eq!(tx0.len(), 1);
     assert!(host1.tick(709_999).is_empty());
     let tx_retry = host1.tick(710_000);
     assert_eq!(tx_retry.len(), 1);
     let nwk_r = decrypt_nwk_frame(
-        parse_frame(extract_psdu_spinel(&tx_retry[0])).unwrap().payload,
+        parse_frame(extract_psdu_spinel(&tx_retry[0]))
+            .unwrap()
+            .payload,
         &NWK_KEY_1,
         Some(COORD_IEEE),
     )
@@ -4423,7 +4480,9 @@ fn bdb_10_3_multihop_tclk_tunnel_retry_at_700ms_and_cancel_on_request_key() {
     let mut host2 = new_host();
     host2.set_tclk_rng_seed([0xBB; 32]);
     host2.permit_join(60, 1_000);
-    let _ = host2.handle_update_device(ROUTER_SHORT, upd, 10_000).unwrap();
+    let _ = host2
+        .handle_update_device(ROUTER_SHORT, upd, 10_000)
+        .unwrap();
     let _ = host2.tick(10_000);
     let req = build_aps_cmd_secured(
         1,
@@ -4567,7 +4626,10 @@ fn bdb_6_3_and_6_9_persist_snapshot_roundtrip_preserves_tclk_and_fc_safety_jump(
     assert!(host2.nwk_frame_counter() >= 200 + SNAPSHOT_FC_SAFETY_JUMP);
     assert!(host2.aps_frame_counter() >= 300 + SNAPSHOT_FC_SAFETY_JUMP);
     assert_eq!(host2.device_incoming_nwk_fc(DEV_SHORT), 44);
-    assert_eq!(host2.export_incoming_aps_frame_counters(), vec![(DEV_IEEE, 55)]);
+    assert_eq!(
+        host2.export_incoming_aps_frame_counters(),
+        vec![(DEV_IEEE, 55)]
+    );
 }
 
 #[test]

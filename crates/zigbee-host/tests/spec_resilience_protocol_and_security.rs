@@ -860,7 +860,14 @@ fn failover_skips_asymmetric_backup_and_promotes_subsequent_healthy_backup() {
 
     register_router_neighbor(&mut host, r_primary, 0x0015_8D00_0000_2021, 1, 1, t0);
     register_router_neighbor(&mut host, r_asym, 0x0015_8D00_0000_2022, 0, 1, t0 + 1_000);
-    register_router_neighbor(&mut host, r_healthy, 0x0015_8D00_0000_2023, 1, 1, t0 + 2_000);
+    register_router_neighbor(
+        &mut host,
+        r_healthy,
+        0x0015_8D00_0000_2023,
+        1,
+        1,
+        t0 + 2_000,
+    );
     let _ = drain_tx_frames(&mut host, t0 + 3_000);
 
     // Order in cache: index 0 = primary, index 1 = asymmetric backup, index 2 = healthy backup.
@@ -1067,7 +1074,11 @@ fn burst_cap_bounds_combined_relays_at_12_and_drains_remainder_cleanly() {
         "emitted {} frames, exceeding max_immediate=12",
         batch1.len()
     );
-    assert_eq!(batch1.len(), 12, "expected full cap of 12 frames in batch 1");
+    assert_eq!(
+        batch1.len(),
+        12,
+        "expected full cap of 12 frames in batch 1"
+    );
 
     // Next tick drains the remaining 2 due passive-ACK retries.
     let mut batch2 = Vec::new();
@@ -1137,7 +1148,10 @@ fn burst_cap_enforces_small_caps_3_and_5_across_relays_and_passive_acks() {
     host.tick_with_burst_cap_and_shaper_meta(t_both_due + 1_000, 2, false, |_, _| {
         count_cap2 += 1;
     });
-    assert_eq!(count_cap2, 2, "cap=2 must emit exactly 2 passive-ACK frames");
+    assert_eq!(
+        count_cap2, 2,
+        "cap=2 must emit exactly 2 passive-ACK frames"
+    );
 
     // Third tick with cap=5 drains the remaining 2 passive-ACKs without exceeding cap.
     let mut count_rem = 0usize;
@@ -1391,7 +1405,14 @@ fn tick_link_status_eviction_preserves_live_router_passive_ack_tracking() {
     let t_evict = t + LINK_STATUS_PERIOD_US;
     fc_alive += 1;
     fc_src += 1;
-    register_router_neighbor(&mut host, r_alive, r_alive_ieee, 1, fc_alive, t_evict - 2_000);
+    register_router_neighbor(
+        &mut host,
+        r_alive,
+        r_alive_ieee,
+        1,
+        fc_alive,
+        t_evict - 2_000,
+    );
     register_router_neighbor(&mut host, r_src, r_src_ieee, 1, fc_src, t_evict - 1_000);
     host.tick_link_status(t_evict);
     assert!(host.neighbors().get(r_dead).is_none());
@@ -1451,7 +1472,12 @@ fn build_aps_encrypted_data_spinel(
     )
 }
 
-fn std_aps_data_hdr(aps_counter: u8, profile_id: u16, cluster_id: u16, ack_request: bool) -> ApsHeader {
+fn std_aps_data_hdr(
+    aps_counter: u8,
+    profile_id: u16,
+    cluster_id: u16,
+    ack_request: bool,
+) -> ApsHeader {
     ApsHeader {
         frame_type: ApsFrameType::Data,
         delivery_mode: ApsDeliveryMode::Unicast,
@@ -1732,15 +1758,8 @@ fn verified_tclk_device_updates_aps_fc_normally_and_rejects_replay() {
 
     let zcl = build_zcl_on_off(1, OnOffCmd::On);
     let hdr1 = std_aps_data_hdr(1, PROFILE_HA, CLUSTER_ON_OFF, false);
-    let sp1 = build_aps_encrypted_data_spinel(
-        dev_short,
-        dev_ieee,
-        1,
-        &hdr1,
-        20,
-        &zcl,
-        &VERIFIED_TCLK,
-    );
+    let sp1 =
+        build_aps_encrypted_data_spinel(dev_short, dev_ieee, 1, &hdr1, 20, &zcl, &VERIFIED_TCLK);
     let ev = host
         .handle_spinel_rx(&sp1, t0 + 1_000)
         .expect("verified TCLK frame with aps_fc=20 accepted");
@@ -1922,8 +1941,13 @@ fn s11_2_multihop_update_device_rejoin_variants_never_downgrade_verified_tclk() 
             device_short: dev_short + (idx as u16) + 1,
             status,
         };
-        let aps_cmd =
-            encrypt_aps_command(seq, &upd_cmd.encode(), u32::from(seq), router_ieee, &ROUTER_TCLK);
+        let aps_cmd = encrypt_aps_command(
+            seq,
+            &upd_cmd.encode(),
+            u32::from(seq),
+            router_ieee,
+            &ROUTER_TCLK,
+        );
         let mut fcf = NwkFrameControl::data_secured();
         fcf.src_ieee = true;
         let nwk_hdr = NwkHeader {
@@ -2041,8 +2065,8 @@ fn green_power_individual_key_rejects_wrong_key_and_replay_fc_end_to_end() {
     };
 
     let mut wire = [0u8; MAX_PSDU_LEN];
-    let wire_len = encrypt_gp_frame_into(&frame, &individual_key, &mut wire)
-        .expect("GP encrypt succeeds");
+    let wire_len =
+        encrypt_gp_frame_into(&frame, &individual_key, &mut wire).expect("GP encrypt succeeds");
     let parsed = parse_gp_frame(&wire[..wire_len], None).expect("GP wire parses");
     assert!(parsed.security_key);
 
@@ -2050,25 +2074,15 @@ fn green_power_individual_key_rejects_wrong_key_and_replay_fc_end_to_end() {
     let mut dec_buf = [0u8; MAX_PSDU_LEN];
 
     // Wrong key MUST fail CCM* MIC verification and not advance replay table.
-    let wrong_res = decrypt_gp_frame_into(
-        &wire[..wire_len],
-        &parsed,
-        &wrong_key,
-        &mut dec_buf,
-    );
+    let wrong_res = decrypt_gp_frame_into(&wire[..wire_len], &parsed, &wrong_key, &mut dec_buf);
     assert!(
         matches!(wrong_res, Err(GpError::Crypto(_))),
         "spoofed key must fail GP AEAD MIC, got {wrong_res:?}"
     );
 
     // Correct individual key succeeds and advances replay counter to 50.
-    let dec_len = decrypt_gp_frame_into(
-        &wire[..wire_len],
-        &parsed,
-        &individual_key,
-        &mut dec_buf,
-    )
-    .expect("individual key decrypts cleanly");
+    let dec_len = decrypt_gp_frame_into(&wire[..wire_len], &parsed, &individual_key, &mut dec_buf)
+        .expect("individual key decrypts cleanly");
     assert_eq!(dec_len, 1 + payload.len());
     assert_eq!(dec_buf[0], 0x22);
     assert_eq!(&dec_buf[1..dec_len], &payload);
@@ -2133,7 +2147,15 @@ fn aps_fragmentation_interleaved_fc_out_of_order_and_duplicate_block_resilience(
                 ack_bitfield: None,
             }),
         };
-        build_aps_encrypted_data_spinel(dev_short, dev_ieee, nwk_fc, &hdr, aps_fc, data, &VERIFIED_TCLK)
+        build_aps_encrypted_data_spinel(
+            dev_short,
+            dev_ieee,
+            nwk_fc,
+            &hdr,
+            aps_fc,
+            data,
+            &VERIFIED_TCLK,
+        )
     };
 
     // 1) Block 0 (first block, total_blocks = 3) at aps_fc = 100.
@@ -2220,28 +2242,37 @@ fn aps_fragmentation_timeout_cleans_up_abandoned_slot_for_reuse() {
 
     host.import_backup_device_with_rx_fc(dev_short, dev_ieee, Some(VERIFIED_TCLK), Some(10));
 
-    let make_frag = |aps_cnt: u8, frag_mode: u8, blk_num: u8, nwk_fc: u32, aps_fc: u32, data: &[u8]| {
-        let hdr = ApsHeader {
-            frame_type: ApsFrameType::Data,
-            delivery_mode: ApsDeliveryMode::Unicast,
-            ack_format: false,
-            security: true,
-            ack_request: true,
-            extended_header: true,
-            dst_endpoint: Some(1),
-            group_id: None,
-            cluster_id: Some(CLUSTER_ON_OFF),
-            profile_id: Some(PROFILE_HA),
-            src_endpoint: Some(1),
-            aps_counter: aps_cnt,
-            ext_hdr: Some(ApsExtendedHeader {
-                fragmentation: frag_mode,
-                block_number: Some(blk_num),
-                ack_bitfield: None,
-            }),
+    let make_frag =
+        |aps_cnt: u8, frag_mode: u8, blk_num: u8, nwk_fc: u32, aps_fc: u32, data: &[u8]| {
+            let hdr = ApsHeader {
+                frame_type: ApsFrameType::Data,
+                delivery_mode: ApsDeliveryMode::Unicast,
+                ack_format: false,
+                security: true,
+                ack_request: true,
+                extended_header: true,
+                dst_endpoint: Some(1),
+                group_id: None,
+                cluster_id: Some(CLUSTER_ON_OFF),
+                profile_id: Some(PROFILE_HA),
+                src_endpoint: Some(1),
+                aps_counter: aps_cnt,
+                ext_hdr: Some(ApsExtendedHeader {
+                    fragmentation: frag_mode,
+                    block_number: Some(blk_num),
+                    ack_bitfield: None,
+                }),
+            };
+            build_aps_encrypted_data_spinel(
+                dev_short,
+                dev_ieee,
+                nwk_fc,
+                &hdr,
+                aps_fc,
+                data,
+                &VERIFIED_TCLK,
+            )
         };
-        build_aps_encrypted_data_spinel(dev_short, dev_ieee, nwk_fc, &hdr, aps_fc, data, &VERIFIED_TCLK)
-    };
 
     // Start abandoned 2-block transfer at t0 with stale bytes 0xEE.
     let stale_blk0 = [0x01, 0x10, 0x02, 0xEE, 0xEE, 0xEE];
@@ -2331,7 +2362,9 @@ fn checked_relays_len_boundary_in_source_routed_aps_and_leave_tx_never_panics() 
         ("one relay", vec![0x1111], Some(1)),
         (
             "max relays",
-            (0..MAX_SOURCE_ROUTE_HOPS).map(|i| 0x2000 + i as u16).collect(),
+            (0..MAX_SOURCE_ROUTE_HOPS)
+                .map(|i| 0x2000 + i as u16)
+                .collect(),
             Some(MAX_SOURCE_ROUTE_HOPS),
         ),
         (
@@ -2388,7 +2421,11 @@ fn checked_relays_len_boundary_in_source_routed_aps_and_leave_tx_never_panics() 
                     .source_route
                     .as_ref()
                     .expect("remove-device source route subframe present");
-                assert_eq!(sr.relays.len(), expected_len, "[{label}] remove-device relays");
+                assert_eq!(
+                    sr.relays.len(),
+                    expected_len,
+                    "[{label}] remove-device relays"
+                );
                 assert_eq!(sr.relay_index, (expected_len - 1) as u8);
             }
             None => {
@@ -2506,7 +2543,10 @@ fn import_export_backup_device_with_rx_fc_preserves_monotonic_aps_fc() {
     let (_, fc2) = host
         .export_link_key_with_rx_fc_at(0)
         .expect("link key + rx_fc exported");
-    assert_eq!(fc2, 420, "lower backup rx_fc must not downgrade higher rx_fc");
+    assert_eq!(
+        fc2, 420,
+        "lower backup rx_fc must not downgrade higher rx_fc"
+    );
 
     // Re-importing with a HIGHER rx_fc advances it.
     host.import_backup_device_with_rx_fc(dev_short, dev_ieee, Some(VERIFIED_TCLK), Some(900));

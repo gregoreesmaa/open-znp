@@ -47,8 +47,10 @@ impl FaultyNv {
         if item_id == NV_EXTADDR && self.fail_extaddr.load(Ordering::SeqCst) {
             return true;
         }
-        if matches!(item_id, NV_PANID | NV_EXTENDED_PAN_ID | NV_CHANLIST | NV_NIB)
-            && self.fail_nwk_cfg.load(Ordering::SeqCst)
+        if matches!(
+            item_id,
+            NV_PANID | NV_EXTENDED_PAN_ID | NV_CHANLIST | NV_NIB
+        ) && self.fail_nwk_cfg.load(Ordering::SeqCst)
         {
             return true;
         }
@@ -150,9 +152,19 @@ fn kk8_1_nwk_cfg_boot_io_err_fail_closed_and_reconcile() {
         .find(|r| r.subsys == MtSubsys::Zdo && r.cmd1 == zdo_cmd::EXT_NWK_INFO)
         .expect("ZDO_EXT_NWK_INFO SRSP");
     let got_pan = u16::from_le_bytes([rsp.payload[3], rsp.payload[4]]);
-    assert_eq!(got_pan, TEST_PAN_ID, "KK8-1: ZDO_EXT_NWK_INFO must reconcile NV_PANID");
-    assert_eq!(&rsp.payload[7..15], &TEST_EXT_PAN, "KK8-1: ZDO_EXT_NWK_INFO must reconcile NV_EXTENDED_PAN_ID");
-    assert_eq!(rsp.payload[23], TEST_CHANNEL, "KK8-1: ZDO_EXT_NWK_INFO must reconcile NV_CHANLIST");
+    assert_eq!(
+        got_pan, TEST_PAN_ID,
+        "KK8-1: ZDO_EXT_NWK_INFO must reconcile NV_PANID"
+    );
+    assert_eq!(
+        &rsp.payload[7..15],
+        &TEST_EXT_PAN,
+        "KK8-1: ZDO_EXT_NWK_INFO must reconcile NV_EXTENDED_PAN_ID"
+    );
+    assert_eq!(
+        rsp.payload[23], TEST_CHANNEL,
+        "KK8-1: ZDO_EXT_NWK_INFO must reconcile NV_CHANLIST"
+    );
 
     // Also test ZigbeeNcp::handle_form_network: while unreconciled, snapshot_write_blocked is true
     // (no snapshot persisted on tick); once cleared, re-formation reconciles real PAN/channel.
@@ -260,7 +272,8 @@ fn kk8_2_util_and_sys_reset_reconcile_extaddr() {
     }
     .to_frame();
     let out3 = s3.handle_frame(&lookup_req);
-    let got_short = u16::from_le_bytes([out3.responses[0].payload[0], out3.responses[0].payload[1]]);
+    let got_short =
+        u16::from_le_bytes([out3.responses[0].payload[0], out3.responses[0].payload[1]]);
     assert_eq!(
         got_short, 0x0000,
         "KK8-2: UTIL_ADDRMGR_EXT_ADDR_LOOKUP must reconcile NV_EXTADDR and resolve coordinator to 0x0000"

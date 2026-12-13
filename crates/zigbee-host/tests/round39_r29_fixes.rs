@@ -618,7 +618,10 @@ fn hh2_1_displaced_multihop_request_key_preserves_relay_override_on_tx_ack_and_r
         let nwk = decrypt_nwk_frame(mac.payload, &NWK_KEY, None).unwrap();
         assert_eq!(nwk.header.dst_addr, displaced_short);
         assert_eq!(
-            nwk.header.source_route.as_ref().map(|sr| sr.relays.as_slice()),
+            nwk.header
+                .source_route
+                .as_ref()
+                .map(|sr| sr.relays.as_slice()),
             Some([parent_short].as_slice()),
             "HH2-1: source route must contain [parent_short]"
         );
@@ -687,7 +690,14 @@ fn hh2_2_router_tc_rejoin_has_dedicated_rate_limit_bucket() {
             device_short: dev_short,
             status: UpdateDeviceStatus::TrustCenterRejoin,
         };
-        let aps = build_aps_secured_cmd(fc as u8, false, fc, router_ieee, &router_tclk, &upd.encode());
+        let aps = build_aps_secured_cmd(
+            fc as u8,
+            false,
+            fc,
+            router_ieee,
+            &router_tclk,
+            &upd.encode(),
+        );
         let rx = build_secured_nwk_rx(
             Addr::Short(router_short),
             Addr::Short(COORD_SHORT),
@@ -925,7 +935,10 @@ fn hh7_2_gp_replay_seed_upgrades_shared_to_individual_without_stale_fc() {
     let src_id = 0x1234_5678u32;
     // Attacker or stale shared-key entry seeded at high FC = 5000.
     table.seed_last_fc_ep_with_key_type(GpAppId::SrcId, u64::from(src_id), 0, 5000, false);
-    assert_eq!(table.get_last_fc(GpAppId::SrcId, u64::from(src_id)), Some(5000));
+    assert_eq!(
+        table.get_last_fc(GpAppId::SrcId, u64::from(src_id)),
+        Some(5000)
+    );
     assert!(!table.has_individual_ep(GpAppId::SrcId, u64::from(src_id), 0));
 
     // Authentic individual-key provisioning seeds lower FC = 10 -> must replace stale shared FC!
@@ -957,9 +970,9 @@ fn hh7_2_gp_replay_seed_upgrades_shared_to_individual_without_stale_fc() {
         mic: None,
         payload_offset: 0,
     };
-    table
-        .check_frame_with_key_type(&frame, true)
-        .expect("HH7-2: individual-key frame with FC=11 must pass after shared->individual upgrade");
+    table.check_frame_with_key_type(&frame, true).expect(
+        "HH7-2: individual-key frame with FC=11 must pass after shared->individual upgrade",
+    );
 }
 
 /// HH11-1: `rejoin_poll_aliases` enforces a strict 1-per-IEEE limit (even when `permit_open` or

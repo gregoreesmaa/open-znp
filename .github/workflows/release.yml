@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-esp32s3-staticlib:
+    name: Build & Publish ESP32-S3 Staticlib
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build libzigbee_ncp.a for xtensa-esp32s3-none-elf
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/work" \
+            -w /work/firmware/esp32s3-zigbee-ncp-shim \
+            espressif/idf-rust:esp32s3_1.92.0.0 \
+            bash -lc 'source /home/esp/export-esp.sh && cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,alloc'
+
+      - name: Package release archive and SHA256SUMS.txt
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          STAGE="$(mktemp -d)"
+          OUT="$(mktemp -d)"
+          mkdir -p "${STAGE}/include"
+          cp firmware/esp32s3-zigbee-ncp-shim/target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a "${STAGE}/libzigbee_ncp.a"
+          cp crates/zigbee-ncp/include/zigbee_ncp_ffi.h "${STAGE}/include/zigbee_ncp_ffi.h"
+          printf '%s\n%s\n' "${TAG}" "${COMMIT_SHA}" > "${STAGE}/VERSION"
+
+          ARCHIVE="zigbee-ncp-esp32s3-${TAG}.tar.gz"
+          tar -C "${STAGE}" -czf "${OUT}/${ARCHIVE}" libzigbee_ncp.a include/zigbee_ncp_ffi.h VERSION
+
+          (
+            cd "${OUT}"
+            sha256sum "${ARCHIVE}" > SHA256SUMS.txt
+          )
+          (
+            cd "${STAGE}"
+            sha256sum libzigbee_ncp.a include/zigbee_ncp_ffi.h >> "${OUT}/SHA256SUMS.txt"
+          )
+          cat "${OUT}/SHA256SUMS.txt"
+          echo "OUT_DIR=${OUT}" >> "${GITHUB_ENV}"
+          echo "ARCHIVE=${ARCHIVE}" >> "${GITHUB_ENV}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "${OUT_DIR}/${ARCHIVE}" \
+              "${OUT_DIR}/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "${OUT_DIR}/${ARCHIVE}" \
+              "${OUT_DIR}/SHA256SUMS.txt" \
+              --title "${TAG}" \
+              --generate-notes
+          fi

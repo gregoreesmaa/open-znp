@@ -22,14 +22,18 @@ The following invariants are enforced across the workspace and covered by automa
 4. **Crash-Safe `+1024` Frame Counter Jump on Restore:**
    - When restoring persisted coordinator state from non-volatile storage (`CoordinatorSnapshot`), the outgoing NWK frame counter advances by `SNAPSHOT_FC_SAFETY_JUMP` (`+1024`) to guarantee nonce uniqueness across unexpected power loss or flash write coalescing (including the 30-minute `rx_fc_dirty` flush cadence used to cut embedded NOR flash wear by ~30×).
 
-5. **Broadcast `Verify-Key` Rejection:**
-   - Unauthenticated or broadcast APS `Verify-Key` commands are unconditionally rejected; key verification must be unicast to the Trust Center and match the expected constant-time MMO-128 hash for the device's IEEE address and link key.
+5. **Fail-Closed Frame Counter & `tclk_seed` Persistence (R29–R37):**
+   - Outgoing NWK frame counter persistence (`NV_ITEM_HOST_FC`) advances on a step of `512` frames; if NV write persistence fails, outbound encrypted transmission is hard-blocked once the unpersisted delta reaches `960` frames (strictly below the `+1024` restore safety jump) so a reboot can never reuse a CCM\* nonce.
+   - `tclk_seed` persistence in `zigbee-ncp` fails closed: if an NV write fails when storing or initializing the 32-byte Trust Center Link Key seed, the error is surfaced rather than silently falling back to volatile/ephemeral key derivation state. In embedded builds (`ffi-nv-fallback` disabled), passing a NULL NV vtable also fails closed (`zigbee_ncp_create` returns `NULL`).
 
-6. **Authenticated Trust Center Rejoin & Per-Device Link Keys:**
+6. **Broadcast `Verify-Key` Rejection & `VERIFIED_KEY` Compliance:**
+   - Unauthenticated or broadcast APS `Verify-Key` commands are unconditionally rejected; key verification must be unicast to the Trust Center, protected at the NWK layer (`VERIFIED_KEY` NWK-only `Verify-Key` compliance per Zigbee PRO `05-3474-23` §4.6.3.7 / BDB `13-0402` §10.2.5), and match the expected constant-time MMO-128 hash for the device's IEEE address and link key.
+
+7. **Authenticated Trust Center Rejoin & Per-Device Link Keys:**
    - Trust Center rejoin requires valid cryptographic authentication rather than blind unencrypted key distribution.
    - Supports BDB 3.0 per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`) and install-code-derived link keys (`CRC-16` validated + `AES-MMO-128`), with optional CSPRNG seed injection (`tclk_seed_32` in `zigbee_ncp_create`).
 
-7. **Memory Safety:**
+8. **Memory Safety:**
    - `ieee802154-core`, `zigbee-host`, and `zigbee-znp` compile with `#![forbid(unsafe_code)]`.
    - `zigbee-ncp` restricts `unsafe` strictly to the `ffi` C ABI boundary, validating null pointers and slice bounds before constructing Rust references.
 

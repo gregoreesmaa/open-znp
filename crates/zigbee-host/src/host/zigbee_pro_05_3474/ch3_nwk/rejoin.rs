@@ -313,9 +313,7 @@ impl ZigbeeHost {
                 now_us,
             );
             removed_indirect = self.remove_indirect_tx_entry(device_ieee);
-            if removed_indirect
-                && !sleepy_rejoin
-                && !self.is_sleepy_direct_neighbor(assigned_short)
+            if removed_indirect && !sleepy_rejoin && !self.is_sleepy_direct_neighbor(assigned_short)
             {
                 self.push_src_match_remove_immediate(device_ieee);
             }
@@ -750,11 +748,7 @@ impl ZigbeeHost {
                             }
                         }
                     } else {
-                        let reply_dst = if !is_denied {
-                            assigned_short
-                        } else {
-                            mac_dst
-                        };
+                        let reply_dst = if !is_denied { assigned_short } else { mac_dst };
                         self.enqueue_reply_spinel(reply_dst, frame, now_us);
                     }
                 }

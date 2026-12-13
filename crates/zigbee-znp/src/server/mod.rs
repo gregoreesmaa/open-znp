@@ -502,10 +502,7 @@ impl<N: NvStore> ZnpServer<N> {
                 self.extaddr_needs_reconcile = false;
                 true
             }
-            None => match self
-                .nv
-                .try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID)
-            {
+            None => match self.nv.try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID) {
                 Ok(None) => {
                     let ieee_addr = self.ieee_addr;
                     self.nv.set_osal(NV_EXTADDR, &ieee_addr);
@@ -891,36 +888,36 @@ impl<N: NvStore> ZnpServer<N> {
                     }
                 }
             };
-        let (active_info_seq, active_info_key, active_info_io_err) = match self.nv.try_len(
-            NV_SYS_ID_OSAL,
-            NV_NWK_ACTIVE_KEY_INFO,
-            NV_OSAL_SUB_ID,
-        ) {
-            Err(()) => (None, None, true),
-            Ok(None) => (None, None, false),
-            Ok(Some(_)) => {
-                let mut active_buf = Zeroizing::new([0u8; 17]);
-                match self.nv.get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_NWK_ACTIVE_KEY_INFO,
-                    NV_OSAL_SUB_ID,
-                    &mut active_buf[..],
-                ) {
-                    Some(n) => {
-                        let seq = (n >= 1).then_some(active_buf[0]);
-                        let key = if n >= 17 && active_buf[1..17] != [0u8; 16] {
-                            let mut k = Zeroizing::new([0u8; 16]);
-                            k.copy_from_slice(&active_buf[1..17]);
-                            Some(k)
-                        } else {
-                            None
-                        };
-                        (seq, key, false)
+        let (active_info_seq, active_info_key, active_info_io_err) =
+            match self
+                .nv
+                .try_len(NV_SYS_ID_OSAL, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID)
+            {
+                Err(()) => (None, None, true),
+                Ok(None) => (None, None, false),
+                Ok(Some(_)) => {
+                    let mut active_buf = Zeroizing::new([0u8; 17]);
+                    match self.nv.get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ACTIVE_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                        &mut active_buf[..],
+                    ) {
+                        Some(n) => {
+                            let seq = (n >= 1).then_some(active_buf[0]);
+                            let key = if n >= 17 && active_buf[1..17] != [0u8; 16] {
+                                let mut k = Zeroizing::new([0u8; 16]);
+                                k.copy_from_slice(&active_buf[1..17]);
+                                Some(k)
+                            } else {
+                                None
+                            };
+                            (seq, key, false)
+                        }
+                        None => (None, None, true),
                     }
-                    None => (None, None, true),
                 }
-            }
-        };
+            };
         let (nwk_key_seq, nwk_key_fc, nwk_key_io_err) =
             match self.nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID) {
                 Err(()) => (None, 0u32, true),
@@ -951,22 +948,21 @@ impl<N: NvStore> ZnpServer<N> {
                     }
                 }
             };
-        let (sec_mat_fc, sec_mat_io_err) = match self.nv.try_len(
-            NV_SYS_ID_ZSTACK,
-            EX_NWK_SEC_MATERIAL_TABLE,
-            0,
-        ) {
-            Err(()) => (0u32, true),
-            Ok(None) => (0u32, false),
-            Ok(Some(_)) => match self
+        let (sec_mat_fc, sec_mat_io_err) =
+            match self
                 .nv
-                .get(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0)
+                .try_len(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0)
             {
-                Some(v) if v.len() >= 4 => (u32::from_le_bytes([v[0], v[1], v[2], v[3]]), false),
-                Some(_) => (0u32, false),
-                None => (0u32, true),
-            },
-        };
+                Err(()) => (0u32, true),
+                Ok(None) => (0u32, false),
+                Ok(Some(_)) => match self.nv.get(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0) {
+                    Some(v) if v.len() >= 4 => {
+                        (u32::from_le_bytes([v[0], v[1], v[2], v[3]]), false)
+                    }
+                    Some(_) => (0u32, false),
+                    None => (0u32, true),
+                },
+            };
 
         let key_seq_num = active_info_seq.or(nwk_key_seq).unwrap_or(0x00);
         let key_material_io_err = precfg_io_err || active_info_io_err;
@@ -1127,13 +1123,9 @@ impl<N: NvStore> ZnpServer<N> {
         FR: FnMut(MtFrameRef<'_>),
         FA: FnMut(ZnpActionRef<'_>),
     {
-        self.handle_frame_ref_dyn(
-            frame,
-            &mut on_response,
-            &mut on_action,
-            &|_| None,
-            &|_| None,
-        );
+        self.handle_frame_ref_dyn(frame, &mut on_response, &mut on_action, &|_| None, &|_| {
+            None
+        });
     }
 
     /// Update the cached radio TX power in dBm (e.g., from MG24 `SpinelProp::PhyTxPower`

@@ -1,4 +1,4 @@
-//! Host-side Zigbee 3.0 NCP trial daemon (`zigbee-ncp-host`).
+//! Host-side Zigbee 3.0 NCP daemon (`zigbee-ncp-host`).
 //!
 //! Bridges a MultiPAN RCP Spinel `IID 1` serial/TCP transport (HDLC-Lite framed)
 //! to a Z-Stack 3.x.0 ZNP TCP server (`--listen 0.0.0.0:6638`) for stock
@@ -1298,13 +1298,15 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push(format!("zigbee_ncp_pp12_1_{}.bin", std::process::id()));
         let _ = fs::remove_file(&path);
-        let mut store = FileNvStore::load_or_new(path.clone());
+        let mut store = FileNvStore::open(path.clone()).expect("open new NV store");
         let fc_bytes = [1u8, 2, 3, 4, 5, 6, 7, 8];
         assert!(store.try_set(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0, &fc_bytes));
         assert!(!store.dirty);
-        let reloaded = FileNvStore::load_or_new(path.clone());
+        let reloaded = FileNvStore::open(path.clone()).expect("reload NV store");
         assert_eq!(
-            reloaded.get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0).as_deref(),
+            reloaded
+                .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0)
+                .as_deref(),
             Some(&fc_bytes[..])
         );
         let _ = fs::remove_file(&path);
@@ -1324,7 +1326,9 @@ mod tests {
         let new_fc = [0xBBu8; 8];
         assert!(!bad_store.try_set(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0, &new_fc));
         assert_eq!(
-            bad_store.get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0).as_deref(),
+            bad_store
+                .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, 0)
+                .as_deref(),
             Some(&old_fc[..])
         );
     }

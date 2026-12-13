@@ -213,7 +213,13 @@ impl NvStore for FailReadNvStore {
     }
 }
 
-fn build_gp_proxy_table_req_ieee(ieee: u64, ep: u8, sec_key_type: u8, key: [u8; 16], fc: u32) -> MtFrame {
+fn build_gp_proxy_table_req_ieee(
+    ieee: u64,
+    ep: u8,
+    sec_key_type: u8,
+    key: [u8; 16],
+    fc: u32,
+) -> MtFrame {
     let mut p = vec![0u8; 38];
     p[0] = 0x02; // app_id = IEEE
     p[1..9].copy_from_slice(&ieee.to_le_bytes());
@@ -370,19 +376,29 @@ fn ee4_1_register_device_addr_uniqueness_assoc_relations_and_reserved_short_reje
     srv.register_device_addr(ieee_b, 0x1234);
 
     // Lookup for ieee_a must now miss (0xFFFE / not found), while ieee_b resolves to 0x1234.
-    let lookup_a = srv.handle_frame(
-        &MtFrame::sreq(MtSubsys::Util, zigbee_znp::util_cmd::ADDRMGR_EXT_ADDR_LOOKUP, ieee_a.to_vec()),
-    );
+    let lookup_a = srv.handle_frame(&MtFrame::sreq(
+        MtSubsys::Util,
+        zigbee_znp::util_cmd::ADDRMGR_EXT_ADDR_LOOKUP,
+        ieee_a.to_vec(),
+    ));
     assert_eq!(
-        u16::from_le_bytes([lookup_a.responses[0].payload[0], lookup_a.responses[0].payload[1]]),
+        u16::from_le_bytes([
+            lookup_a.responses[0].payload[0],
+            lookup_a.responses[0].payload[1]
+        ]),
         0xFFFE
     );
 
-    let lookup_b = srv.handle_frame(
-        &MtFrame::sreq(MtSubsys::Util, zigbee_znp::util_cmd::ADDRMGR_EXT_ADDR_LOOKUP, ieee_b.to_vec()),
-    );
+    let lookup_b = srv.handle_frame(&MtFrame::sreq(
+        MtSubsys::Util,
+        zigbee_znp::util_cmd::ADDRMGR_EXT_ADDR_LOOKUP,
+        ieee_b.to_vec(),
+    ));
     assert_eq!(
-        u16::from_le_bytes([lookup_b.responses[0].payload[0], lookup_b.responses[0].payload[1]]),
+        u16::from_le_bytes([
+            lookup_b.responses[0].payload[0],
+            lookup_b.responses[0].payload[1]
+        ]),
         0x1234
     );
 }
@@ -399,31 +415,41 @@ fn ee5_3_group_mirror_skips_unbound_and_fails_closed_at_max_groups() {
         .import_backup_device(bound_short, bound_ieee, Some([0x11; 16]));
 
     // Unbound short 0x9999 must not be inserted into NCP group_members when host is active.
-    let send_add_group = |ncp: &mut ZigbeeNcp<InMemoryNvStore>, dst: u16, dst_ep: u8, gid: u16, t: u64| {
-        let mut zcl = vec![0x01, 0x01, 0x00]; // Groups AddGroup (cmd 0x00)
-        zcl.extend_from_slice(&gid.to_le_bytes());
-        zcl.push(0); // empty name
-        let mut p = vec![0u8; 10 + zcl.len()];
-        p[0..2].copy_from_slice(&dst.to_le_bytes());
-        p[2] = dst_ep;
-        p[3] = 1;
-        p[4..6].copy_from_slice(&0x0004u16.to_le_bytes()); // CLUSTER_GROUPS
-        p[6] = 1;
-        p[7] = 0;
-        p[8] = 30;
-        p[9] = zcl.len() as u8;
-        p[10..].copy_from_slice(&zcl);
-        ncp.feed_znp_bytes(&MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, p).encode(), t);
-        let _ = ncp.drain_znp_tx();
-        let _ = ncp.drain_spinel_tx();
-    };
+    let send_add_group =
+        |ncp: &mut ZigbeeNcp<InMemoryNvStore>, dst: u16, dst_ep: u8, gid: u16, t: u64| {
+            let mut zcl = vec![0x01, 0x01, 0x00]; // Groups AddGroup (cmd 0x00)
+            zcl.extend_from_slice(&gid.to_le_bytes());
+            zcl.push(0); // empty name
+            let mut p = vec![0u8; 10 + zcl.len()];
+            p[0..2].copy_from_slice(&dst.to_le_bytes());
+            p[2] = dst_ep;
+            p[3] = 1;
+            p[4..6].copy_from_slice(&0x0004u16.to_le_bytes()); // CLUSTER_GROUPS
+            p[6] = 1;
+            p[7] = 0;
+            p[8] = 30;
+            p[9] = zcl.len() as u8;
+            p[10..].copy_from_slice(&zcl);
+            ncp.feed_znp_bytes(
+                &MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, p).encode(),
+                t,
+            );
+            let _ = ncp.drain_znp_tx();
+            let _ = ncp.drain_spinel_tx();
+        };
 
     send_add_group(&mut ncp, 0x9999, 1, 0x0010, 10_000);
     // Register bound_short on ep 1 in group 0x0050, then fill 32 non-ep1 groups (0x0100..0x0120),
     // then add a non-ep1 member to group 0x0050 -> must fail safe by clearing group 0x0050!
     send_add_group(&mut ncp, bound_short, 1, 0x0050, 20_000);
     for i in 0..32u16 {
-        send_add_group(&mut ncp, bound_short, 2, 0x0100 + i, 30_000 + u64::from(i) * 100);
+        send_add_group(
+            &mut ncp,
+            bound_short,
+            2,
+            0x0100 + i,
+            30_000 + u64::from(i) * 100,
+        );
     }
     send_add_group(&mut ncp, bound_short, 2, 0x0050, 40_000);
     // Verify group 0x0050 is no longer mirrored in host shaper (fail-safe cleared):
@@ -507,8 +533,8 @@ fn ee7_1_ee7_2_ee7_3_gp_key_rotation_wildcard_cleanup_and_zero_key_replay() {
     // Send AF_DATA_REQUEST GP Pairing (cluster 0x0021, cmd 0x01) with add_sink=1, key_present=1, key=[0u8;16], fc=100.
     let gpd_ieee2 = 0x0015_8D00_6000_0002u64;
     let mut zcl = vec![0x11, 0x01, 0x01]; // cluster-specific server-to-client=0, cmd 0x01 (GP Pairing)
-    // options (24-bit LE): app_id=2 (IEEE), add_sink=1 (bit 3), sec_level=2 (bits 9..10),
-    // sec_key_type=1 (bits 11..13), fc_present=1 (bit 14), key_present=1 (bit 15).
+                                          // options (24-bit LE): app_id=2 (IEEE), add_sink=1 (bit 3), sec_level=2 (bits 9..10),
+                                          // sec_key_type=1 (bits 11..13), fc_present=1 (bit 14), key_present=1 (bit 15).
     let opts: u32 = 0x02 | (1 << 3) | (2 << 9) | (1 << 11) | (1 << 14) | (1 << 15);
     zcl.extend_from_slice(&opts.to_le_bytes()[..3]);
     zcl.extend_from_slice(&gpd_ieee2.to_le_bytes());
@@ -529,7 +555,10 @@ fn ee7_1_ee7_2_ee7_3_gp_key_rotation_wildcard_cleanup_and_zero_key_replay() {
     af[8] = 30;
     af[9] = zcl.len() as u8;
     af[10..].copy_from_slice(&zcl);
-    ncp.feed_znp_bytes(&MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, af).encode(), 18_000);
+    ncp.feed_znp_bytes(
+        &MtFrame::sreq(MtSubsys::Af, af_cmd::DATA_REQUEST, af).encode(),
+        18_000,
+    );
     let _ = ncp.drain_znp_tx();
 
     // Now a shared NWK-key GP frame for gpd_ieee2 with fc=101 must STILL be accepted (not blocked by is_individual=true!).
@@ -565,18 +594,16 @@ fn ee8_1_set_network_formed_fails_closed_on_transient_nv_read_errors() {
     base.set_osal(NV_NWKKEY, &nwk_key);
 
     // Inject transient read error on NV_NIB -> NV_NIB must NOT be overwritten.
-    let store_nib = FailReadNvStore::new(base.clone(), (NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID), true);
+    let store_nib =
+        FailReadNvStore::new(base.clone(), (NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID), true);
     let mut srv_nib = ZnpServer::new(store_nib, COORD_IEEE.to_le_bytes());
     let _ = srv_nib.set_network_formed(TEST_PAN_ID, COORD_IEEE.to_le_bytes(), TEST_CHANNEL);
     srv_nib.nv().fail_try_len.set(false);
     assert_eq!(srv_nib.nv().get_osal(NV_NIB).unwrap(), custom_nib.to_vec());
 
     // Inject transient read error on EX_NWK_SEC_MATERIAL_TABLE[0] -> neither sec_mat nor NV_NWKKEY overwritten.
-    let store_sec = FailReadNvStore::new(
-        base,
-        (NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0),
-        true,
-    );
+    let store_sec =
+        FailReadNvStore::new(base, (NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0), true);
     let mut srv_sec = ZnpServer::new(store_sec, COORD_IEEE.to_le_bytes());
     let _ = srv_sec.set_network_formed(TEST_PAN_ID, COORD_IEEE.to_le_bytes(), TEST_CHANNEL);
     srv_sec.nv().fail_try_len.set(false);
@@ -595,8 +622,13 @@ fn ee8_2_and_ee8_3_handle_form_network_fail_closed_on_nv_read_errors() {
     let mut ncp1 = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some([0x26; 32]));
     form_network(&mut ncp1, 1_000);
     // Advance host frame counters and persist via soft reset.
-    ncp1.host_mut().unwrap().import_backup_device(0x2222, 0x0015_8D00_2222_0001, Some([0x55; 16]));
-    ncp1.feed_znp_bytes(&MtFrame::areq(MtSubsys::Sys, sys_cmd::RESET_REQ, vec![0x01]).encode(), 50_000);
+    ncp1.host_mut()
+        .unwrap()
+        .import_backup_device(0x2222, 0x0015_8D00_2222_0001, Some([0x55; 16]));
+    ncp1.feed_znp_bytes(
+        &MtFrame::areq(MtSubsys::Sys, sys_cmd::RESET_REQ, vec![0x01]).encode(),
+        50_000,
+    );
     let saved_nv = ncp1.server().nv().clone();
     let orig_snap = saved_nv.get(0xFE, 0x0001, 0).expect("persisted snapshot");
     let orig_fc = saved_nv.get(0xFE, 0x0003, 0).expect("persisted host fc");
@@ -640,7 +672,9 @@ fn ee12_1_handle_form_network_clears_live_gp_state_without_persisted_snap() {
     let _ = ncp.drain_znp_tx();
     ncp.server_mut().nv_mut().delete(0xFE, 0x0001, 0);
     // Change PAN ID & re-form network (with self.host.is_some() and !had_persisted_snap).
-    ncp.server_mut().nv_mut().set_osal(NV_EXTADDR, &COORD_IEEE.to_le_bytes());
+    ncp.server_mut()
+        .nv_mut()
+        .set_osal(NV_EXTADDR, &COORD_IEEE.to_le_bytes());
     ncp.feed_znp_bytes(
         &SysOsalNvWriteReq {
             id: NV_PANID,

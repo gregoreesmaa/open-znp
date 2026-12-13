@@ -1,6 +1,8 @@
 # Rust build artifacts
 /target
+target-*/
 /dist/
+.worktrees/
 firmware/esp32s3-zigbee-ncp-shim/target/
 **/*.rs.bk
 

@@ -24,12 +24,11 @@ use ieee802154_core::aes_ccm::{
 use ieee802154_core::crc::{ieee802154_fcs, verify_ieee802154_fcs};
 use ieee802154_core::frame::{
     build_enh_ack, build_enh_ack_with_backend_opt_fcs, build_enh_ack_with_cached_cipher_opt_fcs,
-    build_frame, build_imm_ack, build_imm_ack_no_fcs, compute_pan_id_compression,
-    encode_header_ie, pan_id_presence, parse_frame, parse_frame_without_fcs_check,
-    parse_header_prefix, Addr, AddrMode, AuxSecurityHeader, CachedEnhAckParams, CslIe,
-    EnhAckCachedSecurity, EnhAckParams, EnhAckSecurity, FrameBuilder, FrameControl, FrameError,
-    FrameType, FrameVersion, HeaderIe, KeyIdMode, KeyIdentifier, IE_ID_CSL, IE_ID_HEADER_TERM_1,
-    IE_ID_HEADER_TERM_2, MAX_PSDU_LEN,
+    build_frame, build_imm_ack, build_imm_ack_no_fcs, compute_pan_id_compression, encode_header_ie,
+    pan_id_presence, parse_frame, parse_frame_without_fcs_check, parse_header_prefix, Addr,
+    AddrMode, AuxSecurityHeader, CachedEnhAckParams, CslIe, EnhAckCachedSecurity, EnhAckParams,
+    EnhAckSecurity, FrameBuilder, FrameControl, FrameError, FrameType, FrameVersion, HeaderIe,
+    KeyIdMode, KeyIdentifier, IE_ID_CSL, IE_ID_HEADER_TERM_1, IE_ID_HEADER_TERM_2, MAX_PSDU_LEN,
 };
 use ieee802154_core::spinel::{
     decode_spinel_frame, encode_spinel_frame, encode_stream_raw_rx, Iid, SpinelCmd, SpinelFrame,
@@ -236,7 +235,10 @@ fn ieee802154_7_2_1_1_fcf_reserved_frame_types_4_to_7_in_raw_psdu_rejected() {
         let fcf_lo = ft;
         let body = [fcf_lo, 0x00, 0x01];
         let psdu = append_fcs(&body);
-        assert_eq!(parse_header_prefix(&psdu), Err(FrameError::InvalidFrameType));
+        assert_eq!(
+            parse_header_prefix(&psdu),
+            Err(FrameError::InvalidFrameType)
+        );
         assert_eq!(parse_frame(&psdu), Err(FrameError::InvalidFrameType));
         let rx = wrap_stream_raw(&psdu);
         assert_eq!(
@@ -443,7 +445,11 @@ fn ieee802154_7_2_1_6_missing_seq_num_when_not_suppressed_rejected() {
 #[test]
 fn ieee802154_7_2_1_7_build_frame_rejects_dst_or_src_addr_mode_mismatch() {
     let modes = [AddrMode::None, AddrMode::Short, AddrMode::Extended];
-    let addrs = [Addr::None, Addr::Short(0x1234), Addr::Extended(0x1122_3344_5566_7788)];
+    let addrs = [
+        Addr::None,
+        Addr::Short(0x1234),
+        Addr::Extended(0x1122_3344_5566_7788),
+    ];
     let mut buf = [0u8; MAX_PSDU_LEN];
 
     for &dst_mode in &modes {
@@ -532,7 +538,12 @@ fn ieee802154_7_2_1_5_compute_pan_id_compression_v0_v1_exhaustive_36_cases() {
             for &src in &modes {
                 for dst_pan in [false, true] {
                     for src_pan in [false, true] {
-                        let expected = match (dst != AddrMode::None, src != AddrMode::None, dst_pan, src_pan) {
+                        let expected = match (
+                            dst != AddrMode::None,
+                            src != AddrMode::None,
+                            dst_pan,
+                            src_pan,
+                        ) {
                             (false, false, false, false) => Ok(false),
                             (false, true, false, true) => Ok(false),
                             (true, false, true, false) => Ok(false),
@@ -575,7 +586,13 @@ fn ieee802154_7_2_1_5_compute_pan_id_compression_v2015_exhaustive_36_cases() {
                         _ => Err(FrameError::InvalidPanIdCompression),
                     };
                     assert_eq!(
-                        compute_pan_id_compression(FrameVersion::Ieee2015, dst, src, dst_pan, src_pan),
+                        compute_pan_id_compression(
+                            FrameVersion::Ieee2015,
+                            dst,
+                            src,
+                            dst_pan,
+                            src_pan
+                        ),
                         expected,
                         "v2015 dst={dst:?} src={src:?} dst_pan={dst_pan} src_pan={src_pan}"
                     );
@@ -854,7 +871,10 @@ fn ieee802154_7_3_3_enh_ack_cached_cipher_matches_oneshot_and_payload_enc() {
     let parsed = parse_frame(&out1[..len1]).expect("secured Enh-Ack must parse");
     assert_eq!(parsed.csl_ie, Some(csl));
     assert_eq!(parsed.mic.len(), 8);
-    assert_ne!(parsed.payload, plaintext, "EncMic64 payload must be encrypted");
+    assert_ne!(
+        parsed.payload, plaintext,
+        "EncMic64 payload must be encrypted"
+    );
     let nonce = build_nonce(COORD_IEEE, 0x1234_5678, SecurityLevel::EncMic64);
     let mut dec = parsed.payload.to_vec();
     ccm_star_decrypt(
@@ -1070,7 +1090,10 @@ fn ieee802154_7_4_2_header_termination_1_0x7e_sets_has_payload_ies_true() {
     )
     .expect("HT1 frame must build");
     let parsed = parse_frame(&buf[..len]).expect("HT1 frame must parse");
-    assert!(parsed.has_payload_ies, "HT1 (0x7E) must set has_payload_ies=true");
+    assert!(
+        parsed.has_payload_ies,
+        "HT1 (0x7E) must set has_payload_ies=true"
+    );
     assert_eq!(parsed.mhr_len, 9 + 2);
     assert_eq!(parsed.payload, &payload_ie_bytes);
 }
@@ -1109,7 +1132,10 @@ fn ieee802154_7_4_2_header_termination_2_0x7f_sets_has_payload_ies_false() {
     .expect("HT2 frame must build");
     let parsed = parse_frame(&buf[..len]).expect("HT2 frame must parse");
     assert!(!parsed.has_payload_ies);
-    assert_eq!(parsed.csl_ie, None, "bytes after HT2 must not be parsed as Header IE");
+    assert_eq!(
+        parsed.csl_ie, None,
+        "bytes after HT2 must not be parsed as Header IE"
+    );
     assert_eq!(parsed.payload, &fake_csl_payload);
 }
 
@@ -1366,10 +1392,13 @@ fn ieee802154_7_4_2_annex_d11_ebr_header_term1_and_payload_ie_wire_vector() {
         src_addr_mode: AddrMode::Extended,
     };
     let payload_ie_and_cmd = [
-        0x03, 0x88, // MLME Nested Payload IE (0x8803 LE)
-        0x01, 0x1E, // EB Filter Short Sub-IE (0x1E01 LE)
+        0x03,
+        0x88, // MLME Nested Payload IE (0x8803 LE)
+        0x01,
+        0x1E, // EB Filter Short Sub-IE (0x1E01 LE)
         0x01, // Filter Control: Permit Joining On
-        0x00, 0xF8, // Payload Termination IE (0xF800 LE)
+        0x00,
+        0xF8, // Payload Termination IE (0xF800 LE)
         MAC_CMD_BEACON_REQUEST,
     ];
     let mut buf = [0u8; MAX_PSDU_LEN];
@@ -1464,7 +1493,9 @@ fn ieee802154_9_4_aux_sec_all_8_sec_levels_x_4_key_id_modes_fc_suppressed_matrix
                 asn_in_nonce: false,
             };
             let mut buf = [0u8; 16];
-            let written = aux.encode(&mut buf).expect("FC-suppressed AuxSec must encode");
+            let written = aux
+                .encode(&mut buf)
+                .expect("FC-suppressed AuxSec must encode");
             assert_eq!(written, expected_lens[ki_idx]);
             assert_ne!(buf[0] & (1 << 5), 0, "bit 5 (fc_suppressed) must be 1");
             let (parsed, consumed) = AuxSecurityHeader::parse(&buf[..written]).expect("must parse");
@@ -1486,7 +1517,9 @@ fn ieee802154_9_4_aux_sec_asn_in_nonce_bit6_all_combinations_v2015() {
                 asn_in_nonce: true,
             };
             let mut buf = [0u8; 16];
-            let n = aux.encode(&mut buf).expect("ASN-in-nonce AuxSec must encode");
+            let n = aux
+                .encode(&mut buf)
+                .expect("ASN-in-nonce AuxSec must encode");
             assert_ne!(buf[0] & (1 << 6), 0, "bit 6 (asn_in_nonce) must be 1");
             let (parsed, consumed) =
                 AuxSecurityHeader::parse_for_version(&buf[..n], FrameVersion::Ieee2015)
@@ -1503,9 +1536,8 @@ fn ieee802154_9_4_aux_sec_v2006_ignores_bit5_fc_suppress_and_bit6_asn_on_parse()
     // Frame Counter is ALWAYS 4 bytes and asn_in_nonce is ALWAYS false.
     let sc: u8 = (SecurityLevel::EncMic32 as u8) | (1 << 3) | (1 << 5) | (1 << 6);
     let wire = [sc, 0x78, 0x56, 0x34, 0x12, 0x09];
-    let (parsed, consumed) =
-        AuxSecurityHeader::parse_for_version(&wire, FrameVersion::Ieee2006)
-            .expect("v2006 must ignore bits 5..6 and read 4B FC");
+    let (parsed, consumed) = AuxSecurityHeader::parse_for_version(&wire, FrameVersion::Ieee2006)
+        .expect("v2006 must ignore bits 5..6 and read 4B FC");
     assert_eq!(consumed, 6);
     assert_eq!(parsed.sec_level, SecurityLevel::EncMic32);
     assert_eq!(parsed.frame_counter, Some(0x1234_5678));
@@ -1898,7 +1930,11 @@ fn ieee802154_9_4_ccm_star_all_8_sec_levels_encrypt_decrypt_and_nonce_layout() {
         if sl.is_encrypted() {
             assert_ne!(buf.as_slice(), plaintext, "sl={sl:?} must encrypt payload");
         } else {
-            assert_eq!(buf.as_slice(), plaintext, "sl={sl:?} must not encrypt payload");
+            assert_eq!(
+                buf.as_slice(),
+                plaintext,
+                "sl={sl:?} must not encrypt payload"
+            );
         }
 
         // Valid decrypt succeeds and restores plaintext.
@@ -1913,7 +1949,14 @@ fn ieee802154_9_4_ccm_star_all_8_sec_levels_encrypt_decrypt_and_nonce_layout() {
             bad_mic[0] ^= 0x01;
             let mut dec_bad = buf.clone();
             assert_eq!(
-                ccm_star_decrypt(&TEST_MAC_KEY, &nonce, aad, &mut dec_bad, &bad_mic[..mic_len], sl),
+                ccm_star_decrypt(
+                    &TEST_MAC_KEY,
+                    &nonce,
+                    aad,
+                    &mut dec_bad,
+                    &bad_mic[..mic_len],
+                    sl
+                ),
                 Err(CcmError::AuthFailed),
                 "sl={sl:?} tampered MIC must fail"
             );
@@ -1928,7 +1971,10 @@ fn ieee802154_9_4_key_id_mode_and_key_identifier_helpers() {
     assert_eq!(KeyIdMode::from_u8(2), Ok(KeyIdMode::KeySource4Index));
     assert_eq!(KeyIdMode::from_u8(3), Ok(KeyIdMode::KeySource8Index));
     for v in 4u8..=255 {
-        assert_eq!(KeyIdMode::from_u8(v), Err(FrameError::InvalidSecurityHeader));
+        assert_eq!(
+            KeyIdMode::from_u8(v),
+            Err(FrameError::InvalidSecurityHeader)
+        );
     }
 
     assert_eq!(KeyIdentifier::Implicit.mode(), KeyIdMode::Implicit);
@@ -2037,7 +2083,9 @@ fn ieee802154_7_5_1_assoc_req_len_min_minus_1_min_min_plus_1_and_max() {
         Addr::Extended(0x0015_8D00_4001_0003),
         &[MAC_CMD_ASSOCIATION_REQUEST, 0x8E, 0xFF],
     );
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_min_p1), 1_002_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_min_p1), 1_002_000)
+        .is_ok());
 
     let mut max_payload = vec![0xAAu8; MAX_PSDU_LEN - 17 - 2];
     max_payload[0] = MAC_CMD_ASSOCIATION_REQUEST;
@@ -2055,7 +2103,9 @@ fn ieee802154_7_5_1_assoc_req_len_min_minus_1_min_min_plus_1_and_max() {
         &max_payload,
     );
     assert_eq!(psdu_max.len(), MAX_PSDU_LEN);
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_max), 1_003_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_max), 1_003_000)
+        .is_ok());
 }
 
 #[test]
@@ -2133,12 +2183,34 @@ fn ieee802154_7_5_1_assoc_req_rfd_rx_on_when_idle_0_vs_1_sleepy_classification()
 
     // Enqueue a unicast frame to each: sleepy child buffers in indirect_tx_queue;
     // awake child transmits directly once StormShaper paces both unicasts out.
-    assert!(host.enqueue_unicast(sleepy_short, 1, 1, 0x0006, PROFILE_HA, vec![0x11, 0x01, 0x00]));
-    assert!(host.enqueue_unicast(awake_short, 1, 1, 0x0006, PROFILE_HA, vec![0x11, 0x02, 0x00]));
+    assert!(host.enqueue_unicast(
+        sleepy_short,
+        1,
+        1,
+        0x0006,
+        PROFILE_HA,
+        vec![0x11, 0x01, 0x00]
+    ));
+    assert!(host.enqueue_unicast(
+        awake_short,
+        1,
+        1,
+        0x0006,
+        PROFILE_HA,
+        vec![0x11, 0x02, 0x00]
+    ));
     let mut tx_after_tick = drain_tx_psdus(&mut host, 2_000_000);
     tx_after_tick.extend(drain_tx_psdus(&mut host, 2_500_000));
-    assert_eq!(host.indirect_tx_len(sleepy_ieee), 1, "sleepy RFD must buffer indirectly");
-    assert_eq!(host.indirect_tx_len(awake_ieee), 0, "awake RFD must transmit directly");
+    assert_eq!(
+        host.indirect_tx_len(sleepy_ieee),
+        1,
+        "sleepy RFD must buffer indirectly"
+    );
+    assert_eq!(
+        host.indirect_tx_len(awake_ieee),
+        0,
+        "awake RFD must transmit directly"
+    );
     assert!(
         tx_after_tick.iter().any(|p| {
             parse_frame(p)
@@ -2155,7 +2227,10 @@ fn ieee802154_7_5_1_assoc_req_ffd_with_rx_on_0_still_not_end_device_child() {
     let mut host = new_host(0);
     host.permit_join(120, 1_000_000);
     let ev = host
-        .handle_spinel_rx(&build_assoc_req_rx(0x0015_8D00_4004_0001, 0x82, 1), 1_000_000)
+        .handle_spinel_rx(
+            &build_assoc_req_rx(0x0015_8D00_4004_0001, 0x82, 1),
+            1_000_000,
+        )
         .unwrap();
     assert!(matches!(
         ev,
@@ -2175,7 +2250,10 @@ fn ieee802154_7_5_1_assoc_req_allocate_address_0_rfd_vs_ffd_and_capacity() {
 
     // RFD with allocate_address=0 (cap=0x00) when max_ed_children=0 -> PAN_AT_CAPACITY (0x01)
     let ev_rfd = host
-        .handle_spinel_rx(&build_assoc_req_rx(0x0015_8D00_4005_0001, 0x00, 1), 1_000_000)
+        .handle_spinel_rx(
+            &build_assoc_req_rx(0x0015_8D00_4005_0001, 0x00, 1),
+            1_000_000,
+        )
         .unwrap();
     assert_eq!(
         ev_rfd,
@@ -2188,7 +2266,10 @@ fn ieee802154_7_5_1_assoc_req_allocate_address_0_rfd_vs_ffd_and_capacity() {
 
     // FFD with allocate_address=0 (cap=0x0E) when max_ed_children=0 -> SUCCESS with 0xFFFE
     let ev_ffd = host
-        .handle_spinel_rx(&build_assoc_req_rx(0x0015_8D00_4005_0002, 0x0E, 2), 1_001_000)
+        .handle_spinel_rx(
+            &build_assoc_req_rx(0x0015_8D00_4005_0002, 0x0E, 2),
+            1_001_000,
+        )
         .unwrap();
     assert_eq!(
         ev_ffd,
@@ -2224,7 +2305,10 @@ fn ieee802154_7_5_1_assoc_req_denied_rate_limit_4_per_sec_and_window_reset() {
     for i in 0u64..4 {
         let ieee = 0x0015_8D00_4007_0001 + i;
         let ev = host
-            .handle_spinel_rx(&build_assoc_req_rx(ieee, 0x8E, i as u8), 1_000_000 + i * 1_000)
+            .handle_spinel_rx(
+                &build_assoc_req_rx(ieee, 0x8E, i as u8),
+                1_000_000 + i * 1_000,
+            )
             .unwrap();
         assert_eq!(
             ev,
@@ -2269,9 +2353,15 @@ fn ieee802154_7_5_1_assoc_req_open_rate_limit_16_per_sec_and_window_reset() {
     for i in 0u64..16 {
         let ieee = 0x0015_8D00_4008_0001 + i;
         let ev = host
-            .handle_spinel_rx(&build_assoc_req_rx(ieee, 0x8E, i as u8), 1_000_000 + i * 100)
+            .handle_spinel_rx(
+                &build_assoc_req_rx(ieee, 0x8E, i as u8),
+                1_000_000 + i * 100,
+            )
             .unwrap();
-        assert!(matches!(ev, HostEvent::AssociationResponded { .. }), "i={i}");
+        assert!(
+            matches!(ev, HostEvent::AssociationResponded { .. }),
+            "i={i}"
+        );
     }
     // 17th within same 1 s window -> IgnoredMacFrame
     let ev17 = host
@@ -2327,9 +2417,16 @@ fn ieee802154_7_5_2_assoc_rsp_wire_length_exact_4_bytes_and_all_status_codes() {
         let psdus = drain_tx_psdus(&mut host, 1_010_000);
         assert_eq!(psdus.len(), 1);
         let mac = parse_frame(&psdus[0]).expect("AssocRsp must parse");
-        assert_eq!(mac.payload.len(), 4, "AssocRsp payload must be exact 4 bytes");
+        assert_eq!(
+            mac.payload.len(),
+            4,
+            "AssocRsp payload must be exact 4 bytes"
+        );
         assert_eq!(mac.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
-        assert_eq!(u16::from_le_bytes([mac.payload[1], mac.payload[2]]), assigned);
+        assert_eq!(
+            u16::from_le_bytes([mac.payload[1], mac.payload[2]]),
+            assigned
+        );
         assert_eq!(mac.payload[3], expected_status);
     }
 }
@@ -2422,7 +2519,9 @@ fn ieee802154_7_5_3_disassoc_len_min_minus_1_min_min_plus_1_and_max() {
         Addr::Extended(ieee),
         &[MAC_CMD_DISASSOCIATION_NOTIFICATION, 0x01, 0x99],
     );
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 1_002_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 1_002_000)
+        .is_ok());
 
     let mut max_p = vec![0x02u8; MAX_PSDU_LEN - 15 - 2];
     max_p[0] = MAC_CMD_DISASSOCIATION_NOTIFICATION;
@@ -2439,7 +2538,9 @@ fn ieee802154_7_5_3_disassoc_len_min_minus_1_min_min_plus_1_and_max() {
         &max_p,
     );
     assert_eq!(psdu_max.len(), MAX_PSDU_LEN);
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_max), 1_003_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_max), 1_003_000)
+        .is_ok());
 }
 
 #[test]
@@ -2605,7 +2706,9 @@ fn ieee802154_7_5_4_data_req_len_min_min_plus_1_and_max() {
         Addr::Extended(ieee),
         &[MAC_CMD_DATA_REQUEST, 0x00],
     );
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 1_002_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 1_002_000)
+        .is_ok());
 
     let mut max_p = vec![0u8; MAX_PSDU_LEN - 15 - 2];
     max_p[0] = MAC_CMD_DATA_REQUEST;
@@ -2622,7 +2725,9 @@ fn ieee802154_7_5_4_data_req_len_min_min_plus_1_and_max() {
         &max_p,
     );
     assert_eq!(psdu_max.len(), MAX_PSDU_LEN);
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_max), 1_003_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_max), 1_003_000)
+        .is_ok());
 }
 
 #[test]
@@ -2705,7 +2810,11 @@ fn ieee802154_7_5_4_data_req_ffd_assoc_rsp_flushes_staged_followup_immediately()
     );
     assert_eq!(host.indirect_tx_len(ffd_ieee), 0);
     let psdus = drain_tx_psdus(&mut host, 1_010_000);
-    assert_eq!(psdus.len(), 2, "AssocRsp + staged follow-up must both transmit");
+    assert_eq!(
+        psdus.len(),
+        2,
+        "AssocRsp + staged follow-up must both transmit"
+    );
     let f1 = parse_frame(&psdus[0]).unwrap();
     let f2 = parse_frame(&psdus[1]).unwrap();
     assert_eq!(f1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
@@ -2745,7 +2854,10 @@ fn ieee802154_7_5_4_data_req_sleepy_sed_assoc_rsp_keeps_followup_for_next_poll()
     assert_eq!(psdus1.len(), 1);
     let f1 = parse_frame(&psdus1[0]).unwrap();
     assert_eq!(f1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
-    assert!(f1.prefix.fcf.frame_pending, "AssocRsp must set FPB=1 when follow-up queued");
+    assert!(
+        f1.prefix.fcf.frame_pending,
+        "AssocRsp must set FPB=1 when follow-up queued"
+    );
     assert_eq!(host.indirect_tx_len(sed_ieee), 1);
 
     // 2nd poll -> follow-up with FPB=0
@@ -2860,7 +2972,9 @@ fn ieee802154_7_5_6_orphan_notification_0x06_len_min_min_plus_1_and_max() {
         Addr::Extended(ieee),
         &[MAC_CMD_ORPHAN_NOTIFICATION, 0xFF],
     );
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 4_000_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 4_000_000)
+        .is_ok());
 
     let mut max_p = vec![0u8; MAX_PSDU_LEN - 17 - 2];
     max_p[0] = MAC_CMD_ORPHAN_NOTIFICATION;
@@ -2877,7 +2991,9 @@ fn ieee802154_7_5_6_orphan_notification_0x06_len_min_min_plus_1_and_max() {
         &max_p,
     );
     assert_eq!(psdu_max.len(), MAX_PSDU_LEN);
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_max), 6_000_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_max), 6_000_000)
+        .is_ok());
 }
 
 #[test]
@@ -2956,7 +3072,9 @@ fn ieee802154_7_5_7_beacon_req_0x07_len_min_min_plus_1_and_max() {
         Addr::None,
         &[MAC_CMD_BEACON_REQUEST, 0x00],
     );
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 2_000_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_p1), 2_000_000)
+        .is_ok());
 
     let mut max_p = vec![0u8; MAX_PSDU_LEN - 7 - 2];
     max_p[0] = MAC_CMD_BEACON_REQUEST;
@@ -2973,7 +3091,9 @@ fn ieee802154_7_5_7_beacon_req_0x07_len_min_min_plus_1_and_max() {
         &max_p,
     );
     assert_eq!(psdu_max.len(), MAX_PSDU_LEN);
-    assert!(host.handle_spinel_rx(&wrap_stream_raw(&psdu_max), 3_000_000).is_ok());
+    assert!(host
+        .handle_spinel_rx(&wrap_stream_raw(&psdu_max), 3_000_000)
+        .is_ok());
 }
 
 #[test]
@@ -3469,7 +3589,9 @@ fn annex_d6_coord_realignment_tx_exact_wire_format_and_frame_version_0() {
         HostEvent::AssociationResponded { assigned_short, .. } => assigned_short,
         other => panic!("unexpected {other:?}"),
     };
-    let _ = host.handle_spinel_rx(&build_orphan_rx(ieee, 2), 2_000_000).unwrap();
+    let _ = host
+        .handle_spinel_rx(&build_orphan_rx(ieee, 2), 2_000_000)
+        .unwrap();
     let psdus = drain_tx_psdus(&mut host, 2_000_000);
     assert_eq!(psdus.len(), 1);
     let mac = parse_frame(&psdus[0]).expect("CoordRealignment must parse");
@@ -3491,8 +3613,14 @@ fn annex_d6_coord_realignment_tx_exact_wire_format_and_frame_version_0() {
         "Frame Version 0 Coordinator Realignment must be exact 8 bytes (no channel page)"
     );
     assert_eq!(mac.payload[0], MAC_CMD_COORDINATOR_REALIGNMENT);
-    assert_eq!(u16::from_le_bytes([mac.payload[1], mac.payload[2]]), TEST_PAN_ID);
-    assert_eq!(u16::from_le_bytes([mac.payload[3], mac.payload[4]]), COORD_SHORT);
+    assert_eq!(
+        u16::from_le_bytes([mac.payload[1], mac.payload[2]]),
+        TEST_PAN_ID
+    );
+    assert_eq!(
+        u16::from_le_bytes([mac.payload[3], mac.payload[4]]),
+        COORD_SHORT
+    );
     assert_eq!(mac.payload[5], TEST_CHANNEL);
     assert_eq!(u16::from_le_bytes([mac.payload[6], mac.payload[7]]), short);
 }
@@ -3526,7 +3654,10 @@ fn annex_d6_rx_accepts_frame_versions_0_1_2_on_data_req_and_assoc_req() {
         );
         assert!(
             matches!(
-                host.handle_spinel_rx(&wrap_stream_raw(&assoc_psdu), 1_000_000 + idx as u64 * 1_000),
+                host.handle_spinel_rx(
+                    &wrap_stream_raw(&assoc_psdu),
+                    1_000_000 + idx as u64 * 1_000
+                ),
                 Ok(HostEvent::AssociationResponded {
                     status: MAC_ASSOC_STATUS_SUCCESS,
                     ..
@@ -3592,14 +3723,22 @@ fn annex_d7_beacon_superframe_bo_15_so_15_gts_0_pending_0_pan_coord_1() {
     assert_eq!(mac.prefix.src_pan_id, Some(TEST_PAN_ID));
     assert_eq!(mac.prefix.src_addr, Addr::Short(COORD_SHORT));
 
-    assert_eq!(mac.payload.len(), 19, "2B superframe + 1B GTS + 1B pending + 15B Zigbee payload");
+    assert_eq!(
+        mac.payload.len(),
+        19,
+        "2B superframe + 1B GTS + 1B pending + 15B Zigbee payload"
+    );
     let sf = u16::from_le_bytes([mac.payload[0], mac.payload[1]]);
     assert_eq!(sf & 0x000F, 0x0F, "macBeaconOrder must be 0x0F");
     assert_eq!((sf >> 4) & 0x000F, 0x0F, "macSuperframeOrder must be 0x0F");
     assert_eq!((sf >> 8) & 0x000F, 0x0F, "Final CAP slot must be 0x0F");
     assert_eq!((sf >> 12) & 1, 0, "Battery Life Extension must be 0");
     assert_eq!((sf >> 14) & 1, 1, "PAN Coordinator bit must be 1");
-    assert_eq!((sf >> 15) & 1, 0, "Association Permit bit must be 0 when closed");
+    assert_eq!(
+        (sf >> 15) & 1,
+        0,
+        "Association Permit bit must be 0 when closed"
+    );
     assert_eq!(mac.payload[2], 0x00, "GTS spec must be 0x00");
     assert_eq!(mac.payload[3], 0x00, "Pending address spec must be 0x00");
 }
@@ -3618,7 +3757,11 @@ fn annex_d7_beacon_payload_all_fields_protocol_id_profile_version_depth_tx_offse
     assert_eq!((raw[2] >> 3) & 0x0F, 0, "coordinator device_depth = 0");
     assert_eq!((raw[2] >> 7) & 1, 1, "end_device_capacity = 1 (1 < 4)");
     assert_eq!(&raw[3..11], &0x0102_0304_0506_0708u64.to_le_bytes());
-    assert_eq!(&raw[11..14], &[0xFF, 0xFF, 0xFF], "TxOffset = 0xFFFFFF for non-beaconed");
+    assert_eq!(
+        &raw[11..14],
+        &[0xFF, 0xFF, 0xFF],
+        "TxOffset = 0xFFFFFF for non-beaconed"
+    );
     assert_eq!(raw[14], 0x2A, "nwkUpdateId");
     assert_eq!(parse_zigbee_beacon_payload(&raw), Ok(beacon));
 }
@@ -3681,7 +3824,11 @@ fn annex_d_channel_validation_11_to_26_accepted_and_0_to_10_27_to_255_rejected()
             .map(|f| decode_spinel_frame(f).unwrap())
             .find(|sp| sp.prop == Some(SpinelProp::PhyChan))
             .expect("init_spinel_frames must include PhyChan");
-        assert_eq!(phy_chan.payload, &[ch], "valid channel {ch} must be applied");
+        assert_eq!(
+            phy_chan.payload,
+            &[ch],
+            "valid channel {ch} must be applied"
+        );
     }
 
     // Set to known valid channel 20, then attempt every invalid channel 0..=10 and 27..=255.
@@ -3728,7 +3875,9 @@ fn annex_d_pan_id_boundary_values_0x0000_0x0001_0xfffd_0xfffe_0xffff() {
             Addr::None,
             &[MAC_CMD_BEACON_REQUEST],
         );
-        let _ = host.handle_spinel_rx(&wrap_stream_raw(&breq), 1_000_000).unwrap();
+        let _ = host
+            .handle_spinel_rx(&wrap_stream_raw(&breq), 1_000_000)
+            .unwrap();
         let psdus = drain_tx_psdus(&mut host, 1_000_000);
         let beacon = parse_frame(&psdus[0]).unwrap();
         assert_eq!(beacon.prefix.src_pan_id, Some(pan));
@@ -3794,7 +3943,8 @@ fn annex_d_indirect_tx_expiry_exact_boundary_7680000_us_emits_src_match_remove()
     let _ = host.tick(1_000_000);
 
     // At T + 7_679_999 us: NOT expired yet.
-    let removed_early = host.expire_indirect_tx(1_000_000 + MAC_TRANSACTION_PERSISTENCE_TIME_US - 1);
+    let removed_early =
+        host.expire_indirect_tx(1_000_000 + MAC_TRANSACTION_PERSISTENCE_TIME_US - 1);
     assert!(removed_early.is_empty());
     assert_eq!(host.indirect_tx_len(ieee), 1);
 
@@ -3815,7 +3965,10 @@ fn annex_d_indirect_tx_expiry_exact_boundary_7680000_us_emits_src_match_remove()
             saw_ext_rm = true;
         }
     }
-    assert!(saw_short_rm && saw_ext_rm, "must emit both short and ext SrcMatchRemove");
+    assert!(
+        saw_short_rm && saw_ext_rm,
+        "must emit both short and ext SrcMatchRemove"
+    );
 }
 
 #[test]
