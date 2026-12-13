@@ -493,12 +493,12 @@ fn spec_4_4_9_2_update_device_from_well_known_key_router_accepted() {
         2,
         &aps2,
     );
-    // R8 H8-1/S11-1: well-known-key router MUST NOT rebind/mutate a verified-TCLK child via
-    // `StandardSecuredRejoin` (prevents topology/short-address hijacking).
-    assert_eq!(
+    // NN10-1 (`05-3474-23` §4.7.3.2): Well-known-key (HA 1.2) router StandardSecuredRejoin is
+    // accepted and updates topology while preserving the child's verified TCLK.
+    assert!(matches!(
         host.handle_spinel_rx(&rx2, 2_000).unwrap(),
-        HostEvent::IgnoredMacFrame(ieee802154_core::frame::FrameType::Data)
-    );
+        HostEvent::UpdateDevice { .. }
+    ));
 
     // 3. TrustCenterRejoin for the unique-TCLK child via well-known-key router.
     let upd_tcr = UpdateDeviceCommand {

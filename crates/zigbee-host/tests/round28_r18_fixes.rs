@@ -296,19 +296,13 @@ fn r18_s11_1_closed_permit_join_blocks_unknown_auto_binding_and_rejects_update_d
         1,
         &rep_aps,
     );
+    // NN10-3 (`05-3474-23` §4.3.1.2): 1-hop NWK-authenticated frame from an unbound short address
+    // passively binds `short_to_ieee` even when permit_join is closed (never overwriting existing).
     host.handle_spinel_rx(&rx1, 1_000).unwrap();
-    assert_eq!(
-        host.short_to_ieee(rogue_short),
-        None,
-        "S11-1: closed permit_join must not auto-bind unknown short_to_ieee"
-    );
-    assert_eq!(
-        host.ieee_to_short(rogue_ieee),
-        None,
-        "S11-1: closed permit_join must not auto-bind unknown ieee_to_short"
-    );
+    assert_eq!(host.short_to_ieee(rogue_short), Some(rogue_ieee));
+    assert_eq!(host.ieee_to_short(rogue_ieee), Some(rogue_short));
 
-    // 2. Rogue then sends an APS_CMD_UPDATE_DEVICE -> MUST be rejected with AuthFailed!
+    // 2. Unsecured (non-APS-encrypted) APS_CMD_UPDATE_DEVICE with unknown short -> rejected!
     let upd = UpdateDeviceCommand {
         device_ieee: 0x0015_8D00_9999_0001,
         device_short: 0x4445,
@@ -317,11 +311,11 @@ fn r18_s11_1_closed_permit_join_blocks_unknown_auto_binding_and_rejects_update_d
     let mut upd_aps = ApsHeader::command(2, false, false).encode();
     upd_aps.extend_from_slice(&upd.encode());
     let rx2 = build_nwk_rx_spinel(
-        rogue_short,
-        rogue_short,
+        0x4450,
+        0x4450,
         COORDINATOR_SHORT_ADDR,
-        rogue_ieee,
-        Some(rogue_ieee),
+        0x0015_8D00_9999_0050,
+        Some(0x0015_8D00_9999_0050),
         NwkFrameType::Data,
         2,
         2,

@@ -398,7 +398,8 @@ fn ee11_2_link_status_requires_exact_auth_src_ieee_binding() {
         true,
     );
 
-    // 1. Unbound sender r2_short -> rejected.
+    // 1. NN10-3 (`05-3474-23` §3.6.4.4.2): Unbound 1-hop NWK-authenticated Link Status from
+    //    r2_short passively binds `r2_short -> r2_ieee` and populates neighbor table.
     let rx_unbound = build_secured_nwk_rx(
         Addr::Short(r2_short),
         r2_short,
@@ -413,12 +414,13 @@ fn ee11_2_link_status_requires_exact_auth_src_ieee_binding() {
         &ls,
     );
     host.handle_spinel_rx(&rx_unbound, 1_000).unwrap();
-    assert!(host.neighbors().get(r2_short).is_none());
+    assert!(host.neighbors().get(r2_short).is_some());
 
-    // 2. Mismatched auth_src_ieee (r1_ieee spoofing r2_short) -> rejected.
+    // 2. Mismatched auth_src_ieee (r1_ieee spoofing an unbound short 0x2009) -> rejected by
+    //    reverse binding conflict (`ieee_to_short(r1_ieee) == Some(r1_short) != Some(0x2009)`).
     let rx_mismatch = build_secured_nwk_rx(
-        Addr::Short(r2_short),
-        r2_short,
+        Addr::Short(0x2009),
+        0x2009,
         NWK_BROADCAST_ROUTERS,
         r1_ieee,
         None,
@@ -430,7 +432,7 @@ fn ee11_2_link_status_requires_exact_auth_src_ieee_binding() {
         &ls,
     );
     host.handle_spinel_rx(&rx_mismatch, 2_000).unwrap();
-    assert!(host.neighbors().get(r2_short).is_none());
+    assert!(host.neighbors().get(0x2009).is_none());
 
     // 3. Exact bound router r1_short + r1_ieee -> accepted.
     let rx_ok = build_secured_nwk_rx(
@@ -482,7 +484,8 @@ fn ee11_3_route_record_and_route_reply_validate_mac_src_binding_and_closed_pj() 
     host.handle_spinel_rx(&rx_bad_rr, 1_000).unwrap();
     assert!(host.source_routes().get(dev_short).is_none());
 
-    // 2. Closed permit_join: Route Record for unbound destination 0x4444 -> ignored.
+    // 2. NN10-3 (`05-3474-23` §3.6.4.5.5): NWK-authenticated Route Record from valid MAC hop
+    //    for an unbound destination 0x4444 is accepted even when permit_join is closed.
     let unbound_rr = [NWK_CMD_ROUTE_RECORD, 1, 0x01, 0x21];
     let rx_unbound_rr = build_secured_nwk_rx(
         Addr::Short(r_short),
@@ -498,12 +501,12 @@ fn ee11_3_route_record_and_route_reply_validate_mac_src_binding_and_closed_pj() 
         &unbound_rr,
     );
     host.handle_spinel_rx(&rx_unbound_rr, 2_000).unwrap();
-    assert!(host.source_routes().get(0x4444).is_none());
+    assert_eq!(host.source_routes().get_relays(0x4444), Some(&[r_short][..]));
 
-    // 3. Closed permit_join: Route Reply for unbound responder 0x4445 -> ignored.
+    // 3. NN4-3 (`05-3474-23` §3.6.4.5.2): Unsolicited Route Reply with no matching originated RREQ -> ignored.
     let rrep_unbound = build_route_reply_cmd(&RouteReplyCmd {
         options: 0,
-        route_req_id: 1,
+        route_req_id: 99,
         originator_addr: COORD_SHORT,
         responder_addr: 0x4445,
         path_cost: 2,
@@ -526,7 +529,7 @@ fn ee11_3_route_record_and_route_reply_validate_mac_src_binding_and_closed_pj() 
     host.handle_spinel_rx(&rx_rrep_unbound, 3_000).unwrap();
     assert!(host.source_routes().get(0x4445).is_none());
 
-    // 4. Valid Route Record & Route Reply for bound devices -> accepted.
+    // 4. Valid Route Record & matched Route Reply for bound devices -> accepted.
     let ok_rr = [NWK_CMD_ROUTE_RECORD, 1, 0x01, 0x21];
     let rx_ok_rr = build_secured_nwk_rx(
         Addr::Short(r_short),
@@ -544,9 +547,11 @@ fn ee11_3_route_record_and_route_reply_validate_mac_src_binding_and_closed_pj() 
     host.handle_spinel_rx(&rx_ok_rr, 4_000).unwrap();
     assert_eq!(host.source_routes().get_relays(dev_short), Some(&[r_short][..]));
 
+    assert!(host.enqueue_route_request(victim_short, 0, 30));
+    let _ = host.tick(4_500);
     let rrep_ok = build_route_reply_cmd(&RouteReplyCmd {
         options: 0,
-        route_req_id: 2,
+        route_req_id: 1,
         originator_addr: COORD_SHORT,
         responder_addr: victim_short,
         path_cost: 2,
@@ -620,9 +625,12 @@ fn ee11_4_indirect_broadcast_cap_btt_auth_ieee_cap_and_immediate_tx_headroom() {
             accepted_bcasts += 1;
         }
     }
+    // NN4-1 (`05-3474-23` §3.6.6 Table 3-81): A single mesh router relaying broadcasts from 8
+    // distinct originators (`0x7000..0x7007`) must have all 8 accepted (BTT caps per originator
+    // `src_addr`, not per 1-hop relayer `auth_src_ieee`).
     assert_eq!(
-        accepted_bcasts, 6,
-        "EE11-4: IncomingBtt must enforce MAX_INCOMING_BTT_PER_SRC (6) per auth_src_ieee even when rotating src_addr"
+        accepted_bcasts, 8,
+        "NN4-1: IncomingBtt must accept broadcasts from 8 distinct originators relayed by one router"
     );
     // Unicast queue for sed_ieee must still be intact (16 unicasts, none evicted by broadcasts).
     assert_eq!(host.indirect_tx_len(sed_ieee), 16);

@@ -767,8 +767,8 @@ fn a2_zdo_server_handlers_addr_req_match_desc_lqi_rtg_and_parent_annce() {
     let rx_r = build_device_nwk_data_spinel(router_short, router_ieee, 0xFFFD, 1, &r_annce);
     host.handle_spinel_rx(&rx_r, 500).unwrap();
 
-    // EE11-2: Unbound Link Status sender is rejected; seed unknown_ieee_router via
-    // import_backup_device + Link Status and verify Mgmt_Lqi_rsp returns its IEEE.
+    // NN10-3 (`05-3474-23` §3.6.4.4.2): NWK-authenticated Link Status from an unbound 1-hop
+    // router passively binds `short_to_ieee` and populates the neighbor table.
     let ls_cmd = build_link_status_cmd(&[], true, true);
     let rx_ls = build_device_nwk_spinel(
         unknown_ieee_router,
@@ -780,8 +780,8 @@ fn a2_zdo_server_handlers_addr_req_match_desc_lqi_rtg_and_parent_annce() {
     );
     host.handle_spinel_rx(&rx_ls, 600).unwrap();
     assert!(
-        host.neighbors().get(unknown_ieee_router).is_none(),
-        "EE11-2: unbound Link Status sender must not populate neighbor table"
+        host.neighbors().get(unknown_ieee_router).is_some(),
+        "NN10-3: NWK-authenticated Link Status from unbound router must populate neighbor table"
     );
 
     // Seed 2 SourceRouteCache entries (tests A2 #10 Mgmt_Rtg_rsp).

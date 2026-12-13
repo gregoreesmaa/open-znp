@@ -772,7 +772,8 @@ fn dd11_1_and_dd11_2_unverified_update_device_and_unbound_device_annce_suppresse
     );
     assert!(!ncp.server().assoc_devices().contains(&dev_new_short));
 
-    // DD11-2: Unbound Device_annce while Permit-Join is closed must not emit ZDO_END_DEVICE_ANNCE_IND.
+    // NN10-1 / NN10-3 (`05-3474-23` §2.4.3.1.11.2): NWK-authenticated Device_annce (device
+    // already holds the active network key) emits ZDO_END_DEVICE_ANNCE_IND even when PJ is closed.
     let rogue_short = 0x6600u16;
     let rogue_ieee = 0x0015_8D00_DD11_0099u64;
     let _ = ncp.feed_spinel_frame(
@@ -781,12 +782,12 @@ fn dd11_1_and_dd11_2_unverified_update_device_and_unbound_device_annce_suppresse
     );
     let znp_out2 = decode_znp(&ncp.drain_znp_tx());
     assert!(
-        !znp_out2
+        znp_out2
             .iter()
             .any(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::END_DEVICE_ANNCE_IND),
-        "DD11-2: unbound Device_annce with PJ closed must not emit ZDO_END_DEVICE_ANNCE_IND"
+        "NN10-1: NWK-authenticated Device_annce with PJ closed must emit ZDO_END_DEVICE_ANNCE_IND"
     );
-    assert!(!ncp.server().assoc_devices().contains(&rogue_short));
+    assert!(ncp.server().assoc_devices().contains(&rogue_short));
 }
 
 /// DD12-2: Re-running `handle_form_network` clears stale `assoc_devices`, `pending_channel_switch`,

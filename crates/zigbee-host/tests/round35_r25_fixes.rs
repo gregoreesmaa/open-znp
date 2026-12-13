@@ -737,11 +737,9 @@ fn dd11_2_unbound_device_annce_while_pj_closed_returns_ignored() {
         10,
         &aps,
     );
+    // NN10-1 / NN10-3 (`05-3474-23` §2.4.3.1.11.2): NWK-authenticated Device_annce (device
+    // already holds the active NWK key) is accepted and binds `nwkAddressMap` even when PJ is closed.
     let ev = host.handle_spinel_rx(&rx, t0).unwrap();
-    assert_eq!(
-        ev,
-        HostEvent::IgnoredMacFrame(FrameType::Data),
-        "DD11-2: unbound Device_annce with PJ closed must return IgnoredMacFrame"
-    );
-    assert!(host.short_to_ieee(dev_short).is_none());
+    assert!(matches!(ev, HostEvent::DeviceAnnounced(_)));
+    assert_eq!(host.short_to_ieee(dev_short), Some(dev_ieee));
 }

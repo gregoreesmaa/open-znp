@@ -688,9 +688,11 @@ fn s11_2_multihop_device_annce_cannot_rebind_tclk_or_closed_join_ieee() {
         1,
         &aps[..hdr_len + body.len()],
     );
+    // NN10-1 (`05-3474-23` §2.4.3.1.11.2, §3.6.1.10.5): NWK-authenticated Device_annce updates
+    // `nwkAddressMap` when it does not displace another verified-TCLK device, preserving link_key.
     let ev = host.handle_spinel_rx(&rx, 2_000).unwrap();
-    assert_eq!(ev, HostEvent::IgnoredMacFrame(FrameType::Data));
-    assert_eq!(host.ieee_to_short(victim_ieee), Some(victim_short));
+    assert!(matches!(ev, HostEvent::DeviceAnnounced(_)));
+    assert_eq!(host.ieee_to_short(victim_ieee), Some(0x3399));
 }
 
 #[test]

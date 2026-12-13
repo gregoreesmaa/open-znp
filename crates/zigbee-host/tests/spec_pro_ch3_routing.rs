@@ -558,9 +558,12 @@ fn incoming_route_reply_is_parsed_and_handled() {
     );
 
     // 2. Valid Route Reply for coordinator-originated discovery caches the source route to responder.
+    // NN4-3 (`05-3474-23` §3.6.4.5.2): Originate matching coordinator Route Request first.
+    assert!(host.enqueue_route_request(responder_short, 0, 30));
+    let _ = host.tick(15_000);
     let rrep = build_route_reply_cmd(&RouteReplyCmd {
         options: 0,
-        route_req_id: 7,
+        route_req_id: 1,
         originator_addr: COORD_SHORT,
         responder_addr: responder_short,
         path_cost: 2,

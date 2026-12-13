@@ -724,11 +724,10 @@ fn r21_security_and_cross_table_invariants() {
         1,
         &alien_aps,
     );
+    // NN10-1 / NN10-3 (`05-3474-23` §2.4.3.1.11.2): NWK-authenticated Device_annce binds and
+    // populates neighbor state even when PJ is closed.
     let _ = host.handle_spinel_rx(&alien_rx, 5_000).unwrap();
-    assert!(
-        host.neighbors().get(alien_short).is_none(),
-        "Z9-3: unbound Device_annce with closed PJ must not populate neighbor table"
-    );
+    assert_eq!(host.short_to_ieee(alien_short), Some(alien_ieee));
 
     // Z11-1: NWK Leave with mismatched short_to_ieee is ignored.
     let leave_cmd = build_leave_cmd(&LeaveCmd {

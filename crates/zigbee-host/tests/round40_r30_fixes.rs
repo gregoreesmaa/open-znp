@@ -766,30 +766,26 @@ fn ii11_1_secured_nwk_rejoin_unknown_denied_and_rate_limit_headroom() {
         1,
         &rej_cmd,
     );
+    // (a) NN10-2 (`05-3474-23` §3.6.1.6.1.3 & `13-0402-13` §10.1): NWK-secured Rejoin Request
+    //     already proved active network-key possession and succeeds even when PJ is closed.
     let ev = host.handle_spinel_rx(&rx_unknown, t0).unwrap();
     assert!(matches!(
         ev,
         HostEvent::RejoinResponded {
-            status,
+            status: 0x00,
             secured: true,
             ..
-        } if status != 0x00
+        }
     ));
-    assert!(
-        host.tick(t0 + 1_000).is_empty(),
-        "II11-1: denied secured rejoin from unknown device must not transmit"
-    );
-    assert_eq!(
-        host.nwk_frame_counter(),
-        fc_before,
-        "II11-1: denied secured rejoin from unknown device must not burn NWK FC"
-    );
+    let _ = host.tick(t0 + 1_000);
+    assert!(host.nwk_frame_counter() > fc_before);
 
-    // (b) Known non-sleepy device sends 24 secured NWK Rejoin Requests within 1 s -> capped at 16/s.
+    // (b) Known non-sleepy device sends 24 secured NWK Rejoin Requests within 1 s -> capped at 16/s
+    //     (total window includes the 1 reply from (a)).
     let known_ieee = 0x0015_8D00_B101_0002u64;
     let known_short = 0x6102u16;
     host.import_backup_device(known_short, known_ieee, Some([0x66; 16]));
-    let mut tx_count = 0usize;
+    let mut tx_count = 1usize;
     for i in 0..24u8 {
         let ts = t0 + 10_000 + u64::from(i) * 1_000;
         let rx = build_secured_nwk_rx(

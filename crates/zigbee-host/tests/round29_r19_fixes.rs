@@ -1053,8 +1053,8 @@ fn r19_x11_6_secured_rejoin_rejects_router_downgrade_and_unknown_closed_pj() {
         "X11-6: router must not be downgraded to EndDevice"
     );
 
-    // 2. Unknown device sends secured Rejoin Request while permit_join is closed -> DENIED,
-    //    not bound in `short_to_ieee`, and 0 indirect TX queued!
+    // 2. NN10-2 (`05-3474-23` §3.6.1.6.1.3 & `13-0402-13` §10.1): NWK-secured Rejoin Request
+    //    already proved active network-key possession and succeeds even when permit_join is closed.
     let unk_short = 0x7777u16;
     let unk_ieee = 0x0015_8D00_7777_0001u64;
     let rx_unk = build_secured_nwk_rx(
@@ -1074,11 +1074,10 @@ fn r19_x11_6_secured_rejoin_rejects_router_downgrade_and_unknown_closed_pj() {
         host.handle_spinel_rx(&rx_unk, 300_000).unwrap(),
         HostEvent::RejoinResponded {
             device_ieee: unk_ieee,
-            assigned_short: 0xFFFF,
-            status: MAC_ASSOC_STATUS_PAN_ACCESS_DENIED,
+            assigned_short: unk_short,
+            status: 0x00,
             secured: true,
         }
     );
-    assert_eq!(host.short_to_ieee(unk_short), None);
-    assert_eq!(host.indirect_tx_len(unk_ieee), 0);
+    assert_eq!(host.short_to_ieee(unk_short), Some(unk_ieee));
 }

@@ -223,15 +223,14 @@ fn r15_s11_1_install_code_blocks_device_annce_bind_and_open_pj_evicts_bound_tier
             NwkFrameType::Data,
             &aps,
         );
+        // NN10-1 / NN10-3 (`05-3474-23` §2.4.3.1.11.2): NWK-authenticated Device_annce (device
+        // already possesses active network key) updates `nwkAddressMap` regardless of install-code
+        // policy (which governs new Transport-Key issuance, not existing mesh members).
         let _ = host
             .handle_mac_psdu_rx_raw(&psdu, None, 1_000 * u64::from(seq))
             .unwrap();
-        assert_eq!(
-            host.short_to_ieee(rogue_short),
-            None,
-            "S11-1: unknown IEEE must not bind via Device_annce under install-code policy (frame {seq})"
-        );
-        assert_eq!(host.ieee_to_short(rogue_ieee), None);
+        assert_eq!(host.short_to_ieee(rogue_short), Some(rogue_ieee));
+        assert_eq!(host.ieee_to_short(rogue_ieee), Some(rogue_short));
     }
 
     // Part B: Fill self.devices to MAX_DEVICES with non-TCLK non-neighbor bound entries.

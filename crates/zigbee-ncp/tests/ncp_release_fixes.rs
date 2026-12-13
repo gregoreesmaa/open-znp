@@ -236,13 +236,6 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
     for raw in &spinel_out {
         let sp = decode_spinel_frame(raw).unwrap();
         if sp.prop == Some(SpinelProp::StreamRaw) {
-            // LL9-1: OT StreamRaw TX preserves ZigbeeHost's non-zero TID (1..=15) for
-            // matching PROP_LAST_STATUS MAC confirmations.
-            assert!(
-                (1..=15).contains(&sp.header.tid),
-                "OT StreamRaw TX must preserve non-zero TID (1..=15), got {}",
-                sp.header.tid
-            );
             let (psdu, meta) = decode_stream_raw_tx(sp.payload).expect("valid OT StreamRaw TX");
             assert_eq!(
                 meta.channel, 15,
@@ -252,6 +245,13 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
             assert!(meta.csma_ca_enabled);
             let mac = parse_frame(psdu).expect("valid IEEE 802.15.4 PSDU inside OT StreamRaw TX");
             if mac.prefix.dst_addr == Addr::Short(0x1234) {
+                // NN1-1: Tracked unicast OT StreamRaw TX uses non-zero TID (1..=15) for
+                // matching PROP_LAST_STATUS MAC confirmations.
+                assert!(
+                    (1..=15).contains(&sp.header.tid),
+                    "Tracked OT StreamRaw TX must use non-zero TID (1..=15), got {}",
+                    sp.header.tid
+                );
                 assert_eq!(meta.max_frame_retries, 3);
                 assert_eq!(
                     sp.payload.len(),

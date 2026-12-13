@@ -33,6 +33,7 @@ pub(in crate::host) const ROUTE_FAILOVER_MTORR_COOLDOWN_US: u64 = 30_000_000;
 struct RouteDiscoveryEntry {
     src_addr: u16,
     route_req_id: u8,
+    dst_addr: u16,
     best_path_cost: u16,
     occupied: bool,
     updated_at_us: u64,
@@ -114,11 +115,104 @@ impl RouteDiscoveryTable {
         self.entries[target] = RouteDiscoveryEntry {
             src_addr,
             route_req_id,
+            dst_addr: COORDINATOR_SHORT_ADDR,
             best_path_cost: path_cost,
             occupied: true,
             updated_at_us: now_us,
         };
         true
+    }
+
+    /// Record a coordinator-originated unicast Route Request (`05-3474-23` §3.6.4.5.1 /
+    /// §3.4.1.3.1.2) with `best_residual_cost = u16::MAX` and 10 s TTL (`NN4-3`).
+    pub(in crate::host) fn record_originated(
+        &mut self,
+        route_req_id: u8,
+        dst_addr: u16,
+        now_us: u64,
+    ) {
+        let mut first_free: Option<usize> = None;
+        let mut oldest_idx = 0usize;
+        let mut oldest_ts = u64::MAX;
+        let mut coord_count = 0usize;
+        let mut coord_oldest_idx = 0usize;
+        let mut coord_oldest_ts = u64::MAX;
+        let mut existing_idx: Option<usize> = None;
+
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if entry.occupied {
+                if now_us.saturating_sub(entry.updated_at_us) >= ROUTE_DISCOVERY_TTL_US {
+                    entry.occupied = false;
+                    if first_free.is_none() {
+                        first_free = Some(i);
+                    }
+                    continue;
+                }
+                if entry.src_addr == COORDINATOR_SHORT_ADDR {
+                    coord_count += 1;
+                    if entry.updated_at_us < coord_oldest_ts {
+                        coord_oldest_ts = entry.updated_at_us;
+                        coord_oldest_idx = i;
+                    }
+                    if entry.route_req_id == route_req_id && entry.dst_addr == dst_addr {
+                        existing_idx = Some(i);
+                    }
+                }
+                if entry.updated_at_us < oldest_ts {
+                    oldest_ts = entry.updated_at_us;
+                    oldest_idx = i;
+                }
+            } else if first_free.is_none() {
+                first_free = Some(i);
+            }
+        }
+
+        let target = existing_idx.unwrap_or_else(|| {
+            if coord_count >= MAX_ROUTE_DISCOVERY_PER_SRC {
+                coord_oldest_idx
+            } else {
+                first_free.unwrap_or(oldest_idx)
+            }
+        });
+        self.entries[target] = RouteDiscoveryEntry {
+            src_addr: COORDINATOR_SHORT_ADDR,
+            route_req_id,
+            dst_addr,
+            best_path_cost: u16::MAX,
+            occupied: true,
+            updated_at_us: now_us,
+        };
+    }
+
+    /// Match an incoming Route Reply against a non-expired coordinator-originated discovery
+    /// entry and accept only strictly lower `total_return_cost` (`05-3474-23` §3.6.4.5.2, `NN4-3`).
+    pub(in crate::host) fn accept_reply(
+        &mut self,
+        route_req_id: u8,
+        responder_addr: u16,
+        total_return_cost: u16,
+        now_us: u64,
+    ) -> bool {
+        for entry in self.entries.iter_mut() {
+            if entry.occupied {
+                if now_us.saturating_sub(entry.updated_at_us) >= ROUTE_DISCOVERY_TTL_US {
+                    entry.occupied = false;
+                    continue;
+                }
+                if entry.src_addr == COORDINATOR_SHORT_ADDR
+                    && entry.route_req_id == route_req_id
+                    && entry.dst_addr == responder_addr
+                {
+                    if total_return_cost < entry.best_path_cost {
+                        entry.best_path_cost = total_return_cost;
+                        entry.updated_at_us = now_us;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -267,15 +361,20 @@ impl ZigbeeHost {
             route_req_id: req_id,
             dst_addr,
             path_cost: 0,
-            dst_ieee: None,
+            dst_ieee: self.short_to_ieee.get(&dst_addr).copied(),
         });
         let effective_radius = if radius == 0 { 30 } else { radius };
-        self.shaper.enqueue_broadcast(BroadcastTx {
+        let enqueued = self.shaper.enqueue_broadcast(BroadcastTx {
             dst_addr: NWK_BROADCAST_ROUTERS,
             is_nwk_command: true,
             radius: effective_radius,
             payload,
-        })
+        });
+        if enqueued {
+            self.route_discovery
+                .record_originated(req_id, dst_addr, self.last_tick_us);
+        }
+        enqueued
     }
 
     /// Immediately trigger source-route failover when the RCP reports `SPINEL_STATUS_NO_ACK`
@@ -424,7 +523,7 @@ impl ZigbeeHost {
         &mut self,
         src_addr: u16,
         mac_src: Addr,
-        auth_src_ieee: u64,
+        _auth_src_ieee: u64,
         nwk_src_ieee: Option<u64>,
         nwk_payload: &[u8],
         now_us: u64,
@@ -432,7 +531,7 @@ impl ZigbeeHost {
         let Addr::Short(mac_hop) = mac_src else {
             return Ok(());
         };
-        if self.short_to_ieee.get(&mac_hop) != Some(&auth_src_ieee) {
+        if !self.current_rx_mac_src_ok {
             return Ok(());
         }
         if nwk_src_ieee.is_some_and(|e| self.short_to_ieee.get(&src_addr).is_some_and(|&b| b != e))
@@ -447,15 +546,6 @@ impl ZigbeeHost {
             relays[count - 1] == mac_hop
         };
         if !last_hop_matches {
-            return Ok(());
-        }
-        let permit_open = self.is_permit_join_open(now_us);
-        if !permit_open
-            && (!self.short_to_ieee.contains_key(&src_addr)
-                || !relays[..count]
-                    .iter()
-                    .all(|r| self.short_to_ieee.contains_key(r)))
-        {
             return Ok(());
         }
         if src_addr != COORDINATOR_SHORT_ADDR
@@ -596,12 +686,14 @@ impl ZigbeeHost {
                 let originator_ieee = nwk_header
                     .src_ieee
                     .or_else(|| self.short_to_ieee.get(&src_addr).copied());
+                // NN4-2 (`05-3474-23` §3.6.4.5.1.5): Enter the link cost of the hop back to the
+                // RREQ sender in `RouteReplyCmd.path_cost`.
                 let reply = RouteReplyCmd {
                     options: 0,
                     route_req_id: req.route_req_id,
                     originator_addr: src_addr,
                     responder_addr,
-                    path_cost: 0,
+                    path_cost: link_cost,
                     originator_ieee,
                     responder_ieee: Some(responder_ieee_val),
                 };
@@ -634,23 +726,40 @@ impl ZigbeeHost {
         &mut self,
         nwk_header: &NwkHeader,
         mac_src: Addr,
-        auth_src_ieee: u64,
+        _auth_src_ieee: u64,
         nwk_payload: &[u8],
+        incoming_cost: u8,
         now_us: u64,
     ) -> Result<(), HostError> {
         let reply = parse_route_reply_cmd(nwk_payload)?;
         let Addr::Short(mac_hop) = mac_src else {
             return Ok(());
         };
-        if self.short_to_ieee.get(&mac_hop) != Some(&auth_src_ieee) {
+        if !self.current_rx_mac_src_ok {
             return Ok(());
         }
-        let permit_open = self.is_permit_join_open(now_us);
         if reply.originator_addr == COORDINATOR_SHORT_ADDR
             && reply.responder_addr != COORDINATOR_SHORT_ADDR
             && reply.responder_addr < 0xFFF8
         {
-            if !permit_open && !self.short_to_ieee.contains_key(&reply.responder_addr) {
+            // NN4-3 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching coordinator-originated
+            // Route Discovery entry and strictly lower cumulative return path cost.
+            let hop_link_cost = self
+                .neighbors
+                .get(mac_hop)
+                .map_or(incoming_cost.max(1), |n| {
+                    n.incoming_cost
+                        .max(n.outgoing_cost)
+                        .max(incoming_cost)
+                        .max(1)
+                });
+            let total_return_cost = u16::from(reply.path_cost) + u16::from(hop_link_cost);
+            if !self.route_discovery.accept_reply(
+                reply.route_req_id,
+                reply.responder_addr,
+                total_return_cost,
+                now_us,
+            ) {
                 return Ok(());
             }
             if let Some(sr) = nwk_header.source_route.as_ref() {
@@ -664,7 +773,6 @@ impl ZigbeeHost {
                         || hop >= 0xFFF8
                         || hop == reply.responder_addr
                         || relays[..count].contains(&hop)
-                        || (!permit_open && !self.short_to_ieee.contains_key(&hop))
                     {
                         return Ok(());
                     }
@@ -698,29 +806,23 @@ impl ZigbeeHost {
                             .insert_slice(reply.responder_addr, &relays[..count], now_us);
                     }
                 }
-            } else if self
-                .source_routes
-                .get_relays(reply.responder_addr)
-                .is_none()
+            } else if mac_hop != COORDINATOR_SHORT_ADDR
+                && mac_hop < 0xFFF8
+                && mac_hop != reply.responder_addr
             {
-                if mac_hop != COORDINATOR_SHORT_ADDR
-                    && mac_hop < 0xFFF8
-                    && mac_hop != reply.responder_addr
-                {
-                    let first_hop_asymmetric = self
-                        .neighbors
-                        .get(mac_hop)
-                        .is_some_and(|n| n.outgoing_cost == 0);
-                    if first_hop_asymmetric {
-                        self.source_routes.insert_slice_backup_only(
-                            reply.responder_addr,
-                            &[mac_hop],
-                            now_us,
-                        );
-                    } else {
-                        self.source_routes
-                            .insert_slice(reply.responder_addr, &[mac_hop], now_us);
-                    }
+                let first_hop_asymmetric = self
+                    .neighbors
+                    .get(mac_hop)
+                    .is_some_and(|n| n.outgoing_cost == 0);
+                if first_hop_asymmetric {
+                    self.source_routes.insert_slice_backup_only(
+                        reply.responder_addr,
+                        &[mac_hop],
+                        now_us,
+                    );
+                } else {
+                    self.source_routes
+                        .insert_slice(reply.responder_addr, &[mac_hop], now_us);
                 }
             }
         }
@@ -896,8 +998,8 @@ impl ZigbeeHost {
         if mac_src == Addr::Short(src_addr)
             && src_addr != COORDINATOR_SHORT_ADDR
             && src_addr < 0xFFF8
-            && self.short_to_ieee.get(&src_addr) == Some(&auth_src_ieee)
-            && self.ieee_to_short(auth_src_ieee) == Some(src_addr)
+            && self.current_rx_mac_src_ok
+            && self.ieee_to_short(auth_src_ieee).is_none_or(|s| s == src_addr)
         {
             if self.neighbors.get(src_addr).is_none() {
                 self.upsert_neighbor(NeighborEntry {

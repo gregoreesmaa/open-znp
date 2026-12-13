@@ -814,6 +814,7 @@ impl ZigbeeHost {
                     }
                 }
             }
+            self.promote_pending_tc_rejoin_new_short(cmd.src_ieee, src_short, now_us);
             let is_known_router = self
                 .neighbors
                 .get(src_short)

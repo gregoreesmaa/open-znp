@@ -76,24 +76,31 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 30,
             ),
         };
-        let mut target_eps: Vec<u8> = Vec::new();
+        let mut target_eps = [0u8; 64];
+        let mut target_eps_len = 0usize;
         if was_groupcast {
             for &(ep, gid, _) in self.server.groups() {
-                if gid == group_id && !target_eps.contains(&ep) {
-                    target_eps.push(ep);
+                if gid == group_id
+                    && !target_eps[..target_eps_len].contains(&ep)
+                    && target_eps_len < target_eps.len()
+                {
+                    target_eps[target_eps_len] = ep;
+                    target_eps_len += 1;
                 }
             }
-            if target_eps.is_empty() {
-                target_eps.push(if cluster_id == CLUSTER_GREEN_POWER {
+            if target_eps_len == 0 {
+                target_eps[0] = if cluster_id == CLUSTER_GREEN_POWER {
                     ENDPOINT_GREEN_POWER
                 } else {
                     1
-                });
+                };
+                target_eps_len = 1;
             }
         } else {
-            target_eps.push(dst_endpoint);
+            target_eps[0] = dst_endpoint;
+            target_eps_len = 1;
         }
-        for ep in target_eps {
+        for &ep in &target_eps[..target_eps_len] {
             let msg = AfIncomingMsgRef {
                 group_id,
                 cluster_id,
@@ -266,6 +273,7 @@ pub(crate) fn handle_send_af_data(
                     use_ot_stream_raw_meta,
                     interpan_channel.unwrap_or(host.config().channel),
                     occupied,
+                    true,
                     &spinel_buf[..len],
                 );
                 let deferred = if use_ot_stream_raw_meta {

@@ -314,6 +314,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     snapshot_write_blocked: bool,
     fc_fail_until_us: Option<u64>,
     fc_needs_reconcile: bool,
+    aps_backup_fc_needs_reconcile: bool,
     last_tick_us: u64,
     boot_mtorr_due_us: Option<u64>,
     pending_channel_switch: Option<(u8, u64)>,
@@ -377,6 +378,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             snapshot_write_blocked: false,
             fc_fail_until_us: None,
             fc_needs_reconcile: false,
+            aps_backup_fc_needs_reconcile: false,
             last_tick_us: 0,
             boot_mtorr_due_us: None,
             pending_channel_switch: None,
@@ -1807,6 +1809,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.snapshot_write_blocked = false;
                 self.fc_fail_until_us = None;
                 self.fc_needs_reconcile = false;
+                self.aps_backup_fc_needs_reconcile = false;
                 self.permit_join_was_open = false;
                 self.pending_install_codes.clear();
                 self.gp_replay = None;
@@ -1906,6 +1909,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
         let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
         self.fc_needs_reconcile = fc_io_err;
+        self.aps_backup_fc_needs_reconcile = false;
 
         // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
         // `snapshot_write_blocked`, and `save_snapshot_now`.
@@ -2284,6 +2288,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     Err(()) => {
                         self.snapshot_write_blocked = true;
                         self.fc_needs_reconcile = true;
+                        self.aps_backup_fc_needs_reconcile = true;
                         continue;
                     }
                     Ok(None) => continue,
@@ -2298,6 +2303,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 ) else {
                     self.snapshot_write_blocked = true;
                     self.fc_needs_reconcile = true;
+                    self.aps_backup_fc_needs_reconcile = true;
                     continue;
                 };
                 if n < 12 {
@@ -2346,6 +2352,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 Err(()) => {
                     self.snapshot_write_blocked = true;
                     self.fc_needs_reconcile = true;
+                    self.aps_backup_fc_needs_reconcile = true;
                     None
                 }
                 Ok(None) => None,
@@ -2354,6 +2361,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     None => {
                         self.snapshot_write_blocked = true;
                         self.fc_needs_reconcile = true;
+                        self.aps_backup_fc_needs_reconcile = true;
                         None
                     }
                 },
@@ -2375,6 +2383,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             Err(()) => {
                                 self.snapshot_write_blocked = true;
                                 self.fc_needs_reconcile = true;
+                                self.aps_backup_fc_needs_reconcile = true;
                                 continue;
                             }
                             Ok(None) => continue,
@@ -2389,6 +2398,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         ) else {
                             self.snapshot_write_blocked = true;
                             self.fc_needs_reconcile = true;
+                            self.aps_backup_fc_needs_reconcile = true;
                             continue;
                         };
                         if key_len >= 20 {
@@ -2643,7 +2653,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         // Commit the restored (+1024) or initial frame counters immediately and mirror
         // into EX_NWK_SEC_MATERIAL_TABLE[0..4] after `set_network_formed`.
-        if !fc_io_err {
+        if !self.fc_needs_reconcile {
             self.persist_host_fc_now(true, now_us);
         }
     }
@@ -3100,6 +3110,115 @@ impl<N: NvStore> ZigbeeNcp<N> {
         )
     }
 
+    fn read_backup_max_aps_fc(&self) -> (u32, bool) {
+        let mut backup_max_aps_fc: u32 = 0;
+        let mut io_err = false;
+        for sub_id in 0u16..256 {
+            match self
+                .server
+                .nv()
+                .try_len(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, sub_id)
+            {
+                Err(()) => {
+                    io_err = true;
+                    continue;
+                }
+                Ok(None) => continue,
+                Ok(Some(_)) => {}
+            }
+            let mut tclk_buf = [0u8; 19];
+            let Some(n) = self.server.nv().get_into(
+                NV_SYS_ID_ZSTACK,
+                EX_TCLK_TABLE,
+                sub_id,
+                &mut tclk_buf,
+            ) else {
+                io_err = true;
+                continue;
+            };
+            if n < 12 {
+                continue;
+            }
+            let ext_addr = u64::from_le_bytes([
+                tclk_buf[0],
+                tclk_buf[1],
+                tclk_buf[2],
+                tclk_buf[3],
+                tclk_buf[4],
+                tclk_buf[5],
+                tclk_buf[6],
+                tclk_buf[7],
+            ]);
+            if ext_addr == 0 || ext_addr == u64::MAX {
+                continue;
+            }
+            let tx_fc = u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
+            backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
+        }
+        let aps_link_key_table_opt = match self.server.nv().try_len(
+            NV_SYS_ID_OSAL,
+            NV_APS_LINK_KEY_TABLE,
+            NV_OSAL_SUB_ID,
+        ) {
+            Err(()) => {
+                io_err = true;
+                None
+            }
+            Ok(None) => None,
+            Ok(Some(_)) => match self.server.nv().get_osal(NV_APS_LINK_KEY_TABLE) {
+                Some(t) => Some(t),
+                None => {
+                    io_err = true;
+                    None
+                }
+            },
+        };
+        if let Some(table) = aps_link_key_table_opt {
+            if table.len() >= 2 {
+                let entry_count = usize::from(u16::from_le_bytes([table[0], table[1]]));
+                for chunk in table[2..].as_chunks::<5>().0.iter().take(entry_count) {
+                    let ami = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    let key_nv_id = u16::from_le_bytes([chunk[2], chunk[3]]);
+                    if ami == 0xFFFE || ami == 0xFFFF || key_nv_id == 0xFFFF {
+                        continue;
+                    }
+                    match self.server.nv().try_len(
+                        NV_SYS_ID_ZSTACK,
+                        EX_APS_KEY_DATA_TABLE,
+                        key_nv_id,
+                    ) {
+                        Err(()) => {
+                            io_err = true;
+                            continue;
+                        }
+                        Ok(None) => continue,
+                        Ok(Some(_)) => {}
+                    }
+                    let mut key_data = Zeroizing::new([0u8; 24]);
+                    let Some(key_len) = self.server.nv().get_into(
+                        NV_SYS_ID_ZSTACK,
+                        EX_APS_KEY_DATA_TABLE,
+                        key_nv_id,
+                        &mut key_data[..],
+                    ) else {
+                        io_err = true;
+                        continue;
+                    };
+                    if key_len >= 20 {
+                        let tx_fc = u32::from_le_bytes([
+                            key_data[16],
+                            key_data[17],
+                            key_data[18],
+                            key_data[19],
+                        ]);
+                        backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
+                    }
+                }
+            }
+        }
+        (backup_max_aps_fc, io_err)
+    }
+
     fn persist_host_fc_now(&mut self, mirror_sec_material: bool, now_us: u64) -> bool {
         if self.fc_fail_until_us.is_some_and(|until| now_us < until) {
             return false;
@@ -3110,18 +3229,32 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                 return false;
             }
+            let backup_aps_fc = if self.aps_backup_fc_needs_reconcile {
+                let (max_backup_aps_fc, backup_io_err) = self.read_backup_max_aps_fc();
+                if backup_io_err {
+                    self.fc_needs_reconcile = true;
+                    self.aps_backup_fc_needs_reconcile = true;
+                    self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                    return false;
+                }
+                max_backup_aps_fc
+            } else {
+                0
+            };
             if let Some(host) = self.host.as_mut() {
                 if stored_nwk_fc > 0 {
                     host.raise_nwk_frame_counter(
                         stored_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
                     );
                 }
-                if stored_aps_fc > 0 {
+                let max_aps_fc = stored_aps_fc.max(backup_aps_fc);
+                if max_aps_fc > 0 {
                     host.raise_aps_frame_counter(
-                        stored_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                        max_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
                     );
                 }
             }
+            self.aps_backup_fc_needs_reconcile = false;
             self.fc_needs_reconcile = false;
         }
         let Some(host) = self.host.as_ref() else {
@@ -3263,6 +3396,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.use_ot_stream_raw_meta,
             ch,
             occupied,
+            false,
             frame,
         );
     }
@@ -3377,8 +3511,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     fn drain_canceled_aps_confirms_to_af_confirms(&mut self) {
-        let canceled = match self.host.as_mut() {
-            Some(host) => host.take_canceled_aps_confirms(),
+        let (canceled, canceled_non_ack) = match self.host.as_mut() {
+            Some(host) => (
+                host.take_canceled_aps_confirms(),
+                host.take_canceled_non_ack_confirms(),
+            ),
             None => return,
         };
         for (dst_addr, aps_counter, is_superseded) in canceled {
@@ -3388,6 +3525,21 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 ZnpStatus::Failure.as_u8()
             };
             self.resolve_pending_af_confirms(dst_addr, aps_counter, status);
+        }
+        for (is_broadcast, dst_addr, aps_counter, is_superseded) in canceled_non_ack {
+            let status = if is_superseded {
+                ZnpStatus::Success.as_u8()
+            } else {
+                ZnpStatus::Failure.as_u8()
+            };
+            while let Some((ep, trans_id)) = take_non_ack_af_confirm(
+                &mut self.pending_non_ack_af_confirms,
+                is_broadcast,
+                dst_addr,
+                aps_counter,
+            ) {
+                self.push_af_data_confirm(status, ep, trans_id);
+            }
         }
     }
 
@@ -3766,6 +3918,7 @@ pub(crate) fn push_spinel_tx_with_channel_into(
     use_ot_stream_raw_meta: bool,
     channel: u8,
     occupied_tids: u16,
+    track_tid: bool,
     frame: &[u8],
 ) -> Option<u8> {
     if use_ot_stream_raw_meta {
@@ -3777,21 +3930,29 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                         SpinelCmd::PropValueSet.to_u32() < 0x80
                             && SpinelProp::StreamRaw.to_u32() < 0x80
                     );
-                    // MM1-4: Avoid assigning a TID currently occupied in `pending_spinel_tx`.
-                    let mut tid = sp.header.tid;
-                    if tid == 0 || (occupied_tids & (1u16 << tid)) != 0 {
-                        let start = if (1..=15).contains(&tid) { tid } else { 1 };
-                        for offset in 0u8..15 {
-                            let cand = ((start - 1 + offset) % 15) + 1;
-                            if (occupied_tids & (1u16 << cand)) == 0 {
-                                tid = cand;
-                                break;
+                    // NN1-1 / NN9-1 / NN11-1: Fire-and-forget frames stamp TID = 0 per Spinel
+                    // §2.1.3 / §3.1 so they never solicit unsolicited TX-done notifications or
+                    // collide with tracked TIDs 1..=15.
+                    let tid = if !track_tid {
+                        0
+                    } else {
+                        // MM1-4: Avoid assigning a TID currently occupied in `pending_spinel_tx`.
+                        let mut t = sp.header.tid;
+                        if t == 0 || (occupied_tids & (1u16 << t)) != 0 {
+                            let start = if (1..=15).contains(&t) { t } else { 1 };
+                            for offset in 0u8..15 {
+                                let cand = ((start - 1 + offset) % 15) + 1;
+                                if (occupied_tids & (1u16 << cand)) == 0 {
+                                    t = cand;
+                                    break;
+                                }
+                            }
+                            if t == 0 {
+                                t = 1;
                             }
                         }
-                        if tid == 0 {
-                            tid = 1;
-                        }
-                    }
+                        t
+                    };
                     let ack_req = psdu.first().is_some_and(|b| (b & (1 << 5)) != 0);
                     // MM10-1: Always emit a valid `C` channel byte (11..=26) in OpenThread
                     // StreamRaw TX metadata:
@@ -3844,13 +4005,44 @@ pub(crate) fn flush_host_spinel_into(
     } else {
         usize::MAX
     };
-    host.tick_with_burst_cap_meta(now_us, burst_cap, |frame, meta| {
+    // NN1-1 / NN9-1 / NN11-1: Pause tracked StormShaper emission when all 15 Spinel TIDs
+    // (1..=15) are in flight so tracked frames wait for a free TID instead of wrapping/evicting,
+    // while still draining fire-and-forget (`TID = 0`) immediate replies.
+    let allow_shaper = !use_ot_stream_raw_meta || pending_spinel_tx.len() < 15;
+    host.tick_with_burst_cap_and_shaper_meta(now_us, burst_cap, allow_shaper, |frame, meta| {
+        let (track_tid, non_ack_confirm) = if use_ot_stream_raw_meta {
+            match meta {
+                SpinelTxMeta::InFlightUnicast { .. } => (true, None),
+                SpinelTxMeta::UnicastNoAck {
+                    dst_addr,
+                    aps_counter,
+                } => {
+                    let af_confirm = take_non_ack_af_confirm(
+                        pending_non_ack_af_confirms,
+                        false,
+                        dst_addr,
+                        aps_counter,
+                    );
+                    (true, af_confirm)
+                }
+                SpinelTxMeta::Broadcast { aps_counter } => {
+                    let af_confirm = aps_counter.and_then(|cnt| {
+                        take_non_ack_af_confirm(pending_non_ack_af_confirms, true, 0, cnt)
+                    });
+                    (af_confirm.is_some(), af_confirm)
+                }
+                SpinelTxMeta::Other => (false, None),
+            }
+        } else {
+            (false, None)
+        };
         let occupied = occupied_tid_mask(pending_spinel_tx);
         let emitted_tid = push_spinel_tx_with_channel_into(
             spinel_tx,
             use_ot_stream_raw_meta,
             channel,
             occupied,
+            track_tid,
             frame,
         );
         if use_ot_stream_raw_meta {
@@ -3871,38 +4063,26 @@ pub(crate) fn flush_host_spinel_into(
                             },
                         );
                     }
-                    SpinelTxMeta::UnicastNoAck {
-                        dst_addr,
-                        aps_counter,
-                    } => {
-                        let af_confirm = take_non_ack_af_confirm(
-                            pending_non_ack_af_confirms,
-                            false,
-                            dst_addr,
-                            aps_counter,
-                        );
+                    SpinelTxMeta::UnicastNoAck { dst_addr, .. } => {
                         record_pending_spinel_tx_into(
                             pending_spinel_tx,
                             evicted_confirms,
                             tid,
                             PendingSpinelTxConfirm {
-                                af_confirm,
+                                af_confirm: non_ack_confirm,
                                 unicast_dst: Some((dst_addr, None)),
                                 enqueued_at_us: now_us,
                             },
                         );
                     }
-                    SpinelTxMeta::Broadcast { aps_counter } => {
-                        let af_confirm = aps_counter.and_then(|cnt| {
-                            take_non_ack_af_confirm(pending_non_ack_af_confirms, true, 0, cnt)
-                        });
-                        if af_confirm.is_some() {
+                    SpinelTxMeta::Broadcast { .. } => {
+                        if non_ack_confirm.is_some() {
                             record_pending_spinel_tx_into(
                                 pending_spinel_tx,
                                 evicted_confirms,
                                 tid,
                                 PendingSpinelTxConfirm {
-                                    af_confirm,
+                                    af_confirm: non_ack_confirm,
                                     unicast_dst: None,
                                     enqueued_at_us: now_us,
                                 },

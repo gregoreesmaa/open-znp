@@ -8941,9 +8941,9 @@ mod tests {
         );
         let event = host.handle_spinel_rx(&rx, 1_000).unwrap();
         assert_eq!(event, HostEvent::IgnoredMacFrame(FrameType::Data));
-        // KK2-1: Ignored APS commands roll back `incoming_aps_fc` so an ignored/rejected
-        // frame cannot advance anti-replay state or poison `aps_dup_table`.
-        assert!(!host
+        // NN3-1 (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM*
+        // succeeds, `incoming_aps_fc` MUST remain advanced even when dispatch returns IgnoredMacFrame.
+        assert!(host
             .export_incoming_aps_frame_counters()
             .contains(&(DEVICE_IEEE, 10)));
     }

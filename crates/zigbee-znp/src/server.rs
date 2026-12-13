@@ -798,7 +798,9 @@ impl<N: NvStore> ZnpServer<N> {
         let had_unreconciled_extaddr = self.extaddr_needs_reconcile;
         let had_unreconciled_nwk_cfg = self.nwk_cfg_needs_reconcile;
         let _ = self.reconcile_extaddr();
-        let _ = self.reconcile_nwk_cfg();
+        if !had_unreconciled_nwk_cfg {
+            let _ = self.reconcile_nwk_cfg();
+        }
         let allow_extaddr_write = !had_unreconciled_extaddr && !self.extaddr_needs_reconcile;
         let allow_nwk_cfg_write = !had_unreconciled_nwk_cfg && !self.nwk_cfg_needs_reconcile;
         self.pan_id = pan_id;

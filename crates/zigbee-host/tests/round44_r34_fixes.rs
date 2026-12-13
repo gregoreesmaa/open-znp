@@ -151,9 +151,11 @@ fn mm4_1_enqueue_route_request_clears_options() {
         })
         .expect("missing NWK Route Request");
     let parsed = parse_route_request_cmd(&rreq.payload).unwrap();
-    assert_eq!(parsed.options, 0);
+    // NN4-3 (`05-3474-23` §3.4.1.3.1.2): `enqueue_route_request` clears caller options and
+    // populates `dst_ieee` when known (setting the IEEE-present bit 0x20 in options).
+    assert_eq!(parsed.options & !0x20, 0);
     assert_eq!(parsed.dst_addr, target);
-    assert_eq!(parsed.dst_ieee, None);
+    assert_eq!(parsed.dst_ieee, Some(0x0015_8D00_4434_4567));
 }
 
 /// MM4-2: Incoming `NWK Route Reply` via an asymmetric first-hop neighbor (`outgoing_cost == 0`)
@@ -296,12 +298,11 @@ fn mm5_4_zdo_reply_trust_gate_and_parent_annce_src_addr_guard() {
         1,
         &nd_aps,
     );
+    // NN10-3 (`05-3474-23` §2.4.3.1): NWK-authenticated ZDO Node_Desc_req is replied to even
+    // when permit_join is closed (bounded by `current_rx_mac_src_ok` + ZDO reply rate limits).
     let ev = host.handle_spinel_rx(&rx_closed, 1_000).unwrap();
-    assert_eq!(ev, HostEvent::IgnoredMacFrame(FrameType::Data));
-    assert!(
-        host.tick(1_000).is_empty(),
-        "MM5-4: unknown sender with permit_join closed must not receive ZDO reply"
-    );
+    assert!(matches!(ev, HostEvent::ZdoRequestReplied { .. }));
+    assert_eq!(host.tick(1_000).len(), 1);
 
     // Once permit_join is open, commissioning ZDO reply is allowed.
     host.permit_join(60, 2_000);

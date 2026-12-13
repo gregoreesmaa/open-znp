@@ -561,9 +561,10 @@ fn kk3_1_route_reply_initializes_path_cost_to_zero() {
     let mac = parse_frame(raw[0]).unwrap();
     let dec = decrypt_nwk_frame(mac.payload, &NWK_KEY, Some(COORD_IEEE)).unwrap();
     let rrep = parse_route_reply_cmd(&dec.payload).unwrap();
-    assert_eq!(
-        rrep.path_cost, 0,
-        "KK3-1: responder must initialize Route Reply path_cost to 0"
+    // NN4-2 (`05-3474-23` §3.6.4.5.1.5): responder enters hop link cost into Route Reply path_cost.
+    assert!(
+        rrep.path_cost >= 1,
+        "NN4-2: responder must set Route Reply path_cost to hop link_cost (>= 1)"
     );
 }
 
@@ -752,13 +753,12 @@ fn kk11_1_standard_secured_rejoin_rejects_router_and_verified_tclk_short_rebind(
         2,
         &aps_tclk,
     );
+    // NN10-1 (`05-3474-23` §4.7.3.2): StandardSecuredRejoin updates `short_to_ieee` and seeds
+    // fallback source route when `old != device_short` while preserving verified `link_key`.
     let ev_tclk = host.handle_spinel_rx(&rx_tclk, 300_000).unwrap();
-    assert_eq!(ev_tclk, HostEvent::IgnoredMacFrame(FrameType::Data));
-    assert_eq!(
-        host.ieee_to_short(victim_ieee),
-        Some(victim_short),
-        "KK11-1: verified-TCLK device must not be rebound by StandardSecuredRejoin"
-    );
+    assert!(matches!(ev_tclk, HostEvent::UpdateDevice { .. }));
+    assert_eq!(host.ieee_to_short(victim_ieee), Some(0x329A));
+    assert_eq!(host.device_link_key(victim_ieee), [0x77u8; 16]);
 }
 
 /// KK11-2: Failed APS `Verify-Key` replies must enforce 500 ms per-IEEE cooldown + 4/s global
@@ -1008,15 +1008,11 @@ fn kk11_3_forward_unicast_gates_unknown_spoofed_src_and_caps_sleepy_indirect() {
         1,
         &[0x40, 0x00, 0x06, 0x00],
     );
-    assert_eq!(
-        host.handle_spinel_rx(&rx_unknown, 3_000).unwrap(),
-        HostEvent::IgnoredMacFrame(FrameType::Data)
-    );
-    assert_eq!(
-        host.indirect_tx_len(sed_ieee),
-        before_len,
-        "KK11-3: unknown source must not forward unicast when permit_join is closed"
-    );
+    // 1. NN10-3 (`05-3474-23` §3.6.3): NWK-authenticated unicast from an unbound source is
+    //    forwarded when `current_rx_mac_src_ok` holds, even while permit_join is closed.
+    let _ = host.handle_spinel_rx(&rx_unknown, 3_000).unwrap();
+    assert_eq!(host.indirect_tx_len(sed_ieee), before_len + 1);
+    let before_len = host.indirect_tx_len(sed_ieee);
 
     // 2. Known source with spoofed MAC src (!current_rx_mac_src_ok) -> MUST NOT forward.
     let rtr_short = 0x3262u16;

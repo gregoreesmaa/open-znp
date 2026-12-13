@@ -23,7 +23,7 @@ use zigbee_host::nwk::{
 use zigbee_host::storm_shaper::{ScheduledTx, StormShaper, StormShaperConfig};
 use zigbee_host::{
     encrypt_nwk_frame, ApsHeader, DeviceType, HostEvent, NwkAuxSecHeader, NwkFrameControl,
-    NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED,
+    NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig,
     MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS, MAX_DIRECT_MAC_PENDING_JOINS,
     MAX_INDIRECT_TX_DEVICES, MAX_PENDING_JOIN_INDIRECT_DEVICES,
 };
@@ -1052,7 +1052,8 @@ fn r22_aa9_3_join_uses_install_code_key_enforced_on_secured_rejoin_and_update_de
     let rtr_ieee = 0x0015_8D00_0000_2930u64;
     host.import_backup_device(rtr_short, rtr_ieee, Some([0x93; 16]));
 
-    // 1. Unknown device without install-code key sends secured NWK Rejoin during open PJ -> denied!
+    // 1. NN10-2 (`05-3474-23` §3.6.1.6.1.3 & `13-0402-13` §10.1): NWK-secured Rejoin Request
+    //    already proved active network-key possession and succeeds even when join_uses_install_code_key=true.
     let unknown_ieee_1 = 0x0015_8D00_AA93_0001u64;
     let req = build_rejoin_request_cmd(&RejoinRequestCmd { capability: 0x80 });
     let rx = build_secured_nwk_rx(
@@ -1073,12 +1074,12 @@ fn r22_aa9_3_join_uses_install_code_key_enforced_on_secured_rejoin_and_update_de
         matches!(
             ev,
             HostEvent::RejoinResponded {
-                status: MAC_ASSOC_STATUS_PAN_ACCESS_DENIED,
+                status: 0x00,
                 secured: true,
                 ..
             }
         ),
-        "AA9-3: secured NWK rejoin by unknown device must be denied when join_uses_install_code_key=true, got {ev:?}"
+        "NN10-2: secured NWK rejoin must succeed even when join_uses_install_code_key=true, got {ev:?}"
     );
 
     // 2. Router sends Update-Device(StandardSecuredRejoin) for unknown device without install-code key -> ignored!

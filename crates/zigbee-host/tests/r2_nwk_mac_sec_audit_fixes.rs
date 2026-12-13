@@ -534,9 +534,12 @@ fn b4_1_2_3_route_reply_reverse_no_clobber_intermediaries_and_lqi_table() {
     assert_eq!(host.source_routes().get_relays(0x3001), None);
 
     // B4 #1a: Route Reply with source_route = [0x4001, 0x4002] (Dest->Coord) reverses to [0x4002, 0x4001].
+    // NN4-3 (`05-3474-23` §3.6.4.5.2): Originate matching coordinator Route Request first.
+    assert!(host.enqueue_route_request(0x4003, 0, 30));
+    let _ = host.tick(1_500);
     let rrep = build_route_reply_cmd(&RouteReplyCmd {
         options: 0,
-        route_req_id: 7,
+        route_req_id: 1,
         originator_addr: COORD_SHORT,
         responder_addr: 0x4003,
         path_cost: 2,

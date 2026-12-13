@@ -797,18 +797,20 @@ fn h8_1_s11_1_standard_secured_rejoin_and_short_collision_guards() {
         2,
         &aps2,
     );
-    assert_eq!(
+    // NN10-1 (`05-3474-23` §4.7.3.2): Well-known-key router StandardSecuredRejoin updates
+    // `short_to_ieee` and seeds fallback source route while preserving verified `link_key`/FCs.
+    assert!(matches!(
         host.handle_spinel_rx(&rx2, 2_000).unwrap(),
-        HostEvent::IgnoredMacFrame(FrameType::Data)
-    );
-    assert_eq!(host.short_to_ieee(victim_short), Some(victim_ieee));
-    assert_eq!(host.short_to_ieee(0x5003), None);
+        HostEvent::UpdateDevice { .. }
+    ));
+    assert_eq!(host.short_to_ieee(0x5003), Some(victim_ieee));
+    assert_eq!(host.short_to_ieee(victim_short), None);
 
     // 3. Even with permit join open, claiming a short address bound to a verified-TCLK victim is rejected.
     host.permit_join(120, 3_000);
     let upd_collide = UpdateDeviceCommand {
         device_ieee: unknown_ieee,
-        device_short: victim_short,
+        device_short: 0x5003,
         status: UpdateDeviceStatus::StandardSecuredRejoin,
     };
     let aps3 = encrypt_aps_cmd(2, 2, router_ieee, false, &router_key, &upd_collide.encode());
@@ -828,7 +830,7 @@ fn h8_1_s11_1_standard_secured_rejoin_and_short_collision_guards() {
         host.handle_spinel_rx(&rx3, 4_000).unwrap(),
         HostEvent::IgnoredMacFrame(FrameType::Data)
     );
-    assert_eq!(host.short_to_ieee(victim_short), Some(victim_ieee));
+    assert_eq!(host.short_to_ieee(0x5003), Some(victim_ieee));
 }
 
 #[test]

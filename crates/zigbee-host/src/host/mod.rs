@@ -1723,6 +1723,13 @@ impl ZigbeeHost {
         self.shaper.take_canceled_aps_confirms()
     }
 
+    /// Drain `(is_broadcast, dst_addr, aps_counter, is_superseded)` tuples for non-ACK unicasts
+    /// and APS broadcasts/groupcasts superseded/buffered (`is_superseded = true`) or
+    /// purged/failed (`is_superseded = false`).
+    pub fn take_canceled_non_ack_confirms(&mut self) -> Vec<(bool, u16, u8, bool)> {
+        self.shaper.take_canceled_non_ack_confirms()
+    }
+
     /// Advance the host state machine to `now_us` and emit all ready Spinel `IID 1` frames
     /// to `emit`, using a stack `[u8; 3 + MAX_PSDU_LEN]` buffer to avoid per-frame heap
     /// allocations on scheduled TX paths.
@@ -1747,6 +1754,19 @@ impl ZigbeeHost {
         &mut self,
         now_us: u64,
         max_immediate: usize,
+        emit: impl FnMut(&[u8], SpinelTxMeta),
+    ) {
+        self.tick_with_burst_cap_and_shaper_meta(now_us, max_immediate, true, emit);
+    }
+
+    /// Variant of [`Self::tick_with_burst_cap_meta`] that optionally pauses `StormShaper` emission
+    /// (`allow_shaper = false`) when all 15 Spinel TX TIDs are in flight, while still draining
+    /// fire-and-forget `immediate_tx` (`TID = 0`) frames (`NN1-1` / `NN9-1` / `NN11-1`).
+    pub fn tick_with_burst_cap_and_shaper_meta(
+        &mut self,
+        now_us: u64,
+        max_immediate: usize,
+        allow_shaper: bool,
         mut emit: impl FnMut(&[u8], SpinelTxMeta),
     ) {
         self.last_tick_us = self.last_tick_us.max(now_us);
@@ -1862,7 +1882,9 @@ impl ZigbeeHost {
         }
         let mut scheduled = core::mem::take(&mut self.scheduled_scratch);
         scheduled.clear();
-        self.shaper.tick_host_into(now_us, &mut scheduled);
+        if allow_shaper {
+            self.shaper.tick_host_into(now_us, &mut scheduled);
+        }
         let expired_src_match =
             if !self.indirect_tx_queue.is_empty() && now_us >= self.next_indirect_tx_expiry_us {
                 self.expire_indirect_tx(now_us)
@@ -2002,29 +2024,45 @@ impl ZigbeeHost {
                     } else {
                         None
                     };
-                    if let Ok(len) = self.build_unicast_tx_spinel_into(&tx, &mut spinel_buf) {
-                        if let Some(dst_ieee) = sleepy_ieee {
-                            if len > 3 {
-                                let was_empty = self.indirect_tx_len(dst_ieee) == 0;
-                                if self.enqueue_indirect_tx_inner(
-                                    dst_ieee,
-                                    spinel_buf[3..len].to_vec(),
-                                    now_us,
-                                    Some(aps_counter),
-                                ) && was_empty
-                                {
-                                    self.push_src_match_insert_immediate(dst_ieee);
+                    match self.build_unicast_tx_spinel_into(&tx, &mut spinel_buf) {
+                        Ok(len) => {
+                            if let Some(dst_ieee) = sleepy_ieee {
+                                if len > 3 {
+                                    let was_empty = self.indirect_tx_len(dst_ieee) == 0;
+                                    if self.enqueue_indirect_tx_inner(
+                                        dst_ieee,
+                                        spinel_buf[3..len].to_vec(),
+                                        now_us,
+                                        Some(aps_counter),
+                                    ) && was_empty
+                                    {
+                                        self.push_src_match_insert_immediate(dst_ieee);
+                                    }
+                                    self.shaper.record_canceled_non_ack_confirm(
+                                        false,
+                                        dst_addr,
+                                        aps_counter,
+                                        true,
+                                    );
+                                    continue;
                                 }
-                                continue;
                             }
+                            emit(
+                                &spinel_buf[..len],
+                                SpinelTxMeta::UnicastNoAck {
+                                    dst_addr,
+                                    aps_counter,
+                                },
+                            );
                         }
-                        emit(
-                            &spinel_buf[..len],
-                            SpinelTxMeta::UnicastNoAck {
+                        Err(_) => {
+                            self.shaper.record_canceled_non_ack_confirm(
+                                false,
                                 dst_addr,
                                 aps_counter,
-                            },
-                        );
+                                false,
+                            );
+                        }
                     }
                 }
                 HostScheduledTx::Broadcast(bcast) => {
@@ -2035,10 +2073,16 @@ impl ZigbeeHost {
                     } else {
                         None
                     };
-                    if let Ok(len) =
-                        self.build_broadcast_spinel_into(&bcast, now_us, true, &mut spinel_buf)
-                    {
-                        emit(&spinel_buf[..len], SpinelTxMeta::Broadcast { aps_counter });
+                    match self.build_broadcast_spinel_into(&bcast, now_us, true, &mut spinel_buf) {
+                        Ok(len) => {
+                            emit(&spinel_buf[..len], SpinelTxMeta::Broadcast { aps_counter });
+                        }
+                        Err(_) => {
+                            if let Some(cnt) = aps_counter {
+                                self.shaper
+                                    .record_canceled_non_ack_confirm(true, 0, cnt, false);
+                            }
+                        }
                     }
                 }
             }

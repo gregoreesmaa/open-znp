@@ -566,9 +566,7 @@ impl ZigbeeHost {
             && nwk_header.dst_addr != COORDINATOR_SHORT_ADDR
             && nwk_header.dst_addr < 0xFFF8
         {
-            if !self.current_rx_mac_src_ok
-                || (!permit_join_open && !auth_src_was_known && !auth_src_was_bound)
-            {
+            if !self.current_rx_mac_src_ok {
                 return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
             }
             if nwk_header.frame_ctrl.frame_type == NwkFrameType::Command
@@ -585,9 +583,6 @@ impl ZigbeeHost {
             );
         } else if nwk_header.frame_ctrl.multicast {
             let auth_src_trusted = auth_src_was_known || auth_src_was_bound;
-            if !permit_join_open && !auth_src_trusted {
-                return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
-            }
             if !self.incoming_btt.record(
                 nwk_header.src_addr,
                 auth_src_ieee,
@@ -611,9 +606,6 @@ impl ZigbeeHost {
                 );
             if !is_dedicated_nwk_cmd {
                 let auth_src_trusted = auth_src_was_known || auth_src_was_bound;
-                if !permit_join_open && !auth_src_trusted {
-                    return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
-                }
                 if !self.handle_incoming_broadcast(
                     &nwk_header,
                     mac.prefix.src_addr,
@@ -627,28 +619,22 @@ impl ZigbeeHost {
             }
         }
         if allow_nwk_side_effects {
+            // NN10-3 (`05-3474-23` §3.6.4.4.2 / §4.3.1.2): Allow passive `short_to_ieee` binding
+            // from NWK-authenticated 1-hop `aux.source_ieee` or `nwk_header.src_ieee` when the
+            // short address is unbound (never overwriting an existing binding or verified-TCLK
+            // entry), even while Permit-Join is closed.
             if let (Addr::Short(mac_src), Some(aux_ieee)) = (mac.prefix.src_addr, aux.source_ieee) {
-                let install_code_ok = !self.join_uses_install_code_key
-                    || self.install_code_keys.contains_key(&aux_ieee);
-                let allow_aux_bind = (if aux_ieee == auth_src_ieee {
-                    auth_src_was_known
-                } else {
-                    self.devices
-                        .get(&aux_ieee)
-                        .is_some_and(|rec| rec.short_opt().is_some() || rec.link_key.is_some())
-                }) || (install_code_ok && permit_join_open)
-                    || self.install_code_keys.contains_key(&aux_ieee);
-                if allow_aux_bind
-                    && mac_src == src_addr
+                if mac_src == src_addr
                     && mac_src != COORDINATOR_SHORT_ADDR
                     && mac_src < 0xFFF8
                     && aux_ieee != 0
                     && aux_ieee != u64::MAX
+                    && aux_ieee != self.config.ext_addr
                     && fallback_ieee != Some(aux_ieee)
                     && !self.short_to_ieee.contains_key(&mac_src)
                     && self.ieee_to_short(aux_ieee).is_none()
                 {
-                    self.bind_short_to_ieee_with_eviction(mac_src, aux_ieee, permit_join_open);
+                    self.bind_short_to_ieee_with_eviction(mac_src, aux_ieee, false);
                 }
             }
             if src_addr != COORDINATOR_SHORT_ADDR && src_addr < 0xFFF8 {
@@ -656,23 +642,13 @@ impl ZigbeeHost {
                     let is_one_hop = mac.prefix.src_addr == Addr::Short(src_addr);
                     let valid_ieee =
                         nwk_ieee != 0 && nwk_ieee != u64::MAX && nwk_ieee != self.config.ext_addr;
-                    let install_code_ok = !self.join_uses_install_code_key
-                        || self.install_code_keys.contains_key(&nwk_ieee);
-                    let allow_nwk_bind = (if nwk_ieee == auth_src_ieee {
-                        auth_src_was_known
-                    } else {
-                        self.devices
-                            .get(&nwk_ieee)
-                            .is_some_and(|rec| rec.short_opt().is_some() || rec.link_key.is_some())
-                    }) || (install_code_ok && permit_join_open)
-                        || self.install_code_keys.contains_key(&nwk_ieee);
                     if valid_ieee
-                        && allow_nwk_bind
-                        && (!is_one_hop || nwk_ieee == auth_src_ieee)
+                        && is_one_hop
+                        && nwk_ieee == auth_src_ieee
                         && !self.short_to_ieee.contains_key(&src_addr)
                         && self.ieee_to_short(nwk_ieee).is_none()
                     {
-                        self.bind_short_to_ieee_with_eviction(src_addr, nwk_ieee, permit_join_open);
+                        self.bind_short_to_ieee_with_eviction(src_addr, nwk_ieee, false);
                     }
                 }
                 let bound_child_ieee = self
@@ -772,6 +748,7 @@ impl ZigbeeHost {
                         mac.prefix.src_addr,
                         auth_src_ieee,
                         nwk_payload,
+                        incoming_cost,
                         now_us,
                     )?;
                 }
@@ -1648,10 +1625,10 @@ impl ZigbeeHost {
                     })
             });
         let already_end_device_child = self.end_device_children.contains(&device_ieee);
-        let (assigned_short, status) = if (!is_ffd && is_known_router)
-            || (!is_known_device
-                && (!self.is_permit_join_open(now_us) || self.join_uses_install_code_key))
-        {
+        // NN10-2 (`05-3474-23` §3.6.1.6.1.3 & `13-0402-13` §10.1): NWK-secured Rejoin Request
+        // already proved possession of the active network key; do NOT deny on Permit-Join closed
+        // or install-code mode (retain router-downgrade check, capacity check, and rate limit).
+        let (assigned_short, status) = if !is_ffd && is_known_router {
             (MAC_BROADCAST_ADDR, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED)
         } else if !is_ffd
             && !already_end_device_child

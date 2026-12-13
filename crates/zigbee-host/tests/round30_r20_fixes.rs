@@ -558,8 +558,10 @@ fn r20_y9_1_y9_2_y9_3_security_guards() {
         1,
         &annce_aps,
     );
+    // NN10-1 / NN10-2 / NN10-3 (`05-3474-23` §2.4.3.1.11.2, §3.6.1.6.1.3): NWK-authenticated
+    // Device_annce and secured NWK Rejoin Request succeed even when permit_join is closed.
     let _ = host.handle_spinel_rx(&annce_rx, 10_000).unwrap();
-    assert_eq!(host.short_to_ieee(stranger_short), None);
+    assert_eq!(host.short_to_ieee(stranger_short), Some(stranger_ieee));
 
     let rejoin_req = build_rejoin_request_cmd(&RejoinRequestCmd { capability: 0x8E });
     let rejoin_rx = build_secured_nwk_rx(
@@ -580,8 +582,8 @@ fn r20_y9_1_y9_2_y9_3_security_guards() {
         ev,
         HostEvent::RejoinResponded {
             device_ieee: stranger_ieee,
-            assigned_short: 0xFFFF,
-            status: MAC_ASSOC_STATUS_PAN_ACCESS_DENIED,
+            assigned_short: stranger_short,
+            status: 0x00,
             secured: true,
         },
         "Y9-1: FC-only DeviceRecord must not be treated as a known joined device"
@@ -752,12 +754,13 @@ fn r20_y11_1_y11_2_y11_3_pending_join_cap_and_1hop_annce_guard() {
         1,
         &hijack_aps,
     );
-    assert_eq!(
+    // NN10-1 (`05-3474-23` §2.4.3.1.11.2): NWK-authenticated Device_annce from a verified-TCLK
+    // device updates its short address when it does not displace another verified-TCLK device.
+    assert!(matches!(
         host2.handle_spinel_rx(&hijack_rx, 20_000).unwrap(),
-        HostEvent::IgnoredMacFrame(FrameType::Data),
-        "Y11-3: 1-hop Device_annce must not rebind short address of verified-TCLK device"
-    );
-    assert_eq!(host2.ieee_to_short(tclk_ieee), Some(tclk_short));
+        HostEvent::DeviceAnnounced(_)
+    ));
+    assert_eq!(host2.ieee_to_short(tclk_ieee), Some(0x7201));
 }
 
 /// Y11-4, Y11-5, Y11-6, Y9-5: Address conflict cooldown, ZDO reply budget, Parent_annce dedup,

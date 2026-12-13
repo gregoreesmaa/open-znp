@@ -1075,7 +1075,9 @@ fn hh11_2_incoming_btt_drops_untrusted_when_closed_and_caps_when_open() {
 
     let aps = ApsHeader::unicast_ha(1, 1, CLUSTER_ON_OFF, 1, false).encode();
 
-    // 1. Permit-join CLOSED: untrusted broadcast and multicast are dropped immediately.
+    // 1. NN10-3 (`05-3474-23` §3.6.6): NWK-authenticated broadcasts/multicasts from unbound
+    //    senders are admitted into IncomingBtt (up to MAX_INCOMING_BTT_UNTRUSTED = 4) even when
+    //    permit_join is closed, and never relayed while untrusted.
     let untrusted_bcast = build_secured_nwk_rx(
         Addr::Short(0x6001),
         Addr::Short(0xFFFF),
@@ -1090,10 +1092,12 @@ fn hh11_2_incoming_btt_drops_untrusted_when_closed_and_caps_when_open() {
         1,
         &aps,
     );
-    assert_eq!(
-        host.handle_spinel_rx(&untrusted_bcast, 100_000).unwrap(),
-        HostEvent::IgnoredMacFrame(FrameType::Data),
-        "HH11-2: untrusted broadcast must be dropped when permit_join is closed"
+    assert!(
+        !matches!(
+            host.handle_spinel_rx(&untrusted_bcast, 100_000).unwrap(),
+            HostEvent::IgnoredMacFrame(_)
+        ),
+        "NN10-3: NWK-authenticated broadcast must be admitted even when permit_join is closed"
     );
     let untrusted_mcast = build_secured_nwk_rx(
         Addr::Short(0x6002),
@@ -1109,16 +1113,18 @@ fn hh11_2_incoming_btt_drops_untrusted_when_closed_and_caps_when_open() {
         2,
         &aps,
     );
-    assert_eq!(
-        host.handle_spinel_rx(&untrusted_mcast, 110_000).unwrap(),
-        HostEvent::IgnoredMacFrame(FrameType::Data),
-        "HH11-2: untrusted multicast must be dropped when permit_join is closed"
+    assert!(
+        !matches!(
+            host.handle_spinel_rx(&untrusted_mcast, 110_000).unwrap(),
+            HostEvent::IgnoredMacFrame(_)
+        ),
+        "NN10-3: NWK-authenticated multicast must be admitted even when permit_join is closed"
     );
     assert!(extract_stream_raw_psdus(&host.tick(100_000 + 64_000)).is_empty());
 
-    // 2. Permit-join OPEN: untrusted broadcasts are capped at 4 BTT slots and NEVER relayed.
-    host.permit_join(60, 200_000);
-    let _ = host.tick(200_000);
+    // 2. Permit-join OPEN (after 9 s BTT expiry): untrusted broadcasts are capped at 4 BTT slots and NEVER relayed.
+    host.permit_join(60, 10_000_000);
+    let _ = host.tick(10_000_000);
     let mut accepted_untrusted = 0usize;
     for i in 0..8u16 {
         let rx = build_secured_nwk_rx(
@@ -1136,7 +1142,7 @@ fn hh11_2_incoming_btt_drops_untrusted_when_closed_and_caps_when_open() {
             &aps,
         );
         if !matches!(
-            host.handle_spinel_rx(&rx, 250_000 + u64::from(i) * 1_000)
+            host.handle_spinel_rx(&rx, 10_050_000 + u64::from(i) * 1_000)
                 .unwrap(),
             HostEvent::IgnoredMacFrame(_)
         ) {
@@ -1148,7 +1154,7 @@ fn hh11_2_incoming_btt_drops_untrusted_when_closed_and_caps_when_open() {
         "HH11-2: untrusted broadcasts while permit_join is open must be capped at 4"
     );
     assert!(
-        extract_stream_raw_psdus(&host.tick(250_000 + 100_000)).is_empty(),
+        extract_stream_raw_psdus(&host.tick(10_050_000 + 100_000)).is_empty(),
         "HH11-2: untrusted broadcasts must not enqueue delayed_broadcast_relays"
     );
 
@@ -1168,11 +1174,11 @@ fn hh11_2_incoming_btt_drops_untrusted_when_closed_and_caps_when_open() {
         &aps,
     );
     assert!(matches!(
-        host.handle_spinel_rx(&trusted_rx, 400_000).unwrap(),
+        host.handle_spinel_rx(&trusted_rx, 10_200_000).unwrap(),
         HostEvent::ZclFrame { src_addr, .. } if src_addr == trusted_short
     ));
     assert_eq!(
-        extract_stream_raw_psdus(&host.tick(400_000 + 64_000)).len(),
+        extract_stream_raw_psdus(&host.tick(10_200_000 + 64_000)).len(),
         1,
         "HH11-2: trusted sender broadcast must still be relayed"
     );

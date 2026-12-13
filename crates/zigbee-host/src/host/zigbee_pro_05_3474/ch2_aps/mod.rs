@@ -207,8 +207,31 @@ impl ZigbeeHost {
                 }
             }
         }
+        let pending_tc_rejoin_ieee = {
+            let short_has_verified_tclk = self.short_to_ieee.get(&src_addr).is_some_and(|ieee| {
+                self.devices
+                    .get(ieee)
+                    .and_then(|r| r.link_key)
+                    .is_some()
+            });
+            if !short_has_verified_tclk {
+                self.pending_tc_rejoin_fc_reset
+                    .iter()
+                    .find(|(_, entry)| {
+                        entry
+                            .tc_rejoin_new_short
+                            .is_some_and(|(new_short, _)| new_short == src_addr)
+                            && now_us.saturating_sub(entry.ts_us)
+                                <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                    })
+                    .map(|(&ieee, _)| ieee)
+            } else {
+                None
+            }
+        };
         let aps_originator_ieee = pending_cmd_joiner_ieee
             .or(nwk_header.src_ieee)
+            .or(pending_tc_rejoin_ieee)
             .or_else(|| self.short_to_ieee.get(&src_addr).copied())
             .or(aps_aux_source_ieee)
             .or_else(|| {
@@ -557,6 +580,9 @@ impl ZigbeeHost {
         rec.incoming_aps_fc = aps_fc;
         rec.flags |= DEV_FLAG_HAS_APS_FC;
         self.rx_fc_dirty = true;
+        if self.device_custom_link_key_ref(aps_originator_ieee).is_some() {
+            self.promote_pending_tc_rejoin_new_short(aps_originator_ieee, src_addr, now_us);
+        }
         if aps.extended_header
             && matches!(aps.ext_hdr, Some(eh) if eh.fragmentation == 0x01 || eh.fragmentation == 0x02)
         {

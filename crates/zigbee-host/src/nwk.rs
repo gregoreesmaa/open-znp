@@ -1636,7 +1636,14 @@ impl SourceRouteCache {
         };
         if list.len() > 1 {
             list.remove(0);
-            return true;
+            // NN4-4: Strip empty (`relays.is_empty()`) backup entries when failing over for a
+            // non-symmetric-neighbor destination so `has_backup` is `false` and failover MTORR fires.
+            list.retain(|e| !e.relays.is_empty());
+            if !list.is_empty() {
+                return true;
+            }
+            self.routes.remove(&dst_addr);
+            return false;
         }
         if let Some(sole) = list.first_mut() {
             sole.failover_strikes = sole.failover_strikes.saturating_add(1);
