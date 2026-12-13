@@ -163,7 +163,7 @@ impl<N: NvStore> ZnpServer<N> {
                             let tel = lookup_assoc(s).unwrap_or_default();
                             UtilAssocFindDeviceRsp {
                                 short_addr: s,
-                                addr_idx: idx as u16,
+                                addr_idx: u16::try_from(idx).unwrap_or(u16::MAX),
                                 node_relation: self
                                     .assoc_relations
                                     .get(&s)

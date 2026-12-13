@@ -811,7 +811,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
                             val[29],
                             val[30],
                         ),
-                        _ => unreachable!(),
+                        _ => return Err(NvError::BackendError),
                     };
                     gp_keys.push(GpKeySnapshotEntry {
                         app_id,

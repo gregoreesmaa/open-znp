@@ -51,10 +51,7 @@ enum DeferredServerAction {
     SetTxPower {
         dbm: i8,
     },
-    InterPanCtl {
-        cmd: u8,
-        channel: Option<u8>,
-    },
+    InterPanCtl(zigbee_znp::InterPanCtlAction),
     SoftReset {
         clear_config: bool,
         clear_state: bool,
@@ -221,6 +218,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 let gp_commissioning_exit_on_pairing = &mut self.gp_commissioning_exit_on_pairing;
                 let pending_install_codes = &mut self.pending_install_codes;
                 let pending_spinel_tx = &mut self.pending_spinel_tx;
+                let interpan_set_at_us = &mut self.interpan_set_at_us;
                 let pending_non_ack_af_confirms = &mut self.pending_non_ack_af_confirms;
                 let zdo_tsn = &mut self.zdo_tsn;
                 let use_ot_meta = self.use_ot_stream_raw_meta;
@@ -418,7 +416,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                         }
                                         0x02 => {
                                             if let Ok(key) = <[u8; 16]>::try_from(code) {
-                                                h.register_install_code_key(ieee, key);
+                                                let key = zeroize::Zeroizing::new(key);
+                                                h.register_install_code_key(ieee, *key);
                                             }
                                         }
                                         _ => {}
@@ -442,6 +441,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 }
                             }
                             ZnpActionRef::SendAfData(req) => {
+                                let is_interpan_tx = req.dst_endpoint == 0xFE
+                                    || (req.dst_pan_id != 0
+                                        && host
+                                            .as_ref()
+                                            .is_none_or(|h| req.dst_pan_id != h.config().pan_id));
+                                if is_interpan_tx && interpan_set_at_us.is_some() {
+                                    *interpan_set_at_us = Some(now_us);
+                                }
                                 let (status, gp_mutated, deferred_ack, confirm_deferred) =
                                     handle_send_af_data(
                                         host.as_deref_mut(),
@@ -567,14 +574,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                     SendZdoOutcome::None => {}
                                 }
                             }
-                            ZnpActionRef::InterPanCtl {
-                                cmd,
-                                channel,
-                                endpoint: _,
-                            } => {
+                            ZnpActionRef::InterPanCtl(action) => {
                                 if deferred_len < deferred.len() {
                                     deferred[deferred_len] =
-                                        Some(DeferredServerAction::InterPanCtl { cmd, channel });
+                                        Some(DeferredServerAction::InterPanCtl(action));
                                     deferred_len += 1;
                                 }
                             }
@@ -829,9 +832,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     if usize::from(req.sub_id) < cap {
                         let mut rec = Zeroizing::new([0u8; 24]);
                         let aps_fc = host.aps_frame_counter();
-                        if let Some(lk) = host.export_link_key_at(usize::from(req.sub_id)) {
+                        if let Some((lk, rx_fc)) =
+                            host.export_link_key_with_rx_fc_at(usize::from(req.sub_id))
+                        {
                             rec[0..16].copy_from_slice(lk);
                             rec[16..20].copy_from_slice(&aps_fc.to_le_bytes());
+                            rec[20..24].copy_from_slice(&rx_fc.to_le_bytes());
                         }
                         emit_slice(znp_tx, frame.cmd1, &rec[..], req.offset, req.len);
                     } else {
@@ -1033,7 +1039,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             false,
                         );
                         let mut aps_buf = [0u8; MAX_PSDU_LEN];
-                        let hdr_len = aps.encode_into(&mut aps_buf);
+                        let Ok(hdr_len) = aps.try_encode_into(&mut aps_buf) else {
+                            self.push_zdo_mgmt_permit_join_rsp(
+                                COORD_SHORT_ADDR,
+                                ZnpStatus::Failure.as_u8(),
+                            );
+                            return;
+                        };
                         let total = hdr_len + 3;
                         if total <= MAX_PSDU_LEN {
                             aps_buf[hdr_len] = tsn;
@@ -1117,8 +1129,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.tx_power_dbm = Some(clamped);
                 self.push_spinel_set(SpinelProp::PhyTxPower, &[clamped as u8]);
             }
-            DeferredServerAction::InterPanCtl { cmd, channel } => {
-                self.handle_interpan_ctl(cmd, channel);
+            DeferredServerAction::InterPanCtl(action) => {
+                self.handle_interpan_ctl(action, now_us);
             }
             DeferredServerAction::SoftReset {
                 clear_config,
@@ -1142,6 +1154,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     self.non_ep1_overflowed = false;
                     self.group_member_ieee.clear();
                 } else if self.host.is_some() {
+                    self.snapshot_fail_until_us = None;
+                    self.fc_fail_until_us = None;
                     if let Some(host) = self.host.as_mut() {
                         if host.take_addr_table_dirty() {
                             self.snapshot_dirty = true;
@@ -1161,6 +1175,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.server.clear_assoc_devices();
                 self.assoc_device_ieee.clear();
                 self.boot_mtorr_due_us = None;
+                self.interpan_set_at_us = None;
                 self.pending_channel_switch = None;
                 self.persisted_nwk_fc = 0;
                 self.persisted_aps_fc = 0;

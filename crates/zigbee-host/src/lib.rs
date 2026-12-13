@@ -2526,7 +2526,7 @@ mod tests {
             0x83, 0xFE, 0xD3, 0x40, 0x7A, 0x93, 0x97, 0x23, 0xA5, 0xC6, 0x39, 0xB2, 0x69, 0x16,
             0xD5, 0x05, 0xC3, 0xB5,
         ];
-        let preconfigured_key = host
+        let preconfigured_key = *host
             .register_install_code(DEVICE_IEEE, &install_code)
             .unwrap();
         assert_eq!(host.device_link_key(DEVICE_IEEE), preconfigured_key);
@@ -8357,7 +8357,7 @@ mod tests {
                 0x0015_8D00_AAAA_0001u64
             };
             let initial_key = if use_install_code {
-                host.register_install_code(dev_ieee, &install_code).unwrap()
+                *host.register_install_code(dev_ieee, &install_code).unwrap()
             } else {
                 ZIGBEE_ALLIANCE_09_KEY
             };

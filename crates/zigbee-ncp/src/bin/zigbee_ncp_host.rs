@@ -343,7 +343,9 @@ impl FileNvStore {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let mut encoded = encode_nv_file(&self.entries);
+        let Some(mut encoded) = encode_nv_file(&self.entries) else {
+            return false;
+        };
         let mut tmp_os = self.path.as_os_str().to_os_string();
         tmp_os.push(".tmp");
         let tmp_path = PathBuf::from(tmp_os);
@@ -485,21 +487,23 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-fn encode_nv_file(entries: &BTreeMap<(u8, u16, u16), Vec<u8>>) -> Vec<u8> {
+fn encode_nv_file(entries: &BTreeMap<(u8, u16, u16), Vec<u8>>) -> Option<Vec<u8>> {
+    let count = u32::try_from(entries.len()).ok()?;
     let body_entries_len: usize = entries.values().map(|v| 9 + v.len()).sum();
     let mut out = Vec::with_capacity(12 + body_entries_len + 4);
     out.extend_from_slice(&NV_FILE_MAGIC_V2);
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
     for (&(sys_id, item_id, sub_id), val) in entries {
+        let val_len = u32::try_from(val.len()).ok()?;
         out.push(sys_id);
         out.extend_from_slice(&item_id.to_le_bytes());
         out.extend_from_slice(&sub_id.to_le_bytes());
-        out.extend_from_slice(&(val.len() as u32).to_le_bytes());
+        out.extend_from_slice(&val_len.to_le_bytes());
         out.extend_from_slice(val);
     }
     let crc = crc32_ieee(&out);
     out.extend_from_slice(&crc.to_le_bytes());
-    out
+    Some(out)
 }
 
 fn decode_nv_entries(body: &[u8]) -> Option<BTreeMap<(u8, u16, u16), Vec<u8>>> {

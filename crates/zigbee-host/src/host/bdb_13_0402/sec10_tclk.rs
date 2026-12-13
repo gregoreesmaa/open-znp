@@ -127,13 +127,14 @@ impl ZigbeeHost {
 
     /// Validate a Zigbee 3.0 Install Code (with 2-byte CRC-16) and register its derived
     /// 16-byte preconfigured Trust Center Link Key for `device_ieee` (`13-0402-13` §10.1).
+    #[must_use]
     pub fn register_install_code(
         &mut self,
         device_ieee: u64,
         install_code_with_crc: &[u8],
-    ) -> Result<[u8; 16], ApsZclError> {
-        let link_key = derive_install_code_link_key(install_code_with_crc)?;
-        self.register_install_code_key(device_ieee, link_key);
+    ) -> Result<Zeroizing<[u8; 16]>, ApsZclError> {
+        let link_key = Zeroizing::new(derive_install_code_link_key(install_code_with_crc)?);
+        self.register_install_code_key(device_ieee, *link_key);
         Ok(link_key)
     }
 
@@ -491,14 +492,12 @@ impl ZigbeeHost {
         }
         if let Some(custom_key) = self.device_custom_link_key_ref(device_ieee).copied() {
             let custom_key = Zeroizing::new(custom_key);
-            let cipher: &Aes128 = if let Some(pos) = self
+            let cipher: &Aes128 = if let Some((_, cipher)) = self
                 .tclk_cipher_cache
-                .iter()
-                .position(|slot| slot.as_ref().is_some_and(|(ieee, _)| *ieee == device_ieee))
+                .iter_mut()
+                .flatten()
+                .find(|(ieee, _)| *ieee == device_ieee)
             {
-                let (_, ref mut cipher) = self.tclk_cipher_cache[pos]
-                    .as_mut()
-                    .expect("matched cache slot is Some");
                 if !cipher.matches_key(&custom_key) {
                     *cipher = Aes128::new(&custom_key);
                 }

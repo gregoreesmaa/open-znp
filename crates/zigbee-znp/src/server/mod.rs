@@ -119,6 +119,19 @@ impl<'a> AfSendRequestRef<'a> {
     }
 }
 
+/// Validated `AF_INTER_PAN_CTL` action (`SWRA198` §3.2.1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterPanCtlAction {
+    /// Restore home channel (`InterPanClr`).
+    Clr,
+    /// Temporarily switch to an Inter-PAN channel (`11..=26`, `InterPanSet`).
+    Set { channel: u8 },
+    /// Register an AF endpoint for Inter-PAN frames (`InterPanReg`).
+    Reg { endpoint: u8 },
+    /// Check Inter-PAN status (`InterPanChk`).
+    Chk,
+}
+
 /// Borrowed high-level action emitted by [`ZnpServer`] for the Zigbee host runtime to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZnpActionRef<'a> {
@@ -157,11 +170,7 @@ pub enum ZnpActionRef<'a> {
     /// Update radio transmit power in dBm.
     SetTxPower { dbm: i8 },
     /// Inter-PAN control (`AF_INTER_PAN_CTL`: Clr/Set/Reg).
-    InterPanCtl {
-        cmd: u8,
-        channel: Option<u8>,
-        endpoint: Option<u8>,
-    },
+    InterPanCtl(InterPanCtlAction),
     /// Enable or disable BDB `bdbJoinUsesInstallCodeKey` enforcement.
     SetJoinUsesInstallCodeKey(bool),
     /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
@@ -222,15 +231,7 @@ impl<'a> ZnpActionRef<'a> {
                 code: code.to_vec(),
             },
             Self::SetTxPower { dbm } => ZnpAction::SetTxPower { dbm: *dbm },
-            Self::InterPanCtl {
-                cmd,
-                channel,
-                endpoint,
-            } => ZnpAction::InterPanCtl {
-                cmd: *cmd,
-                channel: *channel,
-                endpoint: *endpoint,
-            },
+            Self::InterPanCtl(action) => ZnpAction::InterPanCtl(*action),
             Self::SetJoinUsesInstallCodeKey(enabled) => {
                 ZnpAction::SetJoinUsesInstallCodeKey(*enabled)
             }
@@ -277,11 +278,7 @@ pub enum ZnpAction {
     /// Update radio transmit power in dBm.
     SetTxPower { dbm: i8 },
     /// Inter-PAN control (`AF_INTER_PAN_CTL`: Clr/Set/Reg).
-    InterPanCtl {
-        cmd: u8,
-        channel: Option<u8>,
-        endpoint: Option<u8>,
-    },
+    InterPanCtl(InterPanCtlAction),
     /// Enable or disable BDB `bdbJoinUsesInstallCodeKey` enforcement.
     SetJoinUsesInstallCodeKey(bool),
     /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
@@ -486,6 +483,7 @@ impl<N: NvStore> ZnpServer<N> {
     /// Re-attempt reading `NV_EXTADDR` when boot-time seeding failed closed on a transient NV I/O
     /// error. Returns `true` when `self.ieee_addr` is reconciled with NV (or no reconcile was
     /// needed), and `false` if NV is still returning an I/O error.
+    #[must_use]
     pub fn reconcile_extaddr(&mut self) -> bool {
         if !self.extaddr_needs_reconcile {
             return true;
@@ -523,6 +521,7 @@ impl<N: NvStore> ZnpServer<N> {
     /// boot-time initialization failed closed on a transient NV I/O error (`KK8-1`).
     /// Returns `true` when all four items are reconciled with NV (or no reconcile was needed),
     /// and `false` if any item is still returning an I/O error.
+    #[must_use]
     pub fn reconcile_nwk_cfg(&mut self) -> bool {
         if !self.nwk_cfg_needs_reconcile {
             return true;

@@ -109,8 +109,12 @@ impl StormShaper {
                         settle_at.min(drop_to_5).min(drop_to_3)
                     }
                     _ => {
-                        let drop_to_6 =
-                            active[active.len() - BTT_MAX_ACTIVE].saturating_add(BTT_WINDOW_US);
+                        const _: () = assert!(BTT_MAX_ACTIVE <= 7);
+                        let drop_to_6 = active
+                            .get(active.len().saturating_sub(BTT_MAX_ACTIVE))
+                            .copied()
+                            .unwrap_or(now_us)
+                            .saturating_add(BTT_WINDOW_US);
                         let drop_to_5 = active[active.len() - 6]
                             .saturating_add(BTT_WINDOW_US)
                             .max(gear2_at);

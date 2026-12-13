@@ -67,6 +67,7 @@ pub struct StormShaper {
     /// Paced unicast queue awaiting initial TX.
     unicast_queue: VecDeque<QueuedUnicast>,
     last_unicast_tx_us: Option<u64>,
+    prev_last_unicast_tx_us: Option<u64>,
     /// In-flight unicasts awaiting APS ACK, keyed by `(dst_addr, aps_counter)`.
     in_flight: FxHashMap<(u16, u8), UnicastTx>,
     /// Earliest timeout timestamp across `in_flight` (`u64::MAX` when empty) for O(1) idle ticks.
@@ -114,6 +115,7 @@ impl StormShaper {
             coalesce_window_start_us: None,
             unicast_queue: VecDeque::new(),
             last_unicast_tx_us: None,
+            prev_last_unicast_tx_us: None,
             in_flight: FxHashMap::default(),
             next_in_flight_timeout_us: u64::MAX,
             pending_verifications: Vec::new(),
@@ -410,6 +412,7 @@ impl StormShaper {
             let stats = &mut self.stats;
             let pending_verifications = &mut self.pending_verifications;
             let last_unicast_tx_us = &mut self.last_unicast_tx_us;
+            let prev_last_unicast_tx_us = &mut self.prev_last_unicast_tx_us;
             let mut next_timeout = u64::MAX;
             self.in_flight.retain(|_, tx| {
                 if now_us.saturating_sub(tx.last_tx_us) >= ack_timeout_us {
@@ -417,6 +420,7 @@ impl StormShaper {
                         if can_send_unicast {
                             tx.retries += 1;
                             tx.last_tx_us = now_us;
+                            *prev_last_unicast_tx_us = *last_unicast_tx_us;
                             *last_unicast_tx_us = Some(now_us);
                             can_send_unicast = false;
                             next_timeout = next_timeout.min(now_us.saturating_add(ack_timeout_us));

@@ -3632,10 +3632,15 @@ impl ZclHeader {
 
     /// Encode the ZCL header into a 5-byte stack buffer, returning bytes written (`3` or `5`).
     pub fn encode_into(&self, buf: &mut [u8; 5]) -> usize {
-        let Ok(n) = self.try_encode_into(buf) else {
-            panic!("ZclHeader::encode_into: 5-byte buffer always sufficient");
-        };
-        n
+        buf[0] = self.frame_control_byte();
+        let mut pos = 1;
+        if let Some(mfr) = self.manufacturer_code {
+            buf[pos..pos + 2].copy_from_slice(&mfr.to_le_bytes());
+            pos += 2;
+        }
+        buf[pos] = self.tsn;
+        buf[pos + 1] = self.cmd_id;
+        pos + 2
     }
 
     pub fn encode(&self) -> Vec<u8> {

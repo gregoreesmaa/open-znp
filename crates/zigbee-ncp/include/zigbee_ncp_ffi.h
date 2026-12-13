@@ -9,7 +9,21 @@
 extern "C" {
 #endif
 
-/** Opaque handle to a heap-allocated Zigbee 3.0 NCP instance. */
+/**
+ * Opaque handle to a heap-allocated Zigbee 3.0 NCP instance.
+ *
+ * Threading & Re-entrancy Contract:
+ * - A `ZigbeeNcpHandle` is NOT thread-safe. All calls operating on the same
+ *   handle (`zigbee_ncp_feed_znp_bytes`, `zigbee_ncp_feed_spinel_frame`,
+ *   `zigbee_ncp_tick`, `zigbee_ncp_on_host_disconnect`,
+ *   `zigbee_ncp_set_ot_stream_raw_meta`, `zigbee_ncp_destroy`) require
+ *   exclusive access (external synchronization if used across threads/tasks).
+ * - Callbacks invoked by the NCP (`nv.*`, `znp_tx_cb`, `spinel_tx_cb`) MUST
+ *   NOT re-enter any `zigbee_ncp_*` function on the same handle.
+ * - Any non-NULL input buffer (`data`/`frame` with `len > 0`, or
+ *   `tclk_seed_32`) must point to `len` (or 32) readable, initialized bytes
+ *   within a single allocation and remain immutable for the duration of the call.
+ */
 typedef struct ZigbeeNcpHandle ZigbeeNcpHandle;
 
 /**

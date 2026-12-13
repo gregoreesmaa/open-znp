@@ -3641,7 +3641,7 @@ fn bdb_10_1_install_code_key_used_for_transport_key_nwk_and_request_key_tclk() {
         let nwk = decrypt_nwk_frame(mac.payload, &NWK_KEY_1, Some(COORD_IEEE)).unwrap();
         if let Ok((_, _, tlk)) = parse_transport_link_key_aps(&nwk.payload, &ic_key, None) {
             assert_eq!(tlk.dst_ieee, DEV_IEEE);
-            assert_ne!(tlk.link_key, ic_key);
+            assert_ne!(tlk.link_key, *ic_key);
             found_tlk = true;
         }
     }
@@ -3700,7 +3700,7 @@ fn bdb_10_1_join_uses_install_code_key_true_allows_mac_assoc_with_ic() {
         other => panic!("expected AssociationResponded, got {other:?}"),
     };
     let init_key = host.initial_join_link_key(DEV_IEEE);
-    assert_eq!(init_key, ic_key);
+    assert_eq!(init_key, *ic_key);
     let aps_fc = host.next_aps_frame_counter().unwrap();
     let tk_sp = host
         .build_transport_key_spinel(assigned_short, DEV_IEEE, aps_fc, &init_key)

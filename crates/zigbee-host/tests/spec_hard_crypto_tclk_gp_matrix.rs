@@ -2354,7 +2354,7 @@ fn install_code_join_storm_preemption_and_full_tclk_completion() {
     let registered_ic_key = host
         .register_install_code(IC_DEV_IEEE, &ic_raw)
         .expect("register IC");
-    assert_eq!(registered_ic_key, expected_ic_key);
+    assert_eq!(*registered_ic_key, expected_ic_key);
 
     // Storm: saturate pending_tclk_keys (64 slots) & pending_tclk_cmd_retries (4 slots)
     // with unprioritized well-known-key Request-Key joiners spaced across seconds so

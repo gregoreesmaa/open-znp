@@ -256,7 +256,7 @@ impl ZigbeeHost {
                 self.config.network_key_seq_num,
             )
         };
-        let sr_arg = sr_relays.map(|relays| ((relays.len() - 1) as u8, relays));
+        let sr_arg = sr_relays.and_then(|r| Some((u8::try_from(r.len().checked_sub(1)?).ok()?, r)));
 
         let mut nwk_buf = [0u8; MAX_PSDU_LEN];
         let nwk_len = encrypt_nwk_frame_with_relays_parts_into(

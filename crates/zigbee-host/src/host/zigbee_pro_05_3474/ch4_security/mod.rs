@@ -70,7 +70,7 @@ pub(crate) const fn decide_aps_fc_rollback(
 
 impl ZigbeeHost {
     #[inline]
-    fn rollback_aps_fc(
+    pub(in crate::host) fn rollback_aps_fc(
         &mut self,
         aps_originator_ieee: u64,
         was_in_devices: bool,
@@ -243,16 +243,22 @@ impl ZigbeeHost {
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         let src_addr = nwk_header.src_addr;
         let mut verified_pending_aps_fc: Option<u32> = None;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ApsKeySource {
+            DeviceKey,
+            PendingTclk,
+            InitialJoinKey,
+        }
         if aps.security {
             let mut aps_dec_buf = Zeroizing::new([0u8; MAX_PSDU_LEN]);
-            let (aps_fc, dec_len, used_pending_key, used_initial_join_key) = match self
+            let (aps_fc, dec_len, key_source) = match self
                 .decrypt_aps_with_device_key(
                     nwk_payload,
                     aps_len,
                     aps_originator_ieee,
                     aps_dec_buf.as_mut_slice(),
                 ) {
-                Ok((fc, len)) => (fc, len, false, false),
+                Ok((fc, len)) => (fc, len, ApsKeySource::DeviceKey),
                 Err(err) => {
                     let pending_res = if let Some((_, _, pending_key)) =
                         self.pending_tclk_keys.get(&aps_originator_ieee).filter(
@@ -271,7 +277,7 @@ impl ZigbeeHost {
                         None
                     };
                     if let Some(Ok((fc, len))) = pending_res {
-                        (fc, len, true, false)
+                        (fc, len, ApsKeySource::PendingTclk)
                     } else {
                         // S11-2: Allow a factory-reset Zigbee 3.0 device whose verified TCLK is
                         // preserved in `self.devices` to re-pair ONLY on explicit unsecured join
@@ -329,7 +335,7 @@ impl ZigbeeHost {
                             None
                         };
                         if let Some((fc, len)) = initial_fallback {
-                            (fc, len, false, true)
+                            (fc, len, ApsKeySource::InitialJoinKey)
                         } else {
                             let has_custom = self
                                 .device_custom_link_key_ref(aps_originator_ieee)
@@ -358,9 +364,9 @@ impl ZigbeeHost {
             let prev_rx_fc_dirty_before_entry = self.rx_fc_dirty;
             let mut aps_fc_rollback: Option<(u32, bool, bool)> = None;
             let mut unique_key_strictly_fresh = false;
-            if used_pending_key {
+            if key_source == ApsKeySource::PendingTclk {
                 verified_pending_aps_fc = Some(aps_fc);
-            } else if !used_initial_join_key {
+            } else if key_source == ApsKeySource::DeviceKey {
                 let prev_rx_fc_dirty = self.rx_fc_dirty;
                 let Some(rec) = self.ensure_device_entry_mut(aps_originator_ieee) else {
                     self.record_tclk_diag(
@@ -469,7 +475,7 @@ impl ZigbeeHost {
                 &aps_dec_buf[..dec_len],
                 aps_originator_ieee,
                 originator_was_known,
-                used_initial_join_key,
+                key_source == ApsKeySource::InitialJoinKey,
                 verified_pending_aps_fc,
                 deferred_nwk_fc,
                 rx_ctx,
@@ -589,7 +595,7 @@ impl ZigbeeHost {
                     self.prev_nwk_incoming_fc.remove(&aps_originator_ieee);
                 }
             }
-            if has_custom_link_key && !used_initial_join_key && !used_pending_key {
+            if has_custom_link_key && key_source == ApsKeySource::DeviceKey {
                 self.promote_pending_tc_rejoin_new_short(aps_originator_ieee, src_addr, now_us);
             }
             self.aps_dup_table.check_and_insert_with_security(

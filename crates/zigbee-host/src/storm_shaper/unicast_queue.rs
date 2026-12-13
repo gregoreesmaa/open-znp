@@ -659,6 +659,9 @@ impl StormShaper {
                 tx.retries -= 1;
                 self.stats.aps_retries_sent = self.stats.aps_retries_sent.saturating_sub(1);
             }
+            if self.last_unicast_tx_us == Some(now_us) {
+                self.last_unicast_tx_us = self.prev_last_unicast_tx_us;
+            }
             tx.last_tx_us = now_us;
             self.recompute_next_in_flight_timeout(now_us);
         }

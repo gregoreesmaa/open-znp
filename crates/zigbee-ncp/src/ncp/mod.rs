@@ -23,7 +23,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use ieee802154_core::spinel::SpinelProp;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use zigbee_host::green_power::GpReplayTable;
 use zigbee_host::{GpAppId, ZigbeeHost};
 use zigbee_znp::{
@@ -174,7 +174,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     decoder: MtFrameDecoder,
     pub(crate) host: Option<Box<ZigbeeHost>>,
     coordinator_ieee: u64,
-    tclk_seed: Option<[u8; 32]>,
+    tclk_seed: Option<Zeroizing<[u8; 32]>>,
     znp_tx: FrameQueue,
     spinel_tx: FrameQueue,
     permit_join_was_open: bool,
@@ -192,6 +192,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     snapshot_fc_needs_reconcile: bool,
     aps_backup_fc_needs_reconcile: bool,
     last_tick_us: u64,
+    pub(crate) interpan_set_at_us: Option<u64>,
     boot_mtorr_due_us: Option<u64>,
     pending_channel_switch: Option<(u8, u64)>,
     persisted_nwk_fc: u32,
@@ -214,15 +215,19 @@ pub struct ZigbeeNcp<N: NvStore> {
     pending_non_ack_af_confirms: Vec<PendingNonAckAfConfirm>,
 }
 
-impl<N: NvStore> Drop for ZigbeeNcp<N> {
-    fn drop(&mut self) {
-        if let Some(ref mut seed) = self.tclk_seed {
-            seed.zeroize();
-        }
-    }
-}
-
 impl<N: NvStore> ZigbeeNcp<N> {
+    /// Construct a heap-allocated [`ZigbeeNcp`] with an already-wrapped
+    /// zeroizing TCLK seed (used by FFI to avoid extra stack copies).
+    #[cfg(feature = "ffi")]
+    #[inline(never)]
+    pub(crate) fn new_boxed_zeroizing(
+        nv: N,
+        coordinator_ieee: u64,
+        tclk_seed: Option<Zeroizing<[u8; 32]>>,
+    ) -> Box<Self> {
+        Box::new(Self::new_with_zeroizing_seed(nv, coordinator_ieee, tclk_seed))
+    }
+
     /// Construct a heap-allocated [`ZigbeeNcp`] to minimize stack usage on embedded targets.
     #[inline(never)]
     pub fn new_boxed(nv: N, coordinator_ieee: u64, tclk_seed: Option<[u8; 32]>) -> Box<Self> {
@@ -231,7 +236,19 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Construct a new `ZigbeeNcp` with the given NV backend, coordinator 64-bit
     /// IEEE address, and optional 32-byte CSPRNG seed for per-device TCLKs.
-    pub fn new(nv: N, coordinator_ieee: u64, tclk_seed: Option<[u8; 32]>) -> Self {
+    pub fn new(nv: N, coordinator_ieee: u64, mut tclk_seed: Option<[u8; 32]>) -> Self {
+        let seed = tclk_seed.map(Zeroizing::new);
+        if let Some(ref mut s) = tclk_seed {
+            s.zeroize();
+        }
+        Self::new_with_zeroizing_seed(nv, coordinator_ieee, seed)
+    }
+
+    fn new_with_zeroizing_seed(
+        nv: N,
+        coordinator_ieee: u64,
+        tclk_seed: Option<Zeroizing<[u8; 32]>>,
+    ) -> Self {
         let mut server = ZnpServer::new(nv, coordinator_ieee.to_le_bytes());
         server.set_use_external_addr_mgr(true);
         Self {
@@ -257,6 +274,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             snapshot_fc_needs_reconcile: false,
             aps_backup_fc_needs_reconcile: false,
             last_tick_us: 0,
+            interpan_set_at_us: None,
             boot_mtorr_due_us: None,
             pending_channel_switch: None,
             persisted_nwk_fc: 0,
@@ -362,6 +380,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.push_zdo_permit_join_ind(0);
         }
 
+        if let Some(set_at) = self.interpan_set_at_us {
+            const INTERPAN_SET_TTL_US: u64 = 30_000_000;
+            if now_us.saturating_sub(set_at) >= INTERPAN_SET_TTL_US {
+                self.interpan_set_at_us = None;
+                self.server.clear_interpan_channel();
+                if let Some(home_ch) = self.host.as_ref().map(|h| h.config().channel) {
+                    self.push_spinel_set(SpinelProp::PhyChan, &[home_ch]);
+                }
+            }
+        }
+
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
                 self.pending_channel_switch = None;
@@ -429,6 +458,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pending_non_ack_af_confirms.clear();
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();
+        self.interpan_set_at_us = None;
             if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
                 self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
             }

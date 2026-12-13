@@ -2473,11 +2473,9 @@ fn af_inter_pan_ctl_set_reg_chk_clr_and_validation() {
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert_eq!(
             out.actions,
-            vec![ZnpAction::InterPanCtl {
-                cmd: InterPanCtlCmd::Set.as_u8(),
-                channel: Some(ch),
-                endpoint: None,
-            }]
+            vec![ZnpAction::InterPanCtl(
+                zigbee_znp::InterPanCtlAction::Set { channel: ch }
+            )]
         );
         assert_eq!(server.interpan_channel(), Some(ch));
     }
@@ -2519,11 +2517,9 @@ fn af_inter_pan_ctl_set_reg_chk_clr_and_validation() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert_eq!(
         out.actions,
-        vec![ZnpAction::InterPanCtl {
-            cmd: InterPanCtlCmd::Reg.as_u8(),
-            channel: None,
-            endpoint: Some(13),
-        }]
+        vec![ZnpAction::InterPanCtl(
+            zigbee_znp::InterPanCtlAction::Reg { endpoint: 13 }
+        )]
     );
     assert_eq!(server.interpan_endpoint(), Some(13));
 
@@ -2547,11 +2543,7 @@ fn af_inter_pan_ctl_set_reg_chk_clr_and_validation() {
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert_eq!(
         out.actions,
-        vec![ZnpAction::InterPanCtl {
-            cmd: InterPanCtlCmd::Clr.as_u8(),
-            channel: None,
-            endpoint: None,
-        }]
+        vec![ZnpAction::InterPanCtl(zigbee_znp::InterPanCtlAction::Clr)]
     );
     assert_eq!(server.interpan_channel(), None);
     assert_eq!(server.interpan_endpoint(), Some(13));

@@ -312,6 +312,14 @@ impl ZigbeeHost {
         for short_addr in evicted {
             self.neighbor_link_costs.remove(&short_addr);
             self.source_routes.invalidate_addr(short_addr);
+            for pending in &mut self.pending_passive_acks {
+                pending.expected_relayers.retain(|&a| a != short_addr);
+            }
+            self.pending_passive_acks
+                .retain(|p| !p.expected_relayers.is_empty());
+            for relay in &mut self.delayed_broadcast_relays {
+                relay.expected_relayers.retain(|&a| a != short_addr);
+            }
         }
         for nb in self.neighbors.iter() {
             if nb.device_type == DeviceType::Router
@@ -417,6 +425,14 @@ impl ZigbeeHost {
     /// Immediately trigger source-route failover when the RCP reports `SPINEL_STATUS_NO_ACK`
     /// for a unicast frame to `dst_addr` (`LL11-5`).
     pub fn handle_mac_no_ack_for_dst(&mut self, dst_addr: u16, now_us: u64) {
+        let neighbors = &self.neighbors;
+        self.source_routes.retain_backups(dst_addr, |relays| {
+            relays.last().copied().is_none_or(|first_hop| {
+                !neighbors
+                    .get(first_hop)
+                    .is_some_and(|n| n.outgoing_cost == 0)
+            })
+        });
         let primary_first_hop_asymmetric = self
             .source_routes
             .get_relays(dst_addr)

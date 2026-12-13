@@ -825,7 +825,9 @@ pub(crate) fn handle_send_zdo(
         let aps_counter = host.alloc_aps_counter();
         let aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, cluster_id, aps_counter, false);
         let mut aps_buf = [0u8; MAX_PSDU_LEN];
-        let hdr_len = aps.encode_into(&mut aps_buf);
+        let Ok(hdr_len) = aps.try_encode_into(&mut aps_buf) else {
+            return SendZdoOutcome::None;
+        };
         let total = hdr_len + 1 + body.len();
         if total <= MAX_PSDU_LEN {
             aps_buf[hdr_len] = tsn;

@@ -212,6 +212,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         )
     }
 
+    #[must_use]
     pub(super) fn persist_host_fc_now(&mut self, mirror_sec_material: bool, now_us: u64) -> bool {
         if self.fc_fail_until_us.is_some_and(|until| now_us < until) {
             return false;
@@ -330,12 +331,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 let prev = u32::from_le_bytes([sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3]]);
                 if nwk_fc > prev {
                     sec_buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
-                    let _ = self.server.nv_mut().try_set(
+                    if !self.server.nv_mut().try_set(
                         NV_SYS_ID_ZSTACK,
                         EX_NWK_SEC_MATERIAL_TABLE,
                         0,
                         &sec_buf,
-                    );
+                    ) {
+                        self.fc_needs_reconcile = true;
+                    }
                 }
             }
         }
@@ -350,6 +353,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.fc_needs_reconcile
                     || self.persisted_nwk_fc == 0
                     || self.persisted_aps_fc == 0
+                    || host.nwk_frame_counter() < self.persisted_nwk_fc
                     || host
                         .nwk_frame_counter()
                         .saturating_sub(self.persisted_nwk_fc)
@@ -373,11 +377,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     pub(super) fn maybe_persist_host_fc(&mut self, now_us: u64) {
+        let key_rotated = self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.nwk_frame_counter() < self.persisted_nwk_fc);
         let needs_persist = match self.host.as_ref() {
             Some(host) => {
-                host.nwk_frame_counter()
-                    .saturating_sub(self.persisted_nwk_fc)
-                    >= FC_PERSIST_STEP
+                key_rotated
+                    || host
+                        .nwk_frame_counter()
+                        .saturating_sub(self.persisted_nwk_fc)
+                        >= FC_PERSIST_STEP
                     || host
                         .aps_frame_counter()
                         .saturating_sub(self.persisted_aps_fc)
@@ -386,7 +396,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             None => false,
         };
         if needs_persist {
-            let _ = self.persist_host_fc_now(false, now_us);
+            let _ = self.persist_host_fc_now(key_rotated, now_us);
         }
     }
 }

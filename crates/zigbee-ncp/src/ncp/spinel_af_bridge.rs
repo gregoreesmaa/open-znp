@@ -268,6 +268,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             );
         }
         self.server.clear_interpan_channel();
+        self.interpan_set_at_us = None;
         for f in init_frames {
             self.push_spinel_tx(&f);
         }
@@ -420,6 +421,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let entry = self.pending_af_confirms[i];
             if now_us.saturating_sub(entry.enqueued_at_us) >= PENDING_AF_CONFIRM_TIMEOUT_US {
                 self.pending_af_confirms.swap_remove(i);
+                if let Some(host) = self.host.as_mut() {
+                    host.cancel_in_flight_unicast(entry.dst_addr, entry.aps_counter);
+                }
                 self.push_af_data_confirm(
                     ZnpStatus::ApsNoAck.as_u8(),
                     entry.src_endpoint,

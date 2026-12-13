@@ -966,8 +966,20 @@ impl ZigbeeHost {
             } else {
                 None
             };
-            let fwd_target = fwd_target
-                .filter(|&(mac_dst, _)| mac_dst != COORDINATOR_SHORT_ADDR && mac_dst < 0xFFF8);
+            let mac_src_short = match mac_src {
+                Addr::Short(s) => Some(s),
+                Addr::Extended(e) => self.ieee_to_short(e),
+                Addr::None => None,
+            };
+            let fwd_target = fwd_target.filter(|&(mac_dst, _)| {
+                mac_dst != COORDINATOR_SHORT_ADDR
+                    && mac_dst < 0xFFF8
+                    && mac_src_short != Some(mac_dst)
+                    && !self
+                        .neighbors
+                        .get(mac_dst)
+                        .is_some_and(|n| n.outgoing_cost == 0)
+            });
             if let Some((mac_dst, fwd_sr)) = fwd_target {
                 let mut rr_buf = [0u8; MAX_PSDU_LEN];
                 let fwd_payload: &[u8] = if is_route_record {

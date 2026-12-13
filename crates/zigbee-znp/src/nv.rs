@@ -122,6 +122,7 @@ pub trait NvStore {
     /// Returns `true` when the backing store persisted the write, or `false` on
     /// write failure so security-critical callers (e.g. monotonic frame counters)
     /// can avoid advancing persisted watermarks on storage errors.
+    #[must_use]
     fn try_set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) -> bool {
         self.set(sys_id, item_id, sub_id, value);
         true
@@ -138,6 +139,7 @@ pub trait NvStore {
     /// Returns `Ok(Some(len))` when present, `Ok(None)` when definitely absent,
     /// or `Err(())` on transient storage/I/O errors so mutating commands can
     /// fail closed rather than treating an I/O error as "not found".
+    #[must_use]
     fn try_len(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Result<Option<usize>, ()> {
         Ok(self.len(sys_id, item_id, sub_id))
     }

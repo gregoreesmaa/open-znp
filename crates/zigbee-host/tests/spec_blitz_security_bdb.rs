@@ -2600,7 +2600,7 @@ fn s4_bdb_10_3_join_uses_install_code_key_false_fallback_to_global() {
     let ic = make_install_code(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
     let ic_key = host.register_install_code(CHILD_IEEE, &ic).expect("ic");
 
-    assert_eq!(host.initial_join_link_key(CHILD_IEEE), ic_key);
+    assert_eq!(host.initial_join_link_key(CHILD_IEEE), *ic_key);
     assert_eq!(
         host.initial_join_link_key(CHILD2_IEEE),
         ZIGBEE_ALLIANCE_09_KEY

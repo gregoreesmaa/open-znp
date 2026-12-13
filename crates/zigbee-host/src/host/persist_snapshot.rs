@@ -17,7 +17,19 @@ use crate::persist::{CoordinatorSnapshot, DeviceSnapshotEntry};
 impl ZigbeeHost {
     /// Import a device's short<->IEEE binding and optional verified custom TCLK (e.g. from a
     /// Z-Stack / coordinator NV backup restore).
-    pub fn import_backup_device(&mut self, short_addr: u16, ieee: u64, mut tclk: Option<[u8; 16]>) {
+    pub fn import_backup_device(&mut self, short_addr: u16, ieee: u64, tclk: Option<[u8; 16]>) {
+        self.import_backup_device_with_rx_fc(short_addr, ieee, tclk, None);
+    }
+
+    /// Import a device's short<->IEEE binding, optional verified custom TCLK, and optional
+    /// incoming APS frame counter (`rxFrmCntr`) from a Z-Stack backup restore.
+    pub fn import_backup_device_with_rx_fc(
+        &mut self,
+        short_addr: u16,
+        ieee: u64,
+        mut tclk: Option<[u8; 16]>,
+        incoming_aps_fc: Option<u32>,
+    ) {
         if !self.devices.contains_key(&ieee) && self.devices.len() >= MAX_DEVICES {
             if let Some(ref mut k) = tclk {
                 k.zeroize();
@@ -38,6 +50,14 @@ impl ZigbeeHost {
                 self.addr_table_dirty = true;
             }
             self.invalidate_tclk_cipher_cache(ieee);
+        }
+        if let Some(rx_fc) = incoming_aps_fc.filter(|&fc| fc > 0) {
+            let rec = self.ensure_trusted_device_entry_mut(ieee);
+            if !rec.has_aps_fc() || rx_fc > rec.incoming_aps_fc {
+                rec.incoming_aps_fc = rx_fc;
+                rec.flags |= DEV_FLAG_HAS_APS_FC;
+                self.rx_fc_dirty = true;
+            }
         }
         if let Some(ref mut k) = tclk {
             k.zeroize();
@@ -159,6 +179,21 @@ impl ZigbeeHost {
         self.devices.get(&ieee)?.link_key.as_ref()
     }
 
+    /// Return the `index`-th IEEE-sorted verified custom Trust Center Link Key together with
+    /// its last validated incoming APS frame counter (`rxFrmCntr`, or `0` if none recorded).
+    pub fn export_link_key_with_rx_fc_at(&mut self, index: usize) -> Option<(&[u8; 16], u32)> {
+        self.refresh_export_order();
+        let ieee = *self.sorted_link_key_ieees.get(index)?;
+        let rec = self.devices.get(&ieee)?;
+        let lk = rec.link_key.as_ref()?;
+        let rx_fc = if rec.has_aps_fc() {
+            rec.incoming_aps_fc
+        } else {
+            0
+        };
+        Some((lk, rx_fc))
+    }
+
     /// Slice the live Z-Stack `NV_APS_LINK_KEY_TABLE` (`OSAL 0x004C`) directly into `out`
     /// starting at `offset` without allocating an intermediate table buffer.
     ///
@@ -175,7 +210,8 @@ impl ZigbeeHost {
             return None;
         }
         let take = (total_len - offset).min(out.len());
-        let cap_le = (cap as u16).to_le_bytes();
+        let cap_clamped = cap.min(usize::from(u16::MAX));
+        let cap_le = (cap_clamped as u16).to_le_bytes();
         let mut cached_slot = usize::MAX;
         let mut cached_rec = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
         for (i, dst) in out[..take].iter_mut().enumerate() {

@@ -2324,11 +2324,9 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
         assert_eq!(server.interpan_channel(), Some(ch));
         assert_eq!(
             out.actions,
-            vec![ZnpAction::InterPanCtl {
-                cmd: 1,
-                channel: Some(ch),
-                endpoint: None
-            }]
+            vec![ZnpAction::InterPanCtl(
+                zigbee_znp::InterPanCtlAction::Set { channel: ch },
+            )]
         );
     }
 
@@ -2341,11 +2339,7 @@ fn swra198_3_2_1_5_af_inter_pan_ctl_clr_set_reg_chk_boundaries() {
     assert_eq!(server.interpan_channel(), None);
     assert_eq!(
         clr.actions,
-        vec![ZnpAction::InterPanCtl {
-            cmd: 0,
-            channel: None,
-            endpoint: None
-        }]
+        vec![ZnpAction::InterPanCtl(zigbee_znp::InterPanCtlAction::Clr)]
     );
 
     // Reg (2): missing ep or unregistered ep -> InvalidParam; registered ep 12 -> Success.

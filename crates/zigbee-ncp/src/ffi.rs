@@ -11,7 +11,7 @@ use core::cell::RefCell;
 use core::ffi::c_void;
 use core::slice;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use zigbee_znp::nv::pack_key;
 #[cfg(feature = "ffi-nv-fallback")]
 use zigbee_znp::InMemoryNvStore;
@@ -185,10 +185,12 @@ impl NvStore for FfiNvStore {
             )
         };
         if n == NV_NOT_FOUND {
+            buf.zeroize();
             self.cache.borrow_mut().insert(key, CacheEntry::Missing);
             return None;
         }
         if n < 0 {
+            buf.zeroize();
             return None;
         }
         let written = (n as usize).min(buf.len());
@@ -484,9 +486,12 @@ impl ZigbeeNcpHandle {
 /// Create a new Zigbee 3.0 NCP instance.
 ///
 /// # Safety
-/// - If `tclk_seed_32` is non-null, it must point to 32 readable bytes.
+/// - If `tclk_seed_32` is non-null, it must point to 32 readable, initialized
+///   bytes valid for the duration of this call (`slice::from_raw_parts`).
 /// - Any non-null function pointers and context pointers in `nv`, `znp_tx_cb`,
 ///   and `spinel_tx_cb` must remain valid until `zigbee_ncp_destroy` is called.
+/// - Callbacks invoked by the NCP (`nv.*`, `znp_tx_cb`, `spinel_tx_cb`) must
+///   **not** re-enter any `zigbee_ncp_*` function on the same handle.
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_create(
     coordinator_ieee: u64,
@@ -497,12 +502,12 @@ pub unsafe extern "C" fn zigbee_ncp_create(
     spinel_tx_cb: ZigbeeNcpTxFn,
     spinel_tx_ctx: *mut c_void,
 ) -> *mut ZigbeeNcpHandle {
-    let seed = if tclk_seed_32.is_null() {
+    let seed: Option<Zeroizing<[u8; 32]>> = if tclk_seed_32.is_null() {
         None
     } else {
         // SAFETY: Caller guarantees `tclk_seed_32` points to 32 readable bytes.
         let s = unsafe { slice::from_raw_parts(tclk_seed_32, 32) };
-        let mut arr = [0u8; 32];
+        let mut arr = Zeroizing::new([0u8; 32]);
         arr.copy_from_slice(s);
         Some(arr)
     };
@@ -510,7 +515,7 @@ pub unsafe extern "C" fn zigbee_ncp_create(
     // SAFETY: Caller guarantees `nv` vtable pointers and context remain valid
     // until `zigbee_ncp_destroy` is called.
     let store = unsafe { FfiNvStore::new(nv) };
-    let ncp = ZigbeeNcp::new_boxed(store, coordinator_ieee, seed);
+    let ncp = ZigbeeNcp::new_boxed_zeroizing(store, coordinator_ieee, seed);
     let handle = Box::new(ZigbeeNcpHandle {
         ncp,
         znp_tx_cb,
@@ -524,8 +529,10 @@ pub unsafe extern "C" fn zigbee_ncp_create(
 /// Destroy a Zigbee 3.0 NCP instance created by [`zigbee_ncp_create`].
 ///
 /// # Safety
-/// `handle` must be either `NULL` or a pointer returned by [`zigbee_ncp_create`]
-/// that has not already been destroyed.
+/// - `handle` must be either `NULL` or a pointer returned by [`zigbee_ncp_create`]
+///   that has not already been destroyed.
+/// - Caller must have exclusive access to `handle` (no concurrent calls on the
+///   same handle, and no re-entrant calls from callbacks).
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_destroy(handle: *mut ZigbeeNcpHandle) {
     if !handle.is_null() {
@@ -537,8 +544,11 @@ pub unsafe extern "C" fn zigbee_ncp_destroy(handle: *mut ZigbeeNcpHandle) {
 /// Feed raw serial bytes from the ZNP host into the NCP.
 ///
 /// # Safety
-/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`].
-/// - If `len > 0`, `data` must point to `len` readable bytes.
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
+/// - If `len > 0`, `data` must be non-null, point to `len` readable initialized
+///   bytes within a single allocated object (`len <= isize::MAX`), and not be
+///   mutated for the duration of this call (`slice::from_raw_parts`).
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_feed_znp_bytes(
     handle: *mut ZigbeeNcpHandle,
@@ -549,11 +559,13 @@ pub unsafe extern "C" fn zigbee_ncp_feed_znp_bytes(
     if handle.is_null() || (len > 0 && data.is_null()) {
         return;
     }
-    // SAFETY: Non-null handle and valid slice for `len` bytes.
+    // SAFETY: Non-null handle with exclusive access guaranteed by caller.
     let h = unsafe { &mut *handle };
     let bytes = if len == 0 {
         &[]
     } else {
+        // SAFETY: `len > 0` and `data` is non-null; caller guarantees `data`
+        // points to `len` readable initialized bytes for the call duration.
         unsafe { slice::from_raw_parts(data, len) }
     };
     h.ncp.feed_znp_bytes(bytes, now_us);
@@ -563,8 +575,11 @@ pub unsafe extern "C" fn zigbee_ncp_feed_znp_bytes(
 /// Feed one decoded Spinel `IID 1` frame from the MG24 RCP into the NCP.
 ///
 /// # Safety
-/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`].
-/// - If `len > 0`, `frame` must point to `len` readable bytes.
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
+/// - If `len > 0`, `frame` must be non-null, point to `len` readable initialized
+///   bytes within a single allocated object (`len <= isize::MAX`), and not be
+///   mutated for the duration of this call (`slice::from_raw_parts`).
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_feed_spinel_frame(
     handle: *mut ZigbeeNcpHandle,
@@ -575,11 +590,13 @@ pub unsafe extern "C" fn zigbee_ncp_feed_spinel_frame(
     if handle.is_null() || (len > 0 && frame.is_null()) {
         return;
     }
-    // SAFETY: Non-null handle and valid slice for `len` bytes.
+    // SAFETY: Non-null handle with exclusive access guaranteed by caller.
     let h = unsafe { &mut *handle };
     let bytes = if len == 0 {
         &[]
     } else {
+        // SAFETY: `len > 0` and `frame` is non-null; caller guarantees `frame`
+        // points to `len` readable initialized bytes for the call duration.
         unsafe { slice::from_raw_parts(frame, len) }
     };
     let _ = h.ncp.feed_spinel_frame(bytes, now_us);
@@ -589,13 +606,14 @@ pub unsafe extern "C" fn zigbee_ncp_feed_spinel_frame(
 /// Advance periodic NCP timers to `now_us`.
 ///
 /// # Safety
-/// `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`].
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_tick(handle: *mut ZigbeeNcpHandle, now_us: u64) {
     if handle.is_null() {
         return;
     }
-    // SAFETY: Non-null handle from `zigbee_ncp_create`.
+    // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &mut *handle };
     h.ncp.tick(now_us);
     h.flush_outputs();
@@ -604,13 +622,14 @@ pub unsafe extern "C" fn zigbee_ncp_tick(handle: *mut ZigbeeNcpHandle, now_us: u
 /// Notify the NCP that the USB/serial host disconnected.
 ///
 /// # Safety
-/// `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`].
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_on_host_disconnect(handle: *mut ZigbeeNcpHandle) {
     if handle.is_null() {
         return;
     }
-    // SAFETY: Non-null handle from `zigbee_ncp_create`.
+    // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &mut *handle };
     h.ncp.on_host_disconnect();
     h.flush_outputs();
@@ -620,7 +639,8 @@ pub unsafe extern "C" fn zigbee_ncp_on_host_disconnect(handle: *mut ZigbeeNcpHan
 /// Spinel `IID 1` `PROP_STREAM_RAW` frames.
 ///
 /// # Safety
-/// `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`].
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_set_ot_stream_raw_meta(
     handle: *mut ZigbeeNcpHandle,
@@ -629,7 +649,7 @@ pub unsafe extern "C" fn zigbee_ncp_set_ot_stream_raw_meta(
     if handle.is_null() {
         return;
     }
-    // SAFETY: Non-null handle from `zigbee_ncp_create`.
+    // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &mut *handle };
     h.ncp.set_ot_stream_raw_meta(enabled);
 }

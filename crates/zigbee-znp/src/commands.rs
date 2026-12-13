@@ -2476,8 +2476,22 @@ impl UtilGetDeviceInfoRsp {
     }
 }
 
+/// Constant-time equality comparison for fixed-length secret byte slices.
+#[inline(never)]
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    // SAFETY: volatile read prevents the compiler from short-circuiting the loop.
+    core::hint::black_box(diff) == 0
+}
+
 /// `UTIL_GET_NV_INFO` response (`SRSP 0x67 0x01`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct UtilGetNvInfoRsp {
     pub status: u8,
     pub ieee_addr: [u8; 8],
@@ -2485,6 +2499,36 @@ pub struct UtilGetNvInfoRsp {
     pub pan_id: u16,
     pub security_level: u8,
     pub preconfig_key: [u8; 16],
+}
+
+impl core::fmt::Debug for UtilGetNvInfoRsp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UtilGetNvInfoRsp")
+            .field("status", &self.status)
+            .field("ieee_addr", &self.ieee_addr)
+            .field("scan_channels", &self.scan_channels)
+            .field("pan_id", &self.pan_id)
+            .field("security_level", &self.security_level)
+            .field("preconfig_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl PartialEq for UtilGetNvInfoRsp {
+    fn eq(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.ieee_addr == other.ieee_addr
+            && self.scan_channels == other.scan_channels
+            && self.pan_id == other.pan_id
+            && self.security_level == other.security_level
+            && ct_eq(&self.preconfig_key, &other.preconfig_key)
+    }
+}
+
+impl Drop for UtilGetNvInfoRsp {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.preconfig_key);
+    }
 }
 
 impl UtilGetNvInfoRsp {

@@ -1513,11 +1513,9 @@ fn af_inter_pan_ctl_clr_set_reg_chk_and_invalid() {
         assert_eq!(server.interpan_channel(), Some(ch));
         assert_eq!(
             out.actions,
-            vec![ZnpAction::InterPanCtl {
-                cmd: InterPanCtlCmd::Set.as_u8(),
-                channel: Some(ch),
-                endpoint: None,
-            }]
+            vec![ZnpAction::InterPanCtl(
+                zigbee_znp::InterPanCtlAction::Set { channel: ch },
+            )]
         );
     }
 
@@ -1554,11 +1552,7 @@ fn af_inter_pan_ctl_clr_set_reg_chk_and_invalid() {
     assert_eq!(server.interpan_channel(), None);
     assert_eq!(
         out_clr.actions,
-        vec![ZnpAction::InterPanCtl {
-            cmd: InterPanCtlCmd::Clr.as_u8(),
-            channel: None,
-            endpoint: None,
-        }]
+        vec![ZnpAction::InterPanCtl(zigbee_znp::InterPanCtlAction::Clr)]
     );
 
     // Reg with registered endpoint 1 succeeds

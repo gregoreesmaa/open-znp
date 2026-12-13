@@ -265,7 +265,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         cfg.network_key_seq_num = network_key_seq_num;
         cfg.nwk_update_id = nwk_update_id;
-        cfg.tclk_rng_seed = self.tclk_seed;
+        cfg.tclk_rng_seed = self.tclk_seed.as_deref().copied();
         // Zigbee PRO (05-3474-22 §4.3.1.1): NWK-layer secured frames SHALL set
         // ExtendedNonce = 1 (only APS security permits ExtendedNonce = 0).
         cfg.compact_unicast_nonce = false;
@@ -580,6 +580,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
                 let tx_fc =
                     u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
+                let rx_fc = if n >= 16 {
+                    u32::from_le_bytes([tclk_buf[12], tclk_buf[13], tclk_buf[14], tclk_buf[15]])
+                } else {
+                    0
+                };
                 backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
                 // 0x02 = ZDSecMgr TCLK verified key (seed-derived).
                 if has_tclk_seed && n >= 19 && tclk_buf[16] == 0x02 {
@@ -591,7 +596,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         derived[j] = tclk_seed[(j + seed_shift) % 16] ^ ext_le[j % 8];
                     }
                     if *derived != [0u8; 16] {
-                        host.import_backup_device(short_addr, ext_addr, Some(*derived));
+                        host.import_backup_device_with_rx_fc(
+                            short_addr,
+                            ext_addr,
+                            Some(*derived),
+                            (rx_fc > 0).then_some(rx_fc),
+                        );
                     }
                 }
             }
@@ -715,8 +725,23 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         }
                         let mut key = Zeroizing::new([0u8; 16]);
                         key.copy_from_slice(&key_data[0..16]);
+                        let rx_fc = if key_len >= 24 {
+                            u32::from_le_bytes([
+                                key_data[20],
+                                key_data[21],
+                                key_data[22],
+                                key_data[23],
+                            ])
+                        } else {
+                            0
+                        };
                         if *key != [0u8; 16] {
-                            host.import_backup_device(short_addr, ext_addr, Some(*key));
+                            host.import_backup_device_with_rx_fc(
+                                short_addr,
+                                ext_addr,
+                                Some(*key),
+                                (rx_fc > 0).then_some(rx_fc),
+                            );
                             if short_addr < 0xFFF8 {
                                 let before_first = self.server.assoc_devices().first().copied();
                                 self.server
@@ -806,7 +831,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
                 0x02 => {
                     if let Ok(key) = <[u8; 16]>::try_from(code.0.as_slice()) {
-                        host.register_install_code_key(ieee, key);
+                        let key = Zeroizing::new(key);
+                        host.register_install_code_key(ieee, *key);
                     }
                 }
                 _ => {}
@@ -890,12 +916,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .as_ref()
                 .map_or(network_key_seq_num, |h| h.config().network_key_seq_num);
             active_key_info[1..17].copy_from_slice(&*key);
-            let _ = self.server.nv_mut().try_set(
+            if !self.server.nv_mut().try_set(
                 NV_SYS_ID_OSAL,
                 NV_NWK_ACTIVE_KEY_INFO,
                 NV_OSAL_SUB_ID,
                 &active_key_info[..],
-            );
+            ) {
+                self.snapshot_dirty = true;
+            }
         }
 
         // Notify ZnpServer -> emits ZDO_STATE_CHANGE_IND(0x09) +
@@ -914,7 +942,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Commit the restored (+1024) or initial frame counters immediately and mirror
         // into EX_NWK_SEC_MATERIAL_TABLE[0..4] after `set_network_formed`.
         if !self.fc_needs_reconcile {
-            self.persist_host_fc_now(true, now_us);
+            let _ = self.persist_host_fc_now(true, now_us);
         }
     }
 

@@ -1702,9 +1702,23 @@ impl ZigbeeHost {
         self.shaper.in_flight_count()
     }
 
-    /// Cancel an in-flight APS-ACK-requested unicast (e.g., on direct 1-hop `MAC_NO_ACK`, LL11-5).
+    /// Cancel an in-flight APS-ACK-requested unicast (e.g., on direct 1-hop `MAC_NO_ACK`, LL11-5,
+    /// or NCP 15 s `PendingAfConfirm` timeout) and purge any matching buffered indirect TX entry
+    /// so no phantom command is delivered after `ApsNoAck`.
     pub fn cancel_in_flight_unicast(&mut self, dst_addr: u16, aps_counter: u8) {
         self.shaper.abort_in_flight(dst_addr, aps_counter);
+        if let Some(&dst_ieee) = self.short_to_ieee.get(&dst_addr) {
+            let mut emptied = false;
+            if let Some(q) = self.indirect_tx_queue.get_mut(&dst_ieee) {
+                q.retain(|entry| entry.aps_counter != Some(aps_counter));
+                if q.is_empty() {
+                    emptied = true;
+                }
+            }
+            if emptied {
+                self.remove_indirect_tx_entry(dst_ieee);
+            }
+        }
     }
 
     /// Return the last recorded incoming NWK frame counter for `short_addr` (0 if unknown, LL9-3).
@@ -2105,11 +2119,13 @@ impl ZigbeeHost {
                 }
             }
         }
-        self.immediate_tx
+        let drained_second = self
+            .immediate_tx
             .drain_up_to(remaining_budget, |f| emit(f, SpinelTxMeta::Other));
+        let mut remaining_budget = remaining_budget.saturating_sub(drained_second);
         // Drain jittered NWK broadcast relays (`05-3474-23` §3.6.6 `nwkcMaxBroadcastJitter` = 64 ms).
         let mut r_idx = 0usize;
-        while r_idx < self.delayed_broadcast_relays.len() {
+        while r_idx < self.delayed_broadcast_relays.len() && remaining_budget > 0 {
             if now_us >= self.delayed_broadcast_relays[r_idx].due_us {
                 let relay = self.delayed_broadcast_relays.remove(r_idx);
                 if let Ok(len) = self.encrypt_and_wrap_broadcast_spinel_into(
@@ -2118,6 +2134,7 @@ impl ZigbeeHost {
                     &mut spinel_buf,
                 ) {
                     emit(&spinel_buf[..len], SpinelTxMeta::Other);
+                    remaining_budget = remaining_budget.saturating_sub(1);
                     if relay.passive_ack {
                         self.register_pending_passive_ack(
                             relay.nwk_hdr,
@@ -2133,7 +2150,7 @@ impl ZigbeeHost {
         }
         // Drain NWK broadcast passive-ACK retries (`05-3474-23` §3.6.6, `nwkPassiveAckTimeout` = 500 ms).
         let mut idx = 0usize;
-        while idx < self.pending_passive_acks.len() {
+        while idx < self.pending_passive_acks.len() && remaining_budget > 0 {
             if now_us >= self.pending_passive_acks[idx].next_retry_us {
                 let nwk_hdr = self.pending_passive_acks[idx].nwk_hdr.clone();
                 let mut payload_buf = [0u8; MAX_PSDU_LEN];
@@ -2149,6 +2166,7 @@ impl ZigbeeHost {
                     &mut spinel_buf,
                 ) {
                     emit(&spinel_buf[..len], SpinelTxMeta::Other);
+                    remaining_budget = remaining_budget.saturating_sub(1);
                 }
                 self.pending_passive_acks[idx].retries_left = self.pending_passive_acks[idx]
                     .retries_left

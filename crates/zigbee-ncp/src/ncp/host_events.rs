@@ -237,7 +237,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             );
                         }
                     }
-                    self.save_snapshot_ota(now_us);
+                    self.save_snapshot_now(now_us);
                 }
             }
             HostEvent::NwkCommand { src_addr, cmd_id } => {
@@ -329,8 +329,19 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     self.remove_from_all_groups(short);
                 }
             }
-            HostEvent::SpinelControl { .. } | HostEvent::IgnoredMacFrame(_) => {}
-            _ => {}
+            HostEvent::SpinelControl { .. }
+            | HostEvent::BeaconRequestReplied { .. }
+            | HostEvent::BeaconRequestThrottled
+            | HostEvent::IndirectPoll { .. }
+            | HostEvent::OrphanRealigned { .. }
+            | HostEvent::DuplicateApsFrame { .. }
+            | HostEvent::TclkRequested { .. }
+            | HostEvent::TclkVerifyFailed { .. }
+            | HostEvent::AttributeReports { .. }
+            | HostEvent::ReadAttributesResponse { .. }
+            | HostEvent::ApsFragmentReceived { .. }
+            | HostEvent::PanIdConflictReported { .. }
+            | HostEvent::IgnoredMacFrame(_) => {}
         }
     }
 
