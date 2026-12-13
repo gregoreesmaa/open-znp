@@ -256,6 +256,11 @@ pub(crate) fn handle_send_af_data(
         } else {
             registered_profile_id.unwrap_or(PROFILE_HA)
         };
+        // Gate 1-1: Fail fast with BufferFull when all 15 tracked Spinel TIDs are in flight
+        // so Inter-PAN TX never wraps or evicts an in-flight intra-PAN TID.
+        if use_ot_stream_raw_meta && pending_spinel_tx.len() >= 15 {
+            return (ZnpStatus::BufferFull.as_u8(), false, None, false);
+        }
         let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
         let (status, confirm_deferred) = match host.build_interpan_spinel_into(
             dst_pan_id,

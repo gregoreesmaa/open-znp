@@ -160,12 +160,13 @@ fn nn1_1_untracked_spinel_tx_stamps_tid_0_and_15_tid_cap_pauses_shaper() {
         "NN1-1: untracked broadcast must stamp TID = 0"
     );
 
-    // 2. Send 16 tracked non-ACK unicasts to distinct destinations spaced by pacing interval.
-    //    First 15 should emit with distinct TIDs 1..=15; 16th must pause in StormShaper until
-    //    one TID is freed by PROP_LAST_STATUS!
+    // 2. Send 15 tracked non-ACK unicasts to distinct destinations spaced by pacing interval.
+    //    First 14 emit with distinct TIDs 1..=14 (Gate 1-1 reserves >= 2 free TIDs for a 2-frame
+    //    StormShaper tick, so `pending_spinel_tx.len() <= 13` pauses at 14 in flight); 15th must
+    //    pause in StormShaper until one TID is freed by PROP_LAST_STATUS!
     let mut emitted_tids = Vec::new();
     let mut now = 100_000u64;
-    for i in 0..16u16 {
+    for i in 0..15u16 {
         let dst = 0x3001 + i;
         let mut dst_addr = [0u8; 8];
         dst_addr[0..2].copy_from_slice(&dst.to_le_bytes());
@@ -199,12 +200,14 @@ fn nn1_1_untracked_spinel_tx_stamps_tid_0_and_15_tid_cap_pauses_shaper() {
     }
     assert_eq!(
         emitted_tids.len(),
-        15,
-        "NN1-1: 16th tracked StormShaper frame must wait while all 15 TIDs are in flight"
+        14,
+        "NN1-1 / Gate 1-1: 15th tracked StormShaper frame must wait while 14 TIDs are in flight"
     );
     let mut tids_only: Vec<u8> = emitted_tids.iter().map(|&(_, t)| t).collect();
     tids_only.sort_unstable();
-    assert_eq!(tids_only, (1u8..=15).collect::<Vec<u8>>());
+    tids_only.dedup();
+    assert_eq!(tids_only.len(), 14);
+    assert!(tids_only.iter().all(|&t| (1..=15).contains(&t)));
     // No premature failure confirms evicted!
     let early_confirms: Vec<AfDataConfirm> = decode_znp_frames(&ncp.drain_znp_tx())
         .iter()
@@ -213,7 +216,7 @@ fn nn1_1_untracked_spinel_tx_stamps_tid_0_and_15_tid_cap_pauses_shaper() {
         .collect();
     assert!(early_confirms.is_empty());
 
-    // Free TID 1 -> 16th frame now emits with TID 1!
+    // Free one TID -> pending_spinel_tx drops from 14 to 13 (<= 13), so 15th frame now emits!
     let freed_tid = emitted_tids[0].1;
     let _ = ncp.feed_spinel_frame(&build_spinel_last_status(freed_tid, 0), now + 10_000);
     ncp.tick(now + 40_000);
@@ -224,9 +227,14 @@ fn nn1_1_untracked_spinel_tx_stamps_tid_0_and_15_tid_cap_pauses_shaper() {
         .filter(|sp| sp.prop == Some(SpinelProp::StreamRaw))
         .map(|sp| sp.header.tid)
         .collect();
+    assert_eq!(
+        resumed.len(),
+        1,
+        "NN1-1 / Gate 1-1: 15th tracked frame must resume once pending_spinel_tx drops to 13, got {resumed:?}"
+    );
     assert!(
-        resumed.contains(&freed_tid),
-        "NN1-1: 16th tracked frame must resume using freed TID {freed_tid}, got {resumed:?}"
+        (1..=15).contains(&resumed[0]),
+        "NN1-1: resumed tracked frame must use a non-zero TID 1..=15, got {resumed:?}"
     );
 }
 
@@ -461,5 +469,174 @@ fn nn6_2_set_network_formed_preserves_nwk_cfg_needs_reconcile() {
         srv.pan_id(),
         0xBEEF,
         "NN6-2: nwk_cfg_needs_reconcile must remain dirty so reconcile_nwk_cfg restores 0xBEEF"
+    );
+}
+
+/// Gate 1-1: `pending_spinel_tx.len() <= 13` guarantees a 2-frame `StormShaper` tick (1 tracked
+/// broadcast + 1 tracked unicast) never wraps/evicts a TID, and once all 15 TIDs are occupied,
+/// Inter-PAN `AF_DATA_REQUEST_EXT` returns `BufferFull` without pushing a Spinel frame or
+/// evicting an in-flight intra-PAN TID.
+#[test]
+fn gate_1_1_two_frame_shaper_tick_and_interpan_respect_15_tid_cap() {
+    let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
+    ncp.set_ot_stream_raw_meta(true);
+    boot_and_form(&mut ncp);
+
+    // Fill 12 tracked unicasts + 1 tracked broadcast (13 TIDs total), leaving both
+    // the unicast and broadcast pacing windows active at `now`.
+    let mut now = 100_000u64;
+    let mut tids = Vec::new();
+    for i in 0..12u16 {
+        if i > 0 {
+            now += 26_000;
+        }
+        let dst = 0x3201 + i;
+        let mut dst_addr = [0u8; 8];
+        dst_addr[0..2].copy_from_slice(&dst.to_le_bytes());
+        let req = AfDataRequestExt {
+            dst_addr_mode: 0x02,
+            dst_addr,
+            dst_endpoint: 1,
+            dst_pan_id: 0x0000,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: (i + 1) as u8,
+            options: 0x00,
+            radius: 30,
+            data: build_zcl_on_off((i + 1) as u8, OnOffCmd::On),
+        };
+        ncp.feed_znp_bytes(&req.to_frame().encode(), now);
+        ncp.tick(now + 10);
+        for raw in ncp.drain_spinel_tx() {
+            if let Ok(sp) = decode_spinel_frame(&raw) {
+                if sp.prop == Some(SpinelProp::StreamRaw) && sp.header.tid != 0 {
+                    tids.push(sp.header.tid);
+                }
+            }
+        }
+    }
+    let mut grp_addr = [0u8; 8];
+    grp_addr[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+    let bcast_seed = AfDataRequestExt {
+        dst_addr_mode: 0x01, // groupcast
+        dst_addr: grp_addr,
+        dst_endpoint: 1,
+        dst_pan_id: 0x0000,
+        src_endpoint: 1,
+        cluster_id: CLUSTER_ON_OFF,
+        trans_id: 39,
+        options: 0x00,
+        radius: 30,
+        data: build_zcl_on_off(39, OnOffCmd::On),
+    };
+    ncp.feed_znp_bytes(&bcast_seed.to_frame().encode(), now + 50);
+    for raw in ncp.drain_spinel_tx() {
+        if let Ok(sp) = decode_spinel_frame(&raw) {
+            if sp.prop == Some(SpinelProp::StreamRaw) && sp.header.tid != 0 {
+                tids.push(sp.header.tid);
+            }
+        }
+    }
+    assert_eq!(tids.len(), 13);
+    let _ = ncp.drain_znp_tx();
+
+    // Enqueue 1 tracked broadcast (distinct group 0x1235) + 1 tracked unicast inside the active
+    // pacing window so both queue in StormShaper, then advance past both pacing intervals so a
+    // single StormShaper tick emits BOTH frames and occupies TIDs 14 & 15 without any eviction!
+    let mut grp_addr2 = [0u8; 8];
+    grp_addr2[0..2].copy_from_slice(&0x1235u16.to_le_bytes());
+    let bcast_req = AfDataRequestExt {
+        dst_addr_mode: 0x01, // groupcast
+        dst_addr: grp_addr2,
+        dst_endpoint: 1,
+        dst_pan_id: 0x0000,
+        src_endpoint: 1,
+        cluster_id: CLUSTER_ON_OFF,
+        trans_id: 40,
+        options: 0x00,
+        radius: 30,
+        data: build_zcl_on_off(40, OnOffCmd::On),
+    };
+    let mut uni_addr = [0u8; 8];
+    uni_addr[0..2].copy_from_slice(&0x3299u16.to_le_bytes());
+    let uni_req = AfDataRequestExt {
+        dst_addr_mode: 0x02,
+        dst_addr: uni_addr,
+        dst_endpoint: 1,
+        dst_pan_id: 0x0000,
+        src_endpoint: 1,
+        cluster_id: CLUSTER_ON_OFF,
+        trans_id: 41,
+        options: 0x00,
+        radius: 30,
+        data: build_zcl_on_off(41, OnOffCmd::On),
+    };
+    ncp.feed_znp_bytes(&bcast_req.to_frame().encode(), now + 100);
+    ncp.feed_znp_bytes(&uni_req.to_frame().encode(), now + 200);
+    assert!(
+        ncp.drain_spinel_tx().is_empty(),
+        "Gate 1-1 setup: both frames must queue inside the active pacing window"
+    );
+    // Advance past both unicast (25 ms) and broadcast (1.5 s) pacing intervals, staying below
+    // the 2 s pending_spinel_tx timeout.
+    now += 1_550_000;
+    ncp.tick(now);
+    for raw in ncp.drain_spinel_tx() {
+        if let Ok(sp) = decode_spinel_frame(&raw) {
+            if sp.prop == Some(SpinelProp::StreamRaw) && sp.header.tid != 0 {
+                tids.push(sp.header.tid);
+            }
+        }
+    }
+    tids.sort_unstable();
+    assert_eq!(
+        tids,
+        (1u8..=15).collect::<Vec<u8>>(),
+        "Gate 1-1: 2-frame StormShaper tick must cleanly occupy TIDs 14 & 15 with zero wrap"
+    );
+    let evicted: Vec<AfDataConfirm> = decode_znp_frames(&ncp.drain_znp_tx())
+        .iter()
+        .filter(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+        .filter_map(|f| AfDataConfirm::decode(&f.payload).ok())
+        .collect();
+    assert!(
+        evicted.is_empty(),
+        "Gate 1-1: no in-flight TID may be evicted when 15 TIDs fill, got {evicted:?}"
+    );
+
+    // With all 15 TIDs occupied, an Inter-PAN TX must return BufferFull and emit 0 Spinel frames.
+    let mut interpan_dst = [0u8; 8];
+    interpan_dst[0..2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    let interpan_req = AfDataRequestExt {
+        dst_addr_mode: 0x02,
+        dst_addr: interpan_dst,
+        dst_endpoint: 0xFE, // Inter-PAN
+        dst_pan_id: 0xFFFF,
+        src_endpoint: 1,
+        cluster_id: 0x1000, // Touchlink
+        trans_id: 99,
+        options: 0x00,
+        radius: 1,
+        data: vec![0x11, 0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x02, 0x33],
+    };
+    ncp.feed_znp_bytes(&interpan_req.to_frame().encode(), now + 1_000);
+    let znp_out = decode_znp_frames(&ncp.drain_znp_tx());
+    let confirms_after: Vec<AfDataConfirm> = znp_out
+        .iter()
+        .filter(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+        .filter_map(|f| AfDataConfirm::decode(&f.payload).ok())
+        .collect();
+    assert_eq!(
+        confirms_after,
+        vec![AfDataConfirm {
+            status: ZnpStatus::BufferFull.as_u8(),
+            endpoint: 1,
+            trans_id: 99,
+        }],
+        "Gate 1-1: Inter-PAN TX must return AF_DATA_CONFIRM(BufferFull) without evicting any in-flight TID"
+    );
+    assert!(
+        ncp.drain_spinel_tx().is_empty(),
+        "Gate 1-1: rejected Inter-PAN TX must not push a Spinel frame"
     );
 }

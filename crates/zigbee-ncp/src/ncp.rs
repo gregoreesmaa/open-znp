@@ -4005,10 +4005,11 @@ pub(crate) fn flush_host_spinel_into(
     } else {
         usize::MAX
     };
-    // NN1-1 / NN9-1 / NN11-1: Pause tracked StormShaper emission when all 15 Spinel TIDs
-    // (1..=15) are in flight so tracked frames wait for a free TID instead of wrapping/evicting,
-    // while still draining fire-and-forget (`TID = 0`) immediate replies.
-    let allow_shaper = !use_ot_stream_raw_meta || pending_spinel_tx.len() < 15;
+    // NN1-1 / NN9-1 / NN11-1 / Gate 1-1: Pause tracked StormShaper emission when fewer than 2
+    // Spinel TIDs (out of 1..=15) remain free so a 2-frame StormShaper tick (1 broadcast + 1
+    // unicast) always has >= 2 free TIDs instead of wrapping/evicting, while still draining
+    // fire-and-forget (`TID = 0`) immediate replies.
+    let allow_shaper = !use_ot_stream_raw_meta || pending_spinel_tx.len() <= 13;
     host.tick_with_burst_cap_and_shaper_meta(now_us, burst_cap, allow_shaper, |frame, meta| {
         let (track_tid, non_ack_confirm) = if use_ot_stream_raw_meta {
             match meta {
