@@ -936,6 +936,7 @@ fn source_route_cache_retain_backups_leaves_primary_untouched() {
 // 3. Broadcast Relay + Passive-ACK Burst Cap & Dead-Router Scrub
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 fn inject_incoming_broadcast_via(
     host: &mut ZigbeeHost,
     mac_src: u16,

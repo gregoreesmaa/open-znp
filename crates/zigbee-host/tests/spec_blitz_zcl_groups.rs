@@ -548,7 +548,7 @@ fn zcl_report_attributes_all_zcl_value_variants_roundtrip() {
         (0x001D, ZclValue::Enum16(0x1234)),
         (0x001E, ZclValue::SingleFloat(0.0)),
         (0x001F, ZclValue::SingleFloat(-0.0)),
-        (0x0020, ZclValue::SingleFloat(3.1415927)),
+        (0x0020, ZclValue::SingleFloat(core::f32::consts::PI)),
         (0x0021, ZclValue::SingleFloat(f32::INFINITY)),
         (0x0022, ZclValue::SingleFloat(f32::NEG_INFINITY)),
         (0x0023, ZclValue::SingleFloat(f32::NAN)),
@@ -925,7 +925,7 @@ fn zcl_scan_on_off_skips_all_fixed_table_2_11_types_in_report_and_read_rsp() {
         }
         .encode();
         rpt.extend_from_slice(&[0x50, 0x00, dt]);
-        rpt.extend(core::iter::repeat(0xAA).take(width));
+        rpt.extend(core::iter::repeat_n(0xAA, width));
         rpt.extend_from_slice(&[0x00, 0x00, ZCL_TYPE_BOOL, 0x01]);
 
         let mut seen_rpt = Vec::new();
@@ -947,7 +947,7 @@ fn zcl_scan_on_off_skips_all_fixed_table_2_11_types_in_report_and_read_rsp() {
         }
         .encode();
         rsp.extend_from_slice(&[0x50, 0x00, ZCL_STATUS_SUCCESS, dt]);
-        rsp.extend(core::iter::repeat(0xBB).take(width));
+        rsp.extend(core::iter::repeat_n(0xBB, width));
         rsp.extend_from_slice(&[0x00, 0x00, ZCL_STATUS_SUCCESS, ZCL_TYPE_BOOL, 0x00]);
 
         let mut seen_rsp = Vec::new();
@@ -1728,8 +1728,10 @@ fn storm_shaper_groupcast_zcl_level_and_color_full_vs_partial() {
 
 #[test]
 fn storm_shaper_state_ttl_dedup_expiration_and_invalidation() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.state_ttl_us = 1_000_000; // 1 s
+    let cfg = StormShaperConfig {
+        state_ttl_us: 1_000_000, // 1 s
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     // Cached OFF at t = 0
@@ -1801,8 +1803,10 @@ fn storm_shaper_verification_sweep_staggered_probes_and_confirm() {
 fn btt_sliding_window_never_exceeds_7_in_any_9s_span_rapid_burst() {
     // 05-3474-23 §3.6.5: nwkBroadcastDeliveryTime = 9 s; BTT holds at most BTT_MAX_ACTIVE (7)
     // concurrent multi-hop broadcasts in any 9 s sliding window.
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_broadcast_queue = 64;
+    let cfg = StormShaperConfig {
+        max_broadcast_queue: 64,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     // Enqueue 25 distinct non-coalescing multi-hop broadcasts (mixing general, interactive, priority).
@@ -2066,9 +2070,11 @@ fn btt_exact_9s_expiration_microsecond_boundary() {
 
 #[test]
 fn btt_groupcast_and_unicast_interleaving_preserves_both_invariants() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_broadcast_queue = 32;
-    cfg.max_unicast_queue = 64;
+    let cfg = StormShaperConfig {
+        max_broadcast_queue: 32,
+        max_unicast_queue: 64,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     // Interleave 12 non-coalescing broadcasts and 20 non-coalescing unicasts.
@@ -2345,9 +2351,11 @@ fn canceled_tx_confirm_1to1_on_purge_device_queues_keep_groups() {
 
 #[test]
 fn canceled_tx_confirm_1to1_on_aps_retry_exhaustion() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_aps_retries = 2;
-    cfg.aps_ack_timeout_us = 1_500_000;
+    let cfg = StormShaperConfig {
+        max_aps_retries: 2,
+        aps_ack_timeout_us: 1_500_000,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let cnt = shaper
@@ -2386,9 +2394,11 @@ fn canceled_tx_confirm_1to1_on_aps_retry_exhaustion() {
 
 #[test]
 fn canceled_tx_confirm_queue_full_backpressure_never_drops_silently() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_unicast_queue = 4;
-    cfg.max_broadcast_queue = 4;
+    let cfg = StormShaperConfig {
+        max_unicast_queue: 4,
+        max_broadcast_queue: 4,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     // Fill unicast queue to 4
@@ -2458,11 +2468,13 @@ fn canceled_tx_confirm_conservation_law_under_chaotic_workload() {
     // MUST be accounted for EXACTLY ONCE as either:
     //   (a) emitted & ACKed (or no-ACK unicast / broadcast emitted on air), OR
     //   (b) reported in CanceledTxConfirm (superseded, purged, or retry-exhausted).
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_unicast_queue = 64;
-    cfg.max_broadcast_queue = 32;
-    cfg.max_aps_retries = 1;
-    cfg.aps_ack_timeout_us = 1_000_000;
+    let cfg = StormShaperConfig {
+        max_unicast_queue: 64,
+        max_broadcast_queue: 32,
+        max_aps_retries: 1,
+        aps_ack_timeout_us: 1_000_000,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let mut accepted_unicasts: BTreeMap<(u16, u8), usize> = BTreeMap::new();
@@ -2608,9 +2620,11 @@ fn canceled_tx_confirm_conservation_law_under_chaotic_workload() {
 
 #[test]
 fn unicast_defer_in_flight_retry_prevents_premature_retry_and_cancel() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.aps_ack_timeout_us = 1_500_000;
-    cfg.max_aps_retries = 1;
+    let cfg = StormShaperConfig {
+        aps_ack_timeout_us: 1_500_000,
+        max_aps_retries: 1,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let cnt = shaper

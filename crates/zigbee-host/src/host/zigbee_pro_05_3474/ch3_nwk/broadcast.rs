@@ -371,6 +371,7 @@ impl ZigbeeHost {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn build_broadcast_parts_spinel_into(
         &mut self,
         dst_addr: u16,

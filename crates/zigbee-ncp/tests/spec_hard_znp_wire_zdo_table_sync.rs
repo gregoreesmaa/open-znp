@@ -246,6 +246,7 @@ fn build_nwk_leave_spinel(
     wrap_nwk_as_spinel(pan_id, src_short, &nwk_hdr, &aux, &cmd, frame_counter as u8)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_groupcast_zcl_spinel(
     pan_id: u16,
     src_short: u16,
@@ -1768,7 +1769,7 @@ fn zdo_pagination_exhaustive_table_sizes_zero_to_64() {
         {
             let host = ncp.host_mut().unwrap();
             for i in 0..n {
-                let scrambled_idx = (n - 1 - i) ^ ((i & 1) * 0);
+                let scrambled_idx = n - 1 - i;
                 let short = 0x2000u16 + (scrambled_idx as u16) * 7 + 1;
                 let ieee = 0x0015_8D00_5500_0000u64 | u64::from(short);
                 host.import_backup_device(short, ieee, None);

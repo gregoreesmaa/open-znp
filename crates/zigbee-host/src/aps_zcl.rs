@@ -1657,6 +1657,7 @@ pub fn parse_transport_link_key_aps(
     Ok((aps_hdr, frame_counter, cmd))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decrypt_aps_command_payload_with_parsed_aux_cipher_into(
     full_aps_frame: &[u8],
     aps_hdr_len: usize,

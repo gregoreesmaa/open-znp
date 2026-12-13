@@ -893,7 +893,7 @@ impl StormShaper {
             && tx.dst_ep == 1
             && tx.payload.len() >= 3
             && (tx.payload[0] & 0x0F) == 0x01
-            && matches!(tx.payload[2], 0x04 | 0x05 | 0x06)
+            && matches!(tx.payload[2], 0x04..=0x06)
     }
 
     #[inline]
@@ -907,7 +907,7 @@ impl StormShaper {
                 matches!(cmd_id, 0x00 | 0x01 | 0x02 | 0x40 | 0x41 | 0x42)
                     && !Self::is_coalesceable_actuator_zcl(tx.cluster_id, &tx.payload)
             }
-            CLUSTER_LEVEL_CONTROL => matches!(cmd_id, 0x04 | 0x05 | 0x06),
+            CLUSTER_LEVEL_CONTROL => matches!(cmd_id, 0x04..=0x06),
             _ => false,
         }
     }
@@ -924,7 +924,7 @@ impl StormShaper {
         let cmd_id = payload[2];
         match cluster_id {
             CLUSTER_ON_OFF => matches!(cmd_id, 0x00 | 0x01 | 0x02 | 0x40 | 0x41 | 0x42),
-            CLUSTER_LEVEL_CONTROL => matches!(cmd_id, 0x04 | 0x05 | 0x06),
+            CLUSTER_LEVEL_CONTROL => matches!(cmd_id, 0x04..=0x06),
             _ => false,
         }
     }

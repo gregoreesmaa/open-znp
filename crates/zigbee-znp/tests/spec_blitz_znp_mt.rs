@@ -351,11 +351,7 @@ fn mt_frame_embedded_sof_0xfe_inside_corrupted_payload_resync() {
     outer_payload.extend_from_slice(&inner_wire);
     outer_payload.extend_from_slice(&[0x33, 0x44, 0x55]); // total 10 bytes
 
-    let mut stream = Vec::new();
-    stream.push(SOF);
-    stream.push(outer_payload.len() as u8);
-    stream.push(0x21);
-    stream.push(0x01);
+    let mut stream = vec![SOF, outer_payload.len() as u8, 0x21, 0x01];
     stream.extend_from_slice(&outer_payload);
     // Deliberately corrupt FCS of outer frame
     let bad_fcs = compute_fcs(outer_payload.len() as u8, 0x21, 0x01, &outer_payload) ^ 0xFF;

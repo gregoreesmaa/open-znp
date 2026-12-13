@@ -107,6 +107,7 @@ fn build_mac_data_psdu(
     psdu[..len].to_vec()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_data_frame<'a>(
     app_id: GpAppId,
     security_level: GpSecurityLevel,
@@ -948,6 +949,7 @@ fn gp_official_csa_vectors_appid0_shared_key_sec2_and_sec3() {
 #[test]
 fn gp_official_csa_vectors_appid0_individual_key_sec2_and_sec3() {
     // 14-0563-19 §A.1.5.6.3 (p. 56): AppID=0b000, Individual Key (SecurityKey = 0b1).
+    #[allow(clippy::type_complexity)]
     let vectors: &[(&str, GpSecurityLevel, GpDirection, bool, u8, &[u8], &[u8])] = &[
         (
             "A.1.5.6.3.1 incoming Sec2",

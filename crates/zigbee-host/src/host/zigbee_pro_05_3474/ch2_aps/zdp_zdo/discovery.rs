@@ -284,7 +284,7 @@ impl ZigbeeHost {
         if child_state_changed {
             self.addr_table_dirty = true;
         }
-        return Ok(Some((HostEvent::DeviceAnnounced(annce), None)));
+        Ok(Some((HostEvent::DeviceAnnounced(annce), None)))
     }
 
     #[cold]

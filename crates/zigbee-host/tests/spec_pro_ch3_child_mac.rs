@@ -21,6 +21,7 @@
 //!    address; `Disassociation Notification` (`0x03`) removes the direct child.
 
 #![forbid(unsafe_code)]
+#![allow(clippy::doc_lazy_continuation)]
 
 use ieee802154_core::frame::{
     build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
@@ -157,6 +158,7 @@ fn build_assoc_req(ext_addr: u64, capability: u8, seq: u8) -> Vec<u8> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_secured_nwk_rx(
     mac_src: u16,
     nwk_src: u16,

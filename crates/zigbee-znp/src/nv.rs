@@ -139,7 +139,7 @@ pub trait NvStore {
     /// Returns `Ok(Some(len))` when present, `Ok(None)` when definitely absent,
     /// or `Err(())` on transient storage/I/O errors so mutating commands can
     /// fail closed rather than treating an I/O error as "not found".
-    #[must_use]
+    #[allow(clippy::result_unit_err)]
     fn try_len(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Result<Option<usize>, ()> {
         Ok(self.len(sys_id, item_id, sub_id))
     }

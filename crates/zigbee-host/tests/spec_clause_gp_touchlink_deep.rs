@@ -121,6 +121,7 @@ fn build_mac_psdu(
     psdu[..len].to_vec()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gp_data_frame<'a>(
     app_id: GpAppId,
     security_level: GpSecurityLevel,
@@ -3096,7 +3097,7 @@ fn tl_host_tx_invalid_addr_modes_0x00_and_0x04_to_0xff_all_rejected() {
     // build_interpan_spinel_into only supports addr modes 0x01 (Group), 0x02 (Short/Bcast), 0x03 (Extended).
     let mut host = make_host();
     let mut out = [0u8; 160];
-    for mode in (0u8..=255).filter(|m| !matches!(m, 0x01 | 0x02 | 0x03)) {
+    for mode in (0u8..=255).filter(|m| !matches!(m, 0x01..=0x03)) {
         assert_eq!(
             host.build_interpan_spinel_into(
                 0xFFFF,

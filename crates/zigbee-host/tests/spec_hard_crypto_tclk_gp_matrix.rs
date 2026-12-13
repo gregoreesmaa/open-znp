@@ -1218,8 +1218,8 @@ fn tclk_timeouts_eviction_frame_type_across_all_three_topologies() {
 // ============================================================================
 
 /// `05-3474-23` §4.4.11.2 / §4.6.3.2 / §4.7.3:
-/// Multi-actor adversarial harness (TC + Global-Key HA1.2 Router A + Unique-Key Z3.0 Router B
-/// + Victim Z3.0 device V + Verified Z3.0 device W).
+/// Multi-actor adversarial harness (TC, Global-Key HA1.2 Router A, Unique-Key Z3.0 Router B,
+/// Victim Z3.0 device V, and Verified Z3.0 device W).
 /// Verifies that spoofed `Update-Device(StandardUnsecuredJoin | TrustCenterRejoin | DeviceLeft)`
 /// with new short or colliding verified-TCLK short NEVER wipes V's verified TCLK, FCs, or
 /// `short_to_ieee` until V proves TCLK possession.

@@ -992,7 +992,7 @@ fn stream_raw_tx_decoder_partial_metadata_0_to_15_bytes_defaults() {
         assert_eq!(m.channel, if tail_len >= 1 { 20 } else { 0 });
         assert_eq!(m.max_csma_backoffs, if tail_len >= 2 { 5 } else { 4 });
         assert_eq!(m.max_frame_retries, if tail_len >= 3 { 2 } else { 3 });
-        assert_eq!(m.csma_ca_enabled, if tail_len >= 4 { false } else { true });
+        assert_eq!(m.csma_ca_enabled, tail_len < 4);
         assert_eq!(m.is_header_updated, tail_len >= 5);
         assert_eq!(m.is_a_retransmit, tail_len >= 6);
         assert_eq!(m.is_security_processed, tail_len >= 7);
@@ -2743,9 +2743,9 @@ fn e2e_mt_gp_notification_rssi_0dbm_minus110_plus8_and_none_0xff() {
     // rssi_6bit = (rssi.clamp(-109, 8) + 110) / 2, None -> 0xFF.
     let mut ncp = build_ready_ncp(true, TEST_CHANNEL);
     let cases: &[(Option<i8>, u8, u8)] = &[
-        (Some(0), 100, (3 << 6) | (((0i16 + 110) / 2) as u8)), // 0 dBm -> LQI 255 -> lqi_2bit=3, rssi_6bit=55
-        (Some(-110), 100, (0 << 6) | (((-109i16 + 110) / 2) as u8)), // -110 clamped to -109 -> LQI 0 -> lqi_2bit=0, rssi_6bit=0
-        (Some(-109), 100, (0 << 6) | 0),
+        (Some(0), 100, (3 << 6) | (110u8 / 2)), // 0 dBm -> LQI 255 -> lqi_2bit=3, rssi_6bit=55
+        (Some(-110), 100, ((-109i16 + 110) / 2) as u8), // -110 clamped to -109 -> LQI 0 -> lqi_2bit=0, rssi_6bit=0
+        (Some(-109), 100, 0),
         (
             Some(-60),
             100,

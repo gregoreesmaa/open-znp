@@ -54,7 +54,7 @@ impl StormShaper {
                         CLUSTER_ON_OFF => {
                             matches!(u.payload[2], 0x00 | 0x01 | 0x02 | 0x40 | 0x41 | 0x42)
                         }
-                        CLUSTER_LEVEL_CONTROL => matches!(u.payload[2], 0x04 | 0x05 | 0x06),
+                        CLUSTER_LEVEL_CONTROL => matches!(u.payload[2], 0x04..=0x06),
                         _ => false,
                     }
             })

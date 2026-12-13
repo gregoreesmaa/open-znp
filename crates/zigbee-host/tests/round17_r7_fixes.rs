@@ -849,8 +849,10 @@ fn r7_g4_1_to_g4_5_storm_shaper_coalesce_purge_priority_inflight_and_fallback() 
     );
 
     // G4-5: When pending_groupcasts is full, coalescing breaks out and falls back to paced unicasts.
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_broadcast_queue = 1;
+    let cfg = StormShaperConfig {
+        max_broadcast_queue: 1,
+        ..StormShaperConfig::default()
+    };
     let mut shaper_f = StormShaper::new(cfg);
     shaper_f.register_group(0x2001, [0x5001, 0x5002]);
     shaper_f.register_group(0x2002, [0x5003, 0x5004]);

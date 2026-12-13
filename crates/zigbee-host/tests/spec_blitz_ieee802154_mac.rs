@@ -381,7 +381,7 @@ fn mac_fcf_all_boolean_flags_bit_positions_and_roundtrip() {
         assert_eq!((raw & (1 << 4)) != 0, fp);
         assert_eq!((raw & (1 << 5)) != 0, ar);
         assert_eq!((raw & (1 << 6)) != 0, pic);
-        assert_eq!((raw & (1 << 7)) != 0, false, "bit 7 reserved must be 0");
+        assert_eq!((raw & (1 << 7)), 0, "bit 7 reserved must be 0");
         assert_eq!((raw & (1 << 8)) != 0, sns);
         assert_eq!((raw & (1 << 9)) != 0, iep);
         let parsed = FrameControl::from_u16(raw).expect("roundtrip FCF must parse");
@@ -1433,6 +1433,7 @@ fn assoc_request_allocate_address_zero_assigns_0xfffe_per_ieee_802154_7_5_2() {
 #[test]
 fn assoc_request_annex_d4_table_d1_all_four_addressing_variants() {
     // Zigbee PRO R23.1 Annex D.4 Table D-1: ALL 4 addressing variants SHALL be recognized.
+    #[allow(clippy::type_complexity)]
     let variants: &[(
         &str,
         bool,        // pan_id_compression
@@ -1907,6 +1908,7 @@ fn data_request_short_and_extended_src_addr_both_deliver_indirect_frames() {
 #[test]
 fn data_request_annex_d4_table_d2_all_four_addressing_variants() {
     // Zigbee PRO R23.1 Annex D.4 Table D-2: all 4 addressing variants for Data Request
+    #[allow(clippy::type_complexity)]
     let variants: &[(&str, bool, Option<u16>, Addr, Option<u16>)] = &[
         (
             "Table D-2 #1: DstPAN=PAN, Dst=0x0000, SrcPAN=0xFFFF, pic=0",

@@ -518,7 +518,7 @@ impl ZigbeeHost {
         if removed_indirect && self.indirect_tx_len(device_ieee) == 0 {
             self.push_src_match_remove_immediate(device_ieee);
         }
-        return Ok((
+        Ok((
             HostEvent::RejoinResponded {
                 device_ieee,
                 assigned_short,
@@ -526,7 +526,7 @@ impl ZigbeeHost {
                 secured: false,
             },
             None,
-        ));
+        ))
     }
 
     /// Handle a NWK-secured `Rejoin Request` (`0x06`) per `05-3474-23` §3.6.1.4.2.
@@ -696,10 +696,9 @@ impl ZigbeeHost {
                 || self.indirect_tx_len(device_ieee) == 0
                 || is_denied
                 || mac_dst != assigned_short;
-            let allow_tx = if !should_enqueue_denied_sleepy {
-                false
-            } else if needs_immediate_headroom
-                && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+            let allow_tx = if !should_enqueue_denied_sleepy
+                || (needs_immediate_headroom
+                    && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8))
             {
                 false
             } else if self.secured_rejoin_reply_window_count > 0
@@ -757,7 +756,7 @@ impl ZigbeeHost {
         if removed_indirect && self.indirect_tx_len(device_ieee) == 0 {
             self.push_src_match_remove_immediate(device_ieee);
         }
-        return Ok((
+        Ok((
             HostEvent::RejoinResponded {
                 device_ieee,
                 assigned_short,
@@ -765,7 +764,7 @@ impl ZigbeeHost {
                 secured: true,
             },
             None,
-        ));
+        ))
     }
 
     pub(in crate::host) fn record_pending_rejoin_sleepy(&mut self, device_ieee: u64, now_us: u64) {

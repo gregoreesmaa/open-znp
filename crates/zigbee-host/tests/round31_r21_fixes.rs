@@ -422,9 +422,11 @@ fn r21_z3_2_and_z11_5_indirect_src_match_and_pending_join_cap() {
 /// - `purge_device` clamps already-expired in-flight timeout to `last_unicast_tx_us + unicast_pacing_us`.
 #[test]
 fn r21_z4_1_and_z4_2_storm_shaper_barriers_and_timeout_clamp() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.unicast_pacing_us = 10_000;
-    cfg.aps_ack_timeout_us = 500_000;
+    let cfg = StormShaperConfig {
+        unicast_pacing_us: 10_000,
+        aps_ack_timeout_us: 500_000,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let short = 0x2201u16;

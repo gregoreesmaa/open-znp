@@ -1397,6 +1397,7 @@ impl NeighborTable {
         }; LINK_STATUS_MAX_ENTRIES];
         let mut count = 0usize;
         let mut replaced = false;
+        #[allow(clippy::type_complexity)]
         let mut worst_cached: Option<(usize, (u8, u8, core::cmp::Reverse<u8>, u16))> = None;
 
         for entry in &self.entries {
@@ -1862,7 +1863,7 @@ pub fn parse_link_status_cmd(bytes: &[u8]) -> Result<(bool, bool, Vec<LinkStatus
     let last_frame = (opts & (1 << 6)) != 0;
     let body = bytes.get(2..2 + count * 3).ok_or(NwkError::TooShort)?;
     let mut entries = Vec::with_capacity(count);
-    for chunk in body.chunks_exact(3) {
+    for chunk in body.as_chunks::<3>().0 {
         let neighbor_addr = u16::from_le_bytes([chunk[0], chunk[1]]);
         let cost = chunk[2];
         entries.push(LinkStatusEntry {
@@ -1887,7 +1888,7 @@ pub fn find_link_status_entry_for_addr(
     }
     let count = (bytes[1] & 0x1F) as usize;
     let body = bytes.get(2..2 + count * 3).ok_or(NwkError::TooShort)?;
-    for chunk in body.chunks_exact(3) {
+    for chunk in body.as_chunks::<3>().0 {
         let neighbor_addr = u16::from_le_bytes([chunk[0], chunk[1]]);
         if neighbor_addr == target {
             let cost = chunk[2];
@@ -1936,7 +1937,7 @@ pub fn parse_route_record_cmd_into(
     let body = bytes
         .get(2..2 + relay_count * 2)
         .ok_or(NwkError::TooShort)?;
-    for (slot, chunk) in out[..relay_count].iter_mut().zip(body.chunks_exact(2)) {
+    for (slot, chunk) in out[..relay_count].iter_mut().zip(body.as_chunks::<2>().0) {
         *slot = u16::from_le_bytes([chunk[0], chunk[1]]);
     }
     Ok(relay_count)
@@ -2371,7 +2372,7 @@ pub fn parse_network_report_cmd(bytes: &[u8]) -> Result<NetworkReportCmd, NwkErr
     let needed = 10 + count * 2;
     let body = bytes.get(10..needed).ok_or(NwkError::TooShort)?;
     let mut pan_ids = Vec::with_capacity(count);
-    for chunk in body.chunks_exact(2) {
+    for chunk in body.as_chunks::<2>().0 {
         pan_ids.push(u16::from_le_bytes([chunk[0], chunk[1]]));
     }
     Ok(NetworkReportCmd {

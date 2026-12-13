@@ -94,6 +94,7 @@ impl ZigbeeHost {
 
     #[cold]
     #[inline(never)]
+    #[allow(clippy::type_complexity)]
     fn build_zdo_reply_spinel_inner(
         &mut self,
         rx_ctx: crate::host::RxContext,

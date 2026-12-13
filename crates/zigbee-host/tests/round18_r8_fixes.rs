@@ -3,7 +3,7 @@
 //! Covers:
 //! - H4-1: `enqueue_unicast_with_options` prunes only semantically superseded coalescer entries
 //! - H4-2: Non-coalesceable state-mutating groupcasts (`Toggle`/`OnWithTimedOff`/`MoveWithOnOff`/`StepWithOnOff`)
-//!         oppose coalescing and invalidate `known_light_states` / `pending_verifications` on emission
+//!   oppose coalescing and invalidate `known_light_states` / `pending_verifications` on emission
 //! - H4-3: Full `broadcast_queue` rejection does not mutate `pending_groupcasts`
 //! - H5-1: `purge_device_state` with stale `short_addr` does not clobber another device's APS frag slot
 //! - H5-2: `export_aps_link_key_table_slice` saturates `2 + cap * 5` without overflow

@@ -61,6 +61,7 @@ fn form_ncp() -> (ZigbeeNcp<InMemoryNvStore>, u16, [u8; 16]) {
     (ncp, pan_id, key)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_rf_nwk_spinel(
     pan_id: u16,
     nwk_key: &[u8; 16],

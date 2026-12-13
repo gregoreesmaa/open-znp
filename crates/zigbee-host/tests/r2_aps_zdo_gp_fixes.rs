@@ -546,10 +546,12 @@ fn b2_s11_aps_fragmentation_security_isolation_dup_and_block0_reject() {
 
 #[test]
 fn b2_storm_shaper_group_safety_dedup_guards_and_zcl_supersession() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.coalesce_window_us = 10_000;
-    cfg.unicast_pacing_us = 1_000;
-    cfg.state_ttl_us = 60_000_000;
+    let cfg = StormShaperConfig {
+        coalesce_window_us: 10_000,
+        unicast_pacing_us: 1_000,
+        state_ttl_us: 60_000_000,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
     shaper.register_group(0x0010, [0x1001, 0x1002, 0x1003]);
 

@@ -33,7 +33,7 @@ use crate::nwk::{
 impl ZigbeeHost {
     /// Process an incoming IEEE 802.15.4 Data frame carrying a Zigbee PRO NWK frame
     /// (`05-3474-23` §3.2–3.4), dispatching NWK commands or handing off to APS (`ch2_aps`).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub(in crate::host) fn handle_nwk_data_frame_rx(
         &mut self,
         mac: &ParsedFrame<'_>,
@@ -794,7 +794,7 @@ impl ZigbeeHost {
 
     #[cold]
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn handle_nwk_fc_replay_or_rejoin_reset(
         &mut self,
         nwk_header: &NwkHeader,
@@ -953,7 +953,7 @@ impl ZigbeeHost {
 
     #[cold]
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn check_orphan_end_device_initiator(
         &mut self,
         nwk_header: &NwkHeader,

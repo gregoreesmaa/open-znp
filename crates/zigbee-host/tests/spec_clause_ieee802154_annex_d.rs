@@ -4,17 +4,17 @@
 //! Covers every untested clause, table row, bitfield combination, edge-of-edge-case, and error
 //! branch across:
 //! - Section 1: IEEE 802.15.4-2015 §7.2–§7.3 MAC FCF, Reserved Bits/Modes, Seq Suppression,
-//!              PAN ID Compression (Legacy + Table 7-2), Header Prefix, Imm-Ack & Enh-Ack.
+//!   PAN ID Compression (Legacy + Table 7-2), Header Prefix, Imm-Ack & Enh-Ack.
 //! - Section 2: IEEE 802.15.4-2015 §7.4 Header IEs & Payload IEs (`0x1A` CSL, `0x7E` HT1,
-//!              `0x7F` HT2, malformed lengths, bit 15 type bit, 127-byte PSDU boundary, Annex D.11 EBR).
+//!   `0x7F` HT2, malformed lengths, bit 15 type bit, 127-byte PSDU boundary, Annex D.11 EBR).
 //! - Section 3: IEEE 802.15.4-2015 §9.4 MAC Auxiliary Security Header (all 8 Security Levels ×
-//!              all 4 KeyIdModes × FC Suppression × ASN-in-Nonce × v2003/v2006/v2015 × CCM*).
+//!   all 4 KeyIdModes × FC Suppression × ASN-in-Nonce × v2003/v2006/v2015 × CCM*).
 //! - Section 4: IEEE 802.15.4-2015 §7.5 Every MAC Command ID (`0x01..=0x09` + reserved `0x00`,
-//!              `0x0A..=0xFF`) with `min-1`, `min`, `min+1`, `max` lengths & capability/reason/status.
+//!   `0x0A..=0xFF`) with `min-1`, `min`, `min+1`, `max` lengths & capability/reason/status.
 //! - Section 5: Zigbee PRO `05-3474-23` R23.1 Annex D.1–D.10 exact constraints (D.2 status codes,
-//!              D.4 Tables D-1/D-2/D-3, D.5 aMaxMACFrameSize, D.6 Frame Version 0, D.7 Beaconing,
-//!              channels 11..=26 vs 0..=10 & 27..=255, PAN IDs `0x0000`/`0xFFFE`/`0xFFFF`,
-//!              indirect TX persistence boundary, Spinel metadata & IID isolation).
+//!   D.4 Tables D-1/D-2/D-3, D.5 aMaxMACFrameSize, D.6 Frame Version 0, D.7 Beaconing,
+//!   channels 11..=26 vs 0..=10 & 27..=255, PAN IDs `0x0000`/`0xFFFE`/`0xFFFF`,
+//!   indirect TX persistence boundary, Spinel metadata & IID isolation).
 
 #![forbid(unsafe_code)]
 
@@ -3793,7 +3793,7 @@ fn annex_d7_beacon_payload_extra_trailing_bytes_and_bitfield_isolation() {
     let mut raw = [0u8; 18];
     raw[0] = 0x00;
     raw[1] = 0x22;
-    raw[2] = 0b1_0101_1_11; // end_dev=1, depth=5, router=1, reserved bits 0..1 = 0b11
+    raw[2] = 0b1010_1111; // end_dev=1, depth=5, router=1, reserved bits 0..1 = 0b11
     raw[3..11].copy_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_le_bytes());
     raw[11..14].copy_from_slice(&[0x01, 0x02, 0x03]);
     raw[14] = 0x99;

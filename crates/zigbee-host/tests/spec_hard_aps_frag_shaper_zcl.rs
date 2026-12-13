@@ -2497,8 +2497,10 @@ fn storm_shaper_differential_non_coalesceable_zero_drops_and_exact_ordering() {
 
 #[test]
 fn storm_shaper_next_wakeup_us_never_misses_due_event_or_busy_spins_across_all_gears() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.verification_sweep_enabled = true;
+    let cfg = StormShaperConfig {
+        verification_sweep_enabled: true,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
     shaper.register_group(0x1001, [0x2001, 0x2002, 0x2003]);
 

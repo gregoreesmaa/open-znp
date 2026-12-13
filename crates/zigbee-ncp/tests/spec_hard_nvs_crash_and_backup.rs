@@ -160,6 +160,7 @@ impl CrashJournalNvStore {
     /// Reconstruct NV state immediately before op `op_idx`, then apply a torn write of op `op_idx`:
     /// - If `truncate` is true and value length > 1, truncates to half length.
     /// - Otherwise bit-flips a byte in the written value.
+    ///
     /// Returns `None` if op `op_idx` is a delete or empty write.
     fn fork_torn_at(&self, op_idx: usize, truncate: bool) -> Option<Self> {
         let op = self.journal.get(op_idx)?;
@@ -320,9 +321,7 @@ impl GlobalNonceUniquenessOracle {
             };
 
             let nwk_payload_storage: Vec<u8>;
-            let aps_slice: &[u8];
-
-            if nwk_hdr.frame_ctrl.security {
+            let aps_slice: &[u8] = if nwk_hdr.frame_ctrl.security {
                 let Ok((aux, _aux_len)) = NwkAuxSecHeader::parse(&mac.payload[nwk_hdr_len..])
                 else {
                     continue;
@@ -359,10 +358,10 @@ impl GlobalNonceUniquenessOracle {
                     context,
                 );
                 nwk_payload_storage = decrypted.unwrap();
-                aps_slice = &nwk_payload_storage;
+                &nwk_payload_storage
             } else {
-                aps_slice = &mac.payload[nwk_hdr_len..];
-            }
+                &mac.payload[nwk_hdr_len..]
+            };
 
             // If NWK Data frame carries an APS-secured frame, also inspect the APS nonce!
             if nwk_hdr.frame_ctrl.frame_type == zigbee_host::nwk::NwkFrameType::Data {
@@ -519,6 +518,7 @@ fn wrap_stream_raw_rx(psdu: &[u8]) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_encrypted_zcl_psdu(
     pan_id: u16,
     src_short: u16,
@@ -1205,11 +1205,12 @@ fn area1_crash_journal_every_write_and_torn_write_nonce_uniqueness() {
 
     // 4. Green Power RX (register GP key via GP_SEC_RSP, inject encrypted GP frame, flush).
     now_us += 100_000;
-    let mut gp_sec_rsp = Vec::new();
-    gp_sec_rsp.push(0x00); // Status = GP_SEC_RSP_MATCH
-    gp_sec_rsp.push(0x00); // dGPStubHandle
-    gp_sec_rsp.push(0x00); // Endpoint
-    gp_sec_rsp.push(0x00); // AppId = SrcId
+    let mut gp_sec_rsp = vec![
+        0x00, // Status = GP_SEC_RSP_MATCH
+        0x00, // dGPStubHandle
+        0x00, // Endpoint
+        0x00, // AppId = SrcId
+    ];
     gp_sec_rsp.extend_from_slice(&gp_src_id.to_le_bytes()); // SrcId
     gp_sec_rsp.extend_from_slice(&[0u8; 4]); // IEEE high padding (8-byte field in GP_SEC_RSP)
     gp_sec_rsp.push(0x02); // SecurityLevel = EncMic32 (2)

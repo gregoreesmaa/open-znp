@@ -561,7 +561,7 @@ fn mm3_1_unique_tclk_update_device_no_ack_keeps_aps_fc() {
     aad.extend_from_slice(&hdr);
     aad.extend_from_slice(&aux_aad);
     let nonce = build_zigbee_nonce(rtr_ieee, 25, sec_ctrl_aad);
-    let mut ct = upd.clone();
+    let mut ct = upd;
     let mut mic = [0u8; 4];
     let mic_len = ccm_star_encrypt(
         &rtr_key,

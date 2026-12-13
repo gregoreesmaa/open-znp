@@ -252,9 +252,11 @@ fn i4_1_priority_groupcast_does_not_overtake_group_state_mutation() {
 
 #[test]
 fn i4_2_enqueue_coalesced_groupcast_prechecks_capacity_before_mutating() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.coalesce_window_us = 10_000;
-    cfg.max_broadcast_queue = 1;
+    let cfg = StormShaperConfig {
+        coalesce_window_us: 10_000,
+        max_broadcast_queue: 1,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
     shaper.register_group(0x1001, [0x2001, 0x2002]);
     shaper.register_group(0x1002, [0x2003, 0x2004]);

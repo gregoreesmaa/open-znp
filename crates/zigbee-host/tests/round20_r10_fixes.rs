@@ -241,8 +241,10 @@ fn j4_1_next_wakeup_skips_groupcast_blocked_by_toggle_mutation() {
 
 #[test]
 fn j4_2_broadcast_coalescing_respects_group_mutation_barrier() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_broadcast_queue = 3;
+    let cfg = StormShaperConfig {
+        max_broadcast_queue: 3,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
     let now_us = 1_000_000u64;
 
@@ -597,7 +599,9 @@ fn j7_2_s12_3_roamed_child_seeds_route_and_assoc_dev_page_is_sorted() {
             let num_assoc = zdo[12] as usize;
             assert_eq!(num_assoc, 3);
             let shorts: Vec<u16> = zdo[14..14 + num_assoc * 2]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             assert_eq!(shorts, vec![0x1111, 0x4444, 0x5555]);

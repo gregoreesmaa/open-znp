@@ -136,7 +136,6 @@ impl ZigbeeHost {
 
     /// Validate a Zigbee 3.0 Install Code (with 2-byte CRC-16) and register its derived
     /// 16-byte preconfigured Trust Center Link Key for `device_ieee` (`13-0402-13` §10.1).
-    #[must_use]
     pub fn register_install_code(
         &mut self,
         device_ieee: u64,
@@ -442,9 +441,7 @@ impl ZigbeeHost {
 
     pub(in crate::host) fn generate_tclk(&mut self, device_ieee: u64) -> Option<[u8; 16]> {
         const DOMAIN: &[u8; 14] = b"ZIGBEE_TCLK_V1";
-        if self.tclk_rng_seed.is_none() {
-            return None;
-        }
+        self.tclk_rng_seed.as_ref()?;
         let current_key = Zeroizing::new(*self.device_link_key_ref(device_ieee));
         let seed = self.tclk_rng_seed.as_ref()?;
         let ieee_le = device_ieee.to_le_bytes();
@@ -727,6 +724,7 @@ impl ZigbeeHost {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
     fn handle_tclk_verify_key_inner(
         &mut self,
         src_short: u16,
@@ -1059,12 +1057,12 @@ impl ZigbeeHost {
             let has_custom = self
                 .device_custom_link_key_ref(aps_originator_ieee)
                 .is_some();
-            if use_initial_join_key && !self.install_code_keys.contains_key(&aps_originator_ieee) {
-                if self.join_uses_install_code_key
-                    || (!self.is_permit_join_open(now_us) && !has_pending_join_timeout)
-                {
-                    return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
-                }
+            if use_initial_join_key
+                && !self.install_code_keys.contains_key(&aps_originator_ieee)
+                && (self.join_uses_install_code_key
+                    || (!self.is_permit_join_open(now_us) && !has_pending_join_timeout))
+            {
+                return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
             }
             if !has_custom
                 && (self.join_uses_install_code_key

@@ -845,16 +845,14 @@ impl StormShaper {
                 }
                 _ => return,
             },
-            CLUSTER_COLOR_CONTROL => {
-                if ColorSubKind::from_cmd_id(cmd_id).is_some() && !self.pending_zcl.is_empty() {
-                    self.pending_zcl.retain(|(addr, _, cmd)| {
-                        !(*addr == dst_addr
-                            && cmd.cluster_id == CLUSTER_COLOR_CONTROL
-                            && Self::zcl_cmd_supersedes(CLUSTER_COLOR_CONTROL, cmd_id, cmd.cmd_id))
-                    });
-                } else {
-                    return;
-                }
+            CLUSTER_COLOR_CONTROL
+                if ColorSubKind::from_cmd_id(cmd_id).is_some() && !self.pending_zcl.is_empty() =>
+            {
+                self.pending_zcl.retain(|(addr, _, cmd)| {
+                    !(*addr == dst_addr
+                        && cmd.cluster_id == CLUSTER_COLOR_CONTROL
+                        && Self::zcl_cmd_supersedes(CLUSTER_COLOR_CONTROL, cmd_id, cmd.cmd_id))
+                });
             }
             _ => return,
         }

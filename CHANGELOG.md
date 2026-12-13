@@ -4,6 +4,18 @@ All notable changes to `zigbee-host` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-13
+
+Five rounds of spec-verified performance, RAM, and binary-size optimizations across all four workspace crates (all 5/5 independent specification auditors clean across every round).
+
+### Changed
+- **Zero runtime `BTreeMap`s in `zigbee-host` & `zigbee-ncp`:** Eliminated 14+ runtime `BTreeMap`s in favor of compact flat arrays, SOA tables, and bitmask-indexed fixed-capacity structures, cutting heap fragmentation, allocation traffic, and code size.
+- **SWAR HDLC-Lite codec (`ieee802154-core`):** 32-bit and 64-bit SWAR fast paths for HDLC byte-stuffing/unstuffing and frame scanning.
+- **SOA bitmask tables:** Compact Structure-of-Arrays + bitmask occupancy tables for `ApsDupTable`, Green Power replay/key tables (`green_power.rs`), and device/routing state, plus `u8` export indices.
+- **Lazy `aps_frag_slots`:** Deferred allocation of APS fragmentation reassembly buffers until first fragmented frame arrival.
+- **Zero-copy `MtFrameDecoder` & `FrameQueue` (`zigbee-znp`):** Eliminated intermediate frame copies on ZNP ingress/egress, plus ZNP NV read-miss and network-form fast paths.
+- **Niche packing (`zigbee-ncp`):** Packed enum/option layouts and reduced per-slot memory footprint across NCP state tables.
+
 ## [0.1.0] - 2026-12-13
 
 Initial public release of the clean-room `#![no_std]` Rust Zigbee 3.0 coordinator and Z-Stack 3.x.0 ZNP Network Co-Processor (NCP) stack for OpenThread Multi-IID Spinel (`IID 1`).

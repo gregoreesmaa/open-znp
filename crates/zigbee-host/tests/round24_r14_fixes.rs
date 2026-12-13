@@ -674,8 +674,10 @@ fn n4_1_ungrouped_fast_path_cancels_cross_cluster_before_enqueue_and_respects_ba
     //    (a) Full with unrelated lights => returns false without mutating queue.
     //    (b) Full with [OnOff::On, MoveToLevelWithOnOff(200)] for same light => Off frees slot and succeeds.
     {
-        let mut cfg = StormShaperConfig::default();
-        cfg.max_unicast_queue = 2;
+        let cfg = StormShaperConfig {
+            max_unicast_queue: 2,
+            ..StormShaperConfig::default()
+        };
         let mut shaper = StormShaper::new(cfg);
         assert!(shaper.enqueue_light_on_off(0x2001, true, 1_000));
         assert!(shaper.enqueue_light_on_off(0x2002, true, 1_000));
@@ -685,8 +687,10 @@ fn n4_1_ungrouped_fast_path_cancels_cross_cluster_before_enqueue_and_respects_ba
         assert!(!shaper.enqueue_light_zcl(light, 1, level_cmd(200), 2_000));
         assert_eq!(shaper.queued_unicast_count(), 2);
 
-        let mut cfg2 = StormShaperConfig::default();
-        cfg2.max_unicast_queue = 2;
+        let cfg2 = StormShaperConfig {
+            max_unicast_queue: 2,
+            ..StormShaperConfig::default()
+        };
         let mut shaper2 = StormShaper::new(cfg2);
         assert!(shaper2.enqueue_light_on_off(light, true, 1_000));
         assert!(shaper2.enqueue_light_zcl(light, 1, level_cmd(200), 2_000));

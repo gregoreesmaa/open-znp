@@ -374,7 +374,7 @@ fn m4_2_ungrouped_fast_path_full_queue_preserves_prior_unicasts_and_state() {
 
     // Part A: `enqueue_light_on_off` ungrouped fast-path when queue is full and nothing can be
     // cancelled or superseded (`On` does not cancel `MoveToLevelWithOnOff(128)`).
-    let mut shaper = StormShaper::new(cfg.clone());
+    let mut shaper = StormShaper::new(cfg);
     let now = 1_000_000;
     let level_cmd = CoalescedZclCmd {
         cluster_id: CLUSTER_LEVEL_CONTROL,

@@ -549,7 +549,6 @@ const DEV_FLAG_HAS_APS_FC: u8 = 1 << 1;
 /// EUI-64 (`extended_nonce = true` unicast, `AssociationResponse`, `RejoinResponse`, direct
 /// `Transport-Key`) to this peer (or its `Link Status` reported `0x0000` with `outgoing_cost > 0`).
 const DEV_FLAG_SENT_EXT_NONCE: u8 = 1 << 2;
-/// Maximum number of expanded per-device custom TCLK AES-128 ciphers cached in SRAM.
 
 /// Maximum concurrent APS fragmented RX reassembly transactions (`#![no_std]` fixed capacity).
 pub(in crate::host) const APS_FRAG_MAX_SLOTS: usize = 4;
@@ -1149,6 +1148,7 @@ impl DeviceRecord {
 pub struct ZigbeeHost {
     config: ZigbeeHostConfig,
     nwk_cipher: Aes128,
+    #[allow(clippy::type_complexity)]
     prev_network_key: Option<Box<(u8, Zeroizing<[u8; 16]>, Aes128)>>,
     prev_nwk_incoming_fc: SmallSortedMap<u64, u32>,
     shaper: Box<StormShaper>,

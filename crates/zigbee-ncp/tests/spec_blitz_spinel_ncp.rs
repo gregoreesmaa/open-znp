@@ -3379,7 +3379,7 @@ fn mg24_reset_during_interpan_scan_reemits_interpan_or_network_channel_cleanly()
                 .then(|| f.payload.first().copied())
                 .flatten()
         })
-        .last();
+        .next_back();
     // MG24 reset recovery intentionally restores the coordinator's home network channel (15)
     // so an unexpected radio reset during an Inter-PAN scan cannot strand the coordinator off-network.
     assert_eq!(

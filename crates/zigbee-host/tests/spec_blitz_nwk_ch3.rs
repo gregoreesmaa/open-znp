@@ -370,9 +370,7 @@ fn nwk_fcf_frame_types_0_to_3_matrix() {
     // Table 3-52: 0b00=Data, 0b01=Command, 0b10=Reserved, 0b11=Inter-PAN
     let base_ver = (NWK_PROTOCOL_VERSION_PRO as u16) << 2;
     assert_eq!(
-        NwkFrameControl::from_u16(base_ver | 0b00)
-            .unwrap()
-            .frame_type,
+        NwkFrameControl::from_u16(base_ver).unwrap().frame_type,
         NwkFrameType::Data
     );
     assert_eq!(
@@ -426,9 +424,7 @@ fn nwk_fcf_discover_route_all_4_values() {
     // Table 3-53: 0x00 = Suppress, 0x01 = Enable, 0x02 & 0x03 = Reserved.
     let base = (NWK_PROTOCOL_VERSION_PRO as u16) << 2;
     assert_eq!(
-        NwkFrameControl::from_u16(base | (0 << 6))
-            .unwrap()
-            .discover_route,
+        NwkFrameControl::from_u16(base).unwrap().discover_route,
         NwkDiscoverRoute::Suppress
     );
     assert_eq!(

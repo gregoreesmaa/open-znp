@@ -302,7 +302,9 @@ fn s12_1_s12_4_zdo_ieee_addr_sorted_and_src_rtg_ind_zero_alloc() {
     assert_eq!(ieee_rsp.payload[0], 0x00);
     assert_eq!(ieee_rsp.payload[12], 3);
     let assoc: Vec<u16> = ieee_rsp.payload[13..19]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     assert_eq!(assoc, vec![0x1001, 0x2002, 0x4004]);
@@ -372,7 +374,9 @@ fn s12_1_s12_4_zdo_ieee_addr_sorted_and_src_rtg_ind_zero_alloc() {
     );
     assert_eq!(src_rtg.payload[2], 2);
     let relays: Vec<u16> = src_rtg.payload[3..7]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     assert_eq!(relays, vec![0x2002, 0x1001]);

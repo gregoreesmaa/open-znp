@@ -171,9 +171,11 @@ fn decode_tx_nwk(spinel_raw: &[u8]) -> Option<(Addr, NwkHeader, Vec<u8>)> {
 
 #[test]
 fn ee5_1_onoff_not_reordered_after_level_or_color_control() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.unicast_pacing_us = 10_000;
-    cfg.aps_ack_timeout_us = 500_000;
+    let cfg = StormShaperConfig {
+        unicast_pacing_us: 10_000,
+        aps_ack_timeout_us: 500_000,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let short = 0x2201u16;
@@ -260,9 +262,11 @@ fn ee5_1_onoff_not_reordered_after_level_or_color_control() {
 
 #[test]
 fn ee5_2_move_to_level_with_on_off_single_pass_cancels_level_and_opposing_on_off() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.unicast_pacing_us = 10_000;
-    cfg.aps_ack_timeout_us = 500_000;
+    let cfg = StormShaperConfig {
+        unicast_pacing_us: 10_000,
+        aps_ack_timeout_us: 500_000,
+        ..StormShaperConfig::default()
+    };
 
     // Test both passthrough (not in group) and coalesced (in group) paths.
     for in_group in [false, true] {

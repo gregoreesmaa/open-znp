@@ -55,6 +55,7 @@ fn wrap_stream_raw_rx(psdu: &[u8]) -> Vec<u8> {
     buf
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_nwk_rx_spinel(
     mac_src: u16,
     nwk_src: u16,
@@ -130,8 +131,10 @@ fn extract_stream_raw_psdus(frames: &[Vec<u8>]) -> Vec<Vec<u8>> {
 /// in both `unicast_queue` and `in_flight`, while an existing `DDR == 0` entry remains protected.
 #[test]
 fn r18_r4_1_ddr0_incoming_supersedes_ddr1_queued_and_in_flight_while_protecting_ddr0() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.unicast_pacing_us = 10_000;
+    let cfg = StormShaperConfig {
+        unicast_pacing_us: 10_000,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let short = 0x1234;

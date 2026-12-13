@@ -68,6 +68,7 @@ fn wrap_psdu_in_spinel(psdu: &[u8]) -> Vec<u8> {
     sp_buf[..sp_len].to_vec()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_device_nwk_data_spinel_with_key(
     src_short: u16,
     src_ieee: u64,

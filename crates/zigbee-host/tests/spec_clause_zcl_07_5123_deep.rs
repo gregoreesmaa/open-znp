@@ -6,7 +6,7 @@
 //! - Section 2: ZCL Global Commands `0x00..=0x16` & Status Enumerations `0x00..=0xFF` (`07-5123-08` §2.5, §2.6.3)
 //! - Section 3: ZCL Table 2-11 Data Types `0x00..=0xFF`, Sentinels, Strings & Nested Containers (`07-5123-08` §2.6.2)
 //! - Section 4: Cluster Wire Formats & Semantics — Groups (`0x0004`), Scenes (`0x0005`), On/Off (`0x0006`),
-//!              Level Control (`0x0008`), Color Control (`0x0300`) (`07-5123-08` §3.6–§3.10, §5.2)
+//!   Level Control (`0x0008`), Color Control (`0x0300`) (`07-5123-08` §3.6–§3.10, §5.2)
 //! - Section 5: `StormShaper` Two-Gear 9 s BTT Window, Priority/Settle, & Unicast-Behind-Groupcast Barriers
 
 #![forbid(unsafe_code)]
@@ -654,7 +654,7 @@ fn clause_2_5_7_configure_reporting_all_analog_types_reportable_change_widths() 
             max_interval: 300,
             reportable_change: rc.clone(),
         };
-        let wire = build_zcl_configure_reporting(0x12, &[cfg.clone()]);
+        let wire = build_zcl_configure_reporting(0x12, std::slice::from_ref(&cfg));
         assert_eq!(wire.len(), 3 + 8 + width, "dt=0x{dt:02X}");
         let (_, parsed) = parse_zcl_configure_reporting(&wire).unwrap();
         assert_eq!(parsed, vec![cfg], "dt=0x{dt:02X}");
@@ -683,7 +683,7 @@ fn clause_2_5_7_configure_reporting_all_discrete_and_string_types_no_change_fiel
             max_interval: 3600,
             reportable_change: Vec::new(),
         };
-        let wire = build_zcl_configure_reporting(0x21, &[cfg.clone()]);
+        let wire = build_zcl_configure_reporting(0x21, std::slice::from_ref(&cfg));
         assert_eq!(wire.len(), 3 + 8, "discrete dt=0x{dt:02X}");
         let (_, parsed) = parse_zcl_configure_reporting(&wire).unwrap();
         assert_eq!(parsed, vec![cfg], "discrete dt=0x{dt:02X}");
@@ -2744,8 +2744,10 @@ fn storm_btt_link_status_with_radius_gt_1_classified_as_general_not_1hop() {
 
 #[test]
 fn storm_btt_nwk_coalesce_link_status_and_mtorr_only_not_unicast_rreq() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_broadcast_queue = 2;
+    let cfg = StormShaperConfig {
+        max_broadcast_queue: 2,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let mtorr1 = BroadcastTx {
@@ -2809,8 +2811,10 @@ fn storm_btt_nwk_coalesce_link_status_and_mtorr_only_not_unicast_rreq() {
 
 #[test]
 fn storm_btt_queue_full_coalesce_in_place_allowed_non_coalesce_rejected() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_broadcast_queue = 2;
+    let cfg = StormShaperConfig {
+        max_broadcast_queue: 2,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     // Fill broadcast_queue with Group 0x1001 Level + Group 0x1002 General

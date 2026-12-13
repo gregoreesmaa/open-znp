@@ -95,14 +95,14 @@ impl ZigbeeHost {
             (device_ieee & 0xFFFF) as u16,
             now_us,
         );
-        return Ok((
+        Ok((
             HostEvent::DeviceLeft {
                 short_addr: src_addr,
                 ieee: device_ieee,
                 rejoin: leave.rejoin,
             },
             None,
-        ));
+        ))
     }
 
     pub(in crate::host) fn build_encrypted_nwk_data_spinel_into(

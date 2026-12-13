@@ -1,7 +1,7 @@
 //! Wave 3 Clause-by-Clause Deep Conformance Test Suite:
 //! - Zigbee PRO Specification (`05-3474-23` Rev 23.1) Chapter 4 — Security Services
 //!   (§4.3 NWK Security, §4.4 APS Security & Table 4-7, §4.5 Common Security Elements,
-//!    §4.6 Functional Description, §4.7 Centralized Security Networks, Annex B/C).
+//!   §4.6 Functional Description, §4.7 Centralized Security Networks, Annex B/C).
 //! - Zigbee Base Device Behavior (`13-0402-13` v1.0) §6–§10
 //!   (§6 General/Link Keys/Persistent Data, §8 Commissioning/Permit-Join, §10 Install Codes & TCLK).
 

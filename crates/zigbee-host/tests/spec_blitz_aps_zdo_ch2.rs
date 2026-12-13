@@ -205,6 +205,7 @@ fn drain_tx(host: &mut ZigbeeHost, now_us: u64) -> Vec<DecodedOutgoingAps> {
     decode_outgoing_aps_frames(&frames)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn send_zdo_and_collect_replies(
     host: &mut ZigbeeHost,
     src_short: u16,
@@ -975,6 +976,7 @@ fn s2_aps_dup_host_e2e_zdo_duplicate_suppressed() {
 // SECTION 3: APS FRAGMENTATION (§2.2.8.4.5, pp. 103–106)
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 fn build_frag_aps(
     dst_ep: u8,
     src_ep: u8,

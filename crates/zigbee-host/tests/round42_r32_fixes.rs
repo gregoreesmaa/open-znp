@@ -572,8 +572,10 @@ fn kk3_1_route_reply_initializes_path_cost_to_zero() {
 /// non-level-0 Level command blocks superseding it).
 #[test]
 fn kk5_1_enqueue_light_on_off_true_has_slot_supersedes_move_to_level_0() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_unicast_queue = 2;
+    let cfg = StormShaperConfig {
+        max_unicast_queue: 2,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let light = 0x3205u16;
@@ -602,8 +604,10 @@ fn kk5_1_enqueue_light_on_off_true_has_slot_supersedes_move_to_level_0() {
     // Negative case: if light has [MoveToLevelWithOnOff(0), MoveToLevelWithOnOff(128)] (not
     // coalesced because e.g. MoveToLevel(0x00) follows MoveToLevelWithOnOff(0)), the latest
     // Level cmd is NOT MoveToLevelWithOnOff(0), so enqueue_light_on_off(on=true) must return false!
-    let mut cfg2 = StormShaperConfig::default();
-    cfg2.max_unicast_queue = 2;
+    let cfg2 = StormShaperConfig {
+        max_unicast_queue: 2,
+        ..StormShaperConfig::default()
+    };
     let mut shaper2 = StormShaper::new(cfg2);
     assert!(shaper2.enqueue_light_zcl(
         light,
@@ -636,8 +640,10 @@ fn kk5_1_enqueue_light_on_off_true_has_slot_supersedes_move_to_level_0() {
 /// an earlier opposing `OnOff` blocked by a later non-matching `OnOff` (e.g. `Toggle`).
 #[test]
 fn kk5_2_enqueue_light_zcl_has_slot_checks_latest_on_off_not_stale_earlier_opposing() {
-    let mut cfg = StormShaperConfig::default();
-    cfg.max_unicast_queue = 2;
+    let cfg = StormShaperConfig {
+        max_unicast_queue: 2,
+        ..StormShaperConfig::default()
+    };
     let mut shaper = StormShaper::new(cfg);
 
     let light = 0x3207u16;
@@ -1126,15 +1132,15 @@ fn kk11_3_forward_unicast_gates_unknown_spoofed_src_and_caps_sleepy_indirect() {
             .handle_spinel_rx(&wrap_psdu_spinel(&psdu[..len]), 10_000 + u64::from(i) * 100)
             .unwrap();
         let tx = host.tick(10_000 + u64::from(i) * 100);
-        if tx.iter().any(|f| {
-            decode_spinel_frame(f).is_ok_and(|sp| {
-                sp.prop == Some(SpinelProp::StreamRaw)
-                    && (sp.payload == [0xAA; 16] || sp.payload.len() > 20)
+        if i < 14
+            && tx.iter().any(|f| {
+                decode_spinel_frame(f).is_ok_and(|sp| {
+                    sp.prop == Some(SpinelProp::StreamRaw)
+                        && (sp.payload == [0xAA; 16] || sp.payload.len() > 20)
+                })
             })
-        }) {
-            if i < 14 {
-                coord_frames_survived += 1;
-            }
+        {
+            coord_frames_survived += 1;
         }
     }
     assert_eq!(

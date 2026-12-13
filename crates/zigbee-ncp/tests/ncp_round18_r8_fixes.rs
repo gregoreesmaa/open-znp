@@ -4,7 +4,7 @@
 //! - H9-1: `AF_DATA_REQUEST` sets `dst_addr_mode = 0x0F` for broadcast addresses (`>= 0xFFF8`)
 //! - H10-1: Batched ZNP bytes execute per-frame deferred actions in strict frame order
 //! - S11-2: Unsecured IEEE-mode GPDFs with wildcard EP (`0x00`/`0xFF`) are dropped when any
-//!          endpoint key or replay entry exists for that IEEE
+//!   endpoint key or replay entry exists for that IEEE
 
 use ieee802154_core::frame::{
     build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion, MAX_PSDU_LEN,

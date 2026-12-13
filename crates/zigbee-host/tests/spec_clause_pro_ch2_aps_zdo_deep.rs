@@ -4005,8 +4005,7 @@ fn s5_88_zdo_mgmt_nwk_update_req_0x0038_unicast_vs_broadcast_0xfe_and_0xff() {
 #[test]
 fn s5_89_zdo_all_response_clusters_0x8000_to_0x8038_never_emit_reply_loop() {
     let mut host = new_test_host();
-    let mut fc = 1u32;
-    for cid in 0x8000u16..=0x8038 {
+    for (fc, cid) in (1u32..).zip(0x8000u16..=0x8038) {
         let (_, rep) = send_zdo_and_collect_replies(
             &mut host,
             0x500D,
@@ -4018,7 +4017,6 @@ fn s5_89_zdo_all_response_clusters_0x8000_to_0x8038_never_emit_reply_loop() {
             &[fc as u8, ZDO_STATUS_SUCCESS, 0x00, 0x00],
             10_000_000 + (fc as u64) * 50_000,
         );
-        fc += 1;
         assert!(
             rep.iter()
                 .all(|f| f.aps_hdr.frame_type == ApsFrameType::Ack),

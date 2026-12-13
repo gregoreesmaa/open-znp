@@ -9,8 +9,8 @@
 //!    `key_seq_num` wrap `0xFF -> 0x00`, previous-key monotonic RX fallback, anti-replay
 //!    across key switch, and clearing previous key.
 //! 3. APS Security Commands (`05-3474-23` Table 4-7 & §4.4.1–§4.4.9):
-//!    `Transport-Key` (`0x05`, NWK/TCLK), `Update-Device` (`0x06`, all 4 statuses `0x00..=0x03`
-//!    + all 252 reserved `0x04..=0xFF`, unique-key vs Global-Link-Key HA 1.2 routers, Z3.0 child
+//!    `Transport-Key` (`0x05`, NWK/TCLK), `Update-Device` (`0x06`, all 4 statuses `0x00..=0x03`,
+//!    all 252 reserved `0x04..=0xFF`, unique-key vs Global-Link-Key HA 1.2 routers, Z3.0 child
 //!    TCLK preservation), `Remove-Device` (`0x07`), `Request-Key` (`0x08`), `Verify-Key` (`0x0F`)
 //!    & `Confirm-Key` (`0x10`) for `UNVERIFIED_KEY`, `VERIFIED_KEY`, missing entry (`0xAD`
 //!    unencrypted), wrong hash (`0xAD`), `StandardKeyType == 0x03` (`0xA3`), unsupported key
@@ -157,6 +157,7 @@ fn build_mac_data_psdu(src_short: u16, dst_short: u16, seq: u8, nwk_bytes: &[u8]
     psdu[..len].to_vec()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_nwk_data_spinel(
     src_short: u16,
     src_ieee: u64,
@@ -186,6 +187,7 @@ fn build_nwk_data_spinel(
 
 /// Build a raw NWK Data Spinel frame with an arbitrary `nwk_fc` (including `u32::MAX`)
 /// bypassing `encrypt_nwk_frame`'s TX exhaustion guard so we can test RX rejection of `0xFFFFFFFF`.
+#[allow(clippy::too_many_arguments)]
 fn build_raw_nwk_data_spinel_arbitrary_fc(
     src_short: u16,
     src_ieee: u64,

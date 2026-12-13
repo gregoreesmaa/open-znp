@@ -121,18 +121,18 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 
 ### As a Rust Dependency (Cargo)
 
-Pin to the `v0.1.0` release tag in your `Cargo.toml`:
+Pin to the `v0.1.1` release tag in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.0", default-features = false, features = ["ffi", "small-crc"] }
+zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.1", default-features = false, features = ["ffi", "small-crc"] }
 # Or depend on the lower-level crates directly:
-zigbee-host = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.0", default-features = false }
+zigbee-host = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.1", default-features = false }
 ```
 
 ### As a Prebuilt C / ESP-IDF Static Library (ESP32-S3)
 
-Download the prebuilt `zigbee-ncp-esp32s3-v0.1.0.tar.gz` archive (and verify with `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.1.0). The archive contains:
+Download the prebuilt `zigbee-ncp-esp32s3-v0.1.1.tar.gz` archive (and verify with `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.1.1). The archive contains:
 
 - `libzigbee_ncp.a` — `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, fail-closed NV)
 - `include/zigbee_ncp_ffi.h` — C ABI header

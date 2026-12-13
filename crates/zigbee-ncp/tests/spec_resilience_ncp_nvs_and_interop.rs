@@ -310,6 +310,7 @@ fn build_mac_data_poll_psdu(pan_id: u16, src_short: u16, mac_seq: u8) -> Vec<u8>
     psdu[..n].to_vec()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_nwk_encrypted_spinel_rx(
     src_short: u16,
     src_ieee: u64,
@@ -600,6 +601,7 @@ fn read_nv_host_fc(nv: &FaultNvStore) -> Option<(u32, u32)> {
 
 /// Trigger an OTA `Update-Device` (StandardUnsecuredJoin) via a parent router so `save_snapshot_ota`
 /// runs through the real OTA path.
+#[allow(clippy::too_many_arguments)]
 fn feed_ota_update_device_join<N: NvStore>(
     ncp: &mut ZigbeeNcp<N>,
     parent_short: u16,

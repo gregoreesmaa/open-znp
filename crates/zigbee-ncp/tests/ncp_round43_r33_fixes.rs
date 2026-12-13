@@ -144,8 +144,7 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
     let sp1 = spinel1
         .iter()
         .filter_map(|r| decode_spinel_frame(r).ok())
-        .filter(|s| s.prop == Some(SpinelProp::StreamRaw))
-        .last()
+        .rfind(|s| s.prop == Some(SpinelProp::StreamRaw))
         .expect("missing StreamRaw TX");
     assert!((1..=15).contains(&sp1.header.tid));
 
@@ -182,8 +181,7 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
     let sp2 = spinel2
         .iter()
         .filter_map(|r| decode_spinel_frame(r).ok())
-        .filter(|s| s.prop == Some(SpinelProp::StreamRaw))
-        .last()
+        .rfind(|s| s.prop == Some(SpinelProp::StreamRaw))
         .expect("missing StreamRaw TX");
     ncp.feed_spinel_frame(&encode_last_status(sp2.header.tid, 17), 110_000)
         .unwrap();

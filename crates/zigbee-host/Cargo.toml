@@ -18,6 +18,6 @@ std = ["ieee802154-core/std"]
 zcl-attr-parse = []
 
 [dependencies]
-ieee802154-core = { version = "0.1.0", path = "../ieee802154-core" }
+ieee802154-core = { version = "0.1.1", path = "../ieee802154-core" }
 subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1.8", default-features = false }

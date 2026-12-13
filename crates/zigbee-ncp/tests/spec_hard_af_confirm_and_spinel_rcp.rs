@@ -182,6 +182,7 @@ fn build_mac_data_psdu(pan_id: u16, src_short: u16, mac_seq: u8, nwk_buf: &[u8])
     psdu[..n].to_vec()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_encrypted_zcl_psdu(
     pan_id: u16,
     src_short: u16,
@@ -227,6 +228,7 @@ fn build_encrypted_zcl_psdu(
     build_mac_data_psdu(pan_id, src_short, nwk_seq, &nwk_buf)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_encrypted_aps_ack_psdu(
     pan_id: u16,
     src_short: u16,
@@ -2035,7 +2037,7 @@ fn virtual_rcp_16_slot_burst_30_devices_sed_polls_and_concurrent_aps_acks() {
         }
 
         // Interleave SED indirect polls once SEDs have queued frames.
-        if step >= 5 && step < 40 {
+        if (5..40).contains(&step) {
             let (sed_short, _) = seds[step % seds.len()];
             poll_seq = poll_seq.wrapping_add(1);
             let poll_psdu = build_mac_data_request_psdu(TEST_PAN_ID, sed_short, poll_seq);

@@ -840,11 +840,10 @@ impl<N: NvStore> ZnpServer<N> {
                 channel,
                 security_level,
             );
-            if nib_present_110 && nib == scratch[..110] {
-                self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID);
-            } else if self
-                .nv
-                .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib)
+            if (nib_present_110 && nib == scratch[..110])
+                || self
+                    .nv
+                    .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib)
             {
                 self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID);
             }
@@ -941,18 +940,14 @@ impl<N: NvStore> ZnpServer<N> {
                 let active_info_unchanged = active_info_present_17
                     && active_info_seq == Some(key_seq_num)
                     && active_info_key.as_deref() == Some(active_key);
-                if active_info_unchanged {
-                    self.clear_virtual_nv_tombstone(
+                if active_info_unchanged
+                    || self.nv.try_set(
                         NV_SYS_ID_OSAL,
                         NV_NWK_ACTIVE_KEY_INFO,
                         NV_OSAL_SUB_ID,
-                    );
-                } else if self.nv.try_set(
-                    NV_SYS_ID_OSAL,
-                    NV_NWK_ACTIVE_KEY_INFO,
-                    NV_OSAL_SUB_ID,
-                    &active_key_info[..],
-                ) {
+                        &active_key_info[..],
+                    )
+                {
                     self.clear_virtual_nv_tombstone(
                         NV_SYS_ID_OSAL,
                         NV_NWK_ACTIVE_KEY_INFO,
@@ -982,11 +977,10 @@ impl<N: NvStore> ZnpServer<N> {
                 nwk_key[0] = key_seq_num;
                 nwk_key[1..17].copy_from_slice(&active_key[..]);
                 nwk_key[17..21].copy_from_slice(&existing_fc.to_le_bytes());
-                if nwk_key_present_21 && key_scratch[..21] == nwk_key[..] {
-                    self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID);
-                } else if self
-                    .nv
-                    .try_set(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &nwk_key[..])
+                if (nwk_key_present_21 && key_scratch[..21] == nwk_key[..])
+                    || self
+                        .nv
+                        .try_set(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &nwk_key[..])
                 {
                     self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID);
                 }
@@ -999,11 +993,10 @@ impl<N: NvStore> ZnpServer<N> {
             let mut sec_mat = [0u8; 12];
             sec_mat[0..4].copy_from_slice(&existing_fc.to_le_bytes());
             sec_mat[4..12].copy_from_slice(&extended_pan_id);
-            if sec_mat_present_12 && scratch[..12] == sec_mat {
-                self.clear_virtual_nv_tombstone(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0);
-            } else if self
-                .nv
-                .try_set(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat)
+            if (sec_mat_present_12 && scratch[..12] == sec_mat)
+                || self
+                    .nv
+                    .try_set(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat)
             {
                 self.clear_virtual_nv_tombstone(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0);
             }
