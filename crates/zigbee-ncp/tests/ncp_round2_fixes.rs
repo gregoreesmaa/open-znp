@@ -280,7 +280,7 @@ fn backup_restore_path_a_seed_derived_tclk_and_path_b_explicit_aps_link_key() {
     nv.set_osal(NV_TCLK_SEED, &seed);
 
     let mut tclk_a = [0u8; 19];
-    tclk_a[0..8].copy_from_slice(&dev_a_ieee.to_le_bytes());
+    tclk_a[8..16].copy_from_slice(&dev_a_ieee.to_le_bytes());
     tclk_a[16] = 0x02; // VERIFIED seed-derived TCLK
     tclk_a[17] = 0x02; // UNIQUE
     tclk_a[18] = seed_shift;
@@ -288,7 +288,7 @@ fn backup_restore_path_a_seed_derived_tclk_and_path_b_explicit_aps_link_key() {
 
     // dev_c has keyAttributes = 0x03 (DEFAULT_KEY): must NOT be seed-derived!
     let mut tclk_c = [0u8; 19];
-    tclk_c[0..8].copy_from_slice(&dev_c_ieee.to_le_bytes());
+    tclk_c[8..16].copy_from_slice(&dev_c_ieee.to_le_bytes());
     tclk_c[16] = 0x03; // DEFAULT_KEY
     tclk_c[17] = 0x01; // GLOBAL
     tclk_c[18] = 3;

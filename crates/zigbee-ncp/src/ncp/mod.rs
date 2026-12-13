@@ -334,13 +334,13 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) server: ZnpServer<N>,
     decoder: MtFrameDecoder,
     pub(crate) host: Option<Box<ZigbeeHost>>,
-    coordinator_ieee: u64,
+    pub(crate) coordinator_ieee: u64,
     tclk_seed: Option<Zeroizing<[u8; 32]>>,
     pub(crate) znp_tx: FrameQueue,
-    spinel_tx: FrameQueue,
-    permit_join_was_open: bool,
+    pub(crate) spinel_tx: FrameQueue,
+    pub(crate) permit_join_was_open: bool,
     pending_install_codes: Vec<(u8, u64, ZeroizedBytes)>,
-    use_ot_stream_raw_meta: bool,
+    pub(crate) use_ot_stream_raw_meta: bool,
     tx_power_dbm: Option<i8>,
     pub(crate) snapshot_dirty: bool,
     pub(crate) rx_fc_snapshot_dirty: bool,
@@ -363,7 +363,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     non_ep1_group_members: SmallMap<u16, Vec<(u16, u8)>>,
     non_ep1_overflowed: bool,
     group_member_ieee: SmallMap<u16, u64>,
-    zdo_tsn: u8,
+    pub(crate) zdo_tsn: u8,
     init_nwk_fc: u32,
     init_aps_fc: u32,
     pub(crate) gp_replay: Option<Box<GpReplayTable>>,
@@ -372,8 +372,8 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) gp_commissioning_exit_on_pairing: bool,
     pub(crate) gp_unverified_dedup: Vec<(GpAppId, u64, u8, u32, u64)>,
     pending_af_confirms: Vec<PendingAfConfirm>,
-    pending_spinel_tx: Vec<PendingSpinelTxConfirm>,
-    pending_non_ack_af_confirms: Vec<PendingNonAckAfConfirm>,
+    pub(crate) pending_spinel_tx: Vec<PendingSpinelTxConfirm>,
+    pub(crate) pending_non_ack_af_confirms: Vec<PendingNonAckAfConfirm>,
 }
 
 impl<N: NvStore> ZigbeeNcp<N> {
@@ -416,6 +416,47 @@ impl<N: NvStore> ZigbeeNcp<N> {
     ) -> Self {
         let mut server = ZnpServer::new(nv, coordinator_ieee.to_le_bytes());
         server.set_use_external_addr_mgr(true);
+        // P0-3: On startup load of an already-formed network (e.g. Z2M -> ZHA migration),
+        // mirror a 16-byte NV_TCLK_SEED (0x0101) if absent so zigpy-znp's load_network_info()
+        // never falsely raises NetworkNotFormed.
+        let mut bdb_flag = [0u8; 2];
+        let already_formed = server
+            .nv()
+            .get_into(
+                zigbee_znp::nv::NV_SYS_ID_OSAL,
+                zigbee_znp::nv::NV_BDBNODEISONANETWORK,
+                zigbee_znp::nv::NV_OSAL_SUB_ID,
+                &mut bdb_flag,
+            )
+            .is_some_and(|n| n >= 1 && bdb_flag[0] != 0);
+        if already_formed
+            && matches!(
+                server.nv().try_len(
+                    zigbee_znp::nv::NV_SYS_ID_OSAL,
+                    zigbee_znp::nv::NV_TCLK_SEED,
+                    zigbee_znp::nv::NV_OSAL_SUB_ID,
+                ),
+                Ok(None)
+            )
+        {
+            let derived = if let Some(ref seed) = tclk_seed {
+                zigbee_host::derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", seed, coordinator_ieee)
+            } else {
+                let mut fallback = [0u8; 16];
+                fallback[0..8].copy_from_slice(&server.ieee_addr());
+                fallback[8..16].copy_from_slice(&server.extended_pan_id());
+                if fallback == [0u8; 16] {
+                    fallback[0] = 0x5A;
+                }
+                fallback
+            };
+            let _ = server.nv_mut().try_set(
+                zigbee_znp::nv::NV_SYS_ID_OSAL,
+                zigbee_znp::nv::NV_TCLK_SEED,
+                zigbee_znp::nv::NV_OSAL_SUB_ID,
+                &derived,
+            );
+        }
         Self {
             server,
             decoder: MtFrameDecoder::new(),

@@ -390,7 +390,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     #[inline]
-    pub(super) fn maybe_persist_host_fc(&mut self, now_us: u64) {
+    pub(crate) fn maybe_persist_host_fc(&mut self, now_us: u64) {
         let Some(host) = self.host.as_ref() else {
             return;
         };

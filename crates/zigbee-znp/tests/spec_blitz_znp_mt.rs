@@ -608,7 +608,7 @@ fn sys_set_tx_power_valid_and_boundary_dbm() {
         assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
         assert_eq!(out.responses[0].subsys, MtSubsys::Sys);
         assert_eq!(out.responses[0].cmd1, sys_cmd::SET_TX_POWER);
-        assert_eq!(out.responses[0].payload, vec![clamped as u8]);
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert_eq!(server.tx_power(), clamped);
         assert_eq!(out.actions, vec![ZnpAction::SetTxPower { dbm: clamped }]);
     }
@@ -1673,6 +1673,8 @@ fn af_incoming_msg_ext_wire_roundtrip_and_borrowed_parity() {
         timestamp: 0x0102_0304,
         trans_seq_num: 9,
         data: vec![0x11, 0x09, 0x01, 0xAA, 0xBB],
+        mac_src_addr: Some(0x1234),
+        msg_result_radius: Some(0),
     };
     let frame = server.build_af_incoming_msg_ext(&msg);
     assert_eq!(frame.cmd_type, MtCmdType::Areq);

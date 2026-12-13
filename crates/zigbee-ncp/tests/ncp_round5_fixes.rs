@@ -401,7 +401,7 @@ fn zstack_backup_restore_preserves_security_only_0xfffe_tclks() {
     let dev_a_ieee: u64 = 0x0015_8D00_0102_0304;
     let seed_shift: u8 = 3;
     let mut tclk_entry = [0u8; 19];
-    tclk_entry[0..8].copy_from_slice(&dev_a_ieee.to_le_bytes());
+    tclk_entry[8..16].copy_from_slice(&dev_a_ieee.to_le_bytes());
     tclk_entry[16] = 0x02; // verified TCLK
     tclk_entry[18] = seed_shift;
     nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0, &tclk_entry);

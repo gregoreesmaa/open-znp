@@ -13,7 +13,7 @@ use ieee802154_core::spinel::SpinelProp;
 use zigbee_host::{
     ApsDeliveryMode, ApsFrameType, ApsHeader, GpReplayTable, RxApsMeta, ZigbeeHost,
     CLUSTER_GREEN_POWER, CLUSTER_GROUPS, CLUSTER_ON_OFF, CLUSTER_TOUCHLINK, ENDPOINT_GREEN_POWER,
-    PROFILE_GP, PROFILE_HA, PROFILE_ZLL,
+    PROFILE_GP, PROFILE_HA, PROFILE_ZDO, PROFILE_ZLL,
 };
 use zigbee_znp::{
     af_cmd, AfIncomingMsgExtRef, AfIncomingMsgRef, AfSendRequestRef, MtCmdType, MtFrameRef,
@@ -99,6 +99,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             timestamp: (now_us / 1_000) as u32,
             trans_seq_num: tsn,
             data: payload,
+            mac_src_addr: Some(src_short.unwrap_or(0xFFFE)),
+            msg_result_radius: Some(0),
         };
         let payload_len = msg.payload_len();
         if payload_len > MAX_PAYLOAD_LEN {
@@ -212,15 +214,21 @@ pub(crate) fn handle_send_af_data(
         return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
     }
 
+    // P0-6: Endpoint 0 is always ZDO (`PROFILE_ZDO = 0x0000`) — must be checked BEFORE
+    // Green Power because ZDO `Bind_req` shares cluster ID `0x0021` with `CLUSTER_GREEN_POWER`.
+    let is_zdo = req.dst_endpoint == 0 || req.src_endpoint == 0;
     // Green Power (14-0563 §A.1.1): EP 242 / cluster 0x0021 frames MUST be sent
     // with `profile_id = PROFILE_GP (0xA1E0)` and `src_endpoint = 242` even when
     // the host (e.g. zigbee-herdsman) submits `AF_DATA_REQUEST` from EP 1
     // (registered as `PROFILE_HA = 0x0104`). The caller still emits
     // `AF_DATA_CONFIRM` with `req.src_endpoint` so Z2M matches its pending TX.
-    let is_green_power = req.dst_endpoint == ENDPOINT_GREEN_POWER
-        || req.src_endpoint == ENDPOINT_GREEN_POWER
-        || req.cluster_id == CLUSTER_GREEN_POWER;
-    let (profile_id, effective_src_ep) = if is_green_power {
+    let is_green_power = !is_zdo
+        && (req.dst_endpoint == ENDPOINT_GREEN_POWER
+            || req.src_endpoint == ENDPOINT_GREEN_POWER
+            || req.cluster_id == CLUSTER_GREEN_POWER);
+    let (profile_id, effective_src_ep) = if is_zdo {
+        (PROFILE_ZDO, req.src_endpoint)
+    } else if is_green_power {
         (PROFILE_GP, ENDPOINT_GREEN_POWER)
     } else {
         (
@@ -371,7 +379,7 @@ pub(crate) fn handle_send_af_data(
                 } else {
                     false
                 };
-                if ok && use_ot_stream_raw_meta {
+                if ok && use_ot_stream_raw_meta && !is_zdo {
                     if let Some(aps_cnt) = non_ack_aps_cnt {
                         push_pending_non_ack_af_confirm(
                             pending_non_ack_af_confirms,
@@ -387,6 +395,12 @@ pub(crate) fn handle_send_af_data(
                         );
                         confirm_deferred = true;
                     }
+                }
+                if is_zdo {
+                    // P1-5: Suppress AF_DATA_CONFIRM for ep=0 ZDO requests while ensuring
+                    // the frame is still flushed to Spinel immediately.
+                    async_confirm = None;
+                    confirm_deferred = true;
                 }
                 // Y4-1: Sniff ZCL Groups commands across ALL dst_endpoint values ONLY AFTER
                 // enqueue succeeds. Any non-EP1 member taints the group in StormShaper so
@@ -441,6 +455,7 @@ pub(crate) fn handle_send_af_data(
     };
 
     let gp_keys_mutated = if tx_ok
+        && !is_zdo
         && req.cluster_id == CLUSTER_GREEN_POWER
         && (matches!(req.dst_addr_mode, 0x01 | 0x0F)
             || dst_short == COORD_SHORT_ADDR
@@ -699,7 +714,8 @@ fn enqueue_af_broadcast_or_groupcast(
     aps_frame.extend_from_slice(&hdr_buf[..hdr_len]);
     aps_frame.extend_from_slice(req.data);
     let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_frame);
-    if ok && use_ot_stream_raw_meta {
+    let is_zdo = req.dst_endpoint == 0 || req.src_endpoint == 0;
+    if ok && use_ot_stream_raw_meta && !is_zdo {
         push_pending_non_ack_af_confirm(
             pending_non_ack_af_confirms,
             evicted_confirms,
@@ -712,6 +728,8 @@ fn enqueue_af_broadcast_or_groupcast(
                 enqueued_at_us: now_us,
             },
         );
+        *confirm_deferred = true;
+    } else if is_zdo {
         *confirm_deferred = true;
     }
     if !interpan_active {

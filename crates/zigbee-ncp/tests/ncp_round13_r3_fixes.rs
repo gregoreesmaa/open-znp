@@ -133,12 +133,17 @@ fn r3_osal_nv_write_ext_u8_len_and_bdb_notif_formation_0x02() {
         value: vec![0xAA, 0xBB, 0xCC],
     };
     let frame = req.to_frame();
-    // [id(2), offset(2), len(1), value(3)] = 8 bytes
+    // [id(2), offset(2), len(2 LE), value(3)] = 9 bytes (TI Z-Stack 3.x / zigpy-znp)
     assert_eq!(
         frame.payload,
-        vec![0x20, 0x04, 0x02, 0x00, 0x03, 0xAA, 0xBB, 0xCC]
+        vec![0x20, 0x04, 0x02, 0x00, 0x03, 0x00, 0xAA, 0xBB, 0xCC]
     );
     assert_eq!(SysOsalNvWriteExtReq::decode(&frame.payload).unwrap(), req);
+    // Legacy 8-bit length format still decodes unambiguously too.
+    assert_eq!(
+        SysOsalNvWriteExtReq::decode(&[0x20, 0x04, 0x02, 0x00, 0x03, 0xAA, 0xBB, 0xCC]).unwrap(),
+        req
+    );
 
     let out = server.handle_frame(&frame);
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
@@ -731,17 +736,17 @@ fn r3_sapi_read_config_virtual_defaults_and_commands_length_clamping() {
     assert_eq!(rsp.config_id, NV_APS_LINK_KEY_TABLE as u8);
     assert!(!rsp.value.is_empty());
 
-    // Oversized value in SysOsalNvWriteExtReq::to_frame() clamps BOTH prefix and payload to 255.
+    // SysOsalNvWriteExtReq::to_frame() uses 16-bit LE length and preserves >255-byte values.
     let big_req = SysOsalNvWriteExtReq {
         id: 0x0401,
         offset: 0,
         value: vec![0xAB; 300],
     };
     let big_frame = big_req.to_frame();
-    assert_eq!(big_frame.payload[4], 255);
-    assert_eq!(big_frame.payload.len(), 5 + 255);
+    assert_eq!(&big_frame.payload[4..6], &300u16.to_le_bytes());
+    assert_eq!(big_frame.payload.len(), 6 + 300);
     let decoded = SysOsalNvWriteExtReq::decode(&big_frame.payload).unwrap();
-    assert_eq!(decoded.value.len(), 255);
+    assert_eq!(decoded.value.len(), 300);
 }
 
 /// Item 14: Spinel `STREAM_RAW` filters `SPINEL_MD_FLAG_TX`, `SPINEL_MD_FLAG_BAD_FCS`, and

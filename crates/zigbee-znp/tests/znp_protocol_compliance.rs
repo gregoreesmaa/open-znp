@@ -426,10 +426,10 @@ fn sys_ping_version_extaddr_txpower_and_reset_roundtrip() {
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
 
-    // SYS_SET_TX_POWER (positive and negative dBm) -> returns actual clamped signed TX power (SWRA198 §3.9.1.14)
+    // SYS_SET_TX_POWER (positive and negative dBm) -> returns ZnpStatus::Success (0x00, Z-Stack 3.30)
     for dbm in [20i8, 0i8, -12i8] {
         let out = wire_dispatch(&mut server, SysSetTxPowerReq { tx_power: dbm }.to_frame());
-        assert_eq!(out.responses[0].payload, vec![dbm as u8]);
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert_eq!(out.actions, vec![ZnpAction::SetTxPower { dbm }]);
         assert_eq!(server.tx_power(), dbm);
     }
@@ -1127,6 +1127,8 @@ fn af_register_delete_and_all_data_request_variants_roundtrip() {
         timestamp: 0x0506_0708,
         trans_seq_num: 13,
         data: vec![0xAA, 0xBB],
+        mac_src_addr: Some(0x1234),
+        msg_result_radius: Some(30),
     };
     let inc_ext_frame = server.build_af_incoming_msg_ext(&inc_ext);
     assert_eq!(
@@ -1664,12 +1666,15 @@ fn sys_osal_nv_write_ext_uses_u8_length() {
         value: vec![0xDE, 0xAD, 0xBE, 0xEF],
     };
     let frame = req.to_frame();
-    // Wire payload (SWRA198 §3.8.1.35): id(2) + offset(2) + len(1) + value(4) = 9 bytes
+    // Wire payload (TI Z-Stack 3.x / zigpy-znp): id(2) + offset(2) + len(2 LE) + value(4) = 10 bytes
     assert_eq!(
         frame.payload,
-        vec![0x10, 0x04, 0x04, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF]
+        vec![0x10, 0x04, 0x04, 0x00, 0x04, 0x00, 0xDE, 0xAD, 0xBE, 0xEF]
     );
     assert_eq!(SysOsalNvWriteExtReq::decode(&frame.payload).unwrap(), req);
+    // Legacy 8-bit length format still decodes and executes cleanly too.
+    let legacy_payload = vec![0x10, 0x04, 0x04, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF];
+    assert_eq!(SysOsalNvWriteExtReq::decode(&legacy_payload).unwrap(), req);
 
     let out = wire_dispatch(&mut server, frame);
     assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
@@ -2659,6 +2664,8 @@ fn af_incoming_msg_ext_ref_zero_alloc_and_oversize_rejection() {
         timestamp: 0x0102_0304,
         trans_seq_num: 9,
         data: payload_data.to_vec(),
+        mac_src_addr: None,
+        msg_result_radius: None,
     };
     let view: AfIncomingMsgExtRef<'_> = msg.as_ref();
     assert_eq!(view.payload_len(), 27 + payload_data.len());

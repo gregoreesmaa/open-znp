@@ -108,11 +108,30 @@ impl<N: NvStore> ZnpServer<N> {
             ] {
                 self.nv.delete_osal(id);
             }
-            let _ = self.reconcile_extaddr();
+            for id in [
+                NV_STARTUP_OPTION,
+                NV_BCAST_DELIVERY_TIME,
+                NV_CONCENTRATOR_ENABLE,
+                NV_CONCENTRATOR_DISCOVERY,
+                NV_CONCENTRATOR_RC,
+                NV_SRC_RTG_EXPIRY_TIME,
+                NV_NWK_CHILD_AGE_ENABLE,
+                NV_LOGICAL_TYPE,
+                NV_ZDO_DIRECT_CB,
+            ] {
+                self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID);
+            }
             self.pan_id = DEFAULT_PAN_ID;
             self.extended_pan_id = self.ieee_addr;
             self.primary_channel_mask = DEFAULT_CHANNEL_MASK;
             self.channel = DEFAULT_CHANNEL;
+        }
+        // P0-4: Always reconcile NV_EXTADDR on reset so deleting EXTADDR followed by
+        // SYS_RESET_REQ (zigpy-znp reset/restore flow) re-seeds the hardware IEEE address.
+        self.extaddr_needs_reconcile = true;
+        let _ = self.reconcile_extaddr();
+        if clear_config {
+            self.extended_pan_id = self.ieee_addr;
         }
 
         self.device_state = ZdoDeviceState::Hold;
@@ -358,18 +377,32 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             },
             sys_cmd::OSAL_NV_WRITE_EXT => {
-                let status = if frame.payload.len() >= 5 {
+                // Support both TI Z-Stack 3.x / zigpy-znp 16-bit LE `len`
+                // (`Id:u16, Offset:u16, Len:u16, Value:[u8; Len]`) and legacy 8-bit `len`
+                // (`Id:u16, Offset:u16, Len:u8, Value:[u8; Len]`).
+                let parsed = if frame.payload.len() >= 6
+                    && frame.payload.len()
+                        == 6 + usize::from(u16::from_le_bytes([frame.payload[4], frame.payload[5]]))
+                {
                     let id = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
                     let offset =
                         usize::from(u16::from_le_bytes([frame.payload[2], frame.payload[3]]));
-                    let len = usize::from(frame.payload[4]);
-                    if let Some(value) = frame.payload.get(5..5 + len) {
-                        self.write_nv_slice(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID, offset, value)
-                    } else {
-                        ZnpStatus::InvalidParam.as_u8()
-                    }
+                    Some((id, offset, &frame.payload[6..]))
+                } else if frame.payload.len() >= 5
+                    && frame.payload.len() == 5 + usize::from(frame.payload[4])
+                {
+                    let id = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                    let offset =
+                        usize::from(u16::from_le_bytes([frame.payload[2], frame.payload[3]]));
+                    Some((id, offset, &frame.payload[5..]))
                 } else {
-                    ZnpStatus::InvalidParam.as_u8()
+                    None
+                };
+                let status = match parsed {
+                    Some((id, offset, value)) => {
+                        self.write_nv_slice(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID, offset, value)
+                    }
+                    None => ZnpStatus::InvalidParam.as_u8(),
                 };
                 emit_status_srsp(
                     MtSubsys::Sys,
@@ -405,8 +438,12 @@ impl<N: NvStore> ZnpServer<N> {
                 Ok(req) => {
                     let clamped = req.tx_power.clamp(-20, 20);
                     self.tx_power = clamped;
-                    let buf = [clamped as u8];
-                    on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::SET_TX_POWER, &buf));
+                    emit_status_srsp(
+                        MtSubsys::Sys,
+                        sys_cmd::SET_TX_POWER,
+                        ZnpStatus::Success.as_u8(),
+                        on_response,
+                    );
                     on_action(ZnpActionRef::SetTxPower { dbm: clamped });
                 }
                 Err(_) => {

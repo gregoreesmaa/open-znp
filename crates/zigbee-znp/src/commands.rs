@@ -752,21 +752,46 @@ pub struct SysOsalNvWriteExtReq {
 }
 
 impl SysOsalNvWriteExtReq {
+    /// Decode `SYS_OSAL_NV_WRITE_EXT` (`0x21 0x1D`).
+    ///
+    /// Supports both the TI Z-Stack 3.x / `zigpy-znp` 16-bit LE `Len` format
+    /// (`Id:u16, Offset:u16, Len:u16, Value:[u8; Len]`) and the legacy 8-bit `Len`
+    /// format (`Id:u16, Offset:u16, Len:u8, Value:[u8; Len]`). The two formats are
+    /// mathematically disjoint (`6 + u16_len == 5 + u8_len` has no non-negative solution).
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let id = r.read_u16()?;
-        let offset = r.read_u16()?;
-        let len = usize::from(r.read_u8()?);
-        let value = r.read_bytes(len)?.to_vec();
-        Ok(Self { id, offset, value })
+        if payload.len() >= 6 {
+            let len16 = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
+            if payload.len() == 6 + len16 {
+                let id = u16::from_le_bytes([payload[0], payload[1]]);
+                let offset = u16::from_le_bytes([payload[2], payload[3]]);
+                return Ok(Self {
+                    id,
+                    offset,
+                    value: payload[6..].to_vec(),
+                });
+            }
+        }
+        if payload.len() >= 5 {
+            let len8 = usize::from(payload[4]);
+            if payload.len() == 5 + len8 {
+                let id = u16::from_le_bytes([payload[0], payload[1]]);
+                let offset = u16::from_le_bytes([payload[2], payload[3]]);
+                return Ok(Self {
+                    id,
+                    offset,
+                    value: payload[5..].to_vec(),
+                });
+            }
+        }
+        Err(CodecError::Truncated)
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let len = self.value.len().min(255);
-        let mut out = Vec::with_capacity(5 + len);
+        let len = self.value.len().min(u16::MAX as usize);
+        let mut out = Vec::with_capacity(6 + len);
         out.extend_from_slice(&self.id.to_le_bytes());
         out.extend_from_slice(&self.offset.to_le_bytes());
-        out.push(len as u8);
+        out.extend_from_slice(&(len as u16).to_le_bytes());
         out.extend_from_slice(&self.value[..len]);
         MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_WRITE_EXT, out)
     }
@@ -1691,6 +1716,8 @@ pub struct AfIncomingMsgExtRef<'a> {
     pub timestamp: u32,
     pub trans_seq_num: u8,
     pub data: &'a [u8],
+    pub mac_src_addr: Option<u16>,
+    pub msg_result_radius: Option<u8>,
 }
 
 impl<'a> AfIncomingMsgExtRef<'a> {
@@ -1700,7 +1727,12 @@ impl<'a> AfIncomingMsgExtRef<'a> {
     /// Wire payload length in bytes.
     #[inline]
     pub const fn payload_len(&self) -> usize {
-        Self::HEADER_LEN + self.data.len()
+        let trailer = if self.mac_src_addr.is_some() && self.msg_result_radius.is_some() {
+            3
+        } else {
+            0
+        };
+        Self::HEADER_LEN + self.data.len() + trailer
     }
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
@@ -1708,7 +1740,13 @@ impl<'a> AfIncomingMsgExtRef<'a> {
             .split_first_chunk::<27>()
             .ok_or(CodecError::Truncated)?;
         let len = usize::from(u16::from_le_bytes([h[25], h[26]]));
-        let data = rest.get(..len).ok_or(CodecError::Truncated)?;
+        let (data, tail) = rest.split_at_checked(len).ok_or(CodecError::Truncated)?;
+        let (mac_src_addr, msg_result_radius) =
+            if let Some((&[m0, m1, radius], _)) = tail.split_first_chunk::<3>() {
+                (Some(u16::from_le_bytes([m0, m1])), Some(radius))
+            } else {
+                (None, None)
+            };
         Ok(Self {
             group_id: u16::from_le_bytes([h[0], h[1]]),
             cluster_id: u16::from_le_bytes([h[2], h[3]]),
@@ -1723,12 +1761,14 @@ impl<'a> AfIncomingMsgExtRef<'a> {
             timestamp: u32::from_le_bytes([h[20], h[21], h[22], h[23]]),
             trans_seq_num: h[24],
             data,
+            mac_src_addr,
+            msg_result_radius,
         })
     }
 
     /// Encode the `AF_INCOMING_MSG_EXT` payload directly into `out`, returning bytes written.
     ///
-    /// Enforces `27 + self.data.len() <= MAX_PAYLOAD_LEN` (250 bytes) to prevent silent
+    /// Enforces `27 + self.data.len() + trailer <= MAX_PAYLOAD_LEN` (250 bytes) to prevent silent
     /// truncation or `AF_DATA_RETRIEVE` desync on the host.
     pub fn encode_payload_into(&self, out: &mut [u8]) -> Result<usize, FrameError> {
         let total = self.payload_len();
@@ -1754,7 +1794,12 @@ impl<'a> AfIncomingMsgExtRef<'a> {
         out[20..24].copy_from_slice(&self.timestamp.to_le_bytes());
         out[24] = self.trans_seq_num;
         out[25..27].copy_from_slice(&(self.data.len() as u16).to_le_bytes());
-        out[27..total].copy_from_slice(self.data);
+        let data_end = 27 + self.data.len();
+        out[27..data_end].copy_from_slice(self.data);
+        if let (Some(mac_src), Some(radius)) = (self.mac_src_addr, self.msg_result_radius) {
+            out[data_end..data_end + 2].copy_from_slice(&mac_src.to_le_bytes());
+            out[data_end + 2] = radius;
+        }
         Ok(total)
     }
 
@@ -1773,6 +1818,8 @@ impl<'a> AfIncomingMsgExtRef<'a> {
             timestamp: self.timestamp,
             trans_seq_num: self.trans_seq_num,
             data: self.data.to_vec(),
+            mac_src_addr: self.mac_src_addr,
+            msg_result_radius: self.msg_result_radius,
         }
     }
 }
@@ -1793,6 +1840,8 @@ pub struct AfIncomingMsgExt {
     pub timestamp: u32,
     pub trans_seq_num: u8,
     pub data: Vec<u8>,
+    pub mac_src_addr: Option<u16>,
+    pub msg_result_radius: Option<u8>,
 }
 
 impl AfIncomingMsgExt {
@@ -1813,6 +1862,8 @@ impl AfIncomingMsgExt {
             timestamp: self.timestamp,
             trans_seq_num: self.trans_seq_num,
             data: &self.data,
+            mac_src_addr: self.mac_src_addr,
+            msg_result_radius: self.msg_result_radius,
         }
     }
 
@@ -1822,6 +1873,7 @@ impl AfIncomingMsgExt {
 
     pub fn to_frame(&self) -> MtFrame {
         let data_len = self.data.len().min(u16::MAX as usize);
+        let has_trailer = self.mac_src_addr.is_some() && self.msg_result_radius.is_some();
         let mut hdr = [0u8; 27];
         hdr[0..2].copy_from_slice(&self.group_id.to_le_bytes());
         hdr[2..4].copy_from_slice(&self.cluster_id.to_le_bytes());
@@ -1836,9 +1888,13 @@ impl AfIncomingMsgExt {
         hdr[20..24].copy_from_slice(&self.timestamp.to_le_bytes());
         hdr[24] = self.trans_seq_num;
         hdr[25..27].copy_from_slice(&(data_len as u16).to_le_bytes());
-        let mut out = Vec::with_capacity(27 + data_len);
+        let mut out = Vec::with_capacity(27 + data_len + if has_trailer { 3 } else { 0 });
         out.extend_from_slice(&hdr);
         out.extend_from_slice(&self.data[..data_len]);
+        if let (Some(mac_src), Some(radius)) = (self.mac_src_addr, self.msg_result_radius) {
+            let [m0, m1] = mac_src.to_le_bytes();
+            out.extend_from_slice(&[m0, m1, radius]);
+        }
         MtFrame::areq(MtSubsys::Af, af_cmd::INCOMING_MSG_EXT, out)
     }
 }
@@ -2637,6 +2693,8 @@ pub struct UtilAssocFindDeviceRsp {
 impl UtilAssocFindDeviceRsp {
     /// Wire size of unaligned `associated_devices_t` (28 bytes).
     pub const WIRE_LEN: usize = 28;
+    /// Wire size of `UTIL_ASSOC_GET_WITH_ADDRESS` response (28-byte struct + 1-byte `ctrl`).
+    pub const ASSOC_GET_WITH_ADDRESS_WIRE_LEN: usize = Self::WIRE_LEN + 1;
 
     /// Empty/not-found sentinel (`short_addr = 0xFFFF`, `addr_idx = 0xFFFF`, `node_relation = 0xFF`).
     pub const fn not_found() -> Self {
@@ -2704,6 +2762,16 @@ impl UtilAssocFindDeviceRsp {
         out[19..23].copy_from_slice(&self.device_timeout.to_le_bytes());
         out[23..27].copy_from_slice(&self.timeout_counter.to_le_bytes());
         out[27] = self.keepalive_rcv;
+        out
+    }
+
+    /// Encode payload for `UTIL_ASSOC_GET_WITH_ADDRESS` (28-byte `associated_devices_t` +
+    /// 1-byte `ctrl = 0x00`, 29 bytes total) while keeping `ASSOC_FIND_DEVICE` at 28 bytes.
+    #[inline]
+    pub fn to_assoc_get_with_address_payload(&self) -> [u8; Self::ASSOC_GET_WITH_ADDRESS_WIRE_LEN] {
+        let mut out = [0u8; Self::ASSOC_GET_WITH_ADDRESS_WIRE_LEN];
+        out[..Self::WIRE_LEN].copy_from_slice(&self.to_payload());
+        out[Self::WIRE_LEN] = 0x00;
         out
     }
 

@@ -1338,7 +1338,11 @@ fn ncp_phy_tx_power_clamping_full_i8_range_to_minus20_plus20() {
             5_000,
         );
         assert_eq!(znp.len(), 1);
-        assert_eq!(znp[0].payload[0] as i8, expected, "SRSP for {req_dbm}");
+        assert_eq!(
+            znp[0].payload[0],
+            ZnpStatus::Success.as_u8(),
+            "SRSP for {req_dbm}"
+        );
         let sp = ncp.drain_spinel_tx();
         let pwr = sp
             .iter()

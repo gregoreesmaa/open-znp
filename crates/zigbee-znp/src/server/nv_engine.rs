@@ -484,13 +484,27 @@ pub(super) const fn normalize_nv_key(sys_id: u8, item_id: u16, sub_id: u16) -> (
     }
 }
 
-/// Zero-flash virtual empty-table lengths for Z-Stack 3.x.0 backup-restore tables.
+/// Zero-flash virtual defaults for Z-Stack 3.x.0 OSAL configuration items and
+/// backup-restore tables.
 ///
 /// Returning `None` for `sub_id >= table_cap` ensures `zigbee-herdsman`'s
 /// `readTable` loop terminates cleanly on blank NVS.
 #[inline]
 const fn nv_default_len(sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
     match (sys_id, item_id, sub_id) {
+        (
+            NV_SYS_ID_OSAL,
+            NV_STARTUP_OPTION
+            | NV_BCAST_DELIVERY_TIME
+            | NV_CONCENTRATOR_ENABLE
+            | NV_CONCENTRATOR_DISCOVERY
+            | NV_CONCENTRATOR_RC
+            | NV_SRC_RTG_EXPIRY_TIME
+            | NV_NWK_CHILD_AGE_ENABLE
+            | NV_LOGICAL_TYPE
+            | NV_ZDO_DIRECT_CB,
+            NV_OSAL_SUB_ID,
+        ) => Some(1),
         (NV_SYS_ID_OSAL, NV_APS_LINK_KEY_TABLE, NV_OSAL_SUB_ID) => Some(2 + 64 * 5),
         (NV_SYS_ID_ZSTACK, EX_ADDRMGR, 0..64) => Some(11),
         (NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0..64) => Some(19),
@@ -500,11 +514,31 @@ const fn nv_default_len(sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> 
     }
 }
 
-/// Populate `out` with bytes `[offset..offset + out.len()]` of the virtual empty-table
-/// default for `(sys_id, item_id, sub_id)`. Caller guarantees `offset + out.len() <= def_len`.
+/// Populate `out` with bytes `[offset..offset + out.len()]` of the virtual default
+/// for `(sys_id, item_id, sub_id)`. Caller guarantees `offset + out.len() <= def_len`.
 fn fill_nv_default_slice(sys_id: u8, item_id: u16, sub_id: u16, offset: usize, out: &mut [u8]) {
     if out.is_empty() {
         return;
+    }
+    if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+        let scalar_default = match item_id {
+            NV_STARTUP_OPTION => Some(0x00u8),
+            NV_BCAST_DELIVERY_TIME => Some(30u8),
+            NV_CONCENTRATOR_ENABLE => Some(0x01u8),
+            NV_CONCENTRATOR_DISCOVERY => Some(120u8),
+            NV_CONCENTRATOR_RC => Some(0x01u8),
+            NV_SRC_RTG_EXPIRY_TIME => Some(10u8),
+            NV_NWK_CHILD_AGE_ENABLE => Some(0x01u8),
+            NV_LOGICAL_TYPE => Some(0x00u8),
+            NV_ZDO_DIRECT_CB => Some(0x01u8),
+            _ => None,
+        };
+        if let Some(val) = scalar_default {
+            if offset == 0 {
+                out[0] = val;
+            }
+            return;
+        }
     }
     if sys_id == NV_SYS_ID_OSAL && item_id == NV_APS_LINK_KEY_TABLE && sub_id == NV_OSAL_SUB_ID {
         const EMPTY_APS_LINK_KEY_ENTRY: [u8; 5] = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];

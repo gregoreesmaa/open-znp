@@ -1309,9 +1309,9 @@ fn zstack_backup_restore_path_a_ex_tclk_table_restores_incoming_aps_fc_and_rejec
     nv.set_osal(NV_TCLK_SEED, &seed);
 
     let mut tclk_entry = [0u8; 19];
-    tclk_entry[0..8].copy_from_slice(&ext_le);
-    tclk_entry[8..12].copy_from_slice(&tx_fc_saved.to_le_bytes());
-    tclk_entry[12..16].copy_from_slice(&rx_fc_saved.to_le_bytes());
+    tclk_entry[0..4].copy_from_slice(&tx_fc_saved.to_le_bytes());
+    tclk_entry[4..8].copy_from_slice(&rx_fc_saved.to_le_bytes());
+    tclk_entry[8..16].copy_from_slice(&ext_le);
     tclk_entry[16] = 0x02; // verified TCLK
     tclk_entry[17] = 0x00;
     tclk_entry[18] = seed_shift;

@@ -1370,10 +1370,21 @@ fn chunked_live_nv_overlay_exact_ground_truth_agreement() {
     let dev_count = ncp.host_mut().unwrap().export_device_count();
     assert_eq!(dev_count, devices.len());
     for idx in 0..dev_count {
-        let (short_addr, ext_addr, _) =
-            ncp.host_mut().unwrap().export_device_entry_at(idx).unwrap();
+        let (short_addr, ext_addr, has_link_key) = {
+            let h = ncp.host_mut().unwrap();
+            let (s, e, lk) = h.export_device_entry_at(idx).unwrap();
+            (s, e, lk.is_some())
+        };
+        let is_child = ncp.host().unwrap().is_direct_end_device_child(ext_addr);
         let mut expected = [0u8; 11];
-        expected[0] = 0x01; // ADDRMGR_USER_ASSOC
+        let mut user_type = 0u8;
+        if short_addr != 0 && short_addr < 0xFFF8 && (is_child || !has_link_key) {
+            user_type |= 0x01; // ADDRMGR_USER_ASSOC
+        }
+        if has_link_key {
+            user_type |= 0x02; // ADDRMGR_USER_SECURITY
+        }
+        expected[0] = user_type;
         expected[1..3].copy_from_slice(&short_addr.to_le_bytes());
         expected[3..11].copy_from_slice(&ext_addr.to_le_bytes());
         LiveNvOverlayOracle::assert_nv_matches_all_chunks(

@@ -421,10 +421,10 @@ fn nn5_2_emit_af_incoming_groupcast_multi_endpoint_zero_alloc() {
 #[test]
 fn nn6_1_backup_tclk_io_error_reconciles_aps_fc_before_persisting() {
     let mut store = FaultyNvStore::new();
-    // Seed a Z-Stack EX_TCLK_TABLE entry with txFrmCntr = 50_000.
+    // Seed a Z-Stack EX_TCLK_TABLE entry with txFrmCntr = 50_000 (TI layout: [0..4]=txFrmCntr, [8..16]=extAddr).
     let mut tclk_entry = [0u8; 19];
-    tclk_entry[0..8].copy_from_slice(&0x0015_8D00_4506_0001u64.to_le_bytes());
-    tclk_entry[8..12].copy_from_slice(&50_000u32.to_le_bytes());
+    tclk_entry[0..4].copy_from_slice(&50_000u32.to_le_bytes());
+    tclk_entry[8..16].copy_from_slice(&0x0015_8D00_4506_0001u64.to_le_bytes());
     store.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0, &tclk_entry);
     // Inject read failure on EX_TCLK_TABLE during FormNetwork.
     store.fail_reads_for = Some((NV_SYS_ID_ZSTACK, EX_TCLK_TABLE));

@@ -137,7 +137,7 @@ impl<N: NvStore> ZnpServer<N> {
                 } else {
                     UtilAssocFindDeviceRsp::not_found()
                 };
-                let payload = rsp.to_payload();
+                let payload = rsp.to_assoc_get_with_address_payload();
                 on_response(MtFrameRef::srsp(
                     MtSubsys::Util,
                     util_cmd::ASSOC_GET_WITH_ADDRESS,

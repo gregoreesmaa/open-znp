@@ -92,3 +92,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build zigbee-ncp-host release binary
         run: cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
+
+  zigpy-znp-e2e:
+    name: ZHA (zigpy-znp) & Z2M Dual-Client E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: tests/zigpy_znp_compat/requirements.txt
+      - name: Install zigpy + zigpy-znp E2E dependencies
+        run: pip install -r tests/zigpy_znp_compat/requirements.txt
+      - name: Build zigbee-ncp-host binary
+        run: cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
+      - name: Run T1-T7 dual-client E2E suite
+        working-directory: tests/zigpy_znp_compat
+        run: pytest -v --tb=short

@@ -165,6 +165,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let mut pending_af_confirm: Option<(u8, u8, u8)> = None;
             let mut evicted_confirms: Vec<(u8, u8, u8)> = Vec::new();
             let mut async_af_confirm: Option<PendingAfConfirm> = None;
+            let mut local_af_zdo_req: Option<(u16, Vec<u8>)> = None;
             let mut local_zdo_rsp: Option<(u8, Vec<u8>)> = None;
             let mut local_zdo_short_rsp: Option<(u8, u8, [u8; 12])> = None;
             let mut local_leave_purged: Option<(u16, u64)> = None;
@@ -413,61 +414,75 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 }
                             }
                             ZnpActionRef::SendAfData(req) => {
-                                let is_interpan_tx = req.dst_endpoint == 0xFE
-                                    || (req.dst_pan_id != 0
-                                        && host
-                                            .as_ref()
-                                            .is_none_or(|h| req.dst_pan_id != h.config().pan_id));
-                                if is_interpan_tx && interpan_set_at_us.is_some() {
-                                    *interpan_set_at_us = Some(now_us);
+                                // P0-7: Intercept local coordinator (0x0000 / coord_ieee) ZDO
+                                // requests sent via AF_DATA_REQUEST_EXT / SRC_RTG (dst_ep == 0).
+                                let is_local_coord_zdo = req.dst_endpoint == 0
+                                    && ((req.dst_addr_mode == 0x02
+                                        && req.dst_short_addr() == COORD_SHORT_ADDR)
+                                        || (req.dst_addr_mode == 0x03
+                                            && u64::from_le_bytes(req.dst_addr) == coord_ieee));
+                                if is_local_coord_zdo {
+                                    local_af_zdo_req = Some((req.cluster_id, req.data.to_vec()));
+                                } else {
+                                    let is_interpan_tx = req.dst_endpoint == 0xFE
+                                        || (req.dst_pan_id != 0
+                                            && host.as_ref().is_none_or(|h| {
+                                                req.dst_pan_id != h.config().pan_id
+                                            }));
+                                    if is_interpan_tx && interpan_set_at_us.is_some() {
+                                        *interpan_set_at_us = Some(now_us);
+                                    }
+                                    let (status, gp_mutated, deferred_ack, confirm_deferred) =
+                                        handle_send_af_data(
+                                            host.as_deref_mut(),
+                                            group_members,
+                                            non_ep1_group_members,
+                                            non_ep1_overflowed,
+                                            gp_keys,
+                                            gp_replay,
+                                            gp_unverified_dedup,
+                                            gp_commissioning_until_us,
+                                            gp_commissioning_exit_on_pairing,
+                                            spinel_tx,
+                                            &mut evicted_confirms,
+                                            pending_spinel_tx,
+                                            pending_non_ack_af_confirms,
+                                            use_ot_meta,
+                                            interpan_channel,
+                                            fc_persist_blocked,
+                                            last_tick_us,
+                                            af_registered_profile_id,
+                                            req,
+                                            now_us,
+                                        );
+                                    if gp_mutated {
+                                        gp_keys_mutated = true;
+                                    }
+                                    if status == 0 && req.cluster_id == 0x0004 {
+                                        sync_group_member_ieee(
+                                            host.as_deref(),
+                                            group_members,
+                                            non_ep1_group_members,
+                                            group_member_ieee,
+                                        );
+                                    }
+                                    let is_zdo_ep = req.dst_endpoint == 0 || req.src_endpoint == 0;
+                                    if !is_zdo_ep {
+                                        if let Some((dst_addr, aps_counter)) = deferred_ack {
+                                            async_af_confirm = Some(PendingAfConfirm {
+                                                dst_addr,
+                                                aps_counter,
+                                                src_endpoint: req.src_endpoint,
+                                                trans_id: req.trans_id,
+                                                enqueued_at_us: now_us,
+                                            });
+                                        } else if !confirm_deferred {
+                                            pending_af_confirm =
+                                                Some((status, req.src_endpoint, req.trans_id));
+                                        }
+                                    }
+                                    sent_spinel = true;
                                 }
-                                let (status, gp_mutated, deferred_ack, confirm_deferred) =
-                                    handle_send_af_data(
-                                        host.as_deref_mut(),
-                                        group_members,
-                                        non_ep1_group_members,
-                                        non_ep1_overflowed,
-                                        gp_keys,
-                                        gp_replay,
-                                        gp_unverified_dedup,
-                                        gp_commissioning_until_us,
-                                        gp_commissioning_exit_on_pairing,
-                                        spinel_tx,
-                                        &mut evicted_confirms,
-                                        pending_spinel_tx,
-                                        pending_non_ack_af_confirms,
-                                        use_ot_meta,
-                                        interpan_channel,
-                                        fc_persist_blocked,
-                                        last_tick_us,
-                                        af_registered_profile_id,
-                                        req,
-                                        now_us,
-                                    );
-                                if gp_mutated {
-                                    gp_keys_mutated = true;
-                                }
-                                if status == 0 && req.cluster_id == 0x0004 {
-                                    sync_group_member_ieee(
-                                        host.as_deref(),
-                                        group_members,
-                                        non_ep1_group_members,
-                                        group_member_ieee,
-                                    );
-                                }
-                                if let Some((dst_addr, aps_counter)) = deferred_ack {
-                                    async_af_confirm = Some(PendingAfConfirm {
-                                        dst_addr,
-                                        aps_counter,
-                                        src_endpoint: req.src_endpoint,
-                                        trans_id: req.trans_id,
-                                        enqueued_at_us: now_us,
-                                    });
-                                } else if !confirm_deferred {
-                                    pending_af_confirm =
-                                        Some((status, req.src_endpoint, req.trans_id));
-                                }
-                                sent_spinel = true;
                             }
                             ZnpActionRef::SendZdo {
                                 cluster_id,
@@ -636,6 +651,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.push_af_data_confirm(status, endpoint, trans_id);
             }
 
+            if let Some((cluster_id, req_data)) = local_af_zdo_req {
+                self.handle_local_af_zdo_request(cluster_id, &req_data, fc_persist_blocked, now_us);
+            }
+
             if let Some((cmd1, rsp_payload)) = local_zdo_rsp {
                 self.push_znp_frame_ref(MtFrameRef::areq(MtSubsys::Zdo, cmd1, &rsp_payload));
             } else if let Some((cmd1, len, buf)) = local_zdo_short_rsp {
@@ -786,15 +805,25 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     return false;
                 };
                 if req.sys_id == NV_SYS_ID_ZSTACK && req.item_id == EX_ADDRMGR {
-                    if let Some((short_addr, ext_addr, _)) =
-                        host.export_device_entry_at(usize::from(req.sub_id))
-                    {
+                    let entry = host
+                        .export_device_entry_at(usize::from(req.sub_id))
+                        .map(|(s, e, lk)| (s, e, lk.is_some()));
+                    if let Some((short_addr, ext_addr, has_link_key)) = entry {
                         let mut rec = [0u8; 11];
-                        rec[0] = if short_addr != 0 && short_addr < 0xFFF8 {
-                            0x01 // ADDRMGR_USER_ASSOC
-                        } else {
-                            0x02 // ADDRMGR_USER_SECURITY
-                        };
+                        let mut user_type: u8 = 0;
+                        if short_addr != 0 && short_addr < 0xFFF8 {
+                            // Keep Assoc (0x01) for direct end-device children or keyless entries.
+                            if host.is_direct_end_device_child(ext_addr) || !has_link_key {
+                                user_type |= 0x01; // ADDRMGR_USER_ASSOC
+                            }
+                        }
+                        if has_link_key {
+                            user_type |= 0x02; // ADDRMGR_USER_SECURITY
+                        }
+                        if user_type == 0 {
+                            user_type = 0x02; // ADDRMGR_USER_SECURITY fallback
+                        }
+                        rec[0] = user_type;
                         rec[1..3].copy_from_slice(&short_addr.to_le_bytes());
                         rec[3..11].copy_from_slice(&ext_addr.to_le_bytes());
                         emit_slice(znp_tx, frame.cmd1, &rec, req.offset, req.len);

@@ -101,6 +101,12 @@ impl ZigbeeHost {
         true
     }
 
+    /// Return `true` if `ieee` is currently tracked as a direct end-device child of the coordinator.
+    #[inline]
+    pub fn is_direct_end_device_child(&self, ieee: u64) -> bool {
+        self.end_device_children.contains(&ieee)
+    }
+
     /// Count live devices with a verified custom Trust Center Link Key without allocating.
     #[inline]
     pub fn verified_link_key_count(&self) -> usize {
@@ -227,7 +233,8 @@ impl ZigbeeHost {
                         if slot <= usize::from(u16::MAX) {
                             let ami_le = u16::from(ami_idx).to_le_bytes();
                             let key_le = (slot as u16).to_le_bytes();
-                            cached_rec = [ami_le[0], ami_le[1], key_le[0], key_le[1], 0x00];
+                            // 0x01 = AuthenticatedCBCK (required by zigpy-znp and Z-Stack 3.x).
+                            cached_rec = [ami_le[0], ami_le[1], key_le[0], key_le[1], 0x01];
                         }
                     }
                 }

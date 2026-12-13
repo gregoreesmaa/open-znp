@@ -312,6 +312,7 @@ pub struct AssocDeviceTelemetry {
 #[derive(Debug, Clone)]
 pub struct ZnpServer<N: NvStore> {
     nv: N,
+    hw_ieee_addr: [u8; 8],
     ieee_addr: [u8; 8],
     short_addr: u16,
     pan_id: u16,
@@ -349,6 +350,7 @@ impl<N: NvStore> ZnpServer<N> {
     pub fn new(nv: N, ieee_addr: [u8; 8]) -> Self {
         let mut server = Self {
             nv,
+            hw_ieee_addr: ieee_addr,
             ieee_addr,
             short_addr: 0x0000,
             pan_id: DEFAULT_PAN_ID,
@@ -447,8 +449,10 @@ impl<N: NvStore> ZnpServer<N> {
                 true
             }
             Ok(None) => {
-                let ieee_addr = self.ieee_addr;
+                let ieee_addr = self.hw_ieee_addr;
+                self.ieee_addr = ieee_addr;
                 self.nv.set_osal(NV_EXTADDR, &ieee_addr);
+                self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID);
                 self.extaddr_needs_reconcile = false;
                 true
             }
@@ -782,6 +786,18 @@ impl<N: NvStore> ZnpServer<N> {
         }
         let allow_extaddr_write = !had_unreconciled_extaddr && !self.extaddr_needs_reconcile;
         let allow_nwk_cfg_write = !had_unreconciled_nwk_cfg && !self.nwk_cfg_needs_reconcile;
+        let pan_id = if pan_id == 0x0000 || pan_id == 0xFFFF {
+            let mixed = u16::from_le_bytes([
+                self.ieee_addr[0] ^ extended_pan_id[0],
+                self.ieee_addr[1] ^ extended_pan_id[1],
+            ]) ^ u16::from_le_bytes([
+                self.ieee_addr[6] ^ extended_pan_id[6],
+                self.ieee_addr[7] ^ extended_pan_id[7],
+            ]);
+            1 + (mixed % 0xFFF7)
+        } else {
+            pan_id
+        };
         self.pan_id = pan_id;
         self.extended_pan_id = extended_pan_id;
         self.channel = channel;
@@ -803,7 +819,26 @@ impl<N: NvStore> ZnpServer<N> {
             self.set_osal_if_changed(NV_PANID, &pan_id.to_le_bytes());
             self.set_osal_if_changed(NV_EXTENDED_PAN_ID, &extended_pan_id);
         }
+        self.set_osal_if_changed(NV_LOGICAL_TYPE, &[0x00]);
         self.set_osal_if_changed(NV_BDBNODEISONANETWORK, &[0x01]);
+        if allow_extaddr_write
+            && allow_nwk_cfg_write
+            && matches!(
+                self.nv
+                    .try_len(NV_SYS_ID_OSAL, NV_TCLK_SEED, NV_OSAL_SUB_ID),
+                Ok(None)
+            )
+        {
+            let mut seed = [0u8; 16];
+            seed[0..8].copy_from_slice(&self.ieee_addr);
+            seed[8..16].copy_from_slice(&extended_pan_id);
+            if seed == [0u8; 16] {
+                seed[0] = 0x5A;
+            }
+            let _ = self
+                .nv
+                .try_set(NV_SYS_ID_OSAL, NV_TCLK_SEED, NV_OSAL_SUB_ID, &seed);
+        }
 
         let mut sec_buf = [0u8; 2];
         let security_level = match self.nv.get_into(

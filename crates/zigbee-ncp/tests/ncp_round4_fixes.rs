@@ -267,10 +267,10 @@ fn backup_restore_loads_key_seq_num_nwk_update_id_and_aps_tx_frame_counter() {
     nib[109] = 9;
     nv.set_osal(NV_NIB, &nib);
 
-    // 4. EX_TCLK_TABLE[0] with txFrmCntr = 70_000 at [8..12]
+    // 4. EX_TCLK_TABLE[0] with txFrmCntr = 70_000 at [0..4], extAddr at [8..16] (TI Z-Stack layout)
     let mut tclk_entry = [0u8; 19];
-    tclk_entry[0..8].copy_from_slice(&0x0015_8D00_0100_0001u64.to_le_bytes());
-    tclk_entry[8..12].copy_from_slice(&70_000u32.to_le_bytes());
+    tclk_entry[0..4].copy_from_slice(&70_000u32.to_le_bytes());
+    tclk_entry[8..16].copy_from_slice(&0x0015_8D00_0100_0001u64.to_le_bytes());
     nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0, &tclk_entry);
 
     // 5. NV_APS_LINK_KEY_TABLE + EX_APS_KEY_DATA_TABLE[0] with higher txFrmCntr = 90_000 at [16..20]
@@ -333,10 +333,10 @@ fn symmetric_backup_export_overlays_for_aps_link_keys_and_addrmgr_user_byte() {
         host.import_backup_device(0xFFFE, dev_c_ieee, Some(dev_c_key));
     }
 
-    // 1. Check EX_ADDRMGR user byte: 0x01 for A & B, 0x02 for C.
+    // 1. Check EX_ADDRMGR user byte: 0x01 (Assoc) for keyless A, 0x02 (Security) for keyed router B & security-only C.
     for (sub_id, expected_user, expected_ieee) in [
         (0u16, 0x01u8, dev_a_ieee),
-        (1u16, 0x01u8, dev_b_ieee),
+        (1u16, 0x02u8, dev_b_ieee),
         (2u16, 0x02u8, dev_c_ieee),
     ] {
         ncp.feed_znp_bytes(

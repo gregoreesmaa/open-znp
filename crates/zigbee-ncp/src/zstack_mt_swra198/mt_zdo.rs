@@ -116,7 +116,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 src_addr: annce.nwk_addr,
                 was_broadcast: 1,
                 cluster_id: ZDO_DEVICE_ANNCE_CLUSTER,
-                security_use: 1,
+                security_use: 0,
                 seq_num: annce.tsn,
                 mac_dst_addr: MAC_BROADCAST_ADDR,
                 data: &zdo_data,
@@ -177,7 +177,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             src_addr,
             was_broadcast,
             cluster_id,
-            security_use: 1,
+            security_use: aps_meta.map_or(0, |m| u8::from(m.security_use)),
             seq_num: tsn,
             mac_dst_addr,
             data,
@@ -287,6 +287,345 @@ impl<N: NvStore> ZigbeeNcp<N> {
             payload,
             aps_meta,
         );
+    }
+
+    /// P0-7: Handle a local coordinator (`0x0000`) ZDO request submitted via
+    /// `AF_DATA_REQUEST_EXT` / `AF_DATA_REQUEST_SRC_RTG` (`dst_ep == 0`, `dst_short == 0x0000`),
+    /// emitting `ZDO_MSG_CB_INCOMING (0x45FF)` with `cluster_id = req_cluster | 0x8000`
+    /// and `seq_num = req_data[0]` when the host registered a ZDO callback.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn handle_local_af_zdo_request(
+        &mut self,
+        cluster_id: u16,
+        req_data: &[u8],
+        fc_persist_blocked: bool,
+        now_us: u64,
+    ) {
+        let Some((&seq_num, body)) = req_data.split_first() else {
+            return;
+        };
+        let rsp_cluster_id = cluster_id | 0x8000;
+        let coord_ieee = self.coordinator_ieee;
+
+        let rsp_body: Option<Vec<u8>> = match cluster_id {
+            // NWK_Addr_req (0x0000): body = [IEEE(8), ReqType(1), StartIndex(1)]
+            0x0000 if body.len() >= 10 => {
+                let req_ieee = u64::from_le_bytes([
+                    body[0], body[1], body[2], body[3], body[4], body[5], body[6], body[7],
+                ]);
+                let req_type = body[8];
+                let start_index = body[9];
+                if req_ieee == coord_ieee {
+                    Some(build_local_ota_addr_rsp(
+                        self.host.as_deref(),
+                        coord_ieee,
+                        COORD_SHORT_ADDR,
+                        req_type,
+                        start_index,
+                    ))
+                } else if let Some(short) = self.host.as_deref().and_then(|h| {
+                    h.ieee_to_short(req_ieee)
+                        .filter(|&s| {
+                            h.neighbors()
+                                .get(s)
+                                .is_some_and(|n| n.device_type == DeviceType::EndDevice)
+                        })
+                        .or_else(|| {
+                            h.neighbors()
+                                .iter()
+                                .find(|n| {
+                                    n.device_type == DeviceType::EndDevice
+                                        && n.ext_addr == Some(req_ieee)
+                                })
+                                .map(|n| n.short_addr)
+                        })
+                }) {
+                    Some(build_local_ota_addr_rsp(
+                        self.host.as_deref(),
+                        req_ieee,
+                        short,
+                        req_type,
+                        start_index,
+                    ))
+                } else {
+                    let mut out = Vec::with_capacity(11);
+                    out.push(0x81); // ZDO_STATUS_DEVICE_NOT_FOUND
+                    out.extend_from_slice(&req_ieee.to_le_bytes());
+                    out.extend_from_slice(&0xFFFEu16.to_le_bytes());
+                    Some(out)
+                }
+            }
+            // IEEE_Addr_req (0x0001): body = [ShortAddr(2), ReqType(1), StartIndex(1)]
+            0x0001 if body.len() >= 4 => {
+                let short_addr = u16::from_le_bytes([body[0], body[1]]);
+                let req_type = body[2];
+                let start_index = body[3];
+                if short_addr == COORD_SHORT_ADDR {
+                    Some(build_local_ota_addr_rsp(
+                        self.host.as_deref(),
+                        coord_ieee,
+                        COORD_SHORT_ADDR,
+                        req_type,
+                        start_index,
+                    ))
+                } else if let Some(child_ieee) = self.host.as_deref().and_then(|h| {
+                    h.neighbors()
+                        .get(short_addr)
+                        .filter(|n| n.device_type == DeviceType::EndDevice)
+                        .and_then(|n| n.ext_addr.or_else(|| h.short_to_ieee(short_addr)))
+                }) {
+                    Some(build_local_ota_addr_rsp(
+                        self.host.as_deref(),
+                        child_ieee,
+                        short_addr,
+                        req_type,
+                        start_index,
+                    ))
+                } else {
+                    let mut out = Vec::with_capacity(11);
+                    out.push(0x81); // ZDO_STATUS_DEVICE_NOT_FOUND
+                    out.extend_from_slice(&0u64.to_le_bytes());
+                    out.extend_from_slice(&short_addr.to_le_bytes());
+                    Some(out)
+                }
+            }
+            // Node_Desc_req (0x0002): body = [NWKAddrOfInterest(2)]
+            0x0002 if body.len() >= 2 => {
+                let nwk_addr = u16::from_le_bytes([body[0], body[1]]);
+                if nwk_addr != COORD_SHORT_ADDR {
+                    Some(alloc::vec![0x81, body[0], body[1]])
+                } else {
+                    let mut out = Vec::with_capacity(16);
+                    out.push(ZnpStatus::Success.as_u8());
+                    out.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
+                    out.push(0x00); // logicaltype=Coordinator | complex/user=0
+                    out.push(0x40); // apsflags=0 | freqband=2.4GHz
+                    out.push(0x8F); // maccapflags
+                    out.extend_from_slice(&0x0000u16.to_le_bytes()); // manufacturercode
+                    out.push(82); // maxbuffersize
+                    out.extend_from_slice(&82u16.to_le_bytes()); // maxintransfersize
+                    out.extend_from_slice(&0x2C41u16.to_le_bytes()); // servermask
+                    out.extend_from_slice(&82u16.to_le_bytes()); // maxouttransfersize
+                    out.push(0x00); // descriptorcap
+                    Some(out)
+                }
+            }
+            // Power_Desc_req (0x0003): body = [NWKAddrOfInterest(2)]
+            0x0003 if body.len() >= 2 => {
+                let nwk_addr = u16::from_le_bytes([body[0], body[1]]);
+                if nwk_addr != COORD_SHORT_ADDR {
+                    Some(alloc::vec![0x81, body[0], body[1]])
+                } else {
+                    let [p0, p1] = 0xC110u16.to_le_bytes();
+                    Some(alloc::vec![ZnpStatus::Success.as_u8(), 0x00, 0x00, p0, p1])
+                }
+            }
+            // Simple_Desc_req (0x0004): body = [NWKAddrOfInterest(2), Endpoint(1)]
+            0x0004 if body.len() >= 3 => {
+                let nwk_addr = u16::from_le_bytes([body[0], body[1]]);
+                let ep_id = body[2];
+                if nwk_addr != COORD_SHORT_ADDR {
+                    Some(alloc::vec![0x81, body[0], body[1], 0x00])
+                } else if let Some(ep) = self.server.endpoints().get(&ep_id) {
+                    let max_clusters = (MAX_PAYLOAD_LEN - 23) / 2;
+                    let in_count = ep.in_clusters.len().min(max_clusters);
+                    let out_count = ep.out_clusters.len().min(max_clusters - in_count);
+                    let desc_len = 8 + in_count * 2 + out_count * 2;
+                    let mut out = Vec::with_capacity(4 + desc_len);
+                    out.push(ZnpStatus::Success.as_u8());
+                    out.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
+                    out.push(desc_len as u8);
+                    out.push(ep.endpoint);
+                    out.extend_from_slice(&ep.app_prof_id.to_le_bytes());
+                    out.extend_from_slice(&ep.app_device_id.to_le_bytes());
+                    out.push(ep.app_dev_ver);
+                    out.push(in_count as u8);
+                    for &c in ep.in_clusters.iter().take(in_count) {
+                        out.extend_from_slice(&c.to_le_bytes());
+                    }
+                    out.push(out_count as u8);
+                    for &c in ep.out_clusters.iter().take(out_count) {
+                        out.extend_from_slice(&c.to_le_bytes());
+                    }
+                    Some(out)
+                } else {
+                    let status = if matches!(ep_id, 1..=240 | 242) {
+                        0x83 // ZDO_NOT_ACTIVE
+                    } else {
+                        0x82 // ZDO_INVALID_EP
+                    };
+                    Some(alloc::vec![status, 0x00, 0x00, 0x00])
+                }
+            }
+            // Active_EP_req (0x0005): body = [NWKAddrOfInterest(2)]
+            0x0005 if body.len() >= 2 => {
+                let nwk_addr = u16::from_le_bytes([body[0], body[1]]);
+                if nwk_addr != COORD_SHORT_ADDR {
+                    Some(alloc::vec![0x81, body[0], body[1], 0x00])
+                } else {
+                    let max_eps = MAX_PAYLOAD_LEN - 13;
+                    let count = self.server.endpoints().len().min(max_eps);
+                    let mut out = Vec::with_capacity(4 + count);
+                    out.push(ZnpStatus::Success.as_u8());
+                    out.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
+                    out.push(count as u8);
+                    for &ep in self.server.endpoints().keys().take(count) {
+                        out.push(ep);
+                    }
+                    Some(out)
+                }
+            }
+            // Match_Desc_req (0x0006): body = [NWKAddrOfInterest(2), ProfileID(2), NumIn(1), In..., NumOut(1), Out...]
+            0x0006 if body.len() >= 6 => {
+                let nwk_addr = u16::from_le_bytes([body[0], body[1]]);
+                let num_in = usize::from(body[4]);
+                let out_cnt_off = 5 + num_in * 2;
+                let valid = body.get(out_cnt_off).is_some_and(|&num_out| {
+                    body.len() >= out_cnt_off + 1 + usize::from(num_out) * 2
+                });
+                if !valid {
+                    None
+                } else if nwk_addr != COORD_SHORT_ADDR && nwk_addr < 0xFFF8 {
+                    Some(alloc::vec![0x81, body[0], body[1], 0x00])
+                } else {
+                    let profile_id = u16::from_le_bytes([body[2], body[3]]);
+                    let num_out = usize::from(body[out_cnt_off]);
+                    let in_bytes = &body[5..out_cnt_off];
+                    let out_bytes = &body[out_cnt_off + 1..out_cnt_off + 1 + num_out * 2];
+                    let mut out = Vec::with_capacity(4 + self.server.endpoints().len());
+                    out.push(ZnpStatus::Success.as_u8());
+                    out.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
+                    out.push(0); // count placeholder
+                    let max_eps = MAX_PAYLOAD_LEN - 13;
+                    let mut count = 0usize;
+                    for ep in self.server.endpoints().values() {
+                        if count >= max_eps {
+                            break;
+                        }
+                        if ep.app_prof_id != profile_id && profile_id != 0xFFFF {
+                            continue;
+                        }
+                        let in_match = in_bytes
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .any(|&c| ep.in_clusters.contains(&u16::from_le_bytes(c)));
+                        let out_match = out_bytes
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .any(|&c| ep.out_clusters.contains(&u16::from_le_bytes(c)));
+                        if in_match || out_match {
+                            out.push(ep.endpoint);
+                            count += 1;
+                        }
+                    }
+                    out[3] = count as u8;
+                    Some(out)
+                }
+            }
+            // Bind_req (0x0021) / Unbind_req (0x0022)
+            0x0021 | 0x0022 => Some(alloc::vec![0x84]), // ZDO_STATUS_NOT_SUPPORTED
+            // Mgmt_Lqi_req (0x0031): body = [StartIndex(1)]
+            0x0031 if !body.is_empty() => {
+                let mt = build_local_mgmt_lqi_rsp(self.host.as_deref(), body[0]);
+                Some(mt[2..].to_vec())
+            }
+            // Mgmt_Rtg_req (0x0032): body = [StartIndex(1)]
+            0x0032 if !body.is_empty() => {
+                let mt = build_local_mgmt_rtg_rsp(self.host.as_deref(), body[0]);
+                Some(mt[2..].to_vec())
+            }
+            // Mgmt_Bind_req (0x0033): body = [StartIndex(1)]
+            0x0033 if !body.is_empty() => {
+                Some(alloc::vec![ZnpStatus::Success.as_u8(), 0x00, body[0], 0x00])
+            }
+            // Mgmt_Leave_req (0x0034): body = [DeviceAddress(8), OTA_Flags(1)]
+            // OTA_Flags: bit 7 = Rejoin, bit 6 = RemoveChildren.
+            0x0034 if body.len() >= 9 => {
+                let mut mt_payload = [0u8; 11];
+                mt_payload[0..2].copy_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
+                mt_payload[2..10].copy_from_slice(&body[0..8]);
+                let ota_flags = body[8];
+                mt_payload[10] = ((ota_flags >> 7) & 0x01) | ((ota_flags >> 5) & 0x02);
+                let interpan_active = self.server.interpan_channel().is_some();
+                let mut evicted = Vec::new();
+                let outcome = handle_send_zdo(
+                    self.host.as_deref_mut(),
+                    &mut self.spinel_tx,
+                    &mut evicted,
+                    &mut self.pending_spinel_tx,
+                    &mut self.pending_non_ack_af_confirms,
+                    self.use_ot_stream_raw_meta,
+                    interpan_active,
+                    fc_persist_blocked,
+                    coord_ieee,
+                    &mut self.zdo_tsn,
+                    0x0034,
+                    &mt_payload,
+                    now_us,
+                );
+                let status = match outcome {
+                    SendZdoOutcome::LocalLeavePurged {
+                        short_addr,
+                        device_ieee,
+                    } => {
+                        self.remove_device_on_leave(short_addr, device_ieee);
+                        self.snapshot_dirty = true;
+                        self.maybe_persist_host_fc(now_us);
+                        ZnpStatus::Success.as_u8()
+                    }
+                    SendZdoOutcome::LocalShortRsp(_, _, buf) => {
+                        if buf[2] == ZnpStatus::Success.as_u8() {
+                            self.maybe_persist_host_fc(now_us);
+                        }
+                        buf[2]
+                    }
+                    _ => ZnpStatus::Failure.as_u8(),
+                };
+                Some(alloc::vec![status])
+            }
+            // Mgmt_Permit_Joining_req (0x0036): body = [PermitDuration(1), TC_Significance(1)]
+            // Local coordinator loopback: update permit-join locally without duplicate OTA TX.
+            0x0036 if body.len() >= 2 => {
+                let duration = body[0].min(254);
+                let status = if let Some(host) = self.host.as_mut() {
+                    host.permit_join(duration, now_us);
+                    self.permit_join_was_open = duration > 0;
+                    self.push_zdo_permit_join_ind(duration);
+                    ZnpStatus::Success.as_u8()
+                } else {
+                    ZnpStatus::Failure.as_u8()
+                };
+                Some(alloc::vec![status])
+            }
+            _ => None,
+        };
+
+        if let Some(data) = rsp_body {
+            if self.server.has_zdo_callback(rsp_cluster_id) {
+                let cb = ZdoMsgCbIncomingRef {
+                    src_addr: COORD_SHORT_ADDR,
+                    was_broadcast: 0,
+                    cluster_id: rsp_cluster_id,
+                    security_use: 0,
+                    seq_num,
+                    mac_dst_addr: COORD_SHORT_ADDR,
+                    data: &data,
+                };
+                let payload_len = cb.payload_len();
+                if payload_len <= MAX_PAYLOAD_LEN {
+                    self.push_znp_frame_with(
+                        MtCmdType::Areq,
+                        MtSubsys::Zdo,
+                        zdo_cmd::MSG_CB_INCOMING,
+                        payload_len,
+                        |buf| cb.encode_payload_into(buf).ok(),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -398,7 +737,7 @@ pub(crate) fn emit_zdo_incoming_rsp_into<N: NvStore>(
             src_addr,
             was_broadcast,
             cluster_id,
-            security_use: 1,
+            security_use: aps_meta.map_or(0, |m| u8::from(m.security_use)),
             seq_num,
             mac_dst_addr,
             data,
@@ -915,6 +1254,61 @@ pub(crate) fn handle_send_zdo(
         bumped_nwk_update_id,
         scheduled_channel_switch,
     }
+}
+
+/// Build local coordinator OTA ZDO `NWK_Addr_rsp` (`0x8000`) or `IEEE_Addr_rsp` (`0x8001`)
+/// body (post-TSN) per Zigbee PRO §2.4.4.1.1: `[Status(1), IEEE(8), NwkAddr(2), (NumAssocDev(1), StartIndex(1), AssocList(2*N))]`.
+#[cold]
+#[inline(never)]
+fn build_local_ota_addr_rsp(
+    host: Option<&ZigbeeHost>,
+    target_ieee: u64,
+    target_short: u16,
+    req_type: u8,
+    start_index: u8,
+) -> Vec<u8> {
+    if req_type > 0x01 {
+        let mut out = Vec::with_capacity(11);
+        out.push(0x80); // ZDO_STATUS_INV_REQUESTTYPE
+        out.extend_from_slice(&target_ieee.to_le_bytes());
+        out.extend_from_slice(&target_short.to_le_bytes());
+        return out;
+    }
+    if req_type == 0x01 && target_short == COORD_SHORT_ADDR {
+        if let Some(host) = host {
+            let mut out = Vec::with_capacity(13 + 35 * 2);
+            out.push(ZnpStatus::Success.as_u8());
+            out.extend_from_slice(&target_ieee.to_le_bytes());
+            out.extend_from_slice(&target_short.to_le_bytes());
+            out.push(0); // NumAssocDev placeholder (OTA byte 11)
+            out.push(start_index); // StartIndex (OTA byte 12)
+            let mut sorted = [0u16; zigbee_host::MAX_NEIGHBORS];
+            let mut total = 0usize;
+            for n in host.neighbors().iter() {
+                if n.device_type == zigbee_host::DeviceType::EndDevice && total < sorted.len() {
+                    sorted[total] = n.short_addr;
+                    total += 1;
+                }
+            }
+            sorted[..total].sort_unstable();
+            let mut count = 0u8;
+            for &short_addr in sorted[..total]
+                .iter()
+                .skip(usize::from(start_index))
+                .take(35)
+            {
+                out.extend_from_slice(&short_addr.to_le_bytes());
+                count += 1;
+            }
+            out[11] = count;
+            return out;
+        }
+    }
+    let mut out = Vec::with_capacity(11);
+    out.push(ZnpStatus::Success.as_u8());
+    out.extend_from_slice(&target_ieee.to_le_bytes());
+    out.extend_from_slice(&target_short.to_le_bytes());
+    out
 }
 
 /// Build local coordinator `ZDO_NWK_ADDR_RSP` (`0x4580`) or `ZDO_IEEE_ADDR_RSP` (`0x4581`)

@@ -1,0 +1,5 @@
+zigpy==2.5.2
+zigpy-znp==1.1.2
+pytest>=8.0
+pytest-asyncio>=0.23
+cryptography>=42.0

@@ -2088,11 +2088,11 @@ fn phy_tx_power_srsp_clamped_readback_per_swra198() {
             })
             .expect("SYS_SET_TX_POWER SRSP");
         assert_eq!(srsp.payload.len(), 1);
-        // SWRA198 §3.9.1.14 / zigbee-herdsman mtCmds.ts: SYS_SET_TX_POWER SRSP returns the
-        // actual clamped signed TX power [-20, +20] dBm as a 1-byte int8.
+        // Z-Stack 3.30 / zigpy-znp / Z2M Z-Stack 3.x: SYS_SET_TX_POWER SRSP returns ZnpStatus::Success (0x00).
         assert_eq!(
-            srsp.payload[0] as i8, expected_clamped,
-            "SYS_SET_TX_POWER({requested}) SRSP clamped TX power mismatch"
+            srsp.payload[0],
+            ZnpStatus::Success.as_u8(),
+            "SYS_SET_TX_POWER({requested}) SRSP status mismatch"
         );
         let txp = spinel_raw
             .iter()
@@ -2422,9 +2422,9 @@ fn build_full_zstack_backup_nv() -> InMemoryNvStore {
     let seed = [0xA5u8; 16];
     nv.set_osal(NV_TCLK_SEED, &seed);
     let mut tclk0 = [0u8; 19];
-    tclk0[0..8].copy_from_slice(&DEV1_IEEE.to_le_bytes());
-    tclk0[8..12].copy_from_slice(&12_000u32.to_le_bytes()); // txFrmCntr
-    tclk0[12..16].copy_from_slice(&3_000u32.to_le_bytes()); // rxFrmCntr
+    tclk0[0..4].copy_from_slice(&12_000u32.to_le_bytes()); // txFrmCntr
+    tclk0[4..8].copy_from_slice(&3_000u32.to_le_bytes()); // rxFrmCntr
+    tclk0[8..16].copy_from_slice(&DEV1_IEEE.to_le_bytes());
     tclk0[16] = 0x02; // VERIFIED_KEY (seed-derived)
     tclk0[17] = 0x00;
     tclk0[18] = 1; // seedShift

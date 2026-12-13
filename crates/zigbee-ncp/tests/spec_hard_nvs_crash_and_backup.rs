@@ -895,8 +895,8 @@ impl ZStackBackupFuzzer {
             nv.set(NV_SYS_ID_ZSTACK, EX_ADDRMGR, addrmgr_idx, &am);
 
             let mut tclk = [0u8; 19];
-            tclk[0..8].copy_from_slice(&ieee.to_le_bytes());
-            tclk[8..12].copy_from_slice(&tx_fc.to_le_bytes());
+            tclk[0..4].copy_from_slice(&tx_fc.to_le_bytes());
+            tclk[8..16].copy_from_slice(&ieee.to_le_bytes());
             tclk[16] = 0x02; // verified
             tclk[18] = shift;
             nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, tclk_idx, &tclk);
@@ -951,8 +951,8 @@ impl ZStackBackupFuzzer {
             nv.set(NV_SYS_ID_ZSTACK, EX_ADDRMGR, addrmgr_idx, &am);
 
             let mut tclk = [0u8; 19];
-            tclk[0..8].copy_from_slice(&ieee.to_le_bytes());
-            tclk[8..12].copy_from_slice(&tx_fc.to_le_bytes());
+            tclk[0..4].copy_from_slice(&tx_fc.to_le_bytes());
+            tclk[8..16].copy_from_slice(&ieee.to_le_bytes());
             tclk[16] = attr;
             tclk[18] = shift;
             nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, tclk_idx, &tclk);

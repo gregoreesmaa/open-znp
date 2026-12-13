@@ -70,7 +70,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         } else {
             channel_mask
         };
-        let pan_id = if !nwk_cfg_io_err {
+        let mut pan_id = if !nwk_cfg_io_err {
             self.server.pan_id()
         } else {
             pan_id
@@ -91,6 +91,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let extaddr_io_err = !self.server.reconcile_extaddr();
         let coord_ieee = u64::from_le_bytes(self.server.ieee_addr());
         self.coordinator_ieee = coord_ieee;
+
+        // P1-3: Resolve wildcard PAN ID (0xFFFF or 0x0000) to a valid PAN ID in 0x0001..=0xFFF7.
+        if pan_id == 0x0000 || pan_id == 0xFFFF {
+            let mut pan_seed = [0u8; 32];
+            if let Some(ref seed) = self.tclk_seed {
+                pan_seed.copy_from_slice(&seed[..]);
+            }
+            for (b, t) in pan_seed[0..8].iter_mut().zip(now_us.to_le_bytes()) {
+                *b ^= t;
+            }
+            let derived = derive_domain_key(b"ZIGBEE_PANID_V1", &pan_seed, coord_ieee);
+            let raw = u16::from_le_bytes([derived[0], derived[1]]);
+            pan_id = 1 + (raw % 0xFFF7);
+        }
 
         // Load any persisted CoordinatorSnapshot from internal NV storage (zeroizing raw key bytes).
         let (persisted_snap, snapshot_io_err) = match self.server.nv().try_len(
@@ -510,8 +524,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
             }
             // Path A (Z-Stack 3.x seed-derived TCLK): scan EX_TCLK_TABLE[0..256] once to
-            // collect `backup_max_aps_fc` (txFrmCntr at [8..12]) and, when `NV_TCLK_SEED`
-            // is present, derive per-device TCLKs for verified entries (keyAttr == 0x02).
+            // collect `backup_max_aps_fc` (`txFrmCntr` at `[0..4]`) and, when `NV_TCLK_SEED`
+            // is present, derive per-device TCLKs for verified entries (`keyAttributes == 0x02`).
+            // TI Z-Stack `APSME_TCLKDevEntry_t` (19 bytes):
+            //   [0..4]=txFrmCntr, [4..8]=rxFrmCntr, [8..16]=extAddr,
+            //   [16]=keyAttributes, [17]=keyType, [18]=SeedShift_IcIndex.
             let mut backup_max_aps_fc: u32 = 0;
             let mut tclk_seed = Zeroizing::new([0u8; 16]);
             let has_tclk_seed =
@@ -567,29 +584,26 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     self.aps_backup_fc_needs_reconcile = true;
                     continue;
                 };
-                if n < 12 {
+                if n < 16 {
                     continue;
                 }
+                let tx_fc =
+                    u32::from_le_bytes([tclk_buf[0], tclk_buf[1], tclk_buf[2], tclk_buf[3]]);
+                let rx_fc =
+                    u32::from_le_bytes([tclk_buf[4], tclk_buf[5], tclk_buf[6], tclk_buf[7]]);
                 let ext_addr = u64::from_le_bytes([
-                    tclk_buf[0],
-                    tclk_buf[1],
-                    tclk_buf[2],
-                    tclk_buf[3],
-                    tclk_buf[4],
-                    tclk_buf[5],
-                    tclk_buf[6],
-                    tclk_buf[7],
+                    tclk_buf[8],
+                    tclk_buf[9],
+                    tclk_buf[10],
+                    tclk_buf[11],
+                    tclk_buf[12],
+                    tclk_buf[13],
+                    tclk_buf[14],
+                    tclk_buf[15],
                 ]);
                 if ext_addr == 0 || ext_addr == u64::MAX {
                     continue;
                 }
-                let tx_fc =
-                    u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
-                let rx_fc = if n >= 16 {
-                    u32::from_le_bytes([tclk_buf[12], tclk_buf[13], tclk_buf[14], tclk_buf[15]])
-                } else {
-                    0
-                };
                 backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
                 // 0x02 = ZDSecMgr TCLK verified key (seed-derived).
                 if has_tclk_seed && n >= 19 && tclk_buf[16] == 0x02 {
@@ -928,6 +942,32 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
         }
 
+        // P0-3: Mirror a 16-byte NV_TCLK_SEED (0x0101) when absent so zigpy-znp's
+        // load_network_info() never falsely raises NetworkNotFormed.
+        if !self.snapshot_write_blocked
+            && matches!(
+                self.server
+                    .nv()
+                    .try_len(NV_SYS_ID_OSAL, NV_TCLK_SEED, NV_OSAL_SUB_ID),
+                Ok(None)
+            )
+        {
+            let derived_seed = if let Some(ref seed) = self.tclk_seed {
+                derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", seed, coord_ieee)
+            } else {
+                let mut key_buf = Zeroizing::new([0u8; 32]);
+                key_buf[0..16].copy_from_slice(&*key);
+                key_buf[16..24].copy_from_slice(&coord_ieee.to_le_bytes());
+                derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", &key_buf, coord_ieee)
+            };
+            let _ = self.server.nv_mut().try_set(
+                NV_SYS_ID_OSAL,
+                NV_TCLK_SEED,
+                NV_OSAL_SUB_ID,
+                &derived_seed,
+            );
+        }
+
         // Notify ZnpServer -> emits ZDO_STATE_CHANGE_IND(0x09) +
         // APP_CNF_BDB_COMMISSIONING_NOTIFICATION(SUCCESS) and initializes
         // EX_NWK_SEC_MATERIAL_TABLE on first boot.
@@ -975,23 +1015,23 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 io_err = true;
                 continue;
             };
-            if n < 12 {
+            if n < 16 {
                 continue;
             }
+            let tx_fc = u32::from_le_bytes([tclk_buf[0], tclk_buf[1], tclk_buf[2], tclk_buf[3]]);
             let ext_addr = u64::from_le_bytes([
-                tclk_buf[0],
-                tclk_buf[1],
-                tclk_buf[2],
-                tclk_buf[3],
-                tclk_buf[4],
-                tclk_buf[5],
-                tclk_buf[6],
-                tclk_buf[7],
+                tclk_buf[8],
+                tclk_buf[9],
+                tclk_buf[10],
+                tclk_buf[11],
+                tclk_buf[12],
+                tclk_buf[13],
+                tclk_buf[14],
+                tclk_buf[15],
             ]);
             if ext_addr == 0 || ext_addr == u64::MAX {
                 continue;
             }
-            let tx_fc = u32::from_le_bytes([tclk_buf[8], tclk_buf[9], tclk_buf[10], tclk_buf[11]]);
             backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
         }
         let aps_link_key_table_opt =

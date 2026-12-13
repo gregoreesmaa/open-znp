@@ -1333,7 +1333,7 @@ fn swra198_3_8_1_21_sys_set_tx_power_all_i8_boundaries_and_truncation() {
     for dbm in [i8::MIN, -20, -1, 0, 5, 20, i8::MAX] {
         let clamped = dbm.clamp(-20, 20);
         let out = wire_dispatch(&mut server, SysSetTxPowerReq { tx_power: dbm }.to_frame());
-        assert_eq!(out.responses[0].payload, vec![clamped as u8]);
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
         assert_eq!(out.actions, vec![ZnpAction::SetTxPower { dbm: clamped }]);
         assert_eq!(server.tx_power(), clamped);
     }
@@ -2760,6 +2760,8 @@ fn swra198_3_2_2_4_af_incoming_msg_ext_all_addr_modes_and_borrowed_encode_errors
             timestamp: 0x1122_3344,
             trans_seq_num: 4,
             data: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            mac_src_addr: Some(0xFFFE),
+            msg_result_radius: Some(0),
         };
         let frame = server.build_af_incoming_msg_ext(&msg);
         assert_eq!(frame.cmd_type, MtCmdType::Areq);
@@ -2787,6 +2789,8 @@ fn swra198_3_2_2_4_af_incoming_msg_ext_all_addr_modes_and_borrowed_encode_errors
         timestamp: 0,
         trans_seq_num: 0,
         data: vec![0; 224], // 27 + 224 = 251 > MAX_PAYLOAD_LEN
+        mac_src_addr: None,
+        msg_result_radius: None,
     };
     let mut buf = [0u8; 300];
     assert_eq!(

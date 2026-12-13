@@ -20,3 +20,4 @@ Thumbs.db
 # Python artifacts
 __pycache__/
 *.pyc
+.pytest_cache/

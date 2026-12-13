@@ -40,10 +40,22 @@ pub const NV_ADDRMGR: u16 = 0x0023;
 pub const NV_POLLRATE: u16 = 0x0024;
 /// 64-bit extended PAN ID (8 bytes, LE).
 pub const NV_EXTENDED_PAN_ID: u16 = 0x002D;
+/// Broadcast delivery time in 100 ms units (1 byte, default 30 = 3.0 s).
+pub const NV_BCAST_DELIVERY_TIME: u16 = 0x0030;
+/// Concentrator mode enable flag (1 byte, `0x01` = enabled).
+pub const NV_CONCENTRATOR_ENABLE: u16 = 0x0032;
+/// Concentrator discovery time in seconds (1 byte, default 120).
+pub const NV_CONCENTRATOR_DISCOVERY: u16 = 0x0033;
+/// Concentrator route cache flag (1 byte, `0x01` = enabled).
+pub const NV_CONCENTRATOR_RC: u16 = 0x0036;
+/// Source routing expiry time in seconds (1 byte, default 10).
+pub const NV_SRC_RTG_EXPIRY_TIME: u16 = 0x0038;
 /// Active network key descriptor (`keySeqNum(1) + key(16)` = 17 bytes).
 pub const NV_NWK_ACTIVE_KEY_INFO: u16 = 0x003A;
 /// Alternate network key descriptor (`keySeqNum(1) + key(16)` = 17 bytes).
 pub const NV_NWK_ALTERN_KEY_INFO: u16 = 0x003B;
+/// Enable NWK child aging (1 byte, `0x01` = enabled).
+pub const NV_NWK_CHILD_AGE_ENABLE: u16 = 0x003E;
 /// APS use extended PAN ID (8 bytes, LE).
 pub const NV_APS_USE_EXT_PANID: u16 = 0x0047;
 /// APS allow insecure join flag (1 byte).
