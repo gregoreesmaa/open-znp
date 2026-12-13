@@ -1111,10 +1111,19 @@ fn r23_bb12_2_verified_tclk_leave_and_update_device_left_clear_transient_state()
         }
     ));
 
-    // Unsecured Verify-Key (aps.security=false) must now be rejected with SecurityNotEnabled
-    // because `last_confirm_keys` grace window was cleared on NWK Leave!
+    // Unsecured Verify-Key (aps.security=false) with an invalid hash must now be rejected with
+    // SecurityNotEnabled because `last_confirm_keys` grace window was cleared on NWK Leave!
+    // (Per PR5-1 / 05-3474-23 Table 4-7, a valid-hash NWK-only Verify-Key from a VERIFIED_KEY
+    // device is allowed; an invalid-hash one still distinguishes `in_grace_window == false`
+    // (`Err(SecurityNotEnabled)`) from `in_grace_window == true` (`Ok(TclkVerifyFailed)`).)
+    let bad_vk = VerifyKeyCommand {
+        key_type: REQUEST_KEY_TYPE_TC_LINK_KEY,
+        src_ieee: dev_ieee,
+        initiator_hash: [0x00u8; 16],
+    }
+    .encode();
     let mut vk_aps2 = ApsHeader::command(3, false, true).encode();
-    vk_aps2.extend_from_slice(&vk);
+    vk_aps2.extend_from_slice(&bad_vk);
     let vk_rx2 = build_secured_nwk_rx_ex(
         Addr::Short(dev_short),
         Addr::Short(COORD_SHORT),

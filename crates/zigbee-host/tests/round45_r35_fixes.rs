@@ -12,9 +12,11 @@ use ieee802154_core::spinel::{
     decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
 };
 use zigbee_host::aps_zcl::{
-    build_node_desc_req, build_zcl_on_off, ApsDeliveryMode, ApsHeader, DeviceAnnce, OnOffCmd,
-    UpdateDeviceCommand, UpdateDeviceStatus, CLUSTER_ON_OFF, PROFILE_HA, ZDO_DEVICE_ANNCE,
-    ZDO_NODE_DESC_REQ, ZIGBEE_ALLIANCE_09_KEY,
+    build_node_desc_req, build_zcl_on_off, decrypt_aps_command_payload, derive_key_verify_hash,
+    ApsDeliveryMode, ApsHeader, ApsZclError, ConfirmKeyCommand, DeviceAnnce, OnOffCmd,
+    UpdateDeviceCommand, UpdateDeviceStatus, VerifyKeyCommand, APS_STATUS_SUCCESS, CLUSTER_ON_OFF,
+    PROFILE_HA, REQUEST_KEY_TYPE_TC_LINK_KEY, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ,
+    ZIGBEE_ALLIANCE_09_KEY,
 };
 use zigbee_host::nwk::{
     build_link_status_cmd, build_rejoin_request_cmd, build_route_reply_cmd,
@@ -25,7 +27,7 @@ use zigbee_host::nwk::{
     NWK_BROADCAST_RX_ON_IDLE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
 };
 use zigbee_host::storm_shaper::{BroadcastTx, StormShaper, StormShaperConfig};
-use zigbee_host::{HostEvent, ZigbeeHost, ZigbeeHostConfig};
+use zigbee_host::{HostError, HostEvent, ZigbeeHost, ZigbeeHostConfig};
 
 const COORD_SHORT: u16 = 0x0000;
 const COORD_IEEE: u64 = 0x0012_4B00_4535_0001;
@@ -845,4 +847,114 @@ fn nn10_1_nn10_2_nn10_3_spec_compliance_restored() {
     );
     host.handle_spinel_rx(&rx_rr, 50_000).unwrap();
     assert_eq!(host.source_routes().get_relays(0x6499), Some(&[new_rtr][..]));
+}
+
+/// PR5-1 (`05-3474-23` Table 4-7 & §4.4.7.2.3):
+/// 1. A `VERIFIED_KEY` device sending a spec-compliant NWK-only (`aps.security == false`)
+///    `Verify-Key` with a valid `HMAC-AES-MMO(TCLK, 0x03)` hash (outside any pending TCLK or
+///    retry grace window) MUST succeed and receive `Confirm-Key(SUCCESS)`.
+/// 2. An unsolicited NWK-only `Verify-Key` with an invalid hash MUST still be rejected with
+///    `SecurityNotEnabled` and burn zero `aps_frame_counter`.
+#[test]
+fn pr5_1_verified_key_nwk_only_verify_key_succeeds_and_invalid_hash_rejected() {
+    let mut host = make_host();
+    let dev_short = 0x6501u16;
+    let dev_ieee = 0x0015_8D00_4510_6501u64;
+    let dev_tclk = [0xA5u8; 16];
+    host.import_backup_device(dev_short, dev_ieee, Some(dev_tclk));
+
+    // 1. Invalid hash on NWK-only Verify-Key -> rejected with SecurityNotEnabled & zero FC burn.
+    let fc_before_bad = host.aps_frame_counter();
+    let bad_verify = VerifyKeyCommand {
+        key_type: REQUEST_KEY_TYPE_TC_LINK_KEY,
+        src_ieee: dev_ieee,
+        initiator_hash: [0x00u8; 16],
+    };
+    let mut bad_aps = ApsHeader::command(1, false, false).encode();
+    bad_aps.extend_from_slice(&bad_verify.encode());
+    let rx_bad = build_secured_nwk_rx(
+        Addr::Short(dev_short),
+        Addr::Short(COORD_SHORT),
+        dev_short,
+        COORD_SHORT,
+        dev_ieee,
+        None,
+        NwkFrameType::Data,
+        1,
+        1,
+        1,
+        &bad_aps,
+    );
+    assert_eq!(
+        host.handle_spinel_rx(&rx_bad, 100_000).unwrap_err(),
+        HostError::ApsZcl(ApsZclError::SecurityNotEnabled),
+        "PR5-1: unsolicited NWK-only Verify-Key with invalid hash must be rejected"
+    );
+    assert_eq!(
+        host.aps_frame_counter(),
+        fc_before_bad,
+        "PR5-1: rejected invalid-hash Verify-Key must burn zero aps_frame_counter"
+    );
+    assert!(
+        host.tick(100_000).is_empty(),
+        "PR5-1: rejected invalid-hash Verify-Key must not enqueue Confirm-Key"
+    );
+
+    // 2. Valid HMAC-AES-MMO(TCLK, 0x03) hash on NWK-only Verify-Key -> succeeds & emits Confirm-Key(SUCCESS).
+    let good_verify = VerifyKeyCommand {
+        key_type: REQUEST_KEY_TYPE_TC_LINK_KEY,
+        src_ieee: dev_ieee,
+        initiator_hash: derive_key_verify_hash(&dev_tclk),
+    };
+    let mut good_aps = ApsHeader::command(2, false, false).encode();
+    good_aps.extend_from_slice(&good_verify.encode());
+    let rx_good = build_secured_nwk_rx(
+        Addr::Short(dev_short),
+        Addr::Short(COORD_SHORT),
+        dev_short,
+        COORD_SHORT,
+        dev_ieee,
+        None,
+        NwkFrameType::Data,
+        2,
+        2,
+        2,
+        &good_aps,
+    );
+    assert_eq!(
+        host.handle_spinel_rx(&rx_good, 200_000).unwrap(),
+        HostEvent::TclkVerified {
+            device_ieee: dev_ieee,
+        },
+        "PR5-1: VERIFIED_KEY device NWK-only Verify-Key with valid hash must succeed"
+    );
+
+    // Verify Confirm-Key(SUCCESS) was queued and decrypts cleanly under the device TCLK.
+    let tx = host.tick(200_000);
+    let mut found_confirm_success = false;
+    for sp_bytes in &tx {
+        let sp = decode_spinel_frame(sp_bytes).unwrap();
+        let mac = parse_frame(sp.payload).unwrap();
+        let dec_nwk = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, None).unwrap();
+        let (aps_hdr, aps_hdr_len) = ApsHeader::parse(&dec_nwk.payload).unwrap();
+        if aps_hdr.security {
+            let (_aps_fc, aps_pt) = decrypt_aps_command_payload(
+                &dec_nwk.payload,
+                aps_hdr_len,
+                &dev_tclk,
+                Some(COORD_IEEE),
+            )
+            .unwrap();
+            if let Ok(confirm) = ConfirmKeyCommand::parse(&aps_pt) {
+                assert_eq!(confirm.status, APS_STATUS_SUCCESS);
+                assert_eq!(confirm.key_type, REQUEST_KEY_TYPE_TC_LINK_KEY);
+                assert_eq!(confirm.dst_ieee, dev_ieee);
+                found_confirm_success = true;
+            }
+        }
+    }
+    assert!(
+        found_confirm_success,
+        "PR5-1: expected APS-encrypted Confirm-Key(SUCCESS) in TX queue"
+    );
 }

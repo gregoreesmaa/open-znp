@@ -1344,14 +1344,30 @@ impl ZigbeeHost {
             s == src_addr && now_us.saturating_sub(ts) <= crate::host::VERIFY_KEY_RETRY_GRACE_US
         });
         if !aps.security && !had_pending && !in_grace_window {
-            self.record_tclk_diag(
-                DIAG_VERIFY_KEY_FAIL,
-                3,
-                src_addr,
-                u16::from(aps.aps_counter),
-                now_us,
-            );
-            return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
+            // 05-3474-23 Table 4-7 & §4.4.7.2.3 Steps 6–10: Verify-Key is sent with NWK
+            // security only (`aps.security == false`), including by already-verified
+            // devices re-verifying their TCLK after the retry grace window has expired.
+            // Allow processing when the payload authenticates possession of the device's
+            // active link key (or install-code key) in constant time; reject unsolicited
+            // or invalid-hash frames before allocating any APS frame counter.
+            let valid_existing_key_hash = verify.key_type == REQUEST_KEY_TYPE_TC_LINK_KEY
+                && verify.src_ieee == aps_originator_ieee
+                && self
+                    .device_custom_link_key_ref(verify.src_ieee)
+                    .is_some_and(|key| {
+                        let expected = Zeroizing::new(derive_key_verify_hash(key));
+                        bool::from(expected.ct_eq(&verify.initiator_hash))
+                    });
+            if !valid_existing_key_hash {
+                self.record_tclk_diag(
+                    DIAG_VERIFY_KEY_FAIL,
+                    3,
+                    src_addr,
+                    u16::from(aps.aps_counter),
+                    now_us,
+                );
+                return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
+            }
         }
         self.clear_pending_tunnel_retry(aps_originator_ieee);
         if verify.src_ieee != aps_originator_ieee {
