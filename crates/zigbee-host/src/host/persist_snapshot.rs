@@ -115,20 +115,22 @@ impl ZigbeeHost {
         if !self.export_order_dirty {
             return;
         }
-        self.sorted_export_ieees.clear();
-        self.sorted_link_key_ieees.clear();
+        self.sorted_export_indices.clear();
+        self.sorted_link_key_entries.clear();
         self.sorted_direct_ed_entries.clear();
         let has_ed_children = !self.end_device_children.is_empty();
-        for (&ieee, rec) in &self.devices {
+        debug_assert!(self.devices.len() <= MAX_DEVICES);
+        for (dev_idx, (&ieee, rec)) in self.devices.iter().enumerate() {
             let has_short = rec.short_opt().is_some();
             let has_key = rec.link_key.is_some();
             if !has_short && !has_key {
                 continue;
             }
-            let ami_idx = self.sorted_export_ieees.len();
-            self.sorted_export_ieees.push(ieee);
+            let ami_idx = self.sorted_export_indices.len();
+            self.sorted_export_indices.push(dev_idx as u8);
             if has_key {
-                self.sorted_link_key_ieees.push(ieee);
+                self.sorted_link_key_entries
+                    .push((dev_idx as u8, ami_idx as u8));
             }
             if has_ed_children
                 && rec.short_addr != COORDINATOR_SHORT_ADDR
@@ -139,14 +141,13 @@ impl ZigbeeHost {
                     .push((rec.short_addr, ami_idx as u16));
             }
         }
-        debug_assert!(self.sorted_export_ieees.windows(2).all(|w| w[0] < w[1]));
         self.export_order_dirty = false;
     }
 
     /// Number of exportable device entries (using the cached IEEE-sorted order).
     pub fn export_device_count(&mut self) -> usize {
         self.refresh_export_order();
-        self.sorted_export_ieees.len()
+        self.sorted_export_indices.len()
     }
 
     /// Return the `index`-th IEEE-sorted `(short_addr, ieee, verified_tclk)` device entry
@@ -156,8 +157,8 @@ impl ZigbeeHost {
         index: usize,
     ) -> Option<(u16, u64, Option<&[u8; 16]>)> {
         self.refresh_export_order();
-        let ieee = *self.sorted_export_ieees.get(index)?;
-        let rec = self.devices.get(&ieee)?;
+        let dev_idx = usize::from(*self.sorted_export_indices.get(index)?);
+        let &(ieee, ref rec) = self.devices.get_index(dev_idx)?;
         Some((rec.short_addr, ieee, rec.link_key.as_ref()))
     }
 
@@ -165,16 +166,20 @@ impl ZigbeeHost {
     /// using the cached sorted link-key order.
     pub fn export_link_key_at(&mut self, index: usize) -> Option<&[u8; 16]> {
         self.refresh_export_order();
-        let ieee = *self.sorted_link_key_ieees.get(index)?;
-        self.devices.get(&ieee)?.link_key.as_ref()
+        let (dev_idx, _) = *self.sorted_link_key_entries.get(index)?;
+        self.devices
+            .get_index(usize::from(dev_idx))?
+            .1
+            .link_key
+            .as_ref()
     }
 
     /// Return the `index`-th IEEE-sorted verified custom Trust Center Link Key together with
     /// its last validated incoming APS frame counter (`rxFrmCntr`, or `0` if none recorded).
     pub fn export_link_key_with_rx_fc_at(&mut self, index: usize) -> Option<(&[u8; 16], u32)> {
         self.refresh_export_order();
-        let ieee = *self.sorted_link_key_ieees.get(index)?;
-        let rec = self.devices.get(&ieee)?;
+        let (dev_idx, _) = *self.sorted_link_key_entries.get(index)?;
+        let (_, rec) = self.devices.get_index(usize::from(dev_idx))?;
         let lk = rec.link_key.as_ref()?;
         let rx_fc = if rec.has_aps_fc() {
             rec.incoming_aps_fc
@@ -218,13 +223,11 @@ impl ZigbeeHost {
                 if slot != cached_slot {
                     cached_slot = slot;
                     cached_rec = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
-                    if let Some(&ieee) = self.sorted_link_key_ieees.get(slot) {
-                        if let Ok(ami_idx) = self.sorted_export_ieees.binary_search(&ieee) {
-                            if ami_idx <= usize::from(u16::MAX) && slot <= usize::from(u16::MAX) {
-                                let ami_le = (ami_idx as u16).to_le_bytes();
-                                let key_le = (slot as u16).to_le_bytes();
-                                cached_rec = [ami_le[0], ami_le[1], key_le[0], key_le[1], 0x00];
-                            }
+                    if let Some(&(_, ami_idx)) = self.sorted_link_key_entries.get(slot) {
+                        if slot <= usize::from(u16::MAX) {
+                            let ami_le = u16::from(ami_idx).to_le_bytes();
+                            let key_le = (slot as u16).to_le_bytes();
+                            cached_rec = [ami_le[0], ami_le[1], key_le[0], key_le[1], 0x00];
                         }
                     }
                 }
@@ -388,8 +391,10 @@ impl ZigbeeHost {
         self.pending_tclk_cmd_retries.clear();
         self.pending_tunnel_retries.clear();
         self.last_confirm_keys.clear();
-        for slot in self.aps_frag_slots.iter_mut() {
-            slot.clear();
+        if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+            for slot in slots.iter_mut() {
+                slot.clear();
+            }
         }
         self.child_keepalive_received.clear();
         for slot in self.tclk_cipher_cache.iter_mut() {

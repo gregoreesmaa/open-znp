@@ -506,19 +506,16 @@ impl ZigbeeHost {
         let mut chunk_len = 0usize;
         let mut any_replied = false;
         let mut child_state_changed = false;
-        let mut seen_ieees = [0u64; 32];
+        let mut seen_ieees = [0u64; (crate::host::APS_FRAG_MAX_PAYLOAD - 2) / 8];
         let mut seen_len = 0usize;
-        let mut seen_overflow: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
         for chunk in child_bytes.as_chunks::<8>().0 {
             let child_ieee = u64::from_le_bytes(*chunk);
-            if seen_ieees[..seen_len].contains(&child_ieee) || seen_overflow.contains(&child_ieee) {
+            if seen_ieees[..seen_len].contains(&child_ieee) {
                 continue;
             }
             if seen_len < seen_ieees.len() {
                 seen_ieees[seen_len] = child_ieee;
                 seen_len += 1;
-            } else {
-                seen_overflow.push(child_ieee);
             }
             if !self.end_device_children.contains(&child_ieee) {
                 continue;

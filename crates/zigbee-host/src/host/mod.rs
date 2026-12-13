@@ -148,6 +148,7 @@ pub const LINK_STATUS_JITTER_US: u64 = 1_000_000;
 
 /// Maximum number of per-IEEE device records tracked in [`ZigbeeHost`].
 pub const MAX_DEVICES: usize = 256;
+const _: () = assert!(MAX_DEVICES <= 256);
 
 /// Maximum number of staged unverified Trust Center Link Keys held simultaneously.
 pub const MAX_PENDING_TCLK: usize = 64;
@@ -733,6 +734,11 @@ impl<K: Ord, V> SmallSortedMap<K, V> {
     }
 
     #[inline]
+    pub(crate) fn get_index(&self, idx: usize) -> Option<&(K, V)> {
+        self.entries.get(idx)
+    }
+
+    #[inline]
     pub(crate) fn get(&self, key: &K) -> Option<&V> {
         let idx = self.entries.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
         Some(&self.entries[idx].1)
@@ -1153,8 +1159,8 @@ pub struct ZigbeeHost {
     incoming_btt: zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt,
     short_to_ieee: SmallSortedMap<u16, u64>,
     devices: SmallSortedMap<u64, DeviceRecord>,
-    sorted_export_ieees: Vec<u64>,
-    sorted_link_key_ieees: Vec<u64>,
+    sorted_export_indices: Vec<u8>,
+    sorted_link_key_entries: Vec<(u8, u8)>,
     sorted_direct_ed_entries: Vec<(u16, u16)>,
     export_order_dirty: bool,
     device_access_seq: u32,
@@ -1243,7 +1249,7 @@ pub struct ZigbeeHost {
     rx_zcl_scratch_len: usize,
     use_rx_zcl_scratch: bool,
     aps_tx_failures: Vec<(u16, u8)>,
-    aps_frag_slots: Box<[ApsFragSlot]>,
+    aps_frag_slots: Option<Box<[ApsFragSlot]>>,
     pending_passive_acks: Vec<PendingBroadcastPassiveAck>,
     delayed_broadcast_relays: Vec<DelayedBroadcastRelay>,
     tclk_diag_ring: [TclkDiagEvent; TCLK_DIAG_RING_CAP],
@@ -1294,8 +1300,9 @@ impl ZigbeeHost {
         v.into_boxed_slice()
     }
 
+    #[cold]
     #[inline(never)]
-    fn new_boxed_aps_frag_slots() -> Box<[ApsFragSlot]> {
+    pub(in crate::host) fn new_boxed_aps_frag_slots() -> Box<[ApsFragSlot]> {
         let mut v = Vec::with_capacity(APS_FRAG_MAX_SLOTS);
         for _ in 0..APS_FRAG_MAX_SLOTS {
             v.push(ApsFragSlot::empty());
@@ -1325,8 +1332,8 @@ impl ZigbeeHost {
             incoming_btt: zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt::new(),
             short_to_ieee: SmallSortedMap::new(),
             devices: SmallSortedMap::new(),
-            sorted_export_ieees: Vec::new(),
-            sorted_link_key_ieees: Vec::new(),
+            sorted_export_indices: Vec::new(),
+            sorted_link_key_entries: Vec::new(),
             sorted_direct_ed_entries: Vec::new(),
             export_order_dirty: true,
             device_access_seq: 0,
@@ -1415,7 +1422,7 @@ impl ZigbeeHost {
             rx_zcl_scratch_len: 0,
             use_rx_zcl_scratch: false,
             aps_tx_failures: Vec::new(),
-            aps_frag_slots: Self::new_boxed_aps_frag_slots(),
+            aps_frag_slots: None,
             pending_passive_acks: Vec::new(),
             delayed_broadcast_relays: Vec::new(),
             tclk_diag_ring: [TclkDiagEvent::default(); TCLK_DIAG_RING_CAP],
@@ -1450,8 +1457,8 @@ impl ZigbeeHost {
     #[inline]
     pub(in crate::host) fn invalidate_export_order(&mut self) {
         self.export_order_dirty = true;
-        self.sorted_export_ieees.clear();
-        self.sorted_link_key_ieees.clear();
+        self.sorted_export_indices.clear();
+        self.sorted_link_key_entries.clear();
         self.sorted_direct_ed_entries.clear();
     }
 
@@ -1525,8 +1532,8 @@ impl ZigbeeHost {
                 }
                 SmallMapEntry::Vacant { entries, idx, key } => {
                     self.export_order_dirty = true;
-                    self.sorted_export_ieees.clear();
-                    self.sorted_link_key_ieees.clear();
+                    self.sorted_export_indices.clear();
+                    self.sorted_link_key_entries.clear();
                     self.sorted_direct_ed_entries.clear();
                     entries.insert(
                         idx,
@@ -1696,7 +1703,10 @@ impl ZigbeeHost {
 
     /// Clear any active APS fragmentation reassembly slots belonging to `short_addr` or `ieee`.
     pub(in crate::host) fn clear_aps_frag_slots_for(&mut self, short_addr: u16, ieee: Option<u64>) {
-        for slot in self.aps_frag_slots.iter_mut() {
+        let Some(slots) = self.aps_frag_slots.as_deref_mut() else {
+            return;
+        };
+        for slot in slots.iter_mut() {
             if slot.in_use
                 && (slot.src_addr == short_addr || ieee.is_some_and(|e| slot.originator_ieee == e))
             {

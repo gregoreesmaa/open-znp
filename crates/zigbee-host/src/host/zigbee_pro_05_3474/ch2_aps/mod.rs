@@ -579,21 +579,23 @@ impl ZigbeeHost {
                                 ));
                             }
                             let mut active_frag_dup = false;
-                            for slot in self.aps_frag_slots.iter() {
-                                if slot.in_use
-                                    && now_us.saturating_sub(slot.last_rx_us) < APS_FRAG_TTL_US
-                                    && slot.src_addr == src_addr
-                                    && slot.aps_counter == aps.aps_counter
-                                    && slot.security
-                                    && slot.originator_ieee == aps_originator_ieee
-                                    && slot.dst_endpoint == aps.dst_endpoint
-                                    && slot.src_endpoint == aps.src_endpoint
-                                    && slot.cluster_id == aps.cluster_id
-                                    && slot.profile_id == aps.profile_id
-                                    && ack_blk < slot.next_expected_block
-                                {
-                                    active_frag_dup = true;
-                                    break;
+                            if let Some(slots) = self.aps_frag_slots.as_deref() {
+                                for slot in slots.iter() {
+                                    if slot.in_use
+                                        && now_us.saturating_sub(slot.last_rx_us) < APS_FRAG_TTL_US
+                                        && slot.src_addr == src_addr
+                                        && slot.aps_counter == aps.aps_counter
+                                        && slot.security
+                                        && slot.originator_ieee == aps_originator_ieee
+                                        && slot.dst_endpoint == aps.dst_endpoint
+                                        && slot.src_endpoint == aps.src_endpoint
+                                        && slot.cluster_id == aps.cluster_id
+                                        && slot.profile_id == aps.profile_id
+                                        && ack_blk < slot.next_expected_block
+                                    {
+                                        active_frag_dup = true;
+                                        break;
+                                    }
                                 }
                             }
                             if active_frag_dup {
@@ -1165,9 +1167,11 @@ impl ZigbeeHost {
             .ok_or(HostError::ApsZcl(ApsZclError::TooShort))?;
 
         // Expire stale reassembly slots (zeroizing any buffered plaintext).
-        for slot in self.aps_frag_slots.iter_mut() {
-            if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
-                slot.clear();
+        if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+            for slot in slots.iter_mut() {
+                if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
+                    slot.clear();
+                }
             }
         }
 
@@ -1239,9 +1243,13 @@ impl ZigbeeHost {
                     raw_zcl_only,
                 );
             }
+            // Lazily allocate reassembly slots on first multi-block fragmented APS frame.
+            let slots = self
+                .aps_frag_slots
+                .get_or_insert_with(Self::new_boxed_aps_frag_slots);
             // Check for an existing in-use slot matching (src_addr, aps_counter, security, originator_ieee)
             // before allocating or overwriting.
-            if let Some(existing_idx) = self.aps_frag_slots.iter().position(|s| {
+            if let Some(existing_idx) = slots.iter().position(|s| {
                 s.in_use
                     && s.src_addr == src_addr
                     && s.aps_counter == aps.aps_counter
@@ -1252,7 +1260,8 @@ impl ZigbeeHost {
                     && s.cluster_id == aps.cluster_id
                     && s.profile_id == aps.profile_id
             }) {
-                if self.aps_frag_slots[existing_idx].next_expected_block == 1 {
+                let reack_first = slots[existing_idx].next_expected_block == 1;
+                if reack_first {
                     self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
                 }
                 return Ok((
@@ -1266,11 +1275,10 @@ impl ZigbeeHost {
             // Allocate first free slot, else evict oldest eligible slot (zeroizing previous
             // payload). Never let an unauthenticated (`!aps.security`) fragment evict an
             // APS-secured (`s.security == true`) reassembly slot.
-            let slot_idx = match self.aps_frag_slots.iter().position(|s| !s.in_use) {
+            let slot_idx = match slots.iter().position(|s| !s.in_use) {
                 Some(idx) => idx,
                 None => {
-                    let candidate = self
-                        .aps_frag_slots
+                    let candidate = slots
                         .iter()
                         .enumerate()
                         .filter(|(_, s)| aps.security || !s.security)
@@ -1287,7 +1295,7 @@ impl ZigbeeHost {
                     }
                 }
             };
-            let slot = &mut self.aps_frag_slots[slot_idx];
+            let slot = &mut slots[slot_idx];
             if slot.in_use {
                 slot.clear();
             }
@@ -1322,7 +1330,14 @@ impl ZigbeeHost {
 
         // Subsequent fragment (`fragmentation == 0x02`): blk_field is 0-based block index (>= 1).
         let block_idx = blk_field;
-        let Some(slot_idx) = self.aps_frag_slots.iter().position(|s| {
+        let Some(slots) = self.aps_frag_slots.as_deref_mut() else {
+            // No active reassembly slot -> drop without ACK (§2.2.8.4.5.4 p. 105).
+            return Ok((
+                HostEvent::IgnoredMacFrame(ieee802154_core::frame::FrameType::Data),
+                None,
+            ));
+        };
+        let Some(slot_idx) = slots.iter().position(|s| {
             s.in_use
                 && s.src_addr == src_addr
                 && s.aps_counter == aps.aps_counter
@@ -1340,8 +1355,8 @@ impl ZigbeeHost {
             ));
         };
 
-        let total_blocks = self.aps_frag_slots[slot_idx].total_blocks;
-        let expected = self.aps_frag_slots[slot_idx].next_expected_block;
+        let total_blocks = slots[slot_idx].total_blocks;
+        let expected = slots[slot_idx].next_expected_block;
         if block_idx < expected {
             // Duplicate retransmit of the most recently received block: re-ACK so sender advances.
             if block_idx + 1 == expected {
@@ -1363,25 +1378,33 @@ impl ZigbeeHost {
             ));
         }
 
-        let cur_len = self.aps_frag_slots[slot_idx].len;
-        if cur_len + frag_payload.len() > APS_FRAG_MAX_PAYLOAD {
-            self.aps_frag_slots[slot_idx].clear();
-            return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
-        }
-        self.aps_frag_slots[slot_idx].buf[cur_len..cur_len + frag_payload.len()]
-            .copy_from_slice(frag_payload);
-        self.aps_frag_slots[slot_idx].len = cur_len + frag_payload.len();
-        self.aps_frag_slots[slot_idx].next_expected_block = expected + 1;
-        self.aps_frag_slots[slot_idx].last_rx_us = now_us;
+        let is_complete = {
+            let slot = &mut slots[slot_idx];
+            let cur_len = slot.len;
+            if cur_len + frag_payload.len() > APS_FRAG_MAX_PAYLOAD {
+                slot.clear();
+                return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
+            }
+            slot.buf[cur_len..cur_len + frag_payload.len()].copy_from_slice(frag_payload);
+            slot.len = cur_len + frag_payload.len();
+            slot.next_expected_block = expected + 1;
+            slot.last_rx_us = now_us;
+            slot.next_expected_block == total_blocks
+        };
 
         self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, rx_ctx, now_us);
 
-        if self.aps_frag_slots[slot_idx].next_expected_block == total_blocks {
+        if is_complete {
             let mut reassembled = Zeroizing::new([0u8; APS_FRAG_MAX_PAYLOAD]);
-            let total_len = self.aps_frag_slots[slot_idx].len;
-            reassembled[..total_len]
-                .copy_from_slice(&self.aps_frag_slots[slot_idx].buf[..total_len]);
-            self.aps_frag_slots[slot_idx].clear();
+            let total_len = if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+                let slot = &mut slots[slot_idx];
+                let total_len = slot.len;
+                reassembled[..total_len].copy_from_slice(&slot.buf[..total_len]);
+                slot.clear();
+                total_len
+            } else {
+                0
+            };
             if aps.security || allow_dup_insert {
                 self.aps_dup_table.check_and_insert_with_security(
                     src_addr,

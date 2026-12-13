@@ -123,8 +123,8 @@ impl<N: NvStore> ZnpServer<N> {
             data.as_mut_slice().zeroize();
             return 2 + take;
         }
-        if matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
-            if let Some(def_len) = self.nv_default_len_active(sys_id, item_id, sub_id) {
+        if let Some(def_len) = self.nv_default_len_active(sys_id, item_id, sub_id) {
+            if matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
                 if offset > def_len {
                     buf[0] = ZnpStatus::InvalidParam.as_u8();
                     buf[1] = 0;
@@ -163,10 +163,10 @@ impl<N: NvStore> ZnpServer<N> {
             .nv
             .get_into(sys_id, item_id, sub_id, &mut buf[2..])
             .or_else(|| {
+                self.nv_default_len_active(sys_id, item_id, sub_id)?;
                 if !matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
                     return None;
                 }
-                self.nv_default_len_active(sys_id, item_id, sub_id)?;
                 fill_nv_default(sys_id, item_id, sub_id, &mut buf[2..])
             });
 

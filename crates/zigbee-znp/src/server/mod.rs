@@ -821,14 +821,14 @@ impl<N: NvStore> ZnpServer<N> {
         // 110-byte NIB is already present in NV; fail closed on transient NV read errors.
         let mut nib = NIB_TEMPLATE;
         let mut scratch = [0u8; 111];
-        let nib_io_err =
+        let (nib_present_110, nib_io_err) =
             match self.try_get_nv_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut scratch) {
-                Err(()) => true,
+                Err(()) => (false, true),
                 Ok(Some(len)) if len == nib.len() => {
                     nib.copy_from_slice(&scratch[..110]);
-                    false
+                    (true, false)
                 }
-                Ok(_) => false,
+                Ok(_) => (false, false),
             };
         if !nib_io_err && allow_extaddr_write && allow_nwk_cfg_write {
             update_unaligned_nib(
@@ -840,7 +840,14 @@ impl<N: NvStore> ZnpServer<N> {
                 channel,
                 security_level,
             );
-            self.set_osal_if_changed(NV_NIB, &nib);
+            if nib_present_110 && nib == scratch[..110] {
+                self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID);
+            } else if self
+                .nv
+                .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib)
+            {
+                self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID);
+            }
         }
 
         // Populate NV_NWK_ACTIVE_KEY_INFO (0x003A, 17 B) and NV_NWKKEY (0x0082, 21 B),
@@ -861,33 +868,35 @@ impl<N: NvStore> ZnpServer<N> {
             }
             Ok(_) => (None, false),
         };
-        let (active_info_seq, active_info_key, active_info_io_err) = match self.try_get_nv_into(
-            NV_SYS_ID_OSAL,
-            NV_NWK_ACTIVE_KEY_INFO,
-            NV_OSAL_SUB_ID,
-            &mut key_scratch[..18],
-        ) {
-            Err(()) => (None, None, true),
-            Ok(Some(n)) if n >= 1 => {
-                let seq = Some(key_scratch[0]);
-                let key = if n >= 17 && key_scratch[1..17] != [0u8; 16] {
-                    let mut k = Zeroizing::new([0u8; 16]);
-                    k.copy_from_slice(&key_scratch[1..17]);
-                    Some(k)
-                } else {
-                    None
-                };
-                (seq, key, false)
-            }
-            Ok(_) => (None, None, false),
-        };
-        let (nwk_key_seq, nwk_key_fc, nwk_key_io_err) = match self.try_get_nv_into(
-            NV_SYS_ID_OSAL,
-            NV_NWKKEY,
-            NV_OSAL_SUB_ID,
-            &mut key_scratch[..22],
-        ) {
-            Err(()) => (None, 0u32, true),
+        let (active_info_seq, active_info_key, active_info_present_17, active_info_io_err) =
+            match self.try_get_nv_into(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &mut key_scratch[..18],
+            ) {
+                Err(()) => (None, None, false, true),
+                Ok(Some(n)) if n >= 1 => {
+                    let seq = Some(key_scratch[0]);
+                    let key = if n >= 17 && key_scratch[1..17] != [0u8; 16] {
+                        let mut k = Zeroizing::new([0u8; 16]);
+                        k.copy_from_slice(&key_scratch[1..17]);
+                        Some(k)
+                    } else {
+                        None
+                    };
+                    (seq, key, n == 17, false)
+                }
+                Ok(_) => (None, None, false, false),
+            };
+        let (nwk_key_seq, nwk_key_fc, nwk_key_present_21, nwk_key_io_err) = match self
+            .try_get_nv_into(
+                NV_SYS_ID_OSAL,
+                NV_NWKKEY,
+                NV_OSAL_SUB_ID,
+                &mut key_scratch[..22],
+            ) {
+            Err(()) => (None, 0u32, false, true),
             Ok(Some(n)) if n >= 1 => {
                 let seq = Some(key_scratch[0]);
                 let fc = if n >= 21 {
@@ -900,41 +909,71 @@ impl<N: NvStore> ZnpServer<N> {
                 } else {
                     0
                 };
-                (seq, fc, false)
+                (seq, fc, n == 21, false)
             }
-            Ok(_) => (None, 0u32, false),
+            Ok(_) => (None, 0u32, false, false),
         };
-        let (sec_mat_fc, sec_mat_io_err) = match self.try_get_nv_into(
+        let (sec_mat_fc, sec_mat_present_12, sec_mat_io_err) = match self.try_get_nv_into(
             NV_SYS_ID_ZSTACK,
             EX_NWK_SEC_MATERIAL_TABLE,
             0,
             &mut scratch[..13],
         ) {
-            Err(()) => (0u32, true),
+            Err(()) => (0u32, false, true),
             Ok(Some(n)) if n >= 4 => (
                 u32::from_le_bytes([scratch[0], scratch[1], scratch[2], scratch[3]]),
+                n == 12,
                 false,
             ),
-            Ok(_) => (0u32, false),
+            Ok(_) => (0u32, false, false),
         };
 
         let key_seq_num = active_info_seq.or(nwk_key_seq).unwrap_or(0x00);
         let key_material_io_err = precfg_io_err || active_info_io_err;
         let existing_fc = sec_mat_fc.max(nwk_key_fc);
-        if let Some(active_key) = precfg_key.or(active_info_key) {
+        if let Some(active_key) = precfg_key.as_deref().or(active_info_key.as_deref()) {
             let active_info_write_ok =
                 !key_material_io_err && (active_info_seq.is_some() || !nwk_key_io_err);
             let mut active_key_info = Zeroizing::new([0u8; 17]);
             active_key_info[0] = key_seq_num;
             active_key_info[1..17].copy_from_slice(&active_key[..]);
             if active_info_write_ok {
-                self.set_osal_if_changed(NV_NWK_ACTIVE_KEY_INFO, &active_key_info[..]);
+                let active_info_unchanged = active_info_present_17
+                    && active_info_seq == Some(key_seq_num)
+                    && active_info_key.as_deref() == Some(active_key);
+                if active_info_unchanged {
+                    self.clear_virtual_nv_tombstone(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ACTIVE_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                    );
+                } else if self.nv.try_set(
+                    NV_SYS_ID_OSAL,
+                    NV_NWK_ACTIVE_KEY_INFO,
+                    NV_OSAL_SUB_ID,
+                    &active_key_info[..],
+                ) {
+                    self.clear_virtual_nv_tombstone(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ACTIVE_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                    );
+                }
                 if matches!(
                     self.nv
                         .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
                     Ok(None)
+                ) && self.nv.try_set(
+                    NV_SYS_ID_OSAL,
+                    NV_NWK_ALTERN_KEY_INFO,
+                    NV_OSAL_SUB_ID,
+                    &active_key_info[..],
                 ) {
-                    self.set_osal_if_changed(NV_NWK_ALTERN_KEY_INFO, &active_key_info[..]);
+                    self.clear_virtual_nv_tombstone(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ALTERN_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                    );
                 }
             }
 
@@ -943,7 +982,14 @@ impl<N: NvStore> ZnpServer<N> {
                 nwk_key[0] = key_seq_num;
                 nwk_key[1..17].copy_from_slice(&active_key[..]);
                 nwk_key[17..21].copy_from_slice(&existing_fc.to_le_bytes());
-                self.set_osal_if_changed(NV_NWKKEY, &nwk_key[..]);
+                if nwk_key_present_21 && key_scratch[..21] == nwk_key[..] {
+                    self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID);
+                } else if self
+                    .nv
+                    .try_set(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &nwk_key[..])
+                {
+                    self.clear_virtual_nv_tombstone(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID);
+                }
             }
         }
 
@@ -953,7 +999,14 @@ impl<N: NvStore> ZnpServer<N> {
             let mut sec_mat = [0u8; 12];
             sec_mat[0..4].copy_from_slice(&existing_fc.to_le_bytes());
             sec_mat[4..12].copy_from_slice(&extended_pan_id);
-            self.set_nv_if_changed(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat);
+            if sec_mat_present_12 && scratch[..12] == sec_mat {
+                self.clear_virtual_nv_tombstone(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0);
+            } else if self
+                .nv
+                .try_set(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat)
+            {
+                self.clear_virtual_nv_tombstone(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0);
+            }
         }
 
         vec![

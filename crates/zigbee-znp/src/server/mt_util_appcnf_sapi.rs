@@ -376,13 +376,13 @@ impl<N: NvStore> ZnpServer<N> {
                         .nv
                         .get_into(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID, &mut buf[3..])
                         .or_else(|| {
+                            self.nv_default_len_active(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID)?;
                             if !matches!(
                                 self.nv.try_len(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID),
                                 Ok(None)
                             ) {
                                 return None;
                             }
-                            self.nv_default_len_active(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID)?;
                             fill_nv_default(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID, &mut buf[3..])
                         });
                     match fetched {

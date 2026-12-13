@@ -64,7 +64,8 @@ pub(in crate::host) const DIAG_APS_CMD_DUP: u8 = 9;
 pub(in crate::host) const DIAG_CONFIRM_KEY_ACK: u8 = 10;
 
 impl ZigbeeHost {
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(in crate::host) fn record_tclk_diag(
         &mut self,
         kind: u8,
@@ -73,16 +74,18 @@ impl ZigbeeHost {
         extra: u16,
         now_us: u64,
     ) {
+        let idx = usize::from(self.tclk_diag_head);
         if kind == DIAG_DEV_LEAVE && self.tclk_diag_count > 0 {
-            let prev_idx = usize::from(
-                (self.tclk_diag_head + TCLK_DIAG_RING_CAP as u8 - 1) % TCLK_DIAG_RING_CAP as u8,
-            );
+            let prev_idx = if idx == 0 {
+                TCLK_DIAG_RING_CAP - 1
+            } else {
+                idx - 1
+            };
             let prev = self.tclk_diag_ring[prev_idx];
             if prev.kind == kind && prev.short_addr == short_addr && prev.extra == extra {
                 return;
             }
         }
-        let idx = usize::from(self.tclk_diag_head);
         self.tclk_diag_ring[idx] = TclkDiagEvent {
             kind,
             detail,
@@ -90,7 +93,11 @@ impl ZigbeeHost {
             extra,
             time_ms: (now_us / 1000) as u16,
         };
-        self.tclk_diag_head = ((idx + 1) % TCLK_DIAG_RING_CAP) as u8;
+        self.tclk_diag_head = (if idx + 1 == TCLK_DIAG_RING_CAP {
+            0
+        } else {
+            idx + 1
+        }) as u8;
         if usize::from(self.tclk_diag_count) < TCLK_DIAG_RING_CAP {
             self.tclk_diag_count += 1;
         }

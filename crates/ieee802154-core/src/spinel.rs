@@ -869,71 +869,138 @@ pub const fn needs_escape(b: u8) -> bool {
 /// Return the index of the first `HDLC_ESCAPE` (`0x7D`) or `HDLC_FLAG` (`0x7E`)
 /// byte in `data`, or `data.len()` if none is present.
 ///
-/// Uses 4-byte SWAR probing (`u32::from_le_bytes`) for high throughput on both
-/// 32-bit embedded (ESP32-S3) and 64-bit hosts without `unsafe`.
+/// Uses 8-byte SWAR probing (`u64::from_le_bytes`) on 64-bit targets and 4-byte
+/// SWAR probing (`u32::from_le_bytes`) on 32-bit targets (ESP32-S3) without `unsafe`.
 #[inline]
 fn find_flag_or_escape(data: &[u8]) -> usize {
-    const LO: u32 = 0x0101_0101;
-    const HI: u32 = 0x8080_8080;
-    const ESC_MASK: u32 = u32::from_le_bytes([HDLC_ESCAPE; 4]);
-    const FLAG_MASK: u32 = u32::from_le_bytes([HDLC_FLAG; 4]);
+    #[cfg(target_pointer_width = "64")]
+    {
+        const LO: u64 = 0x0101_0101_0101_0101;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        const ESC_MASK: u64 = u64::from_le_bytes([HDLC_ESCAPE; 8]);
+        const FLAG_MASK: u64 = u64::from_le_bytes([HDLC_FLAG; 8]);
 
-    let (chunks, rem) = data.as_chunks::<4>();
-    let mut offset = 0;
-    for chunk in chunks {
-        let w = u32::from_le_bytes(*chunk);
-        let d = w ^ ESC_MASK;
-        let f = w ^ FLAG_MASK;
-        let hit = ((d.wrapping_sub(LO) & !d) | (f.wrapping_sub(LO) & !f)) & HI;
-        if hit != 0 {
-            return offset + (hit.trailing_zeros() >> 3) as usize;
+        let (chunks, rem) = data.as_chunks::<8>();
+        let mut offset = 0;
+        for chunk in chunks {
+            let w = u64::from_le_bytes(*chunk);
+            let d = w ^ ESC_MASK;
+            let f = w ^ FLAG_MASK;
+            let hit = ((d.wrapping_sub(LO) & !d) | (f.wrapping_sub(LO) & !f)) & HI;
+            if hit != 0 {
+                return offset + (hit.trailing_zeros() >> 3) as usize;
+            }
+            offset += 8;
         }
-        offset += 4;
-    }
-    for (i, &b) in rem.iter().enumerate() {
-        if b.wrapping_sub(HDLC_ESCAPE) < 2 {
-            return offset + i;
+        for (i, &b) in rem.iter().enumerate() {
+            if b.wrapping_sub(HDLC_ESCAPE) < 2 {
+                return offset + i;
+            }
         }
+        data.len()
     }
-    data.len()
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        const LO: u32 = 0x0101_0101;
+        const HI: u32 = 0x8080_8080;
+        const ESC_MASK: u32 = u32::from_le_bytes([HDLC_ESCAPE; 4]);
+        const FLAG_MASK: u32 = u32::from_le_bytes([HDLC_FLAG; 4]);
+
+        let (chunks, rem) = data.as_chunks::<4>();
+        let mut offset = 0;
+        for chunk in chunks {
+            let w = u32::from_le_bytes(*chunk);
+            let d = w ^ ESC_MASK;
+            let f = w ^ FLAG_MASK;
+            let hit = ((d.wrapping_sub(LO) & !d) | (f.wrapping_sub(LO) & !f)) & HI;
+            if hit != 0 {
+                return offset + (hit.trailing_zeros() >> 3) as usize;
+            }
+            offset += 4;
+        }
+        for (i, &b) in rem.iter().enumerate() {
+            if b.wrapping_sub(HDLC_ESCAPE) < 2 {
+                return offset + i;
+            }
+        }
+        data.len()
+    }
 }
 
 /// Return the index of the first byte in `data` requiring HDLC-Lite escaping
 /// (`0x7D`, `0x7E`, `0x11`, `0x13`, `0xF8`), or `data.len()` if none is present.
 #[inline]
 fn find_escape_byte(data: &[u8]) -> usize {
-    const LO: u32 = 0x0101_0101;
-    const HI: u32 = 0x8080_8080;
-    const ESC_MASK: u32 = u32::from_le_bytes([HDLC_ESCAPE; 4]);
-    const FLAG_MASK: u32 = u32::from_le_bytes([HDLC_FLAG; 4]);
-    const XON_AND_MASK: u32 = 0xFDFD_FDFD;
-    const XON_MASK: u32 = u32::from_le_bytes([HDLC_XON; 4]);
-    const VENDOR_MASK: u32 = u32::from_le_bytes([HDLC_VENDOR; 4]);
+    #[cfg(target_pointer_width = "64")]
+    {
+        const LO: u64 = 0x0101_0101_0101_0101;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        const ESC_MASK: u64 = u64::from_le_bytes([HDLC_ESCAPE; 8]);
+        const FLAG_MASK: u64 = u64::from_le_bytes([HDLC_FLAG; 8]);
+        const XON_AND_MASK: u64 = 0xFDFD_FDFD_FDFD_FDFD;
+        const XON_MASK: u64 = u64::from_le_bytes([HDLC_XON; 8]);
+        const VENDOR_MASK: u64 = u64::from_le_bytes([HDLC_VENDOR; 8]);
 
-    let (chunks, rem) = data.as_chunks::<4>();
-    let mut offset = 0;
-    for chunk in chunks {
-        let w = u32::from_le_bytes(*chunk);
-        let d = w ^ ESC_MASK;
-        let f = w ^ FLAG_MASK;
-        let x = (w & XON_AND_MASK) ^ XON_MASK;
-        let v = w ^ VENDOR_MASK;
-        let hit = ((d.wrapping_sub(LO) & !d)
-            | (f.wrapping_sub(LO) & !f)
-            | (x.wrapping_sub(LO) & !x)
-            | (v.wrapping_sub(LO) & !v))
-            & HI;
-        if hit != 0 {
-            return offset + (hit.trailing_zeros() >> 3) as usize;
+        let (chunks, rem) = data.as_chunks::<8>();
+        let mut offset = 0;
+        for chunk in chunks {
+            let w = u64::from_le_bytes(*chunk);
+            let d = w ^ ESC_MASK;
+            let f = w ^ FLAG_MASK;
+            let x = (w & XON_AND_MASK) ^ XON_MASK;
+            let v = w ^ VENDOR_MASK;
+            let hit = ((d.wrapping_sub(LO) & !d)
+                | (f.wrapping_sub(LO) & !f)
+                | (x.wrapping_sub(LO) & !x)
+                | (v.wrapping_sub(LO) & !v))
+                & HI;
+            if hit != 0 {
+                return offset + (hit.trailing_zeros() >> 3) as usize;
+            }
+            offset += 8;
         }
-        offset += 4;
-    }
-    for (i, &b) in rem.iter().enumerate() {
-        if needs_escape(b) {
-            return offset + i;
+        for (i, &b) in rem.iter().enumerate() {
+            if needs_escape(b) {
+                return offset + i;
+            }
         }
+        data.len()
     }
-    data.len()
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        const LO: u32 = 0x0101_0101;
+        const HI: u32 = 0x8080_8080;
+        const ESC_MASK: u32 = u32::from_le_bytes([HDLC_ESCAPE; 4]);
+        const FLAG_MASK: u32 = u32::from_le_bytes([HDLC_FLAG; 4]);
+        const XON_AND_MASK: u32 = 0xFDFD_FDFD;
+        const XON_MASK: u32 = u32::from_le_bytes([HDLC_XON; 4]);
+        const VENDOR_MASK: u32 = u32::from_le_bytes([HDLC_VENDOR; 4]);
+
+        let (chunks, rem) = data.as_chunks::<4>();
+        let mut offset = 0;
+        for chunk in chunks {
+            let w = u32::from_le_bytes(*chunk);
+            let d = w ^ ESC_MASK;
+            let f = w ^ FLAG_MASK;
+            let x = (w & XON_AND_MASK) ^ XON_MASK;
+            let v = w ^ VENDOR_MASK;
+            let hit = ((d.wrapping_sub(LO) & !d)
+                | (f.wrapping_sub(LO) & !f)
+                | (x.wrapping_sub(LO) & !x)
+                | (v.wrapping_sub(LO) & !v))
+                & HI;
+            if hit != 0 {
+                return offset + (hit.trailing_zeros() >> 3) as usize;
+            }
+            offset += 4;
+        }
+        for (i, &b) in rem.iter().enumerate() {
+            if needs_escape(b) {
+                return offset + i;
+            }
+        }
+        data.len()
+    }
 }
 
 #[inline]
@@ -2154,9 +2221,10 @@ mod tests {
 
     #[test]
     fn swar_scanners_match_scalar_reference_exhaustively() {
-        // Every byte value 0..=255 at every position in buffers of length 1..=11.
-        for len in 0..=11 {
-            let mut buf = [0xAAu8; 11];
+        // Every byte value 0..=255 at every position in buffers of length 0..=19
+        // (covers 2 full 8-byte SWAR lanes + 3 remainder bytes).
+        for len in 0..=19 {
+            let mut buf = [0xAAu8; 19];
             let s = &buf[..len];
             assert_eq!(find_flag_or_escape(s), len);
             assert_eq!(find_escape_byte(s), len);
@@ -2185,7 +2253,7 @@ mod tests {
             }
         }
 
-        // Borrow-inducing neighbor pairs across 4-byte word boundaries.
+        // Borrow-inducing neighbor pairs across 4-byte and 8-byte word boundaries.
         let tricky = [
             0x00, 0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7C, 0x7D, 0x7E, 0x7F, 0x80, 0xF7, 0xF8,
             0xF9, 0xFF,
@@ -2193,14 +2261,23 @@ mod tests {
         for &a in &tricky {
             for &b in &tricky {
                 for &c in &tricky {
-                    let word = [a, b, c, 0x00];
-                    let expected_fe = word
+                    let word4 = [a, b, c, 0x00];
+                    let expected_fe4 = word4
                         .iter()
                         .position(|&x| x == HDLC_ESCAPE || x == HDLC_FLAG)
                         .unwrap_or(4);
-                    let expected_esc = word.iter().position(|&x| needs_escape(x)).unwrap_or(4);
-                    assert_eq!(find_flag_or_escape(&word), expected_fe);
-                    assert_eq!(find_escape_byte(&word), expected_esc);
+                    let expected_esc4 = word4.iter().position(|&x| needs_escape(x)).unwrap_or(4);
+                    assert_eq!(find_flag_or_escape(&word4), expected_fe4);
+                    assert_eq!(find_escape_byte(&word4), expected_esc4);
+
+                    let word8 = [0x55, 0x55, 0x55, a, b, c, 0x00, 0x55];
+                    let expected_fe8 = word8
+                        .iter()
+                        .position(|&x| x == HDLC_ESCAPE || x == HDLC_FLAG)
+                        .unwrap_or(8);
+                    let expected_esc8 = word8.iter().position(|&x| needs_escape(x)).unwrap_or(8);
+                    assert_eq!(find_flag_or_escape(&word8), expected_fe8);
+                    assert_eq!(find_escape_byte(&word8), expected_esc8);
                 }
             }
         }

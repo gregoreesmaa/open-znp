@@ -166,45 +166,7 @@ impl<N: NvStore> ZnpServer<N> {
                     on_response,
                 );
             }
-            zdo_cmd::EXT_FIND_GROUP => match ZdoExtFindGroupReq::decode(frame.payload) {
-                Ok(req) => {
-                    match self
-                        .groups
-                        .iter()
-                        .find(|(ep, gid, _)| *ep == req.endpoint && *gid == req.group_id)
-                    {
-                        Some((_, _, name)) => {
-                            let name_len = name.len().min(MAX_PAYLOAD_LEN - 4);
-                            let mut buf = [0u8; MAX_PAYLOAD_LEN];
-                            buf[0] = ZnpStatus::Success.as_u8();
-                            buf[1..3].copy_from_slice(&req.group_id.to_le_bytes());
-                            buf[3] = name_len as u8;
-                            buf[4..4 + name_len].copy_from_slice(&name[..name_len]);
-                            on_response(MtFrameRef::srsp(
-                                MtSubsys::Zdo,
-                                zdo_cmd::EXT_FIND_GROUP,
-                                &buf[..4 + name_len],
-                            ));
-                        }
-                        None => {
-                            let buf = [ZnpStatus::Failure.as_u8(), 0x00, 0x00, 0x00];
-                            on_response(MtFrameRef::srsp(
-                                MtSubsys::Zdo,
-                                zdo_cmd::EXT_FIND_GROUP,
-                                &buf,
-                            ));
-                        }
-                    }
-                }
-                Err(_) => {
-                    let buf = [ZnpStatus::InvalidParam.as_u8(), 0x00, 0x00, 0x00];
-                    on_response(MtFrameRef::srsp(
-                        MtSubsys::Zdo,
-                        zdo_cmd::EXT_FIND_GROUP,
-                        &buf,
-                    ));
-                }
-            },
+            zdo_cmd::EXT_FIND_GROUP => self.handle_zdo_ext_find_group(frame.payload, on_response),
             zdo_cmd::EXT_ADD_GROUP => {
                 let status = match ZdoExtAddGroupReq::decode(frame.payload) {
                     Ok(req) => {
@@ -333,6 +295,54 @@ impl<N: NvStore> ZnpServer<N> {
                 if frame.cmd_type == MtCmdType::Sreq {
                     emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response);
                 }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_zdo_ext_find_group(
+        &self,
+        payload: &[u8],
+        on_response: &mut dyn FnMut(MtFrameRef<'_>),
+    ) {
+        match ZdoExtFindGroupReq::decode(payload) {
+            Ok(req) => {
+                match self
+                    .groups
+                    .iter()
+                    .find(|(ep, gid, _)| *ep == req.endpoint && *gid == req.group_id)
+                {
+                    Some((_, _, name)) => {
+                        let name_len = name.len().min(MAX_PAYLOAD_LEN - 4);
+                        let mut buf = [0u8; MAX_PAYLOAD_LEN];
+                        buf[0] = ZnpStatus::Success.as_u8();
+                        buf[1..3].copy_from_slice(&req.group_id.to_le_bytes());
+                        buf[3] = name_len as u8;
+                        buf[4..4 + name_len].copy_from_slice(&name[..name_len]);
+                        on_response(MtFrameRef::srsp(
+                            MtSubsys::Zdo,
+                            zdo_cmd::EXT_FIND_GROUP,
+                            &buf[..4 + name_len],
+                        ));
+                    }
+                    None => {
+                        let buf = [ZnpStatus::Failure.as_u8(), 0x00, 0x00, 0x00];
+                        on_response(MtFrameRef::srsp(
+                            MtSubsys::Zdo,
+                            zdo_cmd::EXT_FIND_GROUP,
+                            &buf,
+                        ));
+                    }
+                }
+            }
+            Err(_) => {
+                let buf = [ZnpStatus::InvalidParam.as_u8(), 0x00, 0x00, 0x00];
+                on_response(MtFrameRef::srsp(
+                    MtSubsys::Zdo,
+                    zdo_cmd::EXT_FIND_GROUP,
+                    &buf,
+                ));
             }
         }
     }

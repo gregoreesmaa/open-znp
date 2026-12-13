@@ -683,30 +683,8 @@ pub fn decrypt_gp_frame_into(
     Ok(body_len)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct GpReplayEntry {
-    app_id: GpAppId,
-    device_id: u64,
-    endpoint: u8,
-    last_fc: u32,
-    lru_seq: u64,
-    occupied: bool,
-    is_individual: bool,
-}
-
-impl Default for GpReplayEntry {
-    fn default() -> Self {
-        Self {
-            app_id: GpAppId::SrcId,
-            device_id: 0,
-            endpoint: 0,
-            last_fc: 0,
-            lru_seq: 0,
-            occupied: false,
-            is_individual: false,
-        }
-    }
-}
+const _: () = assert!(GP_REPLAY_CAP == 32);
+const _: () = assert!(GP_DUPLICATE_CAP == 32);
 
 /// Fixed-capacity bounded Green Power replay protection table (`GP_REPLAY_CAP = 32`, zero heap).
 ///
@@ -715,9 +693,14 @@ impl Default for GpReplayEntry {
 /// [`GpError::ReplayDetected`]). For `GpAppId::SrcId`, `endpoint` is normalized to `0`.
 #[derive(Clone, Debug)]
 pub struct GpReplayTable {
-    entries: [GpReplayEntry; GP_REPLAY_CAP],
-    count: usize,
+    device_id: [u64; GP_REPLAY_CAP],
+    lru_seq: [u64; GP_REPLAY_CAP],
+    last_fc: [u32; GP_REPLAY_CAP],
+    app_id: [GpAppId; GP_REPLAY_CAP],
+    endpoint: [u8; GP_REPLAY_CAP],
     seq: u64,
+    occupied: u32,
+    individual: u32,
 }
 
 impl Default for GpReplayTable {
@@ -730,17 +713,14 @@ impl GpReplayTable {
     /// Create a new empty Green Power replay table.
     pub const fn new() -> Self {
         Self {
-            entries: [GpReplayEntry {
-                app_id: GpAppId::SrcId,
-                device_id: 0,
-                endpoint: 0,
-                last_fc: 0,
-                lru_seq: 0,
-                occupied: false,
-                is_individual: false,
-            }; GP_REPLAY_CAP],
-            count: 0,
+            device_id: [0; GP_REPLAY_CAP],
+            lru_seq: [0; GP_REPLAY_CAP],
+            last_fc: [0; GP_REPLAY_CAP],
+            app_id: [GpAppId::SrcId; GP_REPLAY_CAP],
+            endpoint: [0; GP_REPLAY_CAP],
             seq: 0,
+            occupied: 0,
+            individual: 0,
         }
     }
 
@@ -792,10 +772,9 @@ impl GpReplayTable {
             return Err(GpError::FrameCounterExhausted);
         }
         let ep = Self::normalize_endpoint(app_id, endpoint);
-        let target = if self.count == 0 {
+        let target = if self.occupied == 0 {
             0
         } else {
-            let mut first_free: Option<usize> = None;
             let mut oldest_shared: Option<(usize, u64)> = None;
             let mut oldest_any: Option<(usize, u64)> = None;
             let mut exact_idx: Option<usize> = None;
@@ -804,56 +783,60 @@ impl GpReplayTable {
             let mut ieee_any_individual = false;
             let mut ieee_wildcard_individual = false;
             let is_ieee_wildcard_ep = app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF);
-            let is_full = self.count == GP_REPLAY_CAP;
+            let is_full = self.occupied == u32::MAX;
 
-            for (i, entry) in self.entries.iter_mut().enumerate() {
-                if entry.occupied {
-                    if entry.app_id == app_id && entry.device_id == device_id {
-                        if app_id == GpAppId::SrcId {
-                            if !is_individual && entry.is_individual {
-                                return Err(GpError::ReplayDetected);
-                            }
-                            if (!is_individual || entry.is_individual) && fc <= entry.last_fc {
-                                return Err(GpError::ReplayDetected);
-                            }
-                            self.seq = self.seq.wrapping_add(1);
-                            entry.last_fc = fc;
-                            entry.lru_seq = self.seq;
-                            entry.is_individual |= is_individual;
-                            return Ok(());
+            let mut mask = self.occupied;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let bit = 1u32 << i;
+                let entry_is_ind = (self.individual & bit) != 0;
+
+                if self.app_id[i] == app_id && self.device_id[i] == device_id {
+                    if app_id == GpAppId::SrcId {
+                        if !is_individual && entry_is_ind {
+                            return Err(GpError::ReplayDetected);
                         }
-                        if entry.endpoint == ep {
-                            exact_idx = Some(i);
+                        if (!is_individual || entry_is_ind) && fc <= self.last_fc[i] {
+                            return Err(GpError::ReplayDetected);
                         }
-                        if entry.is_individual {
-                            ieee_any_individual = true;
-                            if matches!(entry.endpoint, 0x00 | 0xFF) {
-                                ieee_wildcard_individual = true;
-                            }
+                        self.seq = self.seq.wrapping_add(1);
+                        self.last_fc[i] = fc;
+                        self.lru_seq[i] = self.seq;
+                        if is_individual {
+                            self.individual |= bit;
                         }
-                        if !is_individual || entry.is_individual {
-                            ieee_any_max_fc = Some(
-                                ieee_any_max_fc.map_or(entry.last_fc, |m| m.max(entry.last_fc)),
-                            );
-                            if matches!(entry.endpoint, 0x00 | 0xFF)
-                                && ieee_wildcard_max.is_none_or(|(_, w_fc)| entry.last_fc > w_fc)
-                            {
-                                ieee_wildcard_max = Some((i, entry.last_fc));
-                            }
+                        return Ok(());
+                    }
+                    let entry_ep = self.endpoint[i];
+                    let entry_fc = self.last_fc[i];
+                    if entry_ep == ep {
+                        exact_idx = Some(i);
+                    }
+                    if entry_is_ind {
+                        ieee_any_individual = true;
+                        if matches!(entry_ep, 0x00 | 0xFF) {
+                            ieee_wildcard_individual = true;
                         }
                     }
-                    if is_full {
-                        if oldest_any.is_none_or(|(_, s)| entry.lru_seq < s) {
-                            oldest_any = Some((i, entry.lru_seq));
-                        }
-                        if !entry.is_individual
-                            && oldest_shared.is_none_or(|(_, s)| entry.lru_seq < s)
+                    if !is_individual || entry_is_ind {
+                        ieee_any_max_fc =
+                            Some(ieee_any_max_fc.map_or(entry_fc, |m| m.max(entry_fc)));
+                        if matches!(entry_ep, 0x00 | 0xFF)
+                            && ieee_wildcard_max.is_none_or(|(_, w_fc)| entry_fc > w_fc)
                         {
-                            oldest_shared = Some((i, entry.lru_seq));
+                            ieee_wildcard_max = Some((i, entry_fc));
                         }
                     }
-                } else if first_free.is_none() {
-                    first_free = Some(i);
+                }
+                if is_full {
+                    let s = self.lru_seq[i];
+                    if oldest_any.is_none_or(|(_, best)| s < best) {
+                        oldest_any = Some((i, s));
+                    }
+                    if !entry_is_ind && oldest_shared.is_none_or(|(_, best)| s < best) {
+                        oldest_shared = Some((i, s));
+                    }
                 }
             }
 
@@ -868,14 +851,16 @@ impl GpReplayTable {
                         }
                     }
                     if let Some(idx) = exact_idx.or_else(|| ieee_wildcard_max.map(|(i, _)| i)) {
-                        if !is_individual && self.entries[idx].is_individual {
+                        let bit = 1u32 << idx;
+                        if !is_individual && (self.individual & bit) != 0 {
                             return Err(GpError::ReplayDetected);
                         }
                         self.seq = self.seq.wrapping_add(1);
-                        let entry = &mut self.entries[idx];
-                        entry.last_fc = fc;
-                        entry.lru_seq = self.seq;
-                        entry.is_individual |= is_individual;
+                        self.last_fc[idx] = fc;
+                        self.lru_seq[idx] = self.seq;
+                        if is_individual {
+                            self.individual |= bit;
+                        }
                         return Ok(());
                     }
                 } else {
@@ -883,17 +868,16 @@ impl GpReplayTable {
                         return Err(GpError::ReplayDetected);
                     }
                     if let Some(idx) = exact_idx {
-                        if !is_individual && self.entries[idx].is_individual {
+                        let entry_is_ind = (self.individual & (1u32 << idx)) != 0;
+                        if !is_individual && entry_is_ind {
                             return Err(GpError::ReplayDetected);
                         }
-                        if (!is_individual || self.entries[idx].is_individual)
-                            && fc <= self.entries[idx].last_fc
-                        {
+                        if (!is_individual || entry_is_ind) && fc <= self.last_fc[idx] {
                             return Err(GpError::ReplayDetected);
                         }
                     }
                     if let Some((w_idx, w_fc)) = ieee_wildcard_max {
-                        if !is_individual && self.entries[w_idx].is_individual {
+                        if !is_individual && (self.individual & (1u32 << w_idx)) != 0 {
                             return Err(GpError::ReplayDetected);
                         }
                         if fc <= w_fc {
@@ -902,17 +886,18 @@ impl GpReplayTable {
                     }
                     if let Some(idx) = exact_idx.or_else(|| ieee_wildcard_max.map(|(i, _)| i)) {
                         self.seq = self.seq.wrapping_add(1);
-                        let entry = &mut self.entries[idx];
-                        entry.last_fc = fc;
-                        entry.lru_seq = self.seq;
-                        entry.is_individual |= is_individual;
+                        self.last_fc[idx] = fc;
+                        self.lru_seq[idx] = self.seq;
+                        if is_individual {
+                            self.individual |= 1u32 << idx;
+                        }
                         return Ok(());
                     }
                 }
             }
 
-            if let Some(idx) = first_free {
-                idx
+            if !is_full {
+                (!self.occupied).trailing_zeros() as usize
             } else if is_individual {
                 oldest_shared.or(oldest_any).map_or(0, |(idx, _)| idx)
             } else if let Some((idx, _)) = oldest_shared {
@@ -922,19 +907,19 @@ impl GpReplayTable {
                 return Err(GpError::ReplayDetected);
             }
         };
-        if !self.entries[target].occupied {
-            self.count += 1;
+        let bit = 1u32 << target;
+        self.occupied |= bit;
+        if is_individual {
+            self.individual |= bit;
+        } else {
+            self.individual &= !bit;
         }
         self.seq = self.seq.wrapping_add(1);
-        self.entries[target] = GpReplayEntry {
-            app_id,
-            device_id,
-            endpoint: ep,
-            last_fc: fc,
-            lru_seq: self.seq,
-            occupied: true,
-            is_individual,
-        };
+        self.app_id[target] = app_id;
+        self.device_id[target] = device_id;
+        self.endpoint[target] = ep;
+        self.last_fc[target] = fc;
+        self.lru_seq[target] = self.seq;
         Ok(())
     }
 
@@ -977,15 +962,20 @@ impl GpReplayTable {
     pub fn has_individual_ep(&self, app_id: GpAppId, device_id: u64, ep: u8) -> bool {
         let ep = Self::normalize_endpoint(app_id, ep);
         let is_ieee_wildcard_ep = app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF);
-        self.entries.iter().any(|e| {
-            e.occupied
-                && e.is_individual
-                && e.app_id == app_id
-                && e.device_id == device_id
-                && (e.endpoint == ep
+        let mut mask = self.occupied & self.individual;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if self.app_id[i] == app_id
+                && self.device_id[i] == device_id
+                && (self.endpoint[i] == ep
                     || (app_id == GpAppId::Ieee
-                        && (is_ieee_wildcard_ep || matches!(e.endpoint, 0x00 | 0xFF))))
-        })
+                        && (is_ieee_wildcard_ep || matches!(self.endpoint[i], 0x00 | 0xFF))))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Return the last accepted security frame counter for `(app_id, device_id)` (endpoint `0`).
@@ -996,36 +986,61 @@ impl GpReplayTable {
     /// Return the last accepted security frame counter for `(app_id, device_id, endpoint)`.
     pub fn get_last_fc_ep(&self, app_id: GpAppId, device_id: u64, endpoint: u8) -> Option<u32> {
         let ep = Self::normalize_endpoint(app_id, endpoint);
-        self.entries
-            .iter()
-            .find(|e| {
-                e.occupied && e.app_id == app_id && e.device_id == device_id && e.endpoint == ep
-            })
-            .map(|e| e.last_fc)
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if self.app_id[i] == app_id && self.device_id[i] == device_id && self.endpoint[i] == ep
+            {
+                return Some(self.last_fc[i]);
+            }
+        }
+        None
     }
 
     /// Return `true` if any occupied replay entry exists for `(app_id, device_id)` on any endpoint.
     pub fn has_any_ep(&self, app_id: GpAppId, device_id: u64) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.occupied && e.app_id == app_id && e.device_id == device_id)
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if self.app_id[i] == app_id && self.device_id[i] == device_id {
+                return true;
+            }
+        }
+        false
     }
 
     /// Iterate over all occupied `(app_id, device_id, last_fc)` replay entries.
     pub fn iter_entries(&self) -> impl Iterator<Item = (GpAppId, u64, u32)> + '_ {
-        self.entries
-            .iter()
-            .filter(|e| e.occupied)
-            .map(|e| (e.app_id, e.device_id, e.last_fc))
+        let mut mask = self.occupied;
+        core::iter::from_fn(move || {
+            if mask == 0 {
+                return None;
+            }
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            Some((self.app_id[i], self.device_id[i], self.last_fc[i]))
+        })
     }
 
     /// Iterate over all occupied `(app_id, device_id, endpoint, last_fc)` replay entries
     /// for NV snapshot export.
     pub fn iter_entries_with_ep(&self) -> impl Iterator<Item = (GpAppId, u64, u8, u32)> + '_ {
-        self.entries
-            .iter()
-            .filter(|e| e.occupied)
-            .map(|e| (e.app_id, e.device_id, e.endpoint, e.last_fc))
+        let mut mask = self.occupied;
+        core::iter::from_fn(move || {
+            if mask == 0 {
+                return None;
+            }
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            Some((
+                self.app_id[i],
+                self.device_id[i],
+                self.endpoint[i],
+                self.last_fc[i],
+            ))
+        })
     }
 
     /// Seed (or advance without regressing) the last accepted security frame counter for
@@ -1054,34 +1069,42 @@ impl GpReplayTable {
         if !is_individual && self.has_individual_ep(app_id, device_id, ep) {
             return;
         }
-        let mut first_free: Option<usize> = None;
+        let is_full = self.occupied == u32::MAX;
         let mut oldest_shared: Option<(usize, u64)> = None;
         let mut oldest_any: Option<(usize, u64)> = None;
 
-        for (i, entry) in self.entries.iter_mut().enumerate() {
-            if entry.occupied {
-                if entry.app_id == app_id && entry.device_id == device_id && entry.endpoint == ep {
-                    if (!entry.is_individual && is_individual) || last_fc > entry.last_fc {
-                        entry.last_fc = last_fc;
-                    }
-                    self.seq = self.seq.wrapping_add(1);
-                    entry.lru_seq = self.seq;
-                    entry.is_individual |= is_individual;
-                    return;
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let bit = 1u32 << i;
+            let entry_is_ind = (self.individual & bit) != 0;
+
+            if self.app_id[i] == app_id && self.device_id[i] == device_id && self.endpoint[i] == ep
+            {
+                if (!entry_is_ind && is_individual) || last_fc > self.last_fc[i] {
+                    self.last_fc[i] = last_fc;
                 }
-                if oldest_any.is_none_or(|(_, s)| entry.lru_seq < s) {
-                    oldest_any = Some((i, entry.lru_seq));
+                self.seq = self.seq.wrapping_add(1);
+                self.lru_seq[i] = self.seq;
+                if is_individual {
+                    self.individual |= bit;
                 }
-                if !entry.is_individual && oldest_shared.is_none_or(|(_, s)| entry.lru_seq < s) {
-                    oldest_shared = Some((i, entry.lru_seq));
+                return;
+            }
+            if is_full {
+                let s = self.lru_seq[i];
+                if oldest_any.is_none_or(|(_, best)| s < best) {
+                    oldest_any = Some((i, s));
                 }
-            } else if first_free.is_none() {
-                first_free = Some(i);
+                if !entry_is_ind && oldest_shared.is_none_or(|(_, best)| s < best) {
+                    oldest_shared = Some((i, s));
+                }
             }
         }
 
-        let target = if let Some(idx) = first_free {
-            idx
+        let target = if !is_full {
+            (!self.occupied).trailing_zeros() as usize
         } else if is_individual {
             oldest_shared.or(oldest_any).map_or(0, |(idx, _)| idx)
         } else if let Some((idx, _)) = oldest_shared {
@@ -1089,19 +1112,19 @@ impl GpReplayTable {
         } else {
             return;
         };
-        if !self.entries[target].occupied {
-            self.count += 1;
+        let bit = 1u32 << target;
+        self.occupied |= bit;
+        if is_individual {
+            self.individual |= bit;
+        } else {
+            self.individual &= !bit;
         }
         self.seq = self.seq.wrapping_add(1);
-        self.entries[target] = GpReplayEntry {
-            app_id,
-            device_id,
-            endpoint: ep,
-            last_fc,
-            lru_seq: self.seq,
-            occupied: true,
-            is_individual,
-        };
+        self.app_id[target] = app_id;
+        self.device_id[target] = device_id;
+        self.endpoint[target] = ep;
+        self.last_fc[target] = last_fc;
+        self.lru_seq[target] = self.seq;
     }
 
     /// Remove a tracked device entry for `(app_id, device_id)` (endpoint `0`).
@@ -1114,14 +1137,15 @@ impl GpReplayTable {
     /// Returns `true` if a matching entry was present and removed.
     pub fn remove_ep(&mut self, app_id: GpAppId, device_id: u64, endpoint: u8) -> bool {
         let ep = Self::normalize_endpoint(app_id, endpoint);
-        for entry in &mut self.entries {
-            if entry.occupied
-                && entry.app_id == app_id
-                && entry.device_id == device_id
-                && entry.endpoint == ep
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if self.app_id[i] == app_id && self.device_id[i] == device_id && self.endpoint[i] == ep
             {
-                entry.occupied = false;
-                self.count -= 1;
+                let bit = 1u32 << i;
+                self.occupied &= !bit;
+                self.individual &= !bit;
                 return true;
             }
         }
@@ -1133,10 +1157,14 @@ impl GpReplayTable {
     /// Returns `true` if at least one matching entry was present and removed.
     pub fn remove_all_ep(&mut self, app_id: GpAppId, device_id: u64) -> bool {
         let mut removed = false;
-        for entry in &mut self.entries {
-            if entry.occupied && entry.app_id == app_id && entry.device_id == device_id {
-                entry.occupied = false;
-                self.count -= 1;
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if self.app_id[i] == app_id && self.device_id[i] == device_id {
+                let bit = 1u32 << i;
+                self.occupied &= !bit;
+                self.individual &= !bit;
                 removed = true;
             }
         }
@@ -1145,24 +1173,13 @@ impl GpReplayTable {
 
     /// Return the number of currently tracked GP devices.
     pub const fn len(&self) -> usize {
-        self.count
+        self.occupied.count_ones() as usize
     }
 
     /// Return `true` if no devices are tracked.
     pub const fn is_empty(&self) -> bool {
-        self.count == 0
+        self.occupied == 0
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct GpDuplicateEntry {
-    app_id: GpAppId,
-    device_id: u64,
-    endpoint: u8,
-    mac_seq: u8,
-    expires_at_us: u64,
-    lru_seq: u64,
-    occupied: bool,
 }
 
 /// Fixed-capacity `#![no_std]` duplicate filter for unsecured (`SecurityLevel = 0b00`) Green Power
@@ -1173,9 +1190,14 @@ struct GpDuplicateEntry {
 /// rejects duplicate `mac_seq` receptions until `GP_DUPLICATE_TIMEOUT_US` (2 s) elapses.
 #[derive(Clone, Debug)]
 pub struct GpDuplicateTable {
-    entries: [GpDuplicateEntry; GP_DUPLICATE_CAP],
-    count: usize,
+    device_id: [u64; GP_DUPLICATE_CAP],
+    expires_at_us: [u64; GP_DUPLICATE_CAP],
+    lru_seq: [u64; GP_DUPLICATE_CAP],
+    app_id: [GpAppId; GP_DUPLICATE_CAP],
+    endpoint: [u8; GP_DUPLICATE_CAP],
+    mac_seq: [u8; GP_DUPLICATE_CAP],
     seq: u64,
+    occupied: u32,
 }
 
 impl Default for GpDuplicateTable {
@@ -1188,26 +1210,20 @@ impl GpDuplicateTable {
     /// Create a new empty Green Power duplicate filter table.
     pub const fn new() -> Self {
         Self {
-            entries: [GpDuplicateEntry {
-                app_id: GpAppId::SrcId,
-                device_id: 0,
-                endpoint: 0,
-                mac_seq: 0,
-                expires_at_us: 0,
-                lru_seq: 0,
-                occupied: false,
-            }; GP_DUPLICATE_CAP],
-            count: 0,
+            device_id: [0; GP_DUPLICATE_CAP],
+            expires_at_us: [0; GP_DUPLICATE_CAP],
+            lru_seq: [0; GP_DUPLICATE_CAP],
+            app_id: [GpAppId::SrcId; GP_DUPLICATE_CAP],
+            endpoint: [0; GP_DUPLICATE_CAP],
+            mac_seq: [0; GP_DUPLICATE_CAP],
             seq: 0,
+            occupied: 0,
         }
     }
 
     /// Clear all tracked duplicate filter entries.
     pub fn clear(&mut self) {
-        for entry in &mut self.entries {
-            entry.occupied = false;
-        }
-        self.count = 0;
+        self.occupied = 0;
     }
 
     /// Check whether `(app_id, device_id, endpoint, mac_seq)` at `now_us` is a duplicate of a
@@ -1225,54 +1241,52 @@ impl GpDuplicateTable {
             GpAppId::SrcId => 0,
             GpAppId::Ieee => endpoint,
         };
-        let target = if self.count == 0 {
+        let target = if self.occupied == 0 {
             0
         } else {
-            let mut first_free: Option<usize> = None;
             let mut oldest_idx = 0usize;
             let mut oldest_seq = u64::MAX;
             let mut matched = false;
+            let mut mask = self.occupied;
 
-            for (i, entry) in self.entries.iter_mut().enumerate() {
-                if entry.occupied && now_us >= entry.expires_at_us {
-                    entry.occupied = false;
-                    self.count -= 1;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                if now_us >= self.expires_at_us[i] {
+                    self.occupied &= !(1u32 << i);
+                    continue;
                 }
-                if entry.occupied {
-                    if entry.app_id == app_id
-                        && entry.device_id == device_id
-                        && entry.endpoint == ep
-                        && entry.mac_seq == mac_seq
-                    {
-                        matched = true;
-                    }
-                    if entry.lru_seq < oldest_seq {
-                        oldest_seq = entry.lru_seq;
-                        oldest_idx = i;
-                    }
-                } else if first_free.is_none() {
-                    first_free = Some(i);
+                if self.app_id[i] == app_id
+                    && self.device_id[i] == device_id
+                    && self.endpoint[i] == ep
+                    && self.mac_seq[i] == mac_seq
+                {
+                    matched = true;
+                }
+                let s = self.lru_seq[i];
+                if s < oldest_seq {
+                    oldest_seq = s;
+                    oldest_idx = i;
                 }
             }
 
             if matched {
                 return true;
             }
-            first_free.unwrap_or(oldest_idx)
+            if self.occupied != u32::MAX {
+                (!self.occupied).trailing_zeros() as usize
+            } else {
+                oldest_idx
+            }
         };
-        if !self.entries[target].occupied {
-            self.count += 1;
-        }
+        self.occupied |= 1u32 << target;
         self.seq = self.seq.wrapping_add(1);
-        self.entries[target] = GpDuplicateEntry {
-            app_id,
-            device_id,
-            endpoint: ep,
-            mac_seq,
-            expires_at_us: now_us.saturating_add(GP_DUPLICATE_TIMEOUT_US),
-            lru_seq: self.seq,
-            occupied: true,
-        };
+        self.app_id[target] = app_id;
+        self.device_id[target] = device_id;
+        self.endpoint[target] = ep;
+        self.mac_seq[target] = mac_seq;
+        self.expires_at_us[target] = now_us.saturating_add(GP_DUPLICATE_TIMEOUT_US);
+        self.lru_seq[target] = self.seq;
         false
     }
 
@@ -1292,12 +1306,12 @@ impl GpDuplicateTable {
 
     /// Return the number of currently occupied entries (before lazy expiry).
     pub const fn len(&self) -> usize {
-        self.count
+        self.occupied.count_ones() as usize
     }
 
     /// Return `true` if no entries are currently occupied.
     pub const fn is_empty(&self) -> bool {
-        self.count == 0
+        self.occupied == 0
     }
 }
 

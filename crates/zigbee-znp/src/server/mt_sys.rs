@@ -151,6 +151,60 @@ impl<N: NvStore> ZnpServer<N> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn handle_sys_osal_nv_item_init(
+        &mut self,
+        payload: &[u8],
+        on_response: &mut dyn FnMut(MtFrameRef<'_>),
+    ) {
+        let parsed = if payload.len() >= 5 {
+            let id = u16::from_le_bytes([payload[0], payload[1]]);
+            let item_len = u16::from_le_bytes([payload[2], payload[3]]);
+            let init_len = usize::from(payload[4]);
+            payload
+                .get(5..5 + init_len)
+                .map(|init_data| (id, item_len, init_data))
+        } else {
+            None
+        };
+        let status = match parsed {
+            Some((id, item_len, init_data)) => {
+                match self.nv_try_effective_len(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID) {
+                    Err(()) => ZnpStatus::NvOperFailed.as_u8(),
+                    Ok(Some(_)) => ZnpStatus::Success.as_u8(),
+                    Ok(None) => {
+                        let target_len = usize::from(item_len).max(init_data.len());
+                        if target_len > MAX_NV_ITEM_LEN {
+                            ZnpStatus::NvBadItemLen.as_u8()
+                        } else if init_data.len() == target_len {
+                            self.commit_osal_init(id, init_data)
+                        } else if init_data.is_empty() && target_len <= ZEROS_256.len() {
+                            self.commit_osal_init(id, &ZEROS_256[..target_len])
+                        } else if target_len <= 256 {
+                            let mut buf = Zeroizing::new([0u8; 256]);
+                            buf[..init_data.len()].copy_from_slice(init_data);
+                            self.commit_osal_init(id, &buf[..target_len])
+                        } else {
+                            let mut buf = vec![0u8; target_len];
+                            buf[..init_data.len()].copy_from_slice(init_data);
+                            let st = self.commit_osal_init(id, &buf);
+                            buf.as_mut_slice().zeroize();
+                            st
+                        }
+                    }
+                }
+            }
+            None => ZnpStatus::InvalidParam.as_u8(),
+        };
+        emit_status_srsp(
+            MtSubsys::Sys,
+            sys_cmd::OSAL_NV_ITEM_INIT,
+            status,
+            on_response,
+        );
+    }
+
     #[inline(never)]
     pub(super) fn handle_sys_ref(
         &mut self,
@@ -194,52 +248,7 @@ impl<N: NvStore> ZnpServer<N> {
                 on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::GET_EXTADDR, &addr));
             }
             sys_cmd::OSAL_NV_ITEM_INIT => {
-                let parsed = if frame.payload.len() >= 5 {
-                    let id = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
-                    let item_len = u16::from_le_bytes([frame.payload[2], frame.payload[3]]);
-                    let init_len = usize::from(frame.payload[4]);
-                    frame
-                        .payload
-                        .get(5..5 + init_len)
-                        .map(|init_data| (id, item_len, init_data))
-                } else {
-                    None
-                };
-                let status = match parsed {
-                    Some((id, item_len, init_data)) => {
-                        match self.nv_try_effective_len(NV_SYS_ID_OSAL, id, NV_OSAL_SUB_ID) {
-                            Err(()) => ZnpStatus::NvOperFailed.as_u8(),
-                            Ok(Some(_)) => ZnpStatus::Success.as_u8(),
-                            Ok(None) => {
-                                let target_len = usize::from(item_len).max(init_data.len());
-                                if target_len > MAX_NV_ITEM_LEN {
-                                    ZnpStatus::NvBadItemLen.as_u8()
-                                } else if init_data.len() == target_len {
-                                    self.commit_osal_init(id, init_data)
-                                } else if init_data.is_empty() && target_len <= ZEROS_256.len() {
-                                    self.commit_osal_init(id, &ZEROS_256[..target_len])
-                                } else if target_len <= 256 {
-                                    let mut buf = Zeroizing::new([0u8; 256]);
-                                    buf[..init_data.len()].copy_from_slice(init_data);
-                                    self.commit_osal_init(id, &buf[..target_len])
-                                } else {
-                                    let mut buf = vec![0u8; target_len];
-                                    buf[..init_data.len()].copy_from_slice(init_data);
-                                    let st = self.commit_osal_init(id, &buf);
-                                    buf.as_mut_slice().zeroize();
-                                    st
-                                }
-                            }
-                        }
-                    }
-                    None => ZnpStatus::InvalidParam.as_u8(),
-                };
-                emit_status_srsp(
-                    MtSubsys::Sys,
-                    sys_cmd::OSAL_NV_ITEM_INIT,
-                    status,
-                    on_response,
-                );
+                self.handle_sys_osal_nv_item_init(frame.payload, on_response);
             }
             sys_cmd::OSAL_NV_READ => match SysOsalNvReadReq::decode(frame.payload) {
                 Ok(req) => {
