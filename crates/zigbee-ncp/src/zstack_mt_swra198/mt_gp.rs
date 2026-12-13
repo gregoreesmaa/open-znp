@@ -6,6 +6,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -31,12 +32,41 @@ pub(crate) enum GpKeyId {
     Ieee { ieee: u64, endpoint: u8 },
 }
 
-/// Provisioned Green Power key entry with its `SecurityKeyType` (`14-0563-19` Table 12).
+/// Provisioned Green Power key entry with its `SecurityKeyType` (`14-0563-19` Table 12),
+/// packed into 32 bytes (down from 40 B with an embedded `GpKeyId` enum).
 #[derive(Clone)]
 pub(crate) struct GpKeyEntry {
-    pub(crate) id: GpKeyId,
+    pub(crate) device_id: u64,
     pub(crate) key: Zeroizing<[u8; 16]>,
+    pub(crate) app_id: GpAppId,
+    pub(crate) endpoint: u8,
     pub(crate) sec_key_type: u8,
+}
+const _: () = assert!(core::mem::size_of::<GpKeyEntry>() == 32);
+
+impl GpKeyEntry {
+    #[inline]
+    pub(crate) fn new(id: GpKeyId, key: Zeroizing<[u8; 16]>, sec_key_type: u8) -> Self {
+        let (app_id, device_id, endpoint) = id.to_app_device_and_ep();
+        Self {
+            device_id,
+            key,
+            app_id,
+            endpoint,
+            sec_key_type,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn id(&self) -> GpKeyId {
+        match self.app_id {
+            GpAppId::SrcId => GpKeyId::SrcId(self.device_id as u32),
+            GpAppId::Ieee => GpKeyId::Ieee {
+                ieee: self.device_id,
+                endpoint: self.endpoint,
+            },
+        }
+    }
 }
 
 fn lookup_gp_key(
@@ -50,7 +80,7 @@ fn lookup_gp_key(
         GpAppId::SrcId => src_id.and_then(|id| {
             gp_keys
                 .iter()
-                .find(|e| e.id == GpKeyId::SrcId(id))
+                .find(|e| e.id() == GpKeyId::SrcId(id))
                 .map(|e| (Zeroizing::new(*e.key), e.sec_key_type))
         }),
         GpAppId::Ieee => src_ieee.and_then(|ieee| {
@@ -61,11 +91,11 @@ fn lookup_gp_key(
             // endpoint for that IEEE.
             gp_keys
                 .iter()
-                .find(|e| e.id == GpKeyId::Ieee { ieee, endpoint: ep })
+                .find(|e| e.id() == GpKeyId::Ieee { ieee, endpoint: ep })
                 .or_else(|| {
                     gp_keys.iter().find(|e| {
                         matches!(
-                            e.id,
+                            e.id(),
                             GpKeyId::Ieee {
                                 ieee: k_ieee,
                                 endpoint: 0xFF | 0x00
@@ -76,7 +106,7 @@ fn lookup_gp_key(
                 .or_else(|| {
                     matches!(ep, 0x00 | 0xFF).then(|| {
                         gp_keys.iter().find(|e| {
-                            matches!(e.id, GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
+                            matches!(e.id(), GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
                         })
                     })?
                 })
@@ -113,13 +143,13 @@ fn has_individual_gp_key_entry(
     network_key: Option<&[u8; 16]>,
 ) -> bool {
     gp_keys.iter().any(|k| {
-        let matches_id = match (&k.id, app_id) {
-            (GpKeyId::SrcId(src_id), GpAppId::SrcId) => u64::from(*src_id) == dev_id,
+        let matches_id = match (k.id(), app_id) {
+            (GpKeyId::SrcId(src_id), GpAppId::SrcId) => u64::from(src_id) == dev_id,
             (GpKeyId::Ieee { ieee, endpoint }, GpAppId::Ieee) => {
-                *ieee == dev_id
-                    && (*endpoint == ep
-                        || *endpoint == 0x00
-                        || *endpoint == 0xFF
+                ieee == dev_id
+                    && (endpoint == ep
+                        || endpoint == 0x00
+                        || endpoint == 0xFF
                         || ep == 0x00
                         || ep == 0xFF)
             }
@@ -144,13 +174,13 @@ fn clear_gp_keys_for_shared_nwk_reconfig(
         .as_deref()
         .is_some_and(|r| r.has_individual_ep(gp_app_id, dev_id, ep));
     let matches_key_id = |e: &GpKeyEntry| match key_id {
-        GpKeyId::SrcId(src_id) => e.id == GpKeyId::SrcId(src_id),
+        GpKeyId::SrcId(src_id) => e.id() == GpKeyId::SrcId(src_id),
         GpKeyId::Ieee { ieee, endpoint } => {
             if matches!(endpoint, 0x00 | 0xFF) {
-                matches!(e.id, GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
+                matches!(e.id(), GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee)
             } else {
                 matches!(
-                    e.id,
+                    e.id(),
                     GpKeyId::Ieee {
                         ieee: k_ieee,
                         endpoint: k_ep
@@ -205,7 +235,7 @@ fn upsert_gp_key_and_seed_replay(
     if let Some(key) = key_opt {
         if *key != [0u8; 16] {
             key_is_individual_if_legacy = network_key.is_none_or(|nk| !bool::from(key.ct_eq(nk)));
-            if let Some(existing) = gp_keys.iter_mut().find(|e| e.id == key_id) {
+            if let Some(existing) = gp_keys.iter_mut().find(|e| e.id() == key_id) {
                 let rotated = if !bool::from(existing.key.ct_eq(&*key)) {
                     existing.key = key;
                     existing.sec_key_type = sec_key_type;
@@ -229,7 +259,7 @@ fn upsert_gp_key_and_seed_replay(
                         if matches!(endpoint, 0x00 | 0xFF) {
                             gp_keys.retain(|e| {
                                 !matches!(
-                                    e.id,
+                                    e.id(),
                                     GpKeyId::Ieee {
                                         ieee: k_ieee,
                                         endpoint: k_ep
@@ -239,7 +269,7 @@ fn upsert_gp_key_and_seed_replay(
                         } else {
                             gp_keys.retain(|e| {
                                 !matches!(
-                                    e.id,
+                                    e.id(),
                                     GpKeyId::Ieee {
                                         ieee: k_ieee,
                                         endpoint: 0x00 | 0xFF
@@ -267,14 +297,14 @@ fn upsert_gp_key_and_seed_replay(
                     if matches!(endpoint, 0x00 | 0xFF) {
                         gp_keys.retain(|e| {
                             !matches!(
-                                e.id,
+                                e.id(),
                                 GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee
                             )
                         });
                     } else {
                         gp_keys.retain(|e| {
                             !matches!(
-                                e.id,
+                                e.id(),
                                 GpKeyId::Ieee {
                                     ieee: k_ieee,
                                     endpoint: 0x00 | 0xFF
@@ -286,11 +316,7 @@ fn upsert_gp_key_and_seed_replay(
                 if gp_keys.len() >= MAX_GP_KEYS {
                     gp_keys.remove(0);
                 }
-                gp_keys.push(GpKeyEntry {
-                    id: key_id,
-                    key,
-                    sec_key_type,
-                });
+                gp_keys.push(GpKeyEntry::new(key_id, key, sec_key_type));
                 if let Some(replay) = gp_replay.as_deref_mut() {
                     let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
                     if gp_app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF) {
@@ -465,7 +491,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         let commissioning_active = self
             .gp_commissioning_until_us
-            .is_some_and(|until| now_us < until);
+            .is_some_and(|until| now_us < until.get());
         if !commissioning_active {
             self.gp_commissioning_until_us = None;
             self.gp_commissioning_exit_on_pairing = false;
@@ -510,10 +536,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 )
                 .is_some()
                     || (is_wildcard_ieee_ep
-                        && self
-                            .gp_keys
-                            .iter()
-                            .any(|k| matches!(k.id, GpKeyId::Ieee { ieee, .. } if ieee == dev_id)));
+                        && self.gp_keys.iter().any(
+                            |k| matches!(k.id(), GpKeyId::Ieee { ieee, .. } if ieee == dev_id),
+                        ));
                 if has_key_entry || has_replay_entry {
                     return;
                 }
@@ -526,7 +551,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     && gp.src_ieee.is_some_and(|dev_ieee| {
                         self.gp_keys.iter().any(|k| {
                             matches!(
-                                k.id,
+                                k.id(),
                                 GpKeyId::Ieee {
                                     ieee,
                                     endpoint: 0x00 | 0xFF
@@ -543,9 +568,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 );
                 let is_wildcard_ieee_with_provisioned_key = is_wildcard_ieee_ep
                     && gp.src_ieee.is_some_and(|dev_ieee| {
-                        self.gp_keys
-                            .iter()
-                            .any(|k| matches!(k.id, GpKeyId::Ieee { ieee, .. } if ieee == dev_ieee))
+                        self.gp_keys.iter().any(
+                            |k| matches!(k.id(), GpKeyId::Ieee { ieee, .. } if ieee == dev_ieee),
+                        )
                     });
                 let dev_id_for_replay = match gp.app_id {
                     GpAppId::SrcId => gp.src_id.map(u64::from),
@@ -575,7 +600,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         self.gp_keys
                             .iter()
                             .filter(|e| {
-                                matches!(e.id, GpKeyId::Ieee { ieee, .. } if ieee == dev_ieee)
+                                matches!(e.id(), GpKeyId::Ieee { ieee, .. } if ieee == dev_ieee)
                                     && ((e.sec_key_type & 0x07) == 0
                                         || gp.security_key
                                             == is_individual_gp_key_type(
@@ -823,7 +848,7 @@ pub(crate) fn sniff_zcl_gp_pairing(
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,
     gp_unverified_dedup: &mut Vec<(GpAppId, u64, u8, u32, u64)>,
-    gp_commissioning_until_us: &mut Option<u64>,
+    gp_commissioning_until_us: &mut Option<NonZeroU64>,
     gp_commissioning_exit_on_pairing: &mut bool,
     network_key: Option<&[u8; 16]>,
     data: &[u8],
@@ -902,10 +927,11 @@ pub(crate) fn sniff_zcl_gp_pairing(
         } = key_id
         {
             let before = gp_keys.len();
-            gp_keys
-                .retain(|e| !matches!(e.id, GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee));
+            gp_keys.retain(
+                |e| !matches!(e.id(), GpKeyId::Ieee { ieee: k_ieee, .. } if k_ieee == ieee),
+            );
             gp_keys.len() < before
-        } else if let Some(pos) = gp_keys.iter().position(|e| e.id == key_id) {
+        } else if let Some(pos) = gp_keys.iter().position(|e| e.id() == key_id) {
             gp_keys.swap_remove(pos);
             true
         } else {
@@ -987,7 +1013,7 @@ pub(crate) fn sniff_zcl_gp_pairing(
 #[cold]
 #[inline(never)]
 pub(crate) fn sniff_zcl_gp_commissioning_mode(
-    gp_commissioning_until_us: &mut Option<u64>,
+    gp_commissioning_until_us: &mut Option<NonZeroU64>,
     gp_commissioning_exit_on_pairing: &mut bool,
     data: &[u8],
     now_us: u64,
@@ -1022,8 +1048,9 @@ pub(crate) fn sniff_zcl_gp_commissioning_mode(
         *gp_commissioning_until_us = None;
         *gp_commissioning_exit_on_pairing = false;
     } else {
-        *gp_commissioning_until_us =
-            Some(now_us.saturating_add(u64::from(window_secs).saturating_mul(1_000_000)));
+        *gp_commissioning_until_us = NonZeroU64::new(
+            now_us.saturating_add(u64::from(window_secs).saturating_mul(1_000_000)),
+        );
         *gp_commissioning_exit_on_pairing = (options & 0x04) != 0;
     }
 }

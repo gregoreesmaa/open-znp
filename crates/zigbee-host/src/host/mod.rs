@@ -17,7 +17,7 @@ mod zgp_14_0563;
 mod zigbee_pro_05_3474;
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeSet, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use ieee802154_core::aes_ccm::Aes128;
@@ -644,12 +644,243 @@ impl Drop for PendingTunnelRetry {
     }
 }
 
+/// Compact sorted-`Vec` map for small/cold integer-keyed tables (`#![no_std]`, deterministic
+/// ascending key order, zero heap allocation when empty, eliminates per-type `BTreeMap` flash bloat).
+#[derive(Clone, Debug)]
+pub(crate) struct SmallSortedMap<K, V> {
+    entries: Vec<(K, V)>,
+}
+
+impl<K, V> Default for SmallSortedMap<K, V> {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+pub(crate) enum SmallMapEntry<'a, K, V> {
+    Occupied {
+        entries: &'a mut Vec<(K, V)>,
+        idx: usize,
+    },
+    Vacant {
+        entries: &'a mut Vec<(K, V)>,
+        idx: usize,
+        key: K,
+    },
+}
+
+impl<'a, K, V> SmallMapEntry<'a, K, V> {
+    #[inline]
+    pub(crate) fn or_default(self) -> &'a mut V
+    where
+        V: Default,
+    {
+        match self {
+            Self::Occupied { entries, idx } => &mut entries[idx].1,
+            Self::Vacant { entries, idx, key } => {
+                entries.insert(idx, (key, V::default()));
+                &mut entries[idx].1
+            }
+        }
+    }
+}
+
+impl<K: Ord, V> SmallSortedMap<K, V> {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[inline]
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
+        self.entries.binary_search_by(|(k, _)| k.cmp(key)).is_ok()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        let idx = self.entries.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(&self.entries[idx].1)
+    }
+
+    #[inline]
+    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let idx = self.entries.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(&mut self.entries[idx].1)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        match self.entries.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(idx) => Some(core::mem::replace(&mut self.entries[idx].1, value)),
+            Err(idx) => {
+                self.entries.insert(idx, (key, value));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let idx = self.entries.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(self.entries.remove(idx).1)
+    }
+
+    pub(crate) fn remove_if(&mut self, key: &K, pred: impl FnOnce(&V) -> bool) -> bool {
+        let Ok(idx) = self.entries.binary_search_by(|(k, _)| k.cmp(key)) else {
+            return false;
+        };
+        if pred(&self.entries[idx].1) {
+            self.entries.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn entry(&mut self, key: K) -> SmallMapEntry<'_, K, V> {
+        match self.entries.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(idx) => SmallMapEntry::Occupied {
+                entries: &mut self.entries,
+                idx,
+            },
+            Err(idx) => SmallMapEntry::Vacant {
+                entries: &mut self.entries,
+                idx,
+                key,
+            },
+        }
+    }
+
+    #[inline]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+
+    #[inline]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries.iter().map(|(k, _)| k)
+    }
+
+    #[inline]
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+
+    #[inline]
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.entries.iter_mut().map(|(_, v)| v)
+    }
+
+    pub(crate) fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) {
+        self.entries.retain_mut(|(k, v)| f(k, v));
+    }
+}
+
+impl<V> SmallSortedMap<(u16, u8), V> {
+    #[inline]
+    pub(crate) fn range_for_addr(&self, addr: u16) -> &[((u16, u8), V)] {
+        let start = self.entries.partition_point(|&((a, _), _)| a < addr);
+        let rest = &self.entries[start..];
+        let len = rest.partition_point(|&((a, _), _)| a == addr);
+        &rest[..len]
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a SmallSortedMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter =
+        core::iter::Map<core::slice::Iter<'a, (K, V)>, fn(&'a (K, V)) -> (&'a K, &'a V)>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+}
+
+/// Compact sorted-`Vec` set for small integer tables (`sleepy_neighbors`, `child_keepalive_received`),
+/// eliminating `BTreeSet<u16>` and `BTreeSet<u64>` monomorphizations and B-tree node allocations.
+struct SmallSortedSet<T> {
+    entries: Vec<T>,
+}
+
+impl<T: Ord> SmallSortedSet<T> {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[inline]
+    fn contains(&self, value: &T) -> bool {
+        self.entries.binary_search(value).is_ok()
+    }
+
+    fn insert(&mut self, value: T) -> bool {
+        match self.entries.binary_search(&value) {
+            Ok(_) => false,
+            Err(idx) => {
+                self.entries.insert(idx, value);
+                true
+            }
+        }
+    }
+
+    fn remove(&mut self, value: &T) -> bool {
+        match self.entries.binary_search(value) {
+            Ok(idx) => {
+                self.entries.remove(idx);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a SmallSortedSet<T> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
 /// Flat byte-arena FIFO queue for immediate Spinel TX frames (capped at [`MAX_IMMEDIATE_TX`]).
 ///
 /// Eliminates per-frame `Vec<u8>` heap allocations on hot RX paths such as APS ACK generation.
 struct ImmediateTxQueue {
     data: Vec<u8>,
-    lens: VecDeque<usize>,
+    lens: VecDeque<u16>,
     read_pos: usize,
 }
 
@@ -663,9 +894,12 @@ impl ImmediateTxQueue {
     }
 
     fn push_slice(&mut self, frame: &[u8]) {
+        let Ok(frame_len) = u16::try_from(frame.len()) else {
+            return;
+        };
         if self.lens.len() >= MAX_IMMEDIATE_TX {
             if let Some(old_len) = self.lens.pop_front() {
-                self.read_pos = self.read_pos.saturating_add(old_len);
+                self.read_pos = self.read_pos.saturating_add(usize::from(old_len));
             }
             if self.lens.is_empty() {
                 self.data.clear();
@@ -677,7 +911,7 @@ impl ImmediateTxQueue {
             self.read_pos = 0;
         }
         self.data.extend_from_slice(frame);
-        self.lens.push_back(frame.len());
+        self.lens.push_back(frame_len);
     }
 
     fn len(&self) -> usize {
@@ -694,7 +928,7 @@ impl ImmediateTxQueue {
                 break;
             };
             let start = self.read_pos;
-            let end = start + len;
+            let end = start + usize::from(len);
             self.read_pos = end;
             emit(&self.data[start..end]);
             drained += 1;
@@ -883,10 +1117,10 @@ pub struct ZigbeeHost {
     config: ZigbeeHostConfig,
     nwk_cipher: Aes128,
     prev_network_key: Option<Box<(u8, Zeroizing<[u8; 16]>, Aes128)>>,
-    prev_nwk_incoming_fc: FxHashMap<u64, u32>,
+    prev_nwk_incoming_fc: SmallSortedMap<u64, u32>,
     shaper: Box<StormShaper>,
     neighbors: NeighborTable,
-    neighbor_link_costs: FxHashMap<u16, (u8, u8)>,
+    neighbor_link_costs: SmallSortedMap<u16, (u8, u8)>,
     source_routes: SourceRouteCache,
     route_discovery: Box<RouteDiscoveryTable>,
     incoming_btt: zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt,
@@ -912,20 +1146,20 @@ pub struct ZigbeeHost {
     open_assoc_window_count: u8,
     addr_table_dirty: bool,
     rx_fc_dirty: bool,
-    indirect_tx_queue: FxHashMap<u64, VecDeque<IndirectTxEntry>>,
+    indirect_tx_queue: SmallSortedMap<u64, VecDeque<IndirectTxEntry>>,
     rejoin_poll_aliases: FxHashMap<u16, u64>,
     pending_rejoin_sleepy: FxHashMap<u64, u64>,
-    pending_tc_rejoin_fc_reset: FxHashMap<u64, PendingTcRejoinEntry>,
+    pending_tc_rejoin_fc_reset: SmallSortedMap<u64, PendingTcRejoinEntry>,
     next_indirect_tx_expiry_us: u64,
     next_child_aging_due_us: u64,
     aps_dup_table: Box<ApsDupTable>,
     gp_dup: Option<Box<crate::green_power::GpDuplicateTable>>,
-    end_device_timeouts: FxHashMap<u16, u8>,
-    sleepy_neighbors: BTreeSet<u16>,
-    install_code_keys: FxHashMap<u64, Zeroizing<[u8; 16]>>,
-    pending_tclk_keys: FxHashMap<u64, (u32, u64, Zeroizing<[u8; 16]>)>,
+    end_device_timeouts: SmallSortedMap<u16, u8>,
+    sleepy_neighbors: SmallSortedSet<u16>,
+    install_code_keys: SmallSortedMap<u64, Zeroizing<[u8; 16]>>,
+    pending_tclk_keys: SmallSortedMap<u64, (u32, u64, Zeroizing<[u8; 16]>)>,
     pending_tclk_seq: u32,
-    pending_join_timeouts: FxHashMap<u64, PendingJoinTimeout>,
+    pending_join_timeouts: SmallSortedMap<u64, PendingJoinTimeout>,
     tclk_cipher_cache: Box<[Option<(u64, Aes128)>]>,
     tclk_cipher_cache_next: u8,
     tclk_rng_seed: Option<[u8; 32]>,
@@ -934,7 +1168,7 @@ pub struct ZigbeeHost {
     join_uses_install_code_key: bool,
     restored_children_need_rebase: bool,
     end_device_children: Vec<u64>,
-    child_keepalive_received: BTreeSet<u64>,
+    child_keepalive_received: SmallSortedSet<u64>,
     current_end_device_children: u8,
     aged_out_children: Vec<u64>,
     aged_out_leave_last_us: FxHashMap<u64, u64>,
@@ -1055,10 +1289,10 @@ impl ZigbeeHost {
             config,
             nwk_cipher,
             prev_network_key: None,
-            prev_nwk_incoming_fc: FxHashMap::default(),
+            prev_nwk_incoming_fc: SmallSortedMap::new(),
             shaper,
             neighbors: NeighborTable::new(),
-            neighbor_link_costs: FxHashMap::default(),
+            neighbor_link_costs: SmallSortedMap::new(),
             source_routes: SourceRouteCache::new(),
             route_discovery: Self::new_boxed_route_discovery(),
             incoming_btt: zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt::new(),
@@ -1084,20 +1318,20 @@ impl ZigbeeHost {
             open_assoc_window_count: 0,
             addr_table_dirty: false,
             rx_fc_dirty: false,
-            indirect_tx_queue: FxHashMap::default(),
+            indirect_tx_queue: SmallSortedMap::new(),
             rejoin_poll_aliases: FxHashMap::default(),
             pending_rejoin_sleepy: FxHashMap::default(),
-            pending_tc_rejoin_fc_reset: FxHashMap::default(),
+            pending_tc_rejoin_fc_reset: SmallSortedMap::new(),
             next_indirect_tx_expiry_us: u64::MAX,
             next_child_aging_due_us: 0,
             aps_dup_table: Self::new_boxed_aps_dup_table(),
             gp_dup: None,
-            end_device_timeouts: FxHashMap::default(),
-            sleepy_neighbors: BTreeSet::new(),
-            install_code_keys: FxHashMap::default(),
-            pending_tclk_keys: FxHashMap::default(),
+            end_device_timeouts: SmallSortedMap::new(),
+            sleepy_neighbors: SmallSortedSet::new(),
+            install_code_keys: SmallSortedMap::new(),
+            pending_tclk_keys: SmallSortedMap::new(),
             pending_tclk_seq: 0,
-            pending_join_timeouts: FxHashMap::default(),
+            pending_join_timeouts: SmallSortedMap::new(),
             tclk_cipher_cache: Self::new_boxed_tclk_cipher_cache(),
             tclk_cipher_cache_next: 0,
             tclk_rng_seed,
@@ -1106,7 +1340,7 @@ impl ZigbeeHost {
             join_uses_install_code_key: false,
             restored_children_need_rebase: false,
             end_device_children: Vec::new(),
-            child_keepalive_received: BTreeSet::new(),
+            child_keepalive_received: SmallSortedSet::new(),
             current_end_device_children: 0,
             aged_out_children: Vec::new(),
             aged_out_leave_last_us: FxHashMap::default(),
@@ -2056,10 +2290,14 @@ impl ZigbeeHost {
         if !self.end_device_children.is_empty() && now_us >= self.next_child_aging_due_us {
             self.tick_child_aging(now_us);
         }
-        if self.periodic_link_status_enabled {
+        if self.periodic_link_status_enabled
+            && self.next_link_status_due_us.is_none_or(|due| now_us >= due)
+        {
             self.tick_link_status(now_us);
         }
-        if self.config.mtorr_period_us.is_some_and(|p| p > 0) {
+        if self.config.mtorr_period_us.is_some_and(|p| p > 0)
+            && self.next_mtorr_due_us.is_none_or(|due| now_us >= due)
+        {
             self.tick_mtorr(now_us);
         }
         let mut scheduled = core::mem::take(&mut self.scheduled_scratch);

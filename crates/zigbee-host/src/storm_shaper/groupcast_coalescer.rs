@@ -301,7 +301,7 @@ impl StormShaper {
                 }) {
                     return false;
                 }
-                if self.in_flight.range((m, 0)..=(m, u8::MAX)).any(|(_, tx)| {
+                if self.in_flight.range_for_addr(m).iter().any(|(_, tx)| {
                     Self::is_state_mutating_on_off_or_level(tx.cluster_id, tx.dst_ep, &tx.payload)
                 }) {
                     return false;
@@ -357,7 +357,8 @@ impl StormShaper {
         }
         if self
             .in_flight
-            .range((short_addr, 0)..=(short_addr, u8::MAX))
+            .range_for_addr(short_addr)
+            .iter()
             .any(|(_, tx)| {
                 Self::is_state_mutating_on_off_or_level(tx.cluster_id, tx.dst_ep, &tx.payload)
             })

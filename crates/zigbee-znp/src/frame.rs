@@ -360,7 +360,7 @@ enum DecoderState {
 #[derive(Debug, Clone)]
 pub struct MtFrameDecoder {
     state: DecoderState,
-    expected_len: usize,
+    expected_len: u8,
     cmd0: u8,
     cmd1: u8,
     fcs: u8,
@@ -445,20 +445,41 @@ impl MtFrameDecoder {
             match self.state {
                 DecoderState::WaitSof => {
                     if let Some(pos) = rem.iter().position(|&b| b == SOF) {
+                        let after_sof = &rem[pos + 1..];
+                        // Zero-copy fast path: when a complete, valid MT frame sits
+                        // contiguously in `rem`, validate its header + FCS and emit
+                        // directly from `rem` without copying into `self.payload`.
+                        if let Some((&[len_u8, cmd0, cmd1], tail)) =
+                            after_sof.split_first_chunk::<3>()
+                        {
+                            let len = usize::from(len_u8);
+                            if len <= MAX_PAYLOAD_LEN && tail.len() > len {
+                                if let Some(cmd_type) = MtCmdType::from_cmd0(cmd0) {
+                                    let payload = &tail[..len];
+                                    let fcs = tail[len];
+                                    if xor_bytes(len_u8 ^ cmd0 ^ cmd1, payload) == fcs {
+                                        let subsys = MtSubsys::from_cmd0(cmd0);
+                                        on_frame(MtFrameRef::new(cmd_type, subsys, cmd1, payload));
+                                        rem = &tail[len + 1..];
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                         self.state = DecoderState::ReadLen;
-                        rem = &rem[pos + 1..];
+                        rem = after_sof;
                     } else {
                         break;
                     }
                 }
                 DecoderState::ReadPayload => {
-                    let needed = self.expected_len.saturating_sub(self.payload.len());
+                    let needed = usize::from(self.expected_len).saturating_sub(self.payload.len());
                     let take = needed.min(rem.len());
                     let chunk = &rem[..take];
                     self.payload.extend_from_slice(chunk);
                     self.fcs = xor_bytes(self.fcs, chunk);
                     rem = &rem[take..];
-                    if self.payload.len() >= self.expected_len {
+                    if self.payload.len() >= usize::from(self.expected_len) {
                         self.state = DecoderState::ReadFcs;
                     }
                 }
@@ -497,13 +518,13 @@ impl MtFrameDecoder {
                     }
                 }
                 DecoderState::ReadPayload => {
-                    let needed = self.expected_len.saturating_sub(self.payload.len());
+                    let needed = usize::from(self.expected_len).saturating_sub(self.payload.len());
                     let take = needed.min(src.len());
                     let chunk = &src[..take];
                     self.payload.extend_from_slice(chunk);
                     self.fcs = xor_bytes(self.fcs, chunk);
                     replay_pos += take;
-                    if self.payload.len() >= self.expected_len {
+                    if self.payload.len() >= usize::from(self.expected_len) {
                         self.state = DecoderState::ReadFcs;
                     }
                 }
@@ -545,7 +566,7 @@ impl MtFrameDecoder {
                         self.reset();
                     }
                 } else {
-                    self.expected_len = usize::from(byte);
+                    self.expected_len = byte;
                     self.fcs = byte;
                     self.state = DecoderState::ReadCmd0;
                 }
@@ -569,7 +590,7 @@ impl MtFrameDecoder {
                 if self.expected_len == 0 {
                     self.state = DecoderState::ReadFcs;
                 } else {
-                    self.payload.reserve(self.expected_len);
+                    self.payload.reserve(usize::from(self.expected_len));
                     self.state = DecoderState::ReadPayload;
                 }
                 None
@@ -597,12 +618,12 @@ impl MtFrameDecoder {
     fn fill_resync_buffer(&self, bad_byte: u8, buf: &mut [u8; MAX_FRAME_LEN]) -> usize {
         match self.state {
             DecoderState::ReadCmd0 => {
-                buf[0] = self.expected_len as u8;
+                buf[0] = self.expected_len;
                 buf[1] = bad_byte;
                 2
             }
             DecoderState::ReadFcs => {
-                buf[0] = self.expected_len as u8;
+                buf[0] = self.expected_len;
                 buf[1] = self.cmd0;
                 buf[2] = self.cmd1;
                 let payload_len = self.payload.len().min(MAX_PAYLOAD_LEN);
@@ -734,12 +755,22 @@ mod tests {
             seen.push(frame.to_owned());
         });
         assert_eq!(seen, vec![f1.to_owned(), f2.to_owned(), f3.to_owned()]);
+        // Complete contiguous frames take the zero-copy fast path with zero heap allocation.
+        assert_eq!(dec.payload.capacity(), 0);
+
+        // Fragmented frames allocate once and reuse capacity across subsequent fragmented frames.
+        let mut frag_seen = Vec::new();
+        for chunk in wire.chunks(7) {
+            dec.feed_with(chunk, |frame| frag_seen.push(frame.to_owned()));
+        }
+        assert_eq!(frag_seen, seen);
         let cap_after_first = dec.payload.capacity();
         assert!(cap_after_first >= 64);
 
-        // Feeding the same stream again must not grow or reallocate the payload buffer.
         let mut count = 0usize;
-        dec.feed_with(&wire, |_| count += 1);
+        for chunk in wire.chunks(7) {
+            dec.feed_with(chunk, |_| count += 1);
+        }
         assert_eq!(count, 3);
         assert_eq!(dec.payload.capacity(), cap_after_first);
     }

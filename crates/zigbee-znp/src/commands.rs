@@ -590,10 +590,12 @@ pub struct SysOsalNvReadReq {
 
 impl SysOsalNvReadReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&[id0, id1, offset], _) = payload
+            .split_first_chunk::<3>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            id: r.read_u16()?,
-            offset: r.read_u8()?,
+            id: u16::from_le_bytes([id0, id1]),
+            offset,
         })
     }
 
@@ -671,10 +673,12 @@ pub struct SysOsalNvDeleteReq {
 
 impl SysOsalNvDeleteReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&[id0, id1, len0, len1], _) = payload
+            .split_first_chunk::<4>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            id: r.read_u16()?,
-            item_len: r.read_u16()?,
+            id: u16::from_le_bytes([id0, id1]),
+            item_len: u16::from_le_bytes([len0, len1]),
         })
     }
 
@@ -719,10 +723,12 @@ pub struct SysOsalNvReadExtReq {
 
 impl SysOsalNvReadExtReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&[id0, id1, off0, off1], _) = payload
+            .split_first_chunk::<4>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            id: r.read_u16()?,
-            offset: r.read_u16()?,
+            id: u16::from_le_bytes([id0, id1]),
+            offset: u16::from_le_bytes([off0, off1]),
         })
     }
 
@@ -827,12 +833,14 @@ pub struct SysNvCreateReq {
 
 impl SysNvCreateReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&h, _) = payload
+            .split_first_chunk::<9>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            sys_id: r.read_u8()?,
-            item_id: r.read_u16()?,
-            sub_id: r.read_u16()?,
-            length: r.read_u32()?,
+            sys_id: h[0],
+            item_id: u16::from_le_bytes([h[1], h[2]]),
+            sub_id: u16::from_le_bytes([h[3], h[4]]),
+            length: u32::from_le_bytes([h[5], h[6], h[7], h[8]]),
         })
     }
 
@@ -856,11 +864,13 @@ pub struct SysNvKeyReq {
 
 impl SysNvKeyReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&[sys_id, id0, id1, sub0, sub1], _) = payload
+            .split_first_chunk::<5>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            sys_id: r.read_u8()?,
-            item_id: r.read_u16()?,
-            sub_id: r.read_u16()?,
+            sys_id,
+            item_id: u16::from_le_bytes([id0, id1]),
+            sub_id: u16::from_le_bytes([sub0, sub1]),
         })
     }
 
@@ -883,13 +893,15 @@ pub struct SysNvReadReq {
 
 impl SysNvReadReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&h, _) = payload
+            .split_first_chunk::<8>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            sys_id: r.read_u8()?,
-            item_id: r.read_u16()?,
-            sub_id: r.read_u16()?,
-            offset: r.read_u16()?,
-            len: r.read_u8()?,
+            sys_id: h[0],
+            item_id: u16::from_le_bytes([h[1], h[2]]),
+            sub_id: u16::from_le_bytes([h[3], h[4]]),
+            offset: u16::from_le_bytes([h[5], h[6]]),
+            len: h[7],
         })
     }
 
@@ -1161,24 +1173,19 @@ pub struct AfDataRequestRef<'a> {
 
 impl<'a> AfDataRequestRef<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let dst_addr = r.read_u16()?;
-        let dst_endpoint = r.read_u8()?;
-        let src_endpoint = r.read_u8()?;
-        let cluster_id = r.read_u16()?;
-        let trans_id = r.read_u8()?;
-        let options = r.read_u8()?;
-        let radius = r.read_u8()?;
-        let len = usize::from(r.read_u8()?);
-        let data = r.read_bytes(len)?;
+        let (&h, rest) = payload
+            .split_first_chunk::<10>()
+            .ok_or(CodecError::Truncated)?;
+        let len = usize::from(h[9]);
+        let data = rest.get(..len).ok_or(CodecError::Truncated)?;
         Ok(Self {
-            dst_addr,
-            dst_endpoint,
-            src_endpoint,
-            cluster_id,
-            trans_id,
-            options,
-            radius,
+            dst_addr: u16::from_le_bytes([h[0], h[1]]),
+            dst_endpoint: h[2],
+            src_endpoint: h[3],
+            cluster_id: u16::from_le_bytes([h[4], h[5]]),
+            trans_id: h[6],
+            options: h[7],
+            radius: h[8],
             data,
         })
     }
@@ -1248,28 +1255,21 @@ pub struct AfDataRequestExtRef<'a> {
 
 impl<'a> AfDataRequestExtRef<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let dst_addr_mode = r.read_u8()?;
-        let dst_addr = r.read_array::<8>()?;
-        let dst_endpoint = r.read_u8()?;
-        let dst_pan_id = r.read_u16()?;
-        let src_endpoint = r.read_u8()?;
-        let cluster_id = r.read_u16()?;
-        let trans_id = r.read_u8()?;
-        let options = r.read_u8()?;
-        let radius = r.read_u8()?;
-        let len = usize::from(r.read_u16()?);
-        let data = r.read_bytes(len)?;
+        let (&h, rest) = payload
+            .split_first_chunk::<20>()
+            .ok_or(CodecError::Truncated)?;
+        let len = usize::from(u16::from_le_bytes([h[18], h[19]]));
+        let data = rest.get(..len).ok_or(CodecError::Truncated)?;
         Ok(Self {
-            dst_addr_mode,
-            dst_addr,
-            dst_endpoint,
-            dst_pan_id,
-            src_endpoint,
-            cluster_id,
-            trans_id,
-            options,
-            radius,
+            dst_addr_mode: h[0],
+            dst_addr: [h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]],
+            dst_endpoint: h[9],
+            dst_pan_id: u16::from_le_bytes([h[10], h[11]]),
+            src_endpoint: h[12],
+            cluster_id: u16::from_le_bytes([h[13], h[14]]),
+            trans_id: h[15],
+            options: h[16],
+            radius: h[17],
             data,
         })
     }
@@ -1348,33 +1348,32 @@ impl<'a> AfDataRequestSrcRtgRef<'a> {
     pub const MAX_RELAYS: usize = 32;
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let dst_addr = r.read_u16()?;
-        let dst_endpoint = r.read_u8()?;
-        let src_endpoint = r.read_u8()?;
-        let cluster_id = r.read_u16()?;
-        let trans_id = r.read_u8()?;
-        let options = r.read_u8()?;
-        let radius = r.read_u8()?;
-        let relay_count = r.read_u8()?;
+        let (&h, rest) = payload
+            .split_first_chunk::<10>()
+            .ok_or(CodecError::Truncated)?;
+        let relay_count = h[9];
         if usize::from(relay_count) > Self::MAX_RELAYS {
             return Err(CodecError::InvalidLength);
         }
-        let relay_bytes = r.read_bytes(usize::from(relay_count) * 2)?;
+        let (relay_bytes, rest) = rest
+            .split_at_checked(usize::from(relay_count) * 2)
+            .ok_or(CodecError::Truncated)?;
         let mut relay_list = [0u16; Self::MAX_RELAYS];
         for (slot, &chunk) in relay_list.iter_mut().zip(relay_bytes.as_chunks::<2>().0) {
             *slot = u16::from_le_bytes(chunk);
         }
-        let len = usize::from(r.read_u8()?);
-        let data = r.read_bytes(len)?;
+        let (&len_u8, rest) = rest.split_first().ok_or(CodecError::Truncated)?;
+        let data = rest
+            .get(..usize::from(len_u8))
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            dst_addr,
-            dst_endpoint,
-            src_endpoint,
-            cluster_id,
-            trans_id,
-            options,
-            radius,
+            dst_addr: u16::from_le_bytes([h[0], h[1]]),
+            dst_endpoint: h[2],
+            src_endpoint: h[3],
+            cluster_id: u16::from_le_bytes([h[4], h[5]]),
+            trans_id: h[6],
+            options: h[7],
+            radius: h[8],
             relay_list,
             relay_count,
             data,
@@ -1528,35 +1527,28 @@ impl<'a> AfIncomingMsgRef<'a> {
     }
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let group_id = r.read_u16()?;
-        let cluster_id = r.read_u16()?;
-        let src_addr = r.read_u16()?;
-        let src_endpoint = r.read_u8()?;
-        let dst_endpoint = r.read_u8()?;
-        let was_broadcast = r.read_u8()?;
-        let link_quality = r.read_u8()?;
-        let security_use = r.read_u8()?;
-        let timestamp = r.read_u32()?;
-        let trans_seq_num = r.read_u8()?;
-        let len = usize::from(r.read_u8()?);
-        let data = r.read_bytes(len)?;
-        let (mac_src_addr, msg_result_radius) = if r.remaining() >= 3 {
-            (Some(r.read_u16()?), Some(r.read_u8()?))
-        } else {
-            (None, None)
-        };
+        let (&h, rest) = payload
+            .split_first_chunk::<17>()
+            .ok_or(CodecError::Truncated)?;
+        let len = usize::from(h[16]);
+        let (data, tail) = rest.split_at_checked(len).ok_or(CodecError::Truncated)?;
+        let (mac_src_addr, msg_result_radius) =
+            if let Some((&[m0, m1, radius], _)) = tail.split_first_chunk::<3>() {
+                (Some(u16::from_le_bytes([m0, m1])), Some(radius))
+            } else {
+                (None, None)
+            };
         Ok(Self {
-            group_id,
-            cluster_id,
-            src_addr,
-            src_endpoint,
-            dst_endpoint,
-            was_broadcast,
-            link_quality,
-            security_use,
-            timestamp,
-            trans_seq_num,
+            group_id: u16::from_le_bytes([h[0], h[1]]),
+            cluster_id: u16::from_le_bytes([h[2], h[3]]),
+            src_addr: u16::from_le_bytes([h[4], h[5]]),
+            src_endpoint: h[6],
+            dst_endpoint: h[7],
+            was_broadcast: h[8],
+            link_quality: h[9],
+            security_use: h[10],
+            timestamp: u32::from_le_bytes([h[11], h[12], h[13], h[14]]),
+            trans_seq_num: h[15],
             data,
             mac_src_addr,
             msg_result_radius,
@@ -1660,22 +1652,24 @@ impl AfIncomingMsg {
     pub fn to_frame(&self) -> MtFrame {
         let data_len = self.data.len().min(255);
         let has_trailer = self.mac_src_addr.is_some() && self.msg_result_radius.is_some();
+        let mut hdr = [0u8; 17];
+        hdr[0..2].copy_from_slice(&self.group_id.to_le_bytes());
+        hdr[2..4].copy_from_slice(&self.cluster_id.to_le_bytes());
+        hdr[4..6].copy_from_slice(&self.src_addr.to_le_bytes());
+        hdr[6] = self.src_endpoint;
+        hdr[7] = self.dst_endpoint;
+        hdr[8] = self.was_broadcast;
+        hdr[9] = self.link_quality;
+        hdr[10] = self.security_use;
+        hdr[11..15].copy_from_slice(&self.timestamp.to_le_bytes());
+        hdr[15] = self.trans_seq_num;
+        hdr[16] = data_len as u8;
         let mut out = Vec::with_capacity(17 + data_len + if has_trailer { 3 } else { 0 });
-        out.extend_from_slice(&self.group_id.to_le_bytes());
-        out.extend_from_slice(&self.cluster_id.to_le_bytes());
-        out.extend_from_slice(&self.src_addr.to_le_bytes());
-        out.push(self.src_endpoint);
-        out.push(self.dst_endpoint);
-        out.push(self.was_broadcast);
-        out.push(self.link_quality);
-        out.push(self.security_use);
-        out.extend_from_slice(&self.timestamp.to_le_bytes());
-        out.push(self.trans_seq_num);
-        out.push(data_len as u8);
+        out.extend_from_slice(&hdr);
         out.extend_from_slice(&self.data[..data_len]);
         if let (Some(mac_src), Some(radius)) = (self.mac_src_addr, self.msg_result_radius) {
-            out.extend_from_slice(&mac_src.to_le_bytes());
-            out.push(radius);
+            let [m0, m1] = mac_src.to_le_bytes();
+            out.extend_from_slice(&[m0, m1, radius]);
         }
         MtFrame::areq(MtSubsys::Af, af_cmd::INCOMING_MSG, out)
     }
@@ -1710,34 +1704,24 @@ impl<'a> AfIncomingMsgExtRef<'a> {
     }
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let group_id = r.read_u16()?;
-        let cluster_id = r.read_u16()?;
-        let src_addr_mode = r.read_u8()?;
-        let src_addr = r.read_array::<8>()?;
-        let src_endpoint = r.read_u8()?;
-        let src_pan_id = r.read_u16()?;
-        let dst_endpoint = r.read_u8()?;
-        let was_broadcast = r.read_u8()?;
-        let link_quality = r.read_u8()?;
-        let security_use = r.read_u8()?;
-        let timestamp = r.read_u32()?;
-        let trans_seq_num = r.read_u8()?;
-        let len = usize::from(r.read_u16()?);
-        let data = r.read_bytes(len)?;
+        let (&h, rest) = payload
+            .split_first_chunk::<27>()
+            .ok_or(CodecError::Truncated)?;
+        let len = usize::from(u16::from_le_bytes([h[25], h[26]]));
+        let data = rest.get(..len).ok_or(CodecError::Truncated)?;
         Ok(Self {
-            group_id,
-            cluster_id,
-            src_addr_mode,
-            src_addr,
-            src_endpoint,
-            src_pan_id,
-            dst_endpoint,
-            was_broadcast,
-            link_quality,
-            security_use,
-            timestamp,
-            trans_seq_num,
+            group_id: u16::from_le_bytes([h[0], h[1]]),
+            cluster_id: u16::from_le_bytes([h[2], h[3]]),
+            src_addr_mode: h[4],
+            src_addr: [h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12]],
+            src_endpoint: h[13],
+            src_pan_id: u16::from_le_bytes([h[14], h[15]]),
+            dst_endpoint: h[16],
+            was_broadcast: h[17],
+            link_quality: h[18],
+            security_use: h[19],
+            timestamp: u32::from_le_bytes([h[20], h[21], h[22], h[23]]),
+            trans_seq_num: h[24],
             data,
         })
     }
@@ -1838,20 +1822,22 @@ impl AfIncomingMsgExt {
 
     pub fn to_frame(&self) -> MtFrame {
         let data_len = self.data.len().min(u16::MAX as usize);
+        let mut hdr = [0u8; 27];
+        hdr[0..2].copy_from_slice(&self.group_id.to_le_bytes());
+        hdr[2..4].copy_from_slice(&self.cluster_id.to_le_bytes());
+        hdr[4] = self.src_addr_mode;
+        hdr[5..13].copy_from_slice(&self.src_addr);
+        hdr[13] = self.src_endpoint;
+        hdr[14..16].copy_from_slice(&self.src_pan_id.to_le_bytes());
+        hdr[16] = self.dst_endpoint;
+        hdr[17] = self.was_broadcast;
+        hdr[18] = self.link_quality;
+        hdr[19] = self.security_use;
+        hdr[20..24].copy_from_slice(&self.timestamp.to_le_bytes());
+        hdr[24] = self.trans_seq_num;
+        hdr[25..27].copy_from_slice(&(data_len as u16).to_le_bytes());
         let mut out = Vec::with_capacity(27 + data_len);
-        out.extend_from_slice(&self.group_id.to_le_bytes());
-        out.extend_from_slice(&self.cluster_id.to_le_bytes());
-        out.push(self.src_addr_mode);
-        out.extend_from_slice(&self.src_addr);
-        out.push(self.src_endpoint);
-        out.extend_from_slice(&self.src_pan_id.to_le_bytes());
-        out.push(self.dst_endpoint);
-        out.push(self.was_broadcast);
-        out.push(self.link_quality);
-        out.push(self.security_use);
-        out.extend_from_slice(&self.timestamp.to_le_bytes());
-        out.push(self.trans_seq_num);
-        out.extend_from_slice(&(data_len as u16).to_le_bytes());
+        out.extend_from_slice(&hdr);
         out.extend_from_slice(&self.data[..data_len]);
         MtFrame::areq(MtSubsys::Af, af_cmd::INCOMING_MSG_EXT, out)
     }
@@ -2113,15 +2099,17 @@ impl<'a> ZdoMsgCbIncomingRef<'a> {
     }
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&h, data) = payload
+            .split_first_chunk::<9>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            src_addr: r.read_u16()?,
-            was_broadcast: r.read_u8()?,
-            cluster_id: r.read_u16()?,
-            security_use: r.read_u8()?,
-            seq_num: r.read_u8()?,
-            mac_dst_addr: r.read_u16()?,
-            data: r.read_rest(),
+            src_addr: u16::from_le_bytes([h[0], h[1]]),
+            was_broadcast: h[2],
+            cluster_id: u16::from_le_bytes([h[3], h[4]]),
+            security_use: h[5],
+            seq_num: h[6],
+            mac_dst_addr: u16::from_le_bytes([h[7], h[8]]),
+            data,
         })
     }
 
@@ -2192,13 +2180,15 @@ impl ZdoMsgCbIncoming {
     }
 
     pub fn to_frame(&self) -> MtFrame {
+        let mut hdr = [0u8; 9];
+        hdr[0..2].copy_from_slice(&self.src_addr.to_le_bytes());
+        hdr[2] = self.was_broadcast;
+        hdr[3..5].copy_from_slice(&self.cluster_id.to_le_bytes());
+        hdr[5] = self.security_use;
+        hdr[6] = self.seq_num;
+        hdr[7..9].copy_from_slice(&self.mac_dst_addr.to_le_bytes());
         let mut out = Vec::with_capacity(9 + self.data.len());
-        out.extend_from_slice(&self.src_addr.to_le_bytes());
-        out.push(self.was_broadcast);
-        out.extend_from_slice(&self.cluster_id.to_le_bytes());
-        out.push(self.security_use);
-        out.push(self.seq_num);
-        out.extend_from_slice(&self.mac_dst_addr.to_le_bytes());
+        out.extend_from_slice(&hdr);
         out.extend_from_slice(&self.data);
         MtFrame::areq(MtSubsys::Zdo, zdo_cmd::MSG_CB_INCOMING, out)
     }
@@ -2215,12 +2205,14 @@ pub struct ZdoMgmtPermitJoinReq {
 
 impl ZdoMgmtPermitJoinReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&[addr_mode, d0, d1, duration, tc_significance], _) = payload
+            .split_first_chunk::<5>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            addr_mode: r.read_u8()?,
-            dst_addr: r.read_u16()?,
-            duration: r.read_u8()?,
-            tc_significance: r.read_u8()?,
+            addr_mode,
+            dst_addr: u16::from_le_bytes([d0, d1]),
+            duration,
+            tc_significance,
         })
     }
 
@@ -2669,24 +2661,26 @@ impl UtilAssocFindDeviceRsp {
     }
 
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
+        let (&h, _) = payload
+            .split_first_chunk::<28>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            short_addr: r.read_u16()?,
-            addr_idx: r.read_u16()?,
-            node_relation: r.read_u8()?,
-            dev_status: r.read_u8()?,
-            assoc_cnt: r.read_u8()?,
-            age: r.read_u8()?,
-            tx_counter: r.read_u8()?,
-            tx_cost: r.read_u8()?,
-            rx_lqi: r.read_u8()?,
-            in_key_seq_num: r.read_u8()?,
-            in_frm_cntr: r.read_u32()?,
-            tx_failure: r.read_u16()?,
-            end_dev_cfg: r.read_u8()?,
-            device_timeout: r.read_u32()?,
-            timeout_counter: r.read_u32()?,
-            keepalive_rcv: r.read_u8()?,
+            short_addr: u16::from_le_bytes([h[0], h[1]]),
+            addr_idx: u16::from_le_bytes([h[2], h[3]]),
+            node_relation: h[4],
+            dev_status: h[5],
+            assoc_cnt: h[6],
+            age: h[7],
+            tx_counter: h[8],
+            tx_cost: h[9],
+            rx_lqi: h[10],
+            in_key_seq_num: h[11],
+            in_frm_cntr: u32::from_le_bytes([h[12], h[13], h[14], h[15]]),
+            tx_failure: u16::from_le_bytes([h[16], h[17]]),
+            end_dev_cfg: h[18],
+            device_timeout: u32::from_le_bytes([h[19], h[20], h[21], h[22]]),
+            timeout_counter: u32::from_le_bytes([h[23], h[24], h[25], h[26]]),
+            keepalive_rcv: h[27],
         })
     }
 
@@ -2735,12 +2729,12 @@ pub struct AppCnfBdbSetChannelReq {
 
 impl AppCnfBdbSetChannelReq {
     pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let is_primary = r.read_u8()? != 0;
-        let channel_mask = r.read_u32()?;
+        let (&[is_primary, m0, m1, m2, m3], _) = payload
+            .split_first_chunk::<5>()
+            .ok_or(CodecError::Truncated)?;
         Ok(Self {
-            is_primary,
-            channel_mask,
+            is_primary: is_primary != 0,
+            channel_mask: u32::from_le_bytes([m0, m1, m2, m3]),
         })
     }
 
@@ -3014,47 +3008,34 @@ impl<'a> GpDataIndRef<'a> {
     }
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, CodecError> {
-        let mut r = Reader::new(payload);
-        let status = r.read_u8()?;
-        let rssi = r.read_i8()?;
-        let link_quality = r.read_u8()?;
-        let seq_num = r.read_u8()?;
-        let src_addr_mode = r.read_u8()?;
-        let src_pan_id = r.read_u16()?;
-        let src_addr = r.read_array::<8>()?;
-        let frame_type = r.read_u8()?;
-        let app_id = r.read_u8()?;
-        let gpdf_sec_lvl = r.read_u8()?;
-        let gpdf_key_type = r.read_u8()?;
-        let auto_commissioning = r.read_u8()?;
-        let rx_after_tx = r.read_u8()?;
-        let src_id = r.read_u32()?;
-        let endpoint = r.read_u8()?;
-        let gpd_sec_frame_counter = r.read_u32()?;
-        let gpd_cmd_id = r.read_u8()?;
-        let gpd_asdu_len = usize::from(r.read_u8()?);
-        let gpd_asdu = r.read_bytes(gpd_asdu_len)?;
-        let mic = r.read_u32()?;
+        let (&h, rest) = payload
+            .split_first_chunk::<32>()
+            .ok_or(CodecError::Truncated)?;
+        let gpd_asdu_len = usize::from(h[31]);
+        let (gpd_asdu, tail) = rest
+            .split_at_checked(gpd_asdu_len)
+            .ok_or(CodecError::Truncated)?;
+        let (&mic_bytes, _) = tail.split_first_chunk::<4>().ok_or(CodecError::Truncated)?;
         Ok(Self {
-            status,
-            rssi,
-            link_quality,
-            seq_num,
-            src_addr_mode,
-            src_pan_id,
-            src_addr,
-            frame_type,
-            app_id,
-            gpdf_sec_lvl,
-            gpdf_key_type,
-            auto_commissioning,
-            rx_after_tx,
-            src_id,
-            endpoint,
-            gpd_sec_frame_counter,
-            gpd_cmd_id,
+            status: h[0],
+            rssi: h[1] as i8,
+            link_quality: h[2],
+            seq_num: h[3],
+            src_addr_mode: h[4],
+            src_pan_id: u16::from_le_bytes([h[5], h[6]]),
+            src_addr: [h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14]],
+            frame_type: h[15],
+            app_id: h[16],
+            gpdf_sec_lvl: h[17],
+            gpdf_key_type: h[18],
+            auto_commissioning: h[19],
+            rx_after_tx: h[20],
+            src_id: u32::from_le_bytes([h[21], h[22], h[23], h[24]]),
+            endpoint: h[25],
+            gpd_sec_frame_counter: u32::from_le_bytes([h[26], h[27], h[28], h[29]]),
+            gpd_cmd_id: h[30],
             gpd_asdu,
-            mic,
+            mic: u32::from_le_bytes(mic_bytes),
         })
     }
 
@@ -3096,25 +3077,27 @@ impl<'a> GpDataIndRef<'a> {
 
     pub fn to_frame(&self) -> MtFrame {
         let asdu_len = self.gpd_asdu.len().min(255);
+        let mut hdr = [0u8; Self::HEADER_LEN];
+        hdr[0] = self.status;
+        hdr[1] = self.rssi as u8;
+        hdr[2] = self.link_quality;
+        hdr[3] = self.seq_num;
+        hdr[4] = self.src_addr_mode;
+        hdr[5..7].copy_from_slice(&self.src_pan_id.to_le_bytes());
+        hdr[7..15].copy_from_slice(&self.src_addr);
+        hdr[15] = self.frame_type;
+        hdr[16] = self.app_id;
+        hdr[17] = self.gpdf_sec_lvl;
+        hdr[18] = self.gpdf_key_type;
+        hdr[19] = self.auto_commissioning;
+        hdr[20] = self.rx_after_tx;
+        hdr[21..25].copy_from_slice(&self.src_id.to_le_bytes());
+        hdr[25] = self.endpoint;
+        hdr[26..30].copy_from_slice(&self.gpd_sec_frame_counter.to_le_bytes());
+        hdr[30] = self.gpd_cmd_id;
+        hdr[31] = asdu_len as u8;
         let mut out = Vec::with_capacity(Self::HEADER_LEN + asdu_len + Self::TRAILER_LEN);
-        out.push(self.status);
-        out.push(self.rssi as u8);
-        out.push(self.link_quality);
-        out.push(self.seq_num);
-        out.push(self.src_addr_mode);
-        out.extend_from_slice(&self.src_pan_id.to_le_bytes());
-        out.extend_from_slice(&self.src_addr);
-        out.push(self.frame_type);
-        out.push(self.app_id);
-        out.push(self.gpdf_sec_lvl);
-        out.push(self.gpdf_key_type);
-        out.push(self.auto_commissioning);
-        out.push(self.rx_after_tx);
-        out.extend_from_slice(&self.src_id.to_le_bytes());
-        out.push(self.endpoint);
-        out.extend_from_slice(&self.gpd_sec_frame_counter.to_le_bytes());
-        out.push(self.gpd_cmd_id);
-        out.push(asdu_len as u8);
+        out.extend_from_slice(&hdr);
         out.extend_from_slice(&self.gpd_asdu[..asdu_len]);
         out.extend_from_slice(&self.mic.to_le_bytes());
         MtFrame::areq(MtSubsys::Gp, gp_cmd::DATA_IND, out)

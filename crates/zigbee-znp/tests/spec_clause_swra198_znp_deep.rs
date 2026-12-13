@@ -5166,8 +5166,10 @@ fn swra198_3_8_set_network_formed_nv_nib_key_seq_fc_and_fault_closed_semantics()
         .nv_mut()
         .fail_keys
         .insert(pack_key(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0));
+    server.nv_mut().fail_get = true;
     server.nv_mut().fail_try_len = true;
     let _ = server.set_network_formed(0x2345, epan, 20);
+    server.nv_mut().fail_get = false;
     server.nv_mut().fail_try_len = false;
     server.nv_mut().fail_keys.clear();
 

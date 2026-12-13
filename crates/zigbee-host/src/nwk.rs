@@ -396,35 +396,50 @@ impl NwkHeader {
         fcf.multicast = self.multicast_ctrl.is_some();
         fcf.source_route = source_route.is_some();
 
-        buf[0..2].copy_from_slice(&fcf.to_u16().to_le_bytes());
-        buf[2..4].copy_from_slice(&self.dst_addr.to_le_bytes());
-        buf[4..6].copy_from_slice(&self.src_addr.to_le_bytes());
-        buf[6] = self.radius;
-        buf[7] = self.seq_num;
-        let mut pos = 8;
+        let (fixed, mut cur) = buf
+            .split_first_chunk_mut::<8>()
+            .ok_or(NwkError::BufferTooSmall)?;
+        fixed[0..2].copy_from_slice(&fcf.to_u16().to_le_bytes());
+        fixed[2..4].copy_from_slice(&self.dst_addr.to_le_bytes());
+        fixed[4..6].copy_from_slice(&self.src_addr.to_le_bytes());
+        fixed[6] = self.radius;
+        fixed[7] = self.seq_num;
 
         if let Some(dst_ieee) = self.dst_ieee {
-            buf[pos..pos + 8].copy_from_slice(&dst_ieee.to_le_bytes());
-            pos += 8;
+            let (slot, rest) = cur
+                .split_first_chunk_mut::<8>()
+                .ok_or(NwkError::BufferTooSmall)?;
+            *slot = dst_ieee.to_le_bytes();
+            cur = rest;
         }
         if let Some(src_ieee) = self.src_ieee {
-            buf[pos..pos + 8].copy_from_slice(&src_ieee.to_le_bytes());
-            pos += 8;
+            let (slot, rest) = cur
+                .split_first_chunk_mut::<8>()
+                .ok_or(NwkError::BufferTooSmall)?;
+            *slot = src_ieee.to_le_bytes();
+            cur = rest;
         }
         if let Some(mc) = self.multicast_ctrl {
-            buf[pos] = mc;
-            pos += 1;
+            let (slot, rest) = cur.split_first_mut().ok_or(NwkError::BufferTooSmall)?;
+            *slot = mc;
+            cur = rest;
         }
         if let Some((relay_index, relays)) = source_route {
-            buf[pos] = relays.len() as u8;
-            buf[pos + 1] = relay_index;
-            pos += 2;
+            let (hdr, rest) = cur
+                .split_first_chunk_mut::<2>()
+                .ok_or(NwkError::BufferTooSmall)?;
+            hdr[0] = relays.len() as u8;
+            hdr[1] = relay_index;
+            cur = rest;
             for &relay in relays {
-                buf[pos..pos + 2].copy_from_slice(&relay.to_le_bytes());
-                pos += 2;
+                let (slot, rest) = cur
+                    .split_first_chunk_mut::<2>()
+                    .ok_or(NwkError::BufferTooSmall)?;
+                *slot = relay.to_le_bytes();
+                cur = rest;
             }
         }
-        Ok(pos)
+        Ok(needed)
     }
 
     /// Encode the NWK header to bytes (little-endian).
@@ -608,20 +623,25 @@ impl NwkAuxSecHeader {
         if buf.len() < needed {
             return Err(NwkError::BufferTooSmall);
         }
-        buf[0] = sec_ctrl;
-        buf[1..5].copy_from_slice(&self.frame_counter.to_le_bytes());
-        let mut pos = 5;
+        let (fixed, mut cur) = buf
+            .split_first_chunk_mut::<5>()
+            .ok_or(NwkError::BufferTooSmall)?;
+        fixed[0] = sec_ctrl;
+        fixed[1..5].copy_from_slice(&self.frame_counter.to_le_bytes());
         if self.extended_nonce {
             if let Some(ieee) = self.source_ieee {
-                buf[pos..pos + 8].copy_from_slice(&ieee.to_le_bytes());
-                pos += 8;
+                let (slot, rest) = cur
+                    .split_first_chunk_mut::<8>()
+                    .ok_or(NwkError::BufferTooSmall)?;
+                *slot = ieee.to_le_bytes();
+                cur = rest;
             }
         }
         if self.key_type == ZigbeeKeyType::NetworkKey {
-            buf[pos] = self.key_seq_num.unwrap_or(0);
-            pos += 1;
+            let (slot, _) = cur.split_first_mut().ok_or(NwkError::BufferTooSmall)?;
+            *slot = self.key_seq_num.unwrap_or(0);
         }
-        Ok(pos)
+        Ok(needed)
     }
 
     /// Encode this Auxiliary Security Header with the specified `sec_ctrl` byte into a
@@ -1824,14 +1844,11 @@ pub fn parse_link_status_cmd(bytes: &[u8]) -> Result<(bool, bool, Vec<LinkStatus
     let count = (opts & 0x1F) as usize;
     let first_frame = (opts & (1 << 5)) != 0;
     let last_frame = (opts & (1 << 6)) != 0;
-    if bytes.len() < 2 + count * 3 {
-        return Err(NwkError::TooShort);
-    }
+    let body = bytes.get(2..2 + count * 3).ok_or(NwkError::TooShort)?;
     let mut entries = Vec::with_capacity(count);
-    for i in 0..count {
-        let base = 2 + i * 3;
-        let neighbor_addr = u16::from_le_bytes([bytes[base], bytes[base + 1]]);
-        let cost = bytes[base + 2];
+    for chunk in body.chunks_exact(3) {
+        let neighbor_addr = u16::from_le_bytes([chunk[0], chunk[1]]);
+        let cost = chunk[2];
         entries.push(LinkStatusEntry {
             neighbor_addr,
             incoming_cost: cost & 0x07,
@@ -1853,14 +1870,11 @@ pub fn find_link_status_entry_for_addr(
         return Err(NwkError::InvalidCommand(bytes[0]));
     }
     let count = (bytes[1] & 0x1F) as usize;
-    if bytes.len() < 2 + count * 3 {
-        return Err(NwkError::TooShort);
-    }
-    for i in 0..count {
-        let base = 2 + i * 3;
-        let neighbor_addr = u16::from_le_bytes([bytes[base], bytes[base + 1]]);
+    let body = bytes.get(2..2 + count * 3).ok_or(NwkError::TooShort)?;
+    for chunk in body.chunks_exact(3) {
+        let neighbor_addr = u16::from_le_bytes([chunk[0], chunk[1]]);
         if neighbor_addr == target {
-            let cost = bytes[base + 2];
+            let cost = chunk[2];
             return Ok(Some(LinkStatusEntry {
                 neighbor_addr,
                 incoming_cost: cost & 0x07,
@@ -1903,12 +1917,11 @@ pub fn parse_route_record_cmd_into(
     if relay_count > MAX_SOURCE_ROUTE_HOPS {
         return Err(NwkError::BufferTooSmall);
     }
-    if bytes.len() < 2 + relay_count * 2 {
-        return Err(NwkError::TooShort);
-    }
-    for (i, slot) in out[..relay_count].iter_mut().enumerate() {
-        let base = 2 + i * 2;
-        *slot = u16::from_le_bytes([bytes[base], bytes[base + 1]]);
+    let body = bytes
+        .get(2..2 + relay_count * 2)
+        .ok_or(NwkError::TooShort)?;
+    for (slot, chunk) in out[..relay_count].iter_mut().zip(body.chunks_exact(2)) {
+        *slot = u16::from_le_bytes([chunk[0], chunk[1]]);
     }
     Ok(relay_count)
 }
@@ -2340,13 +2353,10 @@ pub fn parse_network_report_cmd(bytes: &[u8]) -> Result<NetworkReportCmd, NwkErr
         bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
     ]);
     let needed = 10 + count * 2;
-    if bytes.len() < needed {
-        return Err(NwkError::TooShort);
-    }
+    let body = bytes.get(10..needed).ok_or(NwkError::TooShort)?;
     let mut pan_ids = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = 10 + i * 2;
-        pan_ids.push(u16::from_le_bytes([bytes[off], bytes[off + 1]]));
+    for chunk in body.chunks_exact(2) {
+        pan_ids.push(u16::from_le_bytes([chunk[0], chunk[1]]));
     }
     Ok(NetworkReportCmd {
         report_type,

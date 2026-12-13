@@ -483,6 +483,7 @@ pub fn encode_snapshot_into(snap: &CoordinatorSnapshot, out: &mut [u8]) -> Resul
     encode_snapshot_into_precomputed(snap, needed, out)
 }
 
+#[cold]
 fn encode_snapshot_into_precomputed(
     snap: &CoordinatorSnapshot,
     needed: usize,
@@ -529,14 +530,16 @@ fn encode_snapshot_into_precomputed(
     );
 
     for dev in &snap.devices {
-        let val_len: u16 = if dev.link_key.is_some() { 37 } else { 21 };
-        out[pos] = TAG_DEVICE_ENTRY;
-        out[pos + 1..pos + 3].copy_from_slice(&val_len.to_le_bytes());
-        pos += TLV_HEADER_LEN;
-        out[pos..pos + 8].copy_from_slice(&dev.ieee_addr.to_le_bytes());
-        out[pos + 8..pos + 10].copy_from_slice(&dev.short_addr.to_le_bytes());
-        out[pos + 10..pos + 14].copy_from_slice(&dev.incoming_nwk_fc.to_le_bytes());
-        out[pos + 14..pos + 18].copy_from_slice(&dev.incoming_aps_fc.to_le_bytes());
+        let val_len: usize = if dev.link_key.is_some() { 37 } else { 21 };
+        let entry_len = TLV_HEADER_LEN + val_len;
+        let dst = &mut out[pos..pos + entry_len];
+        dst[0] = TAG_DEVICE_ENTRY;
+        dst[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut dst[TLV_HEADER_LEN..];
+        body[0..8].copy_from_slice(&dev.ieee_addr.to_le_bytes());
+        body[8..10].copy_from_slice(&dev.short_addr.to_le_bytes());
+        body[10..14].copy_from_slice(&dev.incoming_nwk_fc.to_le_bytes());
+        body[14..18].copy_from_slice(&dev.incoming_aps_fc.to_le_bytes());
         let mut meta_flags = 0u8;
         if dev.has_nwk_fc {
             meta_flags |= DEV_META_HAS_NWK_FC;
@@ -557,68 +560,60 @@ fn encode_snapshot_into_precomputed(
             0
         };
         if let Some(ref key) = dev.link_key {
-            out[pos + 18] = 1;
-            out[pos + 19..pos + 35].copy_from_slice(key);
-            out[pos + 35] = meta_flags;
-            out[pos + 36] = ed_timeout_raw;
-            pos += 37;
+            body[18] = 1;
+            body[19..35].copy_from_slice(key);
+            body[35] = meta_flags;
+            body[36] = ed_timeout_raw;
         } else {
-            out[pos + 18] = 0;
-            out[pos + 19] = meta_flags;
-            out[pos + 20] = ed_timeout_raw;
-            pos += 21;
+            body[18] = 0;
+            body[19] = meta_flags;
+            body[20] = ed_timeout_raw;
         }
+        pos += entry_len;
     }
     for gp in &snap.gp_keys {
-        let base: u16 = if gp.last_fc.is_some() { 29 } else { 25 };
-        let val_len: u16 = if gp.sec_key_type != 0 {
+        let base: usize = if gp.last_fc.is_some() { 29 } else { 25 };
+        let val_len: usize = if gp.sec_key_type != 0 {
             base + 2
         } else {
-            base + u16::from(gp.endpoint != 0)
+            base + usize::from(gp.endpoint != 0)
         };
-        out[pos] = TAG_GP_KEY;
-        out[pos + 1..pos + 3].copy_from_slice(&val_len.to_le_bytes());
-        pos += TLV_HEADER_LEN;
-        out[pos] = gp.app_id;
-        out[pos + 1..pos + 9].copy_from_slice(&gp.device_id.to_le_bytes());
-        out[pos + 9..pos + 25].copy_from_slice(&gp.key);
-        if let Some(fc) = gp.last_fc {
-            out[pos + 25..pos + 29].copy_from_slice(&fc.to_le_bytes());
-            if gp.sec_key_type != 0 {
-                out[pos + 29] = gp.endpoint;
-                out[pos + 30] = gp.sec_key_type;
-                pos += 31;
-            } else if gp.endpoint != 0 {
-                out[pos + 29] = gp.endpoint;
-                pos += 30;
-            } else {
-                pos += 29;
-            }
-        } else if gp.sec_key_type != 0 {
-            out[pos + 25] = gp.endpoint;
-            out[pos + 26] = gp.sec_key_type;
-            pos += 27;
-        } else if gp.endpoint != 0 {
-            out[pos + 25] = gp.endpoint;
-            pos += 26;
+        let entry_len = TLV_HEADER_LEN + val_len;
+        let dst = &mut out[pos..pos + entry_len];
+        dst[0] = TAG_GP_KEY;
+        dst[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut dst[TLV_HEADER_LEN..];
+        body[0] = gp.app_id;
+        body[1..9].copy_from_slice(&gp.device_id.to_le_bytes());
+        body[9..25].copy_from_slice(&gp.key);
+        let tail_start = if let Some(fc) = gp.last_fc {
+            body[25..29].copy_from_slice(&fc.to_le_bytes());
+            29
         } else {
-            pos += 25;
+            25
+        };
+        if gp.sec_key_type != 0 {
+            body[tail_start] = gp.endpoint;
+            body[tail_start + 1] = gp.sec_key_type;
+        } else if gp.endpoint != 0 {
+            body[tail_start] = gp.endpoint;
         }
+        pos += entry_len;
     }
     for entry in &snap.gp_replay {
-        let val_len: u16 = 13 + u16::from(entry.endpoint != 0);
-        out[pos] = TAG_GP_REPLAY;
-        out[pos + 1..pos + 3].copy_from_slice(&val_len.to_le_bytes());
-        pos += TLV_HEADER_LEN;
-        out[pos] = entry.app_id;
-        out[pos + 1..pos + 9].copy_from_slice(&entry.device_id.to_le_bytes());
-        out[pos + 9..pos + 13].copy_from_slice(&entry.last_fc.to_le_bytes());
+        let val_len: usize = 13 + usize::from(entry.endpoint != 0);
+        let entry_len = TLV_HEADER_LEN + val_len;
+        let dst = &mut out[pos..pos + entry_len];
+        dst[0] = TAG_GP_REPLAY;
+        dst[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut dst[TLV_HEADER_LEN..];
+        body[0] = entry.app_id;
+        body[1..9].copy_from_slice(&entry.device_id.to_le_bytes());
+        body[9..13].copy_from_slice(&entry.last_fc.to_le_bytes());
         if entry.endpoint != 0 {
-            out[pos + 13] = entry.endpoint;
-            pos += 14;
-        } else {
-            pos += 13;
+            body[13] = entry.endpoint;
         }
+        pos += entry_len;
     }
     let crc = crc32_ieee(&out[..pos]);
     write_tlv(out, &mut pos, TAG_CRC32, &crc.to_le_bytes());

@@ -3,6 +3,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::num::NonZeroU8;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
 use ieee802154_core::spinel::SpinelProp;
@@ -590,8 +591,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
             if let Some(new_ch) = scheduled_channel_switch {
                 const NWK_CHANNEL_SWITCH_DELAY_US: u64 = 9_000_000;
-                self.pending_channel_switch =
-                    Some((new_ch, now_us.saturating_add(NWK_CHANNEL_SWITCH_DELAY_US)));
+                self.pending_channel_switch = NonZeroU8::new(new_ch)
+                    .map(|ch| (ch, now_us.saturating_add(NWK_CHANNEL_SWITCH_DELAY_US)));
             }
 
             if gp_keys_mutated {

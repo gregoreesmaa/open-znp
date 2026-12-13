@@ -546,79 +546,75 @@ impl ApsHeader {
     /// returning bytes written or [`ApsZclError::BufferTooSmall`].
     pub fn try_encode_into(&self, buf: &mut [u8]) -> Result<usize, ApsZclError> {
         let needed = self.encoded_len();
-        if buf.len() < needed {
+        let Some(out) = buf.get_mut(..needed) else {
             return Err(ApsZclError::BufferTooSmall);
-        }
-        buf[0] = self.frame_control_byte();
-        let mut pos = 1;
-
-        match self.frame_type {
+        };
+        out[0] = self.frame_control_byte();
+        let pos = match self.frame_type {
             ApsFrameType::Data => {
                 if self.delivery_mode == ApsDeliveryMode::Group {
-                    buf[pos..pos + 2].copy_from_slice(&self.group_id.unwrap_or(0).to_le_bytes());
-                    pos += 2;
+                    out[1..3].copy_from_slice(&self.group_id.unwrap_or(0).to_le_bytes());
+                    out[3..5].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
+                    out[5..7].copy_from_slice(&self.profile_id.unwrap_or(PROFILE_HA).to_le_bytes());
+                    out[7] = self.src_endpoint.unwrap_or(0);
+                    out[8] = self.aps_counter;
+                    9
                 } else {
-                    buf[pos] = self.dst_endpoint.unwrap_or(0);
-                    pos += 1;
+                    out[1] = self.dst_endpoint.unwrap_or(0);
+                    out[2..4].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
+                    out[4..6].copy_from_slice(&self.profile_id.unwrap_or(PROFILE_HA).to_le_bytes());
+                    out[6] = self.src_endpoint.unwrap_or(0);
+                    out[7] = self.aps_counter;
+                    8
                 }
-                buf[pos..pos + 2].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
-                pos += 2;
-                buf[pos..pos + 2]
-                    .copy_from_slice(&self.profile_id.unwrap_or(PROFILE_HA).to_le_bytes());
-                pos += 2;
-                buf[pos] = self.src_endpoint.unwrap_or(0);
-                pos += 1;
-                buf[pos] = self.aps_counter;
-                pos += 1;
             }
             ApsFrameType::Ack => {
                 if !self.ack_format {
-                    buf[pos] = self.dst_endpoint.unwrap_or(0);
-                    pos += 1;
-                    buf[pos..pos + 2].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
-                    pos += 2;
-                    buf[pos..pos + 2]
-                        .copy_from_slice(&self.profile_id.unwrap_or(PROFILE_HA).to_le_bytes());
-                    pos += 2;
-                    buf[pos] = self.src_endpoint.unwrap_or(0);
-                    pos += 1;
+                    out[1] = self.dst_endpoint.unwrap_or(0);
+                    out[2..4].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
+                    out[4..6].copy_from_slice(&self.profile_id.unwrap_or(PROFILE_HA).to_le_bytes());
+                    out[6] = self.src_endpoint.unwrap_or(0);
+                    out[7] = self.aps_counter;
+                    8
+                } else {
+                    out[1] = self.aps_counter;
+                    2
                 }
-                buf[pos] = self.aps_counter;
-                pos += 1;
             }
             ApsFrameType::Command => {
-                buf[pos] = self.aps_counter;
-                pos += 1;
+                out[1] = self.aps_counter;
+                2
             }
             ApsFrameType::InterPan => {
                 if self.delivery_mode == ApsDeliveryMode::Group {
-                    buf[pos..pos + 2].copy_from_slice(&self.group_id.unwrap_or(0).to_le_bytes());
-                    pos += 2;
+                    out[1..3].copy_from_slice(&self.group_id.unwrap_or(0).to_le_bytes());
+                    out[3..5].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
+                    out[5..7]
+                        .copy_from_slice(&self.profile_id.unwrap_or(PROFILE_ZLL).to_le_bytes());
+                    // Per Zigbee PRO §2.2.5.1.1 / BDB §10.2.1: Inter-PAN carries NO aps_counter.
+                    7
+                } else {
+                    out[1..3].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
+                    out[3..5]
+                        .copy_from_slice(&self.profile_id.unwrap_or(PROFILE_ZLL).to_le_bytes());
+                    5
                 }
-                buf[pos..pos + 2].copy_from_slice(&self.cluster_id.unwrap_or(0).to_le_bytes());
-                pos += 2;
-                buf[pos..pos + 2]
-                    .copy_from_slice(&self.profile_id.unwrap_or(PROFILE_ZLL).to_le_bytes());
-                pos += 2;
-                // Per Zigbee PRO §2.2.5.1.1 / BDB §10.2.1: Inter-PAN carries NO aps_counter.
             }
-        }
+        };
 
         if self.extended_header {
+            let ext = &mut out[pos..];
             let frag = self.ext_hdr.map_or(0, |eh| eh.fragmentation & 0x03);
-            buf[pos] = frag;
-            pos += 1;
+            ext[0] = frag;
             if frag == 1 || frag == 2 {
-                buf[pos] = self.ext_hdr.and_then(|eh| eh.block_number).unwrap_or(0);
-                pos += 1;
+                ext[1] = self.ext_hdr.and_then(|eh| eh.block_number).unwrap_or(0);
                 if self.frame_type == ApsFrameType::Ack {
-                    buf[pos] = self.ext_hdr.and_then(|eh| eh.ack_bitfield).unwrap_or(0xFF);
-                    pos += 1;
+                    ext[2] = self.ext_hdr.and_then(|eh| eh.ack_bitfield).unwrap_or(0xFF);
                 }
             }
         }
 
-        Ok(pos)
+        Ok(needed)
     }
 
     /// Encode the APS header into `buf` (needs at most 12 bytes with extended header),
@@ -1418,29 +1414,6 @@ fn encrypt_aps_command_with_cipher_into(
     Ok(total_len)
 }
 
-fn encrypt_aps_command_with_cipher(
-    aps_counter: u8,
-    ack_request: bool,
-    aps_frame_counter: u32,
-    src_ieee: u64,
-    key_type: ZigbeeKeyType,
-    cipher: &Aes128,
-    payload: &mut [u8],
-) -> Result<Vec<u8>, ApsZclError> {
-    let mut buf = zeroize::Zeroizing::new([0u8; 128]);
-    let len = encrypt_aps_command_with_cipher_into(
-        aps_counter,
-        ack_request,
-        aps_frame_counter,
-        src_ieee,
-        key_type,
-        cipher,
-        payload,
-        buf.as_mut_slice(),
-    )?;
-    Ok(buf[..len].to_vec())
-}
-
 /// Zero-allocation stack-buffered variant of [`build_transport_key_aps_with_cipher`].
 /// Writes the 54-byte APS-encrypted `Transport-Key` frame into `out` and returns bytes written.
 pub(crate) fn build_transport_key_aps_with_cipher_into(
@@ -1620,6 +1593,28 @@ impl TransportLinkKeyCommand {
     }
 }
 
+/// Zero-allocation stack-buffered variant of [`build_transport_link_key_aps_with_cipher`].
+/// Writes the 53-byte APS-encrypted `Transport-Key` (`0x04` TCLK) frame into `out` and returns bytes written.
+pub(crate) fn build_transport_link_key_aps_with_cipher_into(
+    cmd: &TransportLinkKeyCommand,
+    aps_counter: u8,
+    aps_frame_counter: u32,
+    klk_cipher: &Aes128,
+    out: &mut [u8],
+) -> Result<usize, ApsZclError> {
+    let mut payload = zeroize::Zeroizing::new(cmd.encode());
+    encrypt_aps_command_with_cipher_into(
+        aps_counter,
+        true,
+        aps_frame_counter,
+        cmd.src_ieee,
+        ZigbeeKeyType::KeyLoadKey,
+        klk_cipher,
+        payload.as_mut_slice(),
+        out,
+    )
+}
+
 /// Build an APS-encrypted `Transport-Key` (`0x04` Trust Center Link Key) command frame using
 /// a pre-expanded Key-Load Key [`Aes128`] cipher.
 pub fn build_transport_link_key_aps_with_cipher(
@@ -1628,16 +1623,15 @@ pub fn build_transport_link_key_aps_with_cipher(
     aps_frame_counter: u32,
     klk_cipher: &Aes128,
 ) -> Result<Vec<u8>, ApsZclError> {
-    let mut payload = zeroize::Zeroizing::new(cmd.encode());
-    encrypt_aps_command_with_cipher(
+    let mut buf = zeroize::Zeroizing::new([0u8; 64]);
+    let len = build_transport_link_key_aps_with_cipher_into(
+        cmd,
         aps_counter,
-        true,
         aps_frame_counter,
-        cmd.src_ieee,
-        ZigbeeKeyType::KeyLoadKey,
         klk_cipher,
-        payload.as_mut_slice(),
-    )
+        buf.as_mut_slice(),
+    )?;
+    Ok(buf[..len].to_vec())
 }
 
 /// Build an APS-encrypted `Transport-Key` (`0x04` Trust Center Link Key) command frame using
@@ -2088,6 +2082,30 @@ impl ConfirmKeyCommand {
     }
 }
 
+/// Zero-allocation stack-buffered variant of [`build_confirm_key_aps`].
+/// Writes the 30-byte APS-encrypted `Confirm-Key` (`0x10`) frame into `out` and returns bytes written.
+pub(crate) fn build_confirm_key_aps_into(
+    cmd: &ConfirmKeyCommand,
+    aps_counter: u8,
+    aps_frame_counter: u32,
+    src_ieee: u64,
+    tc_link_key: &[u8; 16],
+    out: &mut [u8],
+) -> Result<usize, ApsZclError> {
+    let cipher = Aes128::new(tc_link_key);
+    let mut payload = zeroize::Zeroizing::new(cmd.encode());
+    encrypt_aps_command_with_cipher_into(
+        aps_counter,
+        true,
+        aps_frame_counter,
+        src_ieee,
+        ZigbeeKeyType::DataKey,
+        &cipher,
+        payload.as_mut_slice(),
+        out,
+    )
+}
+
 /// Build an APS-encrypted `Confirm-Key` (`0x10`) command frame using CCM* with the newly
 /// verified Trust Center Link Key (`ZigbeeKeyType::DataKey = 0x00`, `extended_nonce = true`,
 /// `source_ieee = Some(src_ieee)`, `micLen = 4`) per Zigbee PRO r23 (05-3474-23) §4.4.11.8.
@@ -2098,17 +2116,16 @@ pub fn build_confirm_key_aps(
     src_ieee: u64,
     tc_link_key: &[u8; 16],
 ) -> Result<Vec<u8>, ApsZclError> {
-    let cipher = Aes128::new(tc_link_key);
-    let mut payload = zeroize::Zeroizing::new(cmd.encode());
-    encrypt_aps_command_with_cipher(
+    let mut buf = zeroize::Zeroizing::new([0u8; 32]);
+    let len = build_confirm_key_aps_into(
+        cmd,
         aps_counter,
-        true,
         aps_frame_counter,
         src_ieee,
-        ZigbeeKeyType::DataKey,
-        &cipher,
-        payload.as_mut_slice(),
-    )
+        tc_link_key,
+        buf.as_mut_slice(),
+    )?;
+    Ok(buf[..len].to_vec())
 }
 
 /// Payload of a Zigbee APS `Remove-Device` (`0x07`) command
@@ -4715,19 +4732,10 @@ fn skip_zcl_value_depth(data_type: u8, cur: &[u8], depth: u8) -> Option<&[u8]> {
     }
 }
 
-/// Zero-allocation scanner for ZCL `ReportAttributes` (`0x0A`) frames that invokes
-/// `on_bool` for every `OnOff` (`attr_id = 0x0000`, `data_type = ZCL_TYPE_BOOL`) record.
-pub fn scan_zcl_report_on_off(bytes: &[u8], mut on_bool: impl FnMut(bool)) {
-    let Ok((hdr, hdr_len)) = ZclHeader::parse(bytes) else {
-        return;
-    };
-    if hdr.frame_type != ZclFrameType::Global
-        || hdr.manufacturer_code.is_some()
-        || hdr.cmd_id != ZCL_CMD_REPORT_ATTRIBUTES
-    {
-        return;
-    }
-    let mut cur = &bytes[hdr_len..];
+/// Zero-allocation scanner over an already-parsed ZCL `ReportAttributes` (`0x0A`) body
+/// (past the ZCL header) that invokes `on_bool` for every `OnOff` (`attr_id = 0x0000`,
+/// `data_type = ZCL_TYPE_BOOL`) record.
+pub(crate) fn scan_zcl_report_on_off_body(mut cur: &[u8], mut on_bool: impl FnMut(bool)) {
     while !cur.is_empty() {
         let Some((&[id_lo, id_hi, data_type], rest)) = cur.split_first_chunk::<3>() else {
             break;
@@ -4752,20 +4760,25 @@ pub fn scan_zcl_report_on_off(bytes: &[u8], mut on_bool: impl FnMut(bool)) {
     }
 }
 
-/// Zero-allocation scanner for ZCL `ReadAttributesResponse` (`0x01`) frames that invokes
-/// `on_bool` for every successful `OnOff` (`attr_id = 0x0000`, `status = 0x00`,
-/// `data_type = ZCL_TYPE_BOOL`) record.
-pub fn scan_zcl_read_attr_rsp_on_off(bytes: &[u8], mut on_bool: impl FnMut(bool)) {
+/// Zero-allocation scanner for ZCL `ReportAttributes` (`0x0A`) frames that invokes
+/// `on_bool` for every `OnOff` (`attr_id = 0x0000`, `data_type = ZCL_TYPE_BOOL`) record.
+pub fn scan_zcl_report_on_off(bytes: &[u8], on_bool: impl FnMut(bool)) {
     let Ok((hdr, hdr_len)) = ZclHeader::parse(bytes) else {
         return;
     };
     if hdr.frame_type != ZclFrameType::Global
         || hdr.manufacturer_code.is_some()
-        || hdr.cmd_id != ZCL_CMD_READ_ATTRIBUTES_RESPONSE
+        || hdr.cmd_id != ZCL_CMD_REPORT_ATTRIBUTES
     {
         return;
     }
-    let mut cur = &bytes[hdr_len..];
+    scan_zcl_report_on_off_body(&bytes[hdr_len..], on_bool);
+}
+
+/// Zero-allocation scanner over an already-parsed ZCL `ReadAttributesResponse` (`0x01`) body
+/// (past the ZCL header) that invokes `on_bool` for every successful `OnOff`
+/// (`attr_id = 0x0000`, `status = 0x00`, `data_type = ZCL_TYPE_BOOL`) record.
+pub(crate) fn scan_zcl_read_attr_rsp_on_off_body(mut cur: &[u8], mut on_bool: impl FnMut(bool)) {
     while !cur.is_empty() {
         let Some((&[id_lo, id_hi, status], rest)) = cur.split_first_chunk::<3>() else {
             break;
@@ -4795,6 +4808,22 @@ pub fn scan_zcl_read_attr_rsp_on_off(bytes: &[u8], mut on_bool: impl FnMut(bool)
             cur = next;
         }
     }
+}
+
+/// Zero-allocation scanner for ZCL `ReadAttributesResponse` (`0x01`) frames that invokes
+/// `on_bool` for every successful `OnOff` (`attr_id = 0x0000`, `status = 0x00`,
+/// `data_type = ZCL_TYPE_BOOL`) record.
+pub fn scan_zcl_read_attr_rsp_on_off(bytes: &[u8], on_bool: impl FnMut(bool)) {
+    let Ok((hdr, hdr_len)) = ZclHeader::parse(bytes) else {
+        return;
+    };
+    if hdr.frame_type != ZclFrameType::Global
+        || hdr.manufacturer_code.is_some()
+        || hdr.cmd_id != ZCL_CMD_READ_ATTRIBUTES_RESPONSE
+    {
+        return;
+    }
+    scan_zcl_read_attr_rsp_on_off_body(&bytes[hdr_len..], on_bool);
 }
 
 #[cfg(test)]

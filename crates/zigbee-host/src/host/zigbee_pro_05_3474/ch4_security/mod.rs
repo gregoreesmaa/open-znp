@@ -289,13 +289,14 @@ impl ZigbeeHost {
         }
         if aps.security {
             let mut aps_dec_buf = Zeroizing::new([0u8; MAX_PSDU_LEN]);
-            let (aps_fc, dec_len, key_source) = match self.decrypt_aps_with_device_key(
-                nwk_payload,
-                aps_len,
-                aps_originator_ieee,
-                aps_dec_buf.as_mut_slice(),
-            ) {
-                Ok((fc, len)) => (fc, len, ApsKeySource::DeviceKey),
+            let (aps_fc, dec_len, key_source, has_custom_link_key) = match self
+                .decrypt_aps_with_device_key(
+                    nwk_payload,
+                    aps_len,
+                    aps_originator_ieee,
+                    aps_dec_buf.as_mut_slice(),
+                ) {
+                Ok((fc, len, has_custom)) => (fc, len, ApsKeySource::DeviceKey, has_custom),
                 Err(err) => {
                     let pending_res = if let Some((_, _, pending_key)) =
                         self.pending_tclk_keys.get(&aps_originator_ieee).filter(
@@ -314,7 +315,10 @@ impl ZigbeeHost {
                         None
                     };
                     if let Some(Ok((fc, len))) = pending_res {
-                        (fc, len, ApsKeySource::PendingTclk)
+                        let has_custom = self
+                            .device_custom_link_key_ref(aps_originator_ieee)
+                            .is_some();
+                        (fc, len, ApsKeySource::PendingTclk, has_custom)
                     } else {
                         // S11-2: Allow a factory-reset Zigbee 3.0 device whose verified TCLK is
                         // preserved in `self.devices` to re-pair ONLY on explicit unsecured join
@@ -369,7 +373,7 @@ impl ZigbeeHost {
                             None
                         };
                         if let Some((fc, len)) = initial_fallback {
-                            (fc, len, ApsKeySource::InitialJoinKey)
+                            (fc, len, ApsKeySource::InitialJoinKey, true)
                         } else {
                             let has_custom = self
                                 .device_custom_link_key_ref(aps_originator_ieee)
@@ -505,9 +509,6 @@ impl ZigbeeHost {
                     self.is_known_joined_device(aps_originator_ieee)
                         || self.short_to_ieee.get(&src_addr) == Some(&aps_originator_ieee)
                 };
-            let has_custom_link_key = self
-                .device_custom_link_key_ref(aps_originator_ieee)
-                .is_some();
             let res = match self.dispatch_aps_command_payload(
                 nwk_header,
                 was_relayed,
@@ -849,16 +850,15 @@ impl ZigbeeHost {
         Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None))
     }
 
-    /// Build a Spinel `IID 1` `StreamRaw` frame carrying an NWK+APS-encrypted APS `Remove-Device`
-    /// (`0x07`) command addressed to `parent_short` requesting removal of `target_ieee`
-    /// (`05-3474-23` §4.4.11.3, pp. 465–466; §4.4.1.3 Table 4-7, p. 429).
     #[cold]
-    pub fn build_remove_device_spinel(
+    #[inline(never)]
+    pub(in crate::host) fn build_remove_device_spinel_into(
         &mut self,
         parent_short: u16,
         parent_ieee: u64,
         target_ieee: u64,
-    ) -> Result<Vec<u8>, HostError> {
+        out: &mut [u8],
+    ) -> Result<usize, HostError> {
         let cmd = RemoveDeviceCommand { target_ieee };
         let aps_cnt = self.shaper.alloc_aps_counter();
         let aps_fc = self.alloc_aps_frame_counter()?;
@@ -874,7 +874,27 @@ impl ZigbeeHost {
         );
         parent_key.zeroize();
         let aps_len = aps_res?;
-        self.build_encrypted_nwk_data_spinel(parent_short, true, &aps_buf[..aps_len])
+        self.build_encrypted_nwk_data_spinel_into(parent_short, true, &aps_buf[..aps_len], out)
+    }
+
+    /// Build a Spinel `IID 1` `StreamRaw` frame carrying an NWK+APS-encrypted APS `Remove-Device`
+    /// (`0x07`) command addressed to `parent_short` requesting removal of `target_ieee`
+    /// (`05-3474-23` §4.4.11.3, pp. 465–466; §4.4.1.3 Table 4-7, p. 429).
+    #[cold]
+    pub fn build_remove_device_spinel(
+        &mut self,
+        parent_short: u16,
+        parent_ieee: u64,
+        target_ieee: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        let len = self.build_remove_device_spinel_into(
+            parent_short,
+            parent_ieee,
+            target_ieee,
+            &mut spinel_buf,
+        )?;
+        Ok(spinel_buf[..len].to_vec())
     }
 
     /// Build and enqueue an APS `Remove-Device` (`0x07`) command to `parent_short`.
@@ -886,8 +906,14 @@ impl ZigbeeHost {
         target_ieee: u64,
         now_us: u64,
     ) -> Result<(), HostError> {
-        let frame = self.build_remove_device_spinel(parent_short, parent_ieee, target_ieee)?;
-        self.enqueue_reply_spinel(parent_short, frame, now_us);
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        let len = self.build_remove_device_spinel_into(
+            parent_short,
+            parent_ieee,
+            target_ieee,
+            &mut spinel_buf,
+        )?;
+        self.enqueue_reply_spinel_slice(parent_short, &spinel_buf[..len], now_us);
         Ok(())
     }
 

@@ -1,5 +1,7 @@
 //! Coordinator snapshot persistence and hot NWK/APS frame counter persistence guards.
 
+use core::num::NonZeroU64;
+
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 use zigbee_host::{
@@ -61,7 +63,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         if self
             .snapshot_fail_until_us
-            .is_some_and(|until| now_us < until)
+            .is_some_and(|until| now_us < until.get())
         {
             self.snapshot_dirty = true;
             return;
@@ -73,7 +75,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .iter()
                 .take(MAX_GP_KEYS)
                 .map(|entry| {
-                    let (app_id, device_id, endpoint, gp_app_id) = match entry.id {
+                    let (app_id, device_id, endpoint, gp_app_id) = match entry.id() {
                         GpKeyId::SrcId(src_id) => (0x00, u64::from(src_id), 0u8, GpAppId::SrcId),
                         GpKeyId::Ieee { ieee, endpoint } => (0x02, ieee, endpoint, GpAppId::Ieee),
                     };
@@ -135,7 +137,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.last_snapshot_save_us = now_us;
             } else {
                 self.snapshot_dirty = true;
-                self.snapshot_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                self.snapshot_fail_until_us =
+                    NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
             }
         }
     }
@@ -219,13 +222,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
     #[inline(never)]
     #[must_use]
     pub(super) fn persist_host_fc_now(&mut self, mirror_sec_material: bool, now_us: u64) -> bool {
-        if self.fc_fail_until_us.is_some_and(|until| now_us < until) {
+        if self
+            .fc_fail_until_us
+            .is_some_and(|until| now_us < until.get())
+        {
             return false;
         }
         if self.fc_needs_reconcile {
             let (stored_nwk_fc, stored_aps_fc, io_err) = self.read_persisted_fcs();
             if io_err {
-                self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                self.fc_fail_until_us = NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                 return false;
             }
             let backup_aps_fc = if self.aps_backup_fc_needs_reconcile {
@@ -233,7 +239,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 if backup_io_err {
                     self.fc_needs_reconcile = true;
                     self.aps_backup_fc_needs_reconcile = true;
-                    self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                    self.fc_fail_until_us =
+                        NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                     return false;
                 }
                 max_backup_aps_fc
@@ -247,7 +254,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     NV_SUB_HOST_SNAPSHOT,
                 ) {
                     Err(()) => {
-                        self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                        self.fc_fail_until_us =
+                            NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                         return false;
                     }
                     Ok(None) => (0u32, 0u32),
@@ -257,7 +265,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         NV_SUB_HOST_SNAPSHOT,
                     ) {
                         None => {
-                            self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                            self.fc_fail_until_us =
+                                NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                             return false;
                         }
                         Some(mut raw) => {
@@ -316,7 +325,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             .nv_mut()
             .try_set(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC, &buf)
         {
-            self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+            self.fc_fail_until_us = NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
             return false;
         }
         self.fc_fail_until_us = None;
@@ -399,8 +408,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 }
 
-/// Fast `#![no_std]` 64-bit FxHash for skipping identical NVS snapshot writes.
-fn fxhash64(bytes: &[u8]) -> u64 {
+/// Fast `#![no_std]` non-zero 64-bit FxHash for skipping identical NVS snapshot writes.
+fn fxhash64(bytes: &[u8]) -> NonZeroU64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut hash: u64 = 0;
     let (chunks, rem) = bytes.as_chunks::<8>();
@@ -411,5 +420,5 @@ fn fxhash64(bytes: &[u8]) -> u64 {
     for &b in rem {
         hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
     }
-    hash
+    NonZeroU64::new(hash).unwrap_or(NonZeroU64::MIN)
 }

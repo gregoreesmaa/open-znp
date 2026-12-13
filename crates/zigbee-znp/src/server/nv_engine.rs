@@ -285,6 +285,16 @@ impl<N: NvStore> ZnpServer<N> {
                 None
             };
             let cur_len = existing_len.or(default_len).unwrap_or(0);
+            if offset == 0 && existing_len.is_none() && default_len.is_none() {
+                if !self.nv.try_set(sys_id, item_id, sub_id, chunk) {
+                    return ZnpStatus::NvOperFailed.as_u8();
+                }
+                self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+                if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
+                    self.sync_from_osal_nv(item_id, chunk);
+                }
+                return ZnpStatus::Success.as_u8();
+            }
             if cur_len <= 256 {
                 let mut stack_buf = Zeroizing::new([0u8; 257]);
                 let populated_len = if existing_len.is_some() {

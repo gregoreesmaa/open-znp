@@ -267,12 +267,13 @@ impl ZigbeeHost {
     /// Export all per-device incoming NWK security frame counters `(source_ieee, frame_counter)`
     /// for NV persistence across coordinator restarts (sorted by IEEE address).
     pub fn export_incoming_frame_counters(&self) -> Vec<(u64, u32)> {
-        let out: Vec<(u64, u32)> = self
-            .devices
-            .iter()
-            .filter(|(_, rec)| rec.has_nwk_fc())
-            .map(|(&ieee, rec)| (ieee, rec.incoming_nwk_fc))
-            .collect();
+        let count = self.devices.values().filter(|rec| rec.has_nwk_fc()).count();
+        let mut out = Vec::with_capacity(count);
+        for (&ieee, rec) in &self.devices {
+            if rec.has_nwk_fc() {
+                out.push((ieee, rec.incoming_nwk_fc));
+            }
+        }
         debug_assert!(out.windows(2).all(|w| w[0].0 < w[1].0));
         out
     }
@@ -293,12 +294,13 @@ impl ZigbeeHost {
     /// Export all per-device incoming APS security frame counters `(source_ieee, frame_counter)`
     /// for NV persistence across coordinator restarts (sorted by IEEE address).
     pub fn export_incoming_aps_frame_counters(&self) -> Vec<(u64, u32)> {
-        let out: Vec<(u64, u32)> = self
-            .devices
-            .iter()
-            .filter(|(_, rec)| rec.has_aps_fc())
-            .map(|(&ieee, rec)| (ieee, rec.incoming_aps_fc))
-            .collect();
+        let count = self.devices.values().filter(|rec| rec.has_aps_fc()).count();
+        let mut out = Vec::with_capacity(count);
+        for (&ieee, rec) in &self.devices {
+            if rec.has_aps_fc() {
+                out.push((ieee, rec.incoming_aps_fc));
+            }
+        }
         debug_assert!(out.windows(2).all(|w| w[0].0 < w[1].0));
         out
     }

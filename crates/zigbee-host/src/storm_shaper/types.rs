@@ -7,7 +7,7 @@ use crate::aps_zcl::{
     ApsDeliveryMode, ApsFrameType, ApsHeader, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL,
     CLUSTER_ON_OFF, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
-use crate::fxhash::FxHashMap;
+use crate::host::SmallSortedMap;
 use crate::nwk::{NWK_CMD_LINK_STATUS, NWK_CMD_ROUTE_REQUEST};
 
 use super::StormShaper;
@@ -218,7 +218,7 @@ pub(super) trait ScheduledSink {
     fn on_aps_tx_failed(&mut self, dst_addr: u16, aps_counter: u8);
     fn insert_and_push_unicast(
         &mut self,
-        in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
+        in_flight: &mut SmallSortedMap<(u16, u8), UnicastTx>,
         tx: UnicastTx,
     );
 }
@@ -262,7 +262,7 @@ impl ScheduledSink for Vec<ScheduledTx> {
     #[inline]
     fn insert_and_push_unicast(
         &mut self,
-        in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
+        in_flight: &mut SmallSortedMap<(u16, u8), UnicastTx>,
         tx: UnicastTx,
     ) {
         in_flight.insert((tx.dst_addr, tx.aps_counter), tx.clone());
@@ -319,7 +319,7 @@ impl ScheduledSink for Vec<HostScheduledTx> {
     #[inline]
     fn insert_and_push_unicast(
         &mut self,
-        in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
+        in_flight: &mut SmallSortedMap<(u16, u8), UnicastTx>,
         tx: UnicastTx,
     ) {
         let dst_addr = tx.dst_addr;
@@ -840,9 +840,9 @@ pub(super) fn record_superseded_bcast_confirm(
     );
 }
 
-/// O(log N) removal of all `in_flight` entries for `addr` matching `pred` (zero heap allocs).
+/// Single-pass in-place removal of all `in_flight` entries for `addr` matching `pred` (zero heap allocs).
 pub(super) fn remove_in_flight_for_addr(
-    in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
+    in_flight: &mut SmallSortedMap<(u16, u8), UnicastTx>,
     next_in_flight_timeout_us: &mut u64,
     canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
     is_superseded: bool,
@@ -852,41 +852,25 @@ pub(super) fn remove_in_flight_for_addr(
     if in_flight.is_empty() {
         return;
     }
-    loop {
-        let mut counters = [0u8; 8];
-        let mut n = 0usize;
-        for (&(_, cnt), tx) in in_flight.range((addr, 0)..=(addr, u8::MAX)) {
-            if pred(tx) {
-                counters[n] = cnt;
-                n += 1;
-                if n == counters.len() {
-                    break;
-                }
+    in_flight.retain(|&(a, _), tx| {
+        if a == addr && pred(tx) {
+            if tx.ack_request {
+                record_canceled_tx_confirm(
+                    canceled_tx_confirms,
+                    CanceledTxConfirm {
+                        is_ack: true,
+                        is_broadcast: false,
+                        dst_addr: tx.dst_addr,
+                        aps_counter: tx.aps_counter,
+                        is_superseded,
+                    },
+                );
             }
+            false
+        } else {
+            true
         }
-        if n == 0 {
-            break;
-        }
-        for &cnt in &counters[..n] {
-            if let Some(removed) = in_flight.remove(&(addr, cnt)) {
-                if removed.ack_request {
-                    record_canceled_tx_confirm(
-                        canceled_tx_confirms,
-                        CanceledTxConfirm {
-                            is_ack: true,
-                            is_broadcast: false,
-                            dst_addr: removed.dst_addr,
-                            aps_counter: removed.aps_counter,
-                            is_superseded,
-                        },
-                    );
-                }
-            }
-        }
-        if n < counters.len() {
-            break;
-        }
-    }
+    });
     if in_flight.is_empty() {
         *next_in_flight_timeout_us = u64::MAX;
     }

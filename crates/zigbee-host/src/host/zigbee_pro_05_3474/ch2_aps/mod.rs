@@ -12,8 +12,8 @@ use ieee802154_core::frame::{Addr, FrameError, MAX_PSDU_LEN};
 use zeroize::Zeroizing;
 
 use crate::aps_zcl::{
-    build_aps_ack_into, build_aps_frag_ack_into, scan_zcl_read_attr_rsp_on_off,
-    scan_zcl_report_on_off, ApsDeliveryMode, ApsFrameType, ApsHeader, ApsZclError, OnOffCmd,
+    build_aps_ack_into, build_aps_frag_ack_into, scan_zcl_read_attr_rsp_on_off_body,
+    scan_zcl_report_on_off_body, ApsDeliveryMode, ApsFrameType, ApsHeader, ApsZclError, OnOffCmd,
     ZclFrameType, ZclHeader, APS_CMD_VERIFY_KEY, CLUSTER_ON_OFF, PROFILE_HA, PROFILE_ZDO,
     ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES, ZDO_DEVICE_ANNCE,
 };
@@ -252,86 +252,90 @@ impl ZigbeeHost {
                 }
             }
         }
-        let aps_originator_ieee = pending_cmd_joiner_ieee
-            .or(nwk_header.src_ieee)
-            .or(pending_tc_rejoin_ieee)
-            .or(bound_short_ieee)
-            .or(aps_aux_source_ieee)
-            .or_else(|| {
-                if mac_src == Addr::Short(src_addr) {
-                    return None;
-                }
-                verify_key_cmd_ieee.filter(|&ieee| {
-                    self.has_active_pending_tclk(ieee, now_us)
-                        || self.last_confirm_keys.iter().any(|&(s, _, ts)| {
-                            s == src_addr
-                                && now_us.saturating_sub(ts)
-                                    <= crate::host::VERIFY_KEY_RETRY_GRACE_US
-                        })
+        if aps.frame_type == ApsFrameType::Command || aps.security || aps.extended_header {
+            let aps_originator_ieee = pending_cmd_joiner_ieee
+                .or(nwk_header.src_ieee)
+                .or(pending_tc_rejoin_ieee)
+                .or(bound_short_ieee)
+                .or(aps_aux_source_ieee)
+                .or_else(|| {
+                    if mac_src == Addr::Short(src_addr) {
+                        return None;
+                    }
+                    verify_key_cmd_ieee.filter(|&ieee| {
+                        self.has_active_pending_tclk(ieee, now_us)
+                            || self.last_confirm_keys.iter().any(|&(s, _, ts)| {
+                                s == src_addr
+                                    && now_us.saturating_sub(ts)
+                                        <= crate::host::VERIFY_KEY_RETRY_GRACE_US
+                            })
+                    })
                 })
-            })
-            .or(aux.source_ieee)
-            .unwrap_or(auth_src_ieee);
+                .or(aux.source_ieee)
+                .unwrap_or(auth_src_ieee);
 
-        if aps.frame_type == ApsFrameType::Command {
-            let was_relayed = match mac_src {
-                Addr::Short(s) => s != nwk_header.src_addr || auth_src_ieee != aps_originator_ieee,
-                Addr::Extended(e) => {
-                    e != aps_originator_ieee || auth_src_ieee != aps_originator_ieee
-                }
-                Addr::None => true,
-            };
-            return self.handle_aps_command_rx(
-                nwk_header,
-                was_relayed,
-                &aps,
-                aps_len,
-                nwk_payload,
-                auth_src_ieee,
-                auth_src_was_known,
-                auth_src_was_bound,
-                nwk_src_was_known,
-                aps_originator_ieee,
-                deferred_nwk_fc,
-                rx_ctx,
-                now_us,
-            );
-        }
+            if aps.frame_type == ApsFrameType::Command {
+                let was_relayed = match mac_src {
+                    Addr::Short(s) => {
+                        s != nwk_header.src_addr || auth_src_ieee != aps_originator_ieee
+                    }
+                    Addr::Extended(e) => {
+                        e != aps_originator_ieee || auth_src_ieee != aps_originator_ieee
+                    }
+                    Addr::None => true,
+                };
+                return self.handle_aps_command_rx(
+                    nwk_header,
+                    was_relayed,
+                    &aps,
+                    aps_len,
+                    nwk_payload,
+                    auth_src_ieee,
+                    auth_src_was_known,
+                    auth_src_was_bound,
+                    nwk_src_was_known,
+                    aps_originator_ieee,
+                    deferred_nwk_fc,
+                    rx_ctx,
+                    now_us,
+                );
+            }
 
-        if aps.security {
-            return self.handle_aps_encrypted_data_rx(
-                nwk_header,
-                mac_src,
-                auth_src_ieee,
-                &aps,
-                aps_len,
-                nwk_payload,
-                aps_originator_ieee,
-                rx_ctx,
-                now_us,
-                incoming_cost,
-                lqi,
-                capture_meta,
-                raw_zcl_only,
-            );
-        }
-        if aps.extended_header {
-            if let Some(eh) = aps.ext_hdr {
-                if eh.fragmentation == 0x01 || eh.fragmentation == 0x02 {
-                    return self.handle_aps_fragmented_data_rx(
-                        nwk_header,
-                        mac_src,
-                        auth_src_ieee,
-                        &aps,
-                        aps_originator_ieee,
-                        &nwk_payload[aps_len..],
-                        rx_ctx,
-                        now_us,
-                        incoming_cost,
-                        lqi,
-                        capture_meta,
-                        raw_zcl_only,
-                    );
+            if aps.security {
+                return self.handle_aps_encrypted_data_rx(
+                    nwk_header,
+                    mac_src,
+                    auth_src_ieee,
+                    &aps,
+                    aps_len,
+                    nwk_payload,
+                    aps_originator_ieee,
+                    rx_ctx,
+                    now_us,
+                    incoming_cost,
+                    lqi,
+                    capture_meta,
+                    raw_zcl_only,
+                );
+            }
+            if aps.extended_header {
+                if let Some(eh) = aps.ext_hdr {
+                    if eh.fragmentation == 0x01 || eh.fragmentation == 0x02 {
+                        return self.handle_aps_fragmented_data_rx(
+                            nwk_header,
+                            mac_src,
+                            auth_src_ieee,
+                            &aps,
+                            aps_originator_ieee,
+                            &nwk_payload[aps_len..],
+                            rx_ctx,
+                            now_us,
+                            incoming_cost,
+                            lqi,
+                            capture_meta,
+                            raw_zcl_only,
+                        );
+                    }
                 }
             }
         }
@@ -508,15 +512,12 @@ impl ZigbeeHost {
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         let src_addr = nwk_header.src_addr;
         let mut aps_dec_buf = Zeroizing::new([0u8; MAX_PSDU_LEN]);
-        let (aps_fc, dec_len) = self.decrypt_aps_with_device_key(
+        let (aps_fc, dec_len, has_custom_link_key) = self.decrypt_aps_with_device_key(
             nwk_payload,
             aps_len,
             aps_originator_ieee,
             aps_dec_buf.as_mut_slice(),
         )?;
-        let has_custom_link_key = self
-            .device_custom_link_key_ref(aps_originator_ieee)
-            .is_some();
         let was_in_devices = self.devices.contains_key(&aps_originator_ieee);
         let permit_join_open = self
             .permit_join_until_us
@@ -782,29 +783,36 @@ impl ZigbeeHost {
         let cluster_id = aps.cluster_id.unwrap_or(0);
 
         if aps.profile_id == Some(PROFILE_HA) {
-            if let Ok((zcl_hdr, _)) = ZclHeader::parse(aps_payload) {
-                if zcl_hdr.frame_type == ZclFrameType::Global {
-                    #[cfg(feature = "zcl-attr-parse")]
-                    let run_raw_scan = raw_zcl_only;
-                    #[cfg(not(feature = "zcl-attr-parse"))]
-                    let run_raw_scan = {
-                        let _ = raw_zcl_only;
-                        true
-                    };
-                    if run_raw_scan {
-                        if cluster_id == CLUSTER_ON_OFF && src_ep == 1 {
+            #[cfg(feature = "zcl-attr-parse")]
+            let run_raw_scan = raw_zcl_only;
+            #[cfg(not(feature = "zcl-attr-parse"))]
+            let run_raw_scan = {
+                let _ = raw_zcl_only;
+                true
+            };
+            if run_raw_scan {
+                if cluster_id == CLUSTER_ON_OFF && src_ep == 1 {
+                    if let Ok((zcl_hdr, zcl_hdr_len)) = ZclHeader::parse(aps_payload) {
+                        if zcl_hdr.frame_type == ZclFrameType::Global
+                            && zcl_hdr.manufacturer_code.is_none()
+                        {
+                            let body = &aps_payload[zcl_hdr_len..];
                             if zcl_hdr.cmd_id == ZCL_CMD_REPORT_ATTRIBUTES {
-                                scan_zcl_report_on_off(aps_payload, |on| {
+                                scan_zcl_report_on_off_body(body, |on| {
                                     self.shaper.confirm_light_state(src_addr, on, now_us);
                                 });
                             } else if zcl_hdr.cmd_id == ZCL_CMD_READ_ATTRIBUTES_RESPONSE {
-                                scan_zcl_read_attr_rsp_on_off(aps_payload, |is_on| {
+                                scan_zcl_read_attr_rsp_on_off_body(body, |is_on| {
                                     self.shaper.confirm_light_state(src_addr, is_on, now_us);
                                 });
                             }
                         }
-                    } else {
-                        #[cfg(feature = "zcl-attr-parse")]
+                    }
+                }
+            } else {
+                #[cfg(feature = "zcl-attr-parse")]
+                if let Ok((zcl_hdr, zcl_hdr_len)) = ZclHeader::parse(aps_payload) {
+                    if zcl_hdr.frame_type == ZclFrameType::Global {
                         if zcl_hdr.cmd_id == ZCL_CMD_REPORT_ATTRIBUTES {
                             match parse_zcl_report_attributes(aps_payload) {
                                 Ok((_, reports)) => {
@@ -847,9 +855,13 @@ impl ZigbeeHost {
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
                                     {
-                                        scan_zcl_report_on_off(aps_payload, |on| {
-                                            self.shaper.confirm_light_state(src_addr, on, now_us);
-                                        });
+                                        scan_zcl_report_on_off_body(
+                                            &aps_payload[zcl_hdr_len..],
+                                            |on| {
+                                                self.shaper
+                                                    .confirm_light_state(src_addr, on, now_us);
+                                            },
+                                        );
                                     }
                                 }
                                 Err(e) => return Err(e.into()),
@@ -897,10 +909,13 @@ impl ZigbeeHost {
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
                                     {
-                                        scan_zcl_read_attr_rsp_on_off(aps_payload, |is_on| {
-                                            self.shaper
-                                                .confirm_light_state(src_addr, is_on, now_us);
-                                        });
+                                        scan_zcl_read_attr_rsp_on_off_body(
+                                            &aps_payload[zcl_hdr_len..],
+                                            |is_on| {
+                                                self.shaper
+                                                    .confirm_light_state(src_addr, is_on, now_us);
+                                            },
+                                        );
                                     }
                                 }
                                 Err(e) => return Err(e.into()),
@@ -997,13 +1012,15 @@ impl ZigbeeHost {
             }
             let mut ack_buf = [0u8; 9];
             let ack_len = build_aps_ack_into(aps, &mut ack_buf);
-            if let Ok(frame) = self.build_encrypted_nwk_data_spinel_with_relays(
+            let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+            if let Ok(len) = self.build_encrypted_nwk_data_spinel_with_relays_into(
                 src_addr,
                 true,
                 Some(relay_override),
                 &ack_buf[..ack_len],
+                &mut spinel_buf,
             ) {
-                self.push_immediate_tx_slice(&frame);
+                self.push_immediate_tx_slice(&spinel_buf[..len]);
             }
         }
     }

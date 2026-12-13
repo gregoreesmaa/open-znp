@@ -269,8 +269,8 @@ impl<N: NvStore> ZnpServer<N> {
             zdo_cmd::MSG_CB_REGISTER => {
                 let status = match ZdoMsgCbRegisterReq::decode(frame.payload) {
                     Ok(req) => {
-                        if self.zdo_callbacks.contains(&req.cluster_id)
-                            || self.zdo_callbacks.len() < MAX_ZDO_CALLBACKS
+                        if self.zdo_callbacks.len() < MAX_ZDO_CALLBACKS
+                            || self.zdo_callbacks.contains(&req.cluster_id)
                         {
                             self.zdo_callbacks.insert(req.cluster_id);
                             ZnpStatus::Success.as_u8()

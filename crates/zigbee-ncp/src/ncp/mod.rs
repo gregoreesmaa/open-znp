@@ -21,6 +21,7 @@ mod znp_ingress;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::num::{NonZeroU64, NonZeroU8};
 
 use ieee802154_core::spinel::SpinelProp;
 use zeroize::{Zeroize, Zeroizing};
@@ -97,6 +98,63 @@ impl FrameQueue {
             self.buf.clear();
         }
         self.lens.clear();
+    }
+
+    fn push_znp_frame_ref(&mut self, frame: MtFrameRef<'_>) {
+        let len = frame.payload.len();
+        if len > MAX_PAYLOAD_LEN {
+            return;
+        }
+        let total = len + 5;
+        let cmd0 = frame.cmd0();
+        let mut fcs = (len as u8) ^ cmd0 ^ frame.cmd1;
+        for &b in frame.payload {
+            fcs ^= b;
+        }
+        self.buf.reserve(total);
+        self.buf
+            .extend_from_slice(&[zigbee_znp::frame::SOF, len as u8, cmd0, frame.cmd1]);
+        self.buf.extend_from_slice(frame.payload);
+        self.buf.push(fcs);
+        self.lens.push(total as u16);
+    }
+
+    pub(super) fn push_spinel_stream_raw(
+        &mut self,
+        hdr: u8,
+        cmd: u8,
+        prop: u8,
+        psdu: &[u8],
+        ch: u8,
+        ack_req: bool,
+    ) {
+        let tail_len = if ack_req { 1 } else { 3 };
+        let total_len = 5 + psdu.len() + tail_len;
+        let Ok(len_u16) = u16::try_from(total_len) else {
+            return;
+        };
+        let psdu_len_le = (psdu.len() as u16).to_le_bytes();
+        self.buf.reserve(total_len);
+        self.buf
+            .extend_from_slice(&[hdr, cmd, prop, psdu_len_le[0], psdu_len_le[1]]);
+        self.buf.extend_from_slice(psdu);
+        if ack_req {
+            self.buf.push(ch);
+        } else {
+            self.buf.extend_from_slice(&[ch, 4, 0]);
+        }
+        self.lens.push(len_u16);
+    }
+
+    pub(super) fn push_spinel_masked(&mut self, first: u8, rest: &[u8]) {
+        let total_len = 1 + rest.len();
+        let Ok(len_u16) = u16::try_from(total_len) else {
+            return;
+        };
+        self.buf.reserve(total_len);
+        self.buf.push(first);
+        self.buf.extend_from_slice(rest);
+        self.lens.push(len_u16);
     }
 
     fn push_with(&mut self, max_len: usize, f: impl FnOnce(&mut [u8]) -> Option<usize>) {
@@ -191,17 +249,17 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) snapshot_dirty: bool,
     pub(crate) rx_fc_snapshot_dirty: bool,
     last_snapshot_save_us: u64,
-    last_saved_snapshot_hash: Option<u64>,
-    snapshot_fail_until_us: Option<u64>,
+    last_saved_snapshot_hash: Option<NonZeroU64>,
+    snapshot_fail_until_us: Option<NonZeroU64>,
     snapshot_write_blocked: bool,
-    fc_fail_until_us: Option<u64>,
+    fc_fail_until_us: Option<NonZeroU64>,
     fc_needs_reconcile: bool,
     snapshot_fc_needs_reconcile: bool,
     aps_backup_fc_needs_reconcile: bool,
     last_tick_us: u64,
     pub(crate) interpan_set_at_us: Option<u64>,
-    boot_mtorr_due_us: Option<u64>,
-    pending_channel_switch: Option<(u8, u64)>,
+    boot_mtorr_due_us: Option<NonZeroU64>,
+    pending_channel_switch: Option<(NonZeroU8, u64)>,
     persisted_nwk_fc: u32,
     persisted_aps_fc: u32,
     assoc_device_ieee: BTreeMap<u16, u64>,
@@ -214,7 +272,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     init_aps_fc: u32,
     pub(crate) gp_replay: Option<Box<GpReplayTable>>,
     pub(crate) gp_keys: Vec<GpKeyEntry>,
-    pub(crate) gp_commissioning_until_us: Option<u64>,
+    pub(crate) gp_commissioning_until_us: Option<NonZeroU64>,
     pub(crate) gp_commissioning_exit_on_pairing: bool,
     pub(crate) gp_unverified_dedup: Vec<(GpAppId, u64, u8, u32, u64)>,
     pending_af_confirms: Vec<PendingAfConfirm>,
@@ -432,14 +490,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
-                self.apply_pending_channel_switch(new_ch, now_us);
+                self.apply_pending_channel_switch(new_ch.get(), now_us);
             }
         }
 
         let mut flushed_spinel = false;
         if !self.check_or_retry_fc_persist_blocked(now_us) {
             if let Some(due_us) = self.boot_mtorr_due_us {
-                if now_us >= due_us {
+                if now_us >= due_us.get() {
                     self.try_enqueue_boot_mtorr();
                 }
             }
@@ -552,10 +610,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn push_znp_frame_ref_into(znp_tx: &mut FrameQueue, frame: MtFrameRef<'_>) {
-    if frame.payload.len() > MAX_PAYLOAD_LEN {
-        return;
-    }
-    znp_tx.push_with(frame.encoded_len(), |buf| frame.encode_into(buf).ok());
+    znp_tx.push_znp_frame_ref(frame);
 }
 
 #[inline(never)]

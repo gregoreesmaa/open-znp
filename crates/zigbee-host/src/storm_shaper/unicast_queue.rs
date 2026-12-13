@@ -7,7 +7,7 @@ use crate::aps_zcl::{
     CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_ZDO,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
-use crate::fxhash::FxHashMap;
+use crate::host::SmallSortedMap;
 
 use super::types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, CanceledTxConfirm, ColorSubKind,
@@ -74,7 +74,7 @@ impl StormShaper {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cancel_actuator_unicasts_in(
         unicast_queue: &mut VecDeque<QueuedUnicast>,
-        in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
+        in_flight: &mut SmallSortedMap<(u16, u8), UnicastTx>,
         next_in_flight_timeout_us: &mut u64,
         canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
         short_addr: u16,
@@ -135,7 +135,7 @@ impl StormShaper {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cancel_actuator_unicasts_multi_in(
         unicast_queue: &mut VecDeque<QueuedUnicast>,
-        in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
+        in_flight: &mut SmallSortedMap<(u16, u8), UnicastTx>,
         next_in_flight_timeout_us: &mut u64,
         canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
         short_addr: u16,
@@ -552,16 +552,11 @@ impl StormShaper {
         dst_endpoint: u8,
         now_us: u64,
     ) -> bool {
-        if let alloc::collections::btree_map::Entry::Occupied(occ) =
-            self.in_flight.entry((src_addr, aps_counter))
-        {
-            let tx = occ.get();
-            if tx.cluster_id == cluster_id && tx.dst_ep == src_endpoint && tx.src_ep == dst_endpoint
-            {
-                occ.remove();
-                self.finish_aps_ack(src_addr, aps_counter, now_us);
-                return true;
-            }
+        if self.in_flight.remove_if(&(src_addr, aps_counter), |tx| {
+            tx.cluster_id == cluster_id && tx.dst_ep == src_endpoint && tx.src_ep == dst_endpoint
+        }) {
+            self.finish_aps_ack(src_addr, aps_counter, now_us);
+            return true;
         }
         false
     }

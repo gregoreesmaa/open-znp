@@ -46,13 +46,17 @@ impl<N: NvStore> ZnpServer<N> {
         let clear_config = (opt & 0x01) != 0;
         let clear_state = (opt & 0x02) != 0;
         if clear_config || clear_state {
-            self.nv.delete_osal(NV_BDBNODEISONANETWORK);
-            self.nv.delete_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK3);
-            self.nv.delete_osal(NV_ZNP_HAS_CONFIGURED_ZSTACK1);
+            for id in [
+                NV_BDBNODEISONANETWORK,
+                NV_ZNP_HAS_CONFIGURED_ZSTACK3,
+                NV_ZNP_HAS_CONFIGURED_ZSTACK1,
+                NV_NIB,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_NWK_ALTERN_KEY_INFO,
+            ] {
+                self.nv.delete_osal(id);
+            }
             self.nv.set_osal(NV_STARTUP_OPTION, &[0x00]);
-            self.nv.delete_osal(NV_NIB);
-            self.nv.delete_osal(NV_NWK_ACTIVE_KEY_INFO);
-            self.nv.delete_osal(NV_NWK_ALTERN_KEY_INFO);
             // Re-seed NV_NWKKEY (21 zero bytes) matching ZnpServer::new() so
             // Z2M 2.14.4 AdapterNvMemory.init() never crashes on null NV_NWKKEY.
             self.nv.set_osal(NV_NWKKEY, &[0u8; 21]);
@@ -67,10 +71,14 @@ impl<N: NvStore> ZnpServer<N> {
             self.addr_mgr.clear();
             self.groups.clear();
             self.deleted_virtual_nv.clear();
-            self.nv.delete_osal(NV_APS_LINK_KEY_TABLE);
-            self.nv.delete_osal(NV_TCLK_SEED);
-            self.nv.delete_osal(NV_DEVICE_LIST);
-            self.nv.delete_osal(NV_ADDRMGR);
+            for id in [
+                NV_APS_LINK_KEY_TABLE,
+                NV_TCLK_SEED,
+                NV_DEVICE_LIST,
+                NV_ADDRMGR,
+            ] {
+                self.nv.delete_osal(id);
+            }
             for item_id in [
                 EX_ADDRMGR,
                 EX_BINDING_TABLE,
@@ -85,15 +93,19 @@ impl<N: NvStore> ZnpServer<N> {
             }
         }
         if clear_config {
-            self.nv.delete_osal(NV_PRECFGKEY);
-            self.nv.delete_osal(NV_PANID);
-            self.nv.delete_osal(NV_EXTENDED_PAN_ID);
-            self.nv.delete_osal(NV_CHANLIST);
-            self.nv.delete_osal(NV_APS_USE_EXT_PANID);
-            self.nv.delete_osal(NV_PRECFGKEYS_ENABLE);
-            self.nv.delete_osal(NV_SECURITY_LEVEL);
-            self.nv.delete_osal(NV_LOGICAL_TYPE);
-            self.nv.delete_osal(NV_ZDO_DIRECT_CB);
+            for id in [
+                NV_PRECFGKEY,
+                NV_PANID,
+                NV_EXTENDED_PAN_ID,
+                NV_CHANLIST,
+                NV_APS_USE_EXT_PANID,
+                NV_PRECFGKEYS_ENABLE,
+                NV_SECURITY_LEVEL,
+                NV_LOGICAL_TYPE,
+                NV_ZDO_DIRECT_CB,
+            ] {
+                self.nv.delete_osal(id);
+            }
             let _ = self.reconcile_extaddr();
             self.pan_id = DEFAULT_PAN_ID;
             self.extended_pan_id = self.ieee_addr;

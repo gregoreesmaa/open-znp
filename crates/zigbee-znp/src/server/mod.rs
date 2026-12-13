@@ -405,6 +405,26 @@ impl<N: NvStore> ZnpServer<N> {
         self.ieee_addr
     }
 
+    /// Read an NV item into `out` in a single lookup on the common present path,
+    /// falling back to `try_len` only when `get_into` returns `None` so absent
+    /// items (`Ok(None)`) are distinguished from transient NV I/O errors (`Err(())`).
+    #[inline(never)]
+    fn try_get_nv_into(
+        &self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, ()> {
+        match self.nv.get_into(sys_id, item_id, sub_id, out) {
+            Some(n) => Ok(Some(n)),
+            None => match self.nv.try_len(sys_id, item_id, sub_id) {
+                Ok(None) => Ok(None),
+                Ok(Some(_)) | Err(()) => Err(()),
+            },
+        }
+    }
+
     /// Re-attempt reading `NV_EXTADDR` when boot-time seeding failed closed on a transient NV I/O
     /// error. Returns `true` when `self.ieee_addr` is reconciled with NV (or no reconcile was
     /// needed), and `false` if NV is still returning an I/O error.
@@ -414,28 +434,23 @@ impl<N: NvStore> ZnpServer<N> {
             return true;
         }
         let mut ext_buf = [0u8; 9];
-        match self
-            .nv
-            .get_into(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID, &mut ext_buf)
-        {
-            Some(8) => {
+        match self.try_get_nv_into(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID, &mut ext_buf) {
+            Ok(Some(8)) => {
                 self.ieee_addr.copy_from_slice(&ext_buf[..8]);
                 self.extaddr_needs_reconcile = false;
                 true
             }
-            Some(_) => {
+            Ok(Some(_)) => {
                 self.extaddr_needs_reconcile = false;
                 true
             }
-            None => match self.nv.try_len(NV_SYS_ID_OSAL, NV_EXTADDR, NV_OSAL_SUB_ID) {
-                Ok(None) => {
-                    let ieee_addr = self.ieee_addr;
-                    self.nv.set_osal(NV_EXTADDR, &ieee_addr);
-                    self.extaddr_needs_reconcile = false;
-                    true
-                }
-                Ok(Some(_)) | Err(()) => false,
-            },
+            Ok(None) => {
+                let ieee_addr = self.ieee_addr;
+                self.nv.set_osal(NV_EXTADDR, &ieee_addr);
+                self.extaddr_needs_reconcile = false;
+                true
+            }
+            Err(()) => false,
         }
     }
 
@@ -449,80 +464,37 @@ impl<N: NvStore> ZnpServer<N> {
             return true;
         }
         let mut any_err = false;
-        match self.nv.try_len(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID) {
-            Ok(None) => {}
+        let mut buf = [0u8; 111];
+        match self.try_get_nv_into(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID, &mut buf[..3]) {
+            Ok(Some(n)) if n >= 2 => self.pan_id = u16::from_le_bytes([buf[0], buf[1]]),
+            Ok(_) => {}
             Err(()) => any_err = true,
-            Ok(Some(len)) if len >= 2 => {
-                let mut buf = [0u8; 3];
-                match self
-                    .nv
-                    .get_into(NV_SYS_ID_OSAL, NV_PANID, NV_OSAL_SUB_ID, &mut buf)
-                {
-                    Some(n) if n >= 2 => {
-                        self.pan_id = u16::from_le_bytes([buf[0], buf[1]]);
-                    }
-                    Some(_) => {}
-                    None => any_err = true,
-                }
-            }
-            Ok(Some(_)) => {}
         }
-        match self
-            .nv
-            .try_len(NV_SYS_ID_OSAL, NV_EXTENDED_PAN_ID, NV_OSAL_SUB_ID)
-        {
-            Ok(None) => {}
+        match self.try_get_nv_into(
+            NV_SYS_ID_OSAL,
+            NV_EXTENDED_PAN_ID,
+            NV_OSAL_SUB_ID,
+            &mut buf[..9],
+        ) {
+            Ok(Some(8)) => self.extended_pan_id.copy_from_slice(&buf[..8]),
+            Ok(_) => {}
             Err(()) => any_err = true,
-            Ok(Some(8)) => {
-                let mut buf = [0u8; 9];
-                match self
-                    .nv
-                    .get_into(NV_SYS_ID_OSAL, NV_EXTENDED_PAN_ID, NV_OSAL_SUB_ID, &mut buf)
-                {
-                    Some(8) => self.extended_pan_id.copy_from_slice(&buf[..8]),
-                    Some(_) => {}
-                    None => any_err = true,
-                }
-            }
-            Ok(Some(_)) => {}
         }
-        match self.nv.try_len(NV_SYS_ID_OSAL, NV_CHANLIST, NV_OSAL_SUB_ID) {
-            Ok(None) => {}
-            Err(()) => any_err = true,
-            Ok(Some(len)) if len >= 4 => {
-                let mut buf = [0u8; 5];
-                match self
-                    .nv
-                    .get_into(NV_SYS_ID_OSAL, NV_CHANLIST, NV_OSAL_SUB_ID, &mut buf)
-                {
-                    Some(n) if n >= 4 => {
-                        let mask = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-                        self.primary_channel_mask = mask;
-                        if let Some(ch) = first_channel_from_mask(mask) {
-                            self.channel = ch;
-                        }
-                    }
-                    Some(_) => {}
-                    None => any_err = true,
+        match self.try_get_nv_into(NV_SYS_ID_OSAL, NV_CHANLIST, NV_OSAL_SUB_ID, &mut buf[..5]) {
+            Ok(Some(n)) if n >= 4 => {
+                let mask = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                self.primary_channel_mask = mask;
+                if let Some(ch) = first_channel_from_mask(mask) {
+                    self.channel = ch;
                 }
             }
-            Ok(Some(_)) => {}
+            Ok(_) => {}
+            Err(()) => any_err = true,
         }
-        match self.nv.try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID) {
-            Ok(None) => {}
+        match self.try_get_nv_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut buf) {
+            Ok(Some(n)) if n >= 61 => self.sync_from_osal_nv(NV_NIB, &buf[..61]),
+            Ok(_) => {}
             Err(()) => any_err = true,
-            Ok(Some(len)) if len >= 61 => {
-                let mut nib_buf = [0u8; 111];
-                match self
-                    .nv
-                    .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib_buf)
-                {
-                    Some(n) if n >= 61 => self.sync_from_osal_nv(NV_NIB, &nib_buf[..61]),
-                    Some(_) => {}
-                    None => any_err = true,
-                }
-            }
-            Ok(Some(_)) => {}
         }
         if !any_err {
             self.nwk_cfg_needs_reconcile = false;
@@ -846,27 +818,16 @@ impl<N: NvStore> ZnpServer<N> {
         // Preserve restored fields (e.g., nwkUpdateId, nwkManagerAddr) when a full
         // 110-byte NIB is already present in NV; fail closed on transient NV read errors.
         let mut nib = NIB_TEMPLATE;
-        let nib_io_err = match self.nv.try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID) {
-            Err(()) => true,
-            Ok(None) => false,
-            Ok(Some(len)) => {
-                if len == nib.len() {
-                    let mut nib_read = [0u8; 111];
-                    if self
-                        .nv
-                        .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib_read)
-                        == Some(nib.len())
-                    {
-                        nib.copy_from_slice(&nib_read[..110]);
-                        false
-                    } else {
-                        true
-                    }
-                } else {
+        let mut scratch = [0u8; 111];
+        let nib_io_err =
+            match self.try_get_nv_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut scratch) {
+                Err(()) => true,
+                Ok(Some(len)) if len == nib.len() => {
+                    nib.copy_from_slice(&scratch[..110]);
                     false
                 }
-            }
-        };
+                Ok(_) => false,
+            };
         if !nib_io_err && allow_extaddr_write && allow_nwk_cfg_write {
             update_unaligned_nib(
                 &mut nib,
@@ -883,117 +844,77 @@ impl<N: NvStore> ZnpServer<N> {
         // Populate NV_NWK_ACTIVE_KEY_INFO (0x003A, 17 B) and NV_NWKKEY (0x0082, 21 B),
         // preserving any existing keySeqNum from NV_NWK_ACTIVE_KEY_INFO[0] or NV_NWKKEY[0],
         // and failing closed on any transient NV read error.
-        let (precfg_key, precfg_io_err) =
-            match self
-                .nv
-                .try_len(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID)
-            {
-                Err(()) => (None, true),
-                Ok(None) => (None, false),
-                Ok(Some(16)) => {
-                    let mut key_read = Zeroizing::new([0u8; 17]);
-                    match self.nv.get_into(
-                        NV_SYS_ID_OSAL,
-                        NV_PRECFGKEY,
-                        NV_OSAL_SUB_ID,
-                        &mut key_read[..],
-                    ) {
-                        Some(16) if key_read[..16] != [0u8; 16] => {
-                            let mut k = Zeroizing::new([0u8; 16]);
-                            k.copy_from_slice(&key_read[..16]);
-                            (Some(k), false)
-                        }
-                        Some(_) => (None, false),
-                        None => (None, true),
-                    }
-                }
-                Ok(Some(_)) => (None, false),
-            };
-        let (active_info_seq, active_info_key, active_info_io_err) =
-            match self
-                .nv
-                .try_len(NV_SYS_ID_OSAL, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID)
-            {
-                Err(()) => (None, None, true),
-                Ok(None) | Ok(Some(0)) => (None, None, false),
-                Ok(Some(_)) => {
-                    let mut active_buf = Zeroizing::new([0u8; 18]);
-                    match self.nv.get_into(
-                        NV_SYS_ID_OSAL,
-                        NV_NWK_ACTIVE_KEY_INFO,
-                        NV_OSAL_SUB_ID,
-                        &mut active_buf[..],
-                    ) {
-                        Some(n) => {
-                            let seq = (n >= 1).then_some(active_buf[0]);
-                            let key = if n >= 17 && active_buf[1..17] != [0u8; 16] {
-                                let mut k = Zeroizing::new([0u8; 16]);
-                                k.copy_from_slice(&active_buf[1..17]);
-                                Some(k)
-                            } else {
-                                None
-                            };
-                            (seq, key, false)
-                        }
-                        None => (None, None, true),
-                    }
-                }
-            };
-        let (nwk_key_seq, nwk_key_fc, nwk_key_io_err) =
-            match self.nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID) {
-                Err(()) => (None, 0u32, true),
-                Ok(None) | Ok(Some(0)) => (None, 0u32, false),
-                Ok(Some(_)) => {
-                    let mut nwk_key_read_buf = Zeroizing::new([0u8; 22]);
-                    match self.nv.get_into(
-                        NV_SYS_ID_OSAL,
-                        NV_NWKKEY,
-                        NV_OSAL_SUB_ID,
-                        &mut nwk_key_read_buf[..],
-                    ) {
-                        Some(n) => {
-                            let seq = (n >= 1).then_some(nwk_key_read_buf[0]);
-                            let fc = if n >= 21 {
-                                u32::from_le_bytes([
-                                    nwk_key_read_buf[17],
-                                    nwk_key_read_buf[18],
-                                    nwk_key_read_buf[19],
-                                    nwk_key_read_buf[20],
-                                ])
-                            } else {
-                                0
-                            };
-                            (seq, fc, false)
-                        }
-                        None => (None, 0u32, true),
-                    }
-                }
-            };
-        let (sec_mat_fc, sec_mat_io_err) =
-            match self
-                .nv
-                .try_len(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0)
-            {
-                Err(()) => (0u32, true),
-                Ok(None) => (0u32, false),
-                Ok(Some(len)) if len >= 4 => {
-                    let mut fc_buf = [0u8; 13];
-                    match self.nv.get_into(
-                        NV_SYS_ID_ZSTACK,
-                        EX_NWK_SEC_MATERIAL_TABLE,
-                        0,
-                        &mut fc_buf,
-                    ) {
-                        Some(n) if n >= 4 => (
-                            u32::from_le_bytes([fc_buf[0], fc_buf[1], fc_buf[2], fc_buf[3]]),
-                            false,
-                        ),
-                        Some(_) => (0u32, false),
-                        None => (0u32, true),
-                    }
-                }
-                Ok(Some(_)) => (0u32, false),
-            };
+        let mut key_scratch = Zeroizing::new([0u8; 22]);
+        let (precfg_key, precfg_io_err) = match self.try_get_nv_into(
+            NV_SYS_ID_OSAL,
+            NV_PRECFGKEY,
+            NV_OSAL_SUB_ID,
+            &mut key_scratch[..17],
+        ) {
+            Err(()) => (None, true),
+            Ok(Some(16)) if key_scratch[..16] != [0u8; 16] => {
+                let mut k = Zeroizing::new([0u8; 16]);
+                k.copy_from_slice(&key_scratch[..16]);
+                (Some(k), false)
+            }
+            Ok(_) => (None, false),
+        };
+        let (active_info_seq, active_info_key, active_info_io_err) = match self.try_get_nv_into(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ACTIVE_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &mut key_scratch[..18],
+        ) {
+            Err(()) => (None, None, true),
+            Ok(Some(n)) if n >= 1 => {
+                let seq = Some(key_scratch[0]);
+                let key = if n >= 17 && key_scratch[1..17] != [0u8; 16] {
+                    let mut k = Zeroizing::new([0u8; 16]);
+                    k.copy_from_slice(&key_scratch[1..17]);
+                    Some(k)
+                } else {
+                    None
+                };
+                (seq, key, false)
+            }
+            Ok(_) => (None, None, false),
+        };
+        let (nwk_key_seq, nwk_key_fc, nwk_key_io_err) = match self.try_get_nv_into(
+            NV_SYS_ID_OSAL,
+            NV_NWKKEY,
+            NV_OSAL_SUB_ID,
+            &mut key_scratch[..22],
+        ) {
+            Err(()) => (None, 0u32, true),
+            Ok(Some(n)) if n >= 1 => {
+                let seq = Some(key_scratch[0]);
+                let fc = if n >= 21 {
+                    u32::from_le_bytes([
+                        key_scratch[17],
+                        key_scratch[18],
+                        key_scratch[19],
+                        key_scratch[20],
+                    ])
+                } else {
+                    0
+                };
+                (seq, fc, false)
+            }
+            Ok(_) => (None, 0u32, false),
+        };
+        let (sec_mat_fc, sec_mat_io_err) = match self.try_get_nv_into(
+            NV_SYS_ID_ZSTACK,
+            EX_NWK_SEC_MATERIAL_TABLE,
+            0,
+            &mut scratch[..13],
+        ) {
+            Err(()) => (0u32, true),
+            Ok(Some(n)) if n >= 4 => (
+                u32::from_le_bytes([scratch[0], scratch[1], scratch[2], scratch[3]]),
+                false,
+            ),
+            Ok(_) => (0u32, false),
+        };
 
         let key_seq_num = active_info_seq.or(nwk_key_seq).unwrap_or(0x00);
         let key_material_io_err = precfg_io_err || active_info_io_err;

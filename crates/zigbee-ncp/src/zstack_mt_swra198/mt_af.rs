@@ -7,6 +7,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
 use ieee802154_core::spinel::SpinelProp;
@@ -162,7 +163,7 @@ pub(crate) fn handle_send_af_data(
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,
     gp_unverified_dedup: &mut Vec<(zigbee_host::GpAppId, u64, u8, u32, u64)>,
-    gp_commissioning_until_us: &mut Option<u64>,
+    gp_commissioning_until_us: &mut Option<NonZeroU64>,
     gp_commissioning_exit_on_pairing: &mut bool,
     spinel_tx: &mut FrameQueue,
     evicted_confirms: &mut Vec<(u8, u8, u8)>,

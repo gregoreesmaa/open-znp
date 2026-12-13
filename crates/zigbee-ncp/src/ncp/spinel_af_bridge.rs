@@ -151,13 +151,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // ZDO auto-replies, TCLK Transport-Key/Confirm-Key).
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
-                self.apply_pending_channel_switch(new_ch, now_us);
+                self.apply_pending_channel_switch(new_ch.get(), now_us);
             }
         }
 
         if !self.check_or_retry_fc_persist_blocked(now_us) {
             if let Some(due_us) = self.boot_mtorr_due_us {
-                if now_us >= due_us {
+                if now_us >= due_us.get() {
                     self.try_enqueue_boot_mtorr();
                 }
             }
@@ -621,31 +621,20 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                 } else {
                     15
                 };
-                let tail_len = if ack_req { 1 } else { 3 };
-                let total_len = 5 + psdu.len() + tail_len;
-                spinel_tx.push_with(total_len, |out| {
-                    out[0] = SpinelHeader::new(Iid::Zigbee, tid).to_byte();
-                    out[1] = CMD_SET;
-                    out[2] = PROP_RAW;
-                    out[3..5].copy_from_slice(&(psdu.len() as u16).to_le_bytes());
-                    out[5..5 + psdu.len()].copy_from_slice(psdu);
-                    match tail_len {
-                        3 => out[5 + psdu.len()..total_len].copy_from_slice(&[ch, 4, 0]),
-                        1 => out[5 + psdu.len()] = ch,
-                        _ => {}
-                    }
-                    Some(total_len)
-                });
+                spinel_tx.push_spinel_stream_raw(
+                    SpinelHeader::new(Iid::Zigbee, tid).to_byte(),
+                    CMD_SET,
+                    PROP_RAW,
+                    psdu,
+                    ch,
+                    ack_req,
+                );
                 return (tid != 0).then_some(tid);
             }
         }
     }
-    if !frame.is_empty() {
-        spinel_tx.push_with(frame.len(), |out| {
-            out[0] = frame[0] & 0xF0;
-            out[1..].copy_from_slice(&frame[1..]);
-            Some(frame.len())
-        });
+    if let Some((&first, rest)) = frame.split_first() {
+        spinel_tx.push_spinel_masked(first & 0xF0, rest);
     }
     None
 }

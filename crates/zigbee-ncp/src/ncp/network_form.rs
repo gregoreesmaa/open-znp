@@ -1,6 +1,8 @@
 //! Coordinator network formation (`handle_form_network`), Z-Stack backup NV restore,
 //! and backup APS frame counter scanning.
 
+use core::num::NonZeroU64;
+
 use ieee802154_core::spinel::SpinelProp;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
@@ -365,16 +367,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             } else {
                                 4
                             };
-                            if let Some(existing) = self.gp_keys.iter_mut().find(|e| e.id == key_id)
+                            if let Some(existing) =
+                                self.gp_keys.iter_mut().find(|e| e.id() == key_id)
                             {
                                 *existing.key = entry.key;
                                 existing.sec_key_type = restored_key_type;
                             } else {
-                                self.gp_keys.push(GpKeyEntry {
-                                    id: key_id,
-                                    key: Zeroizing::new(entry.key),
-                                    sec_key_type: restored_key_type,
-                                });
+                                self.gp_keys.push(GpKeyEntry::new(
+                                    key_id,
+                                    Zeroizing::new(entry.key),
+                                    restored_key_type,
+                                ));
                             }
                             if let Some(last_fc) = entry.last_fc {
                                 let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
@@ -407,15 +410,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             let key_is_individual = matches!(k.sec_key_type & 0x07, 4 | 7)
                                 || (k.sec_key_type == 0 && !bool::from(k.key.ct_eq(&key[..])));
                             key_is_individual
-                                && match (&k.id, gp_app_id) {
+                                && match (k.id(), gp_app_id) {
                                     (GpKeyId::SrcId(src_id), GpAppId::SrcId) => {
-                                        u64::from(*src_id) == entry.device_id
+                                        u64::from(src_id) == entry.device_id
                                     }
                                     (GpKeyId::Ieee { ieee, endpoint }, GpAppId::Ieee) => {
-                                        *ieee == entry.device_id
-                                            && (*endpoint == entry.endpoint
-                                                || *endpoint == 0x00
-                                                || *endpoint == 0xFF
+                                        ieee == entry.device_id
+                                            && (endpoint == entry.endpoint
+                                                || endpoint == 0x00
+                                                || endpoint == 0xFF
                                                 || entry.endpoint == 0x00
                                                 || entry.endpoint == 0xFF)
                                     }
@@ -898,7 +901,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         host.sync_clock(now_us);
         self.host = Some(host);
         self.prune_stale_assoc_and_groups();
-        self.boot_mtorr_due_us = Some(now_us.saturating_add(BOOT_MTORR_DELAY_US));
+        self.boot_mtorr_due_us = NonZeroU64::new(now_us.saturating_add(BOOT_MTORR_DELAY_US));
         self.permit_join_was_open = false;
         if (!restored || channel_changed) && !self.snapshot_write_blocked {
             self.save_snapshot_now(now_us);

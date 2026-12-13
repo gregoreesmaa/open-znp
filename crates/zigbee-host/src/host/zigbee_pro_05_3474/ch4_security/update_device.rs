@@ -2,7 +2,7 @@
 //! and deferred multi-hop TC-rejoin short-address promotion.
 
 use ieee802154_core::aes_ccm::Aes128;
-use ieee802154_core::frame::FrameType;
+use ieee802154_core::frame::{FrameType, MAX_PSDU_LEN};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aps_zcl::{
@@ -316,9 +316,14 @@ impl ZigbeeHost {
                 } else {
                     let outer_aps_bytes =
                         self.build_tunnel_data_outer_aps(upd.device_ieee, &aps_buf[..aps_len])?;
-                    let frame =
-                        self.build_encrypted_nwk_data_spinel(parent_short, true, &outer_aps_bytes)?;
-                    self.push_immediate_tx(frame);
+                    let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+                    let frame_len = self.build_encrypted_nwk_data_spinel_into(
+                        parent_short,
+                        true,
+                        &outer_aps_bytes,
+                        &mut spinel_buf,
+                    )?;
+                    self.push_immediate_tx_slice(&spinel_buf[..frame_len]);
                     self.enqueue_pending_tunnel_retry(
                         upd.device_ieee,
                         parent_short,
@@ -541,9 +546,14 @@ impl ZigbeeHost {
                 } else {
                     let outer_aps_bytes =
                         self.build_tunnel_data_outer_aps(upd.device_ieee, &aps_buf[..aps_len])?;
-                    let frame =
-                        self.build_encrypted_nwk_data_spinel(parent_short, true, &outer_aps_bytes)?;
-                    self.push_immediate_tx(frame);
+                    let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+                    let frame_len = self.build_encrypted_nwk_data_spinel_into(
+                        parent_short,
+                        true,
+                        &outer_aps_bytes,
+                        &mut spinel_buf,
+                    )?;
+                    self.push_immediate_tx_slice(&spinel_buf[..frame_len]);
                     self.enqueue_pending_tunnel_retry(
                         upd.device_ieee,
                         parent_short,

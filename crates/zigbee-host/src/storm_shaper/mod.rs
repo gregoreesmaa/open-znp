@@ -17,7 +17,7 @@ use crate::aps_zcl::{
     build_zcl_read_attributes, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, ZCL_ATTR_ON_OFF,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
-use crate::fxhash::FxHashMap;
+use crate::host::SmallSortedMap;
 
 use types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
@@ -52,11 +52,11 @@ pub struct StormShaper {
     /// Timestamp of most recent broadcast of any kind (used for 50 ms `Link Status` radio spacing).
     last_any_bcast_us: Option<u64>,
     /// Registered Zigbee groups: `group_id -> sorted, deduped member short addresses`.
-    groups: FxHashMap<u16, Vec<u16>>,
+    groups: SmallSortedMap<u16, Vec<u16>>,
     /// Reverse index: `member short address -> registered group_ids`.
-    member_to_groups: FxHashMap<u16, SmallGroupList>,
+    member_to_groups: SmallSortedMap<u16, SmallGroupList>,
     /// Known light On/Off states `(is_on, updated_at_us)` for TTL-bounded state deduplication.
-    known_light_states: FxHashMap<u16, (bool, u64)>,
+    known_light_states: SmallSortedMap<u16, (bool, u64)>,
     /// Timestamp of the most recent [`Self::tick_into`] call (used by [`Self::update_light_state`]).
     last_tick_us: u64,
     /// Pending `OnOff` commands collected in the current coalescing window.
@@ -69,7 +69,7 @@ pub struct StormShaper {
     last_unicast_tx_us: Option<u64>,
     prev_last_unicast_tx_us: Option<u64>,
     /// In-flight unicasts awaiting APS ACK, keyed by `(dst_addr, aps_counter)`.
-    in_flight: FxHashMap<(u16, u8), UnicastTx>,
+    in_flight: SmallSortedMap<(u16, u8), UnicastTx>,
     /// Earliest timeout timestamp across `in_flight` (`u64::MAX` when empty) for O(1) idle ticks.
     next_in_flight_timeout_us: u64,
     /// Optional post-Groupcast staggered unicast verification probes.
@@ -106,9 +106,9 @@ impl StormShaper {
             bcast_seq: 0,
             last_multihop_bcast_us: None,
             last_any_bcast_us: None,
-            groups: FxHashMap::default(),
-            member_to_groups: FxHashMap::default(),
-            known_light_states: FxHashMap::default(),
+            groups: SmallSortedMap::new(),
+            member_to_groups: SmallSortedMap::new(),
+            known_light_states: SmallSortedMap::new(),
             last_tick_us: 0,
             pending_on_off: PendingOnOffMap::default(),
             pending_zcl: Vec::new(),
@@ -116,7 +116,7 @@ impl StormShaper {
             unicast_queue: VecDeque::new(),
             last_unicast_tx_us: None,
             prev_last_unicast_tx_us: None,
-            in_flight: FxHashMap::default(),
+            in_flight: SmallSortedMap::new(),
             next_in_flight_timeout_us: u64::MAX,
             pending_verifications: Vec::new(),
             unsent_verifications: 0,
@@ -360,13 +360,8 @@ impl StormShaper {
         }
         if let Some(members) = self.groups.get(&group_id) {
             for &member in members {
-                if let alloc::collections::btree_map::Entry::Occupied(occ) =
-                    self.known_light_states.entry(member)
-                {
-                    if occ.get().0 != expected_on {
-                        occ.remove();
-                    }
-                }
+                self.known_light_states
+                    .remove_if(&member, |&(st, _)| st != expected_on);
             }
         }
     }
@@ -381,7 +376,7 @@ impl StormShaper {
         self.tick_core(now_us, out);
     }
 
-    fn tick_core<S: ScheduledSink>(&mut self, now_us: u64, out: &mut S) {
+    fn tick_core(&mut self, now_us: u64, out: &mut dyn ScheduledSink) {
         self.last_tick_us = now_us;
 
         // 0. Expire stale post-Groupcast PendingVerification entries whose APS ACK arrived
@@ -653,11 +648,11 @@ impl StormShaper {
                 if tx.dst_ep == 1 && tx.payload.len() >= 3 && (tx.payload[0] & 0x0F) == 0x01 {
                     if !self.known_light_states.is_empty() {
                         let cmd_id = tx.payload[2];
-                        if let alloc::collections::btree_map::Entry::Occupied(occ) =
-                            self.known_light_states.entry(tx.dst_addr)
-                        {
-                            let st = occ.get().0;
-                            let invalidate = match tx.cluster_id {
+                        let cluster_id = tx.cluster_id;
+                        let payload_byte3 = tx.payload.get(3).copied();
+                        self.known_light_states.remove_if(
+                            &tx.dst_addr,
+                            |&(st, _)| match cluster_id {
                                 CLUSTER_ON_OFF => match cmd_id {
                                     0x00 | 0x40 => st,
                                     0x01 | 0x41 | 0x42 => !st,
@@ -665,15 +660,12 @@ impl StormShaper {
                                     _ => false,
                                 },
                                 CLUSTER_LEVEL_CONTROL if cmd_id == 0x04 => {
-                                    tx.payload.get(3).is_some_and(|&lvl| st != (lvl > 0))
+                                    payload_byte3.is_some_and(|lvl| st != (lvl > 0))
                                 }
                                 CLUSTER_LEVEL_CONTROL if matches!(cmd_id, 0x05 | 0x06) => true,
                                 _ => false,
-                            };
-                            if invalidate {
-                                occ.remove();
-                            }
-                        }
+                            },
+                        );
                     }
                     if Self::is_state_mutating_on_off_or_level(
                         tx.cluster_id,

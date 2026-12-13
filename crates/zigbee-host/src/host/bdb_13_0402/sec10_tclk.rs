@@ -7,12 +7,12 @@
 use alloc::vec::Vec;
 
 use ieee802154_core::aes_ccm::{Aes128, CcmError};
-use ieee802154_core::frame::FrameType;
+use ieee802154_core::frame::{FrameType, MAX_PSDU_LEN};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aps_zcl::{
-    aes_mmo_hash_slices, build_confirm_key_aps, build_transport_link_key_aps,
+    aes_mmo_hash_slices, build_confirm_key_aps_into, build_transport_link_key_aps,
     build_transport_link_key_aps_with_cipher, decrypt_aps_command_payload_with_cipher_into,
     derive_install_code_link_key, derive_key_verify_hash, ApsDeliveryMode, ApsHeader, ApsZclError,
     ConfirmKeyCommand, RequestKeyCommand, TransportLinkKeyCommand, VerifyKeyCommand,
@@ -145,7 +145,8 @@ impl ZigbeeHost {
         if !self.install_code_keys.contains_key(&device_ieee)
             && self.install_code_keys.len() >= MAX_INSTALL_CODE_KEYS
         {
-            if let Some(&evict_ieee) = self.install_code_keys.keys().next() {
+            let evict_ieee = self.install_code_keys.keys().next().copied();
+            if let Some(evict_ieee) = evict_ieee {
                 self.install_code_keys.remove(&evict_ieee);
                 self.invalidate_tclk_cipher_cache(evict_ieee);
             }
@@ -266,12 +267,15 @@ impl ZigbeeHost {
         if self.pending_join_timeouts.is_empty() {
             return;
         }
-        while let Some((device_ieee, entry)) = self
-            .pending_join_timeouts
-            .iter()
-            .find(|(_, e)| e.deadline_us <= now_us)
-            .map(|(&ieee, &e)| (ieee, e))
-        {
+        loop {
+            let Some((device_ieee, entry)) = self
+                .pending_join_timeouts
+                .iter()
+                .find(|(_, e)| e.deadline_us <= now_us)
+                .map(|(&ieee, &e)| (ieee, e))
+            else {
+                break;
+            };
             self.pending_join_timeouts.remove(&device_ieee);
             if !self.config.tc_require_key_exchange {
                 continue;
@@ -288,12 +292,14 @@ impl ZigbeeHost {
                 if self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8) {
                     if let Some(parent_ieee) = self.short_to_ieee.get(&entry.parent_short).copied()
                     {
-                        if let Ok(frame) = self.build_remove_device_spinel(
+                        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+                        if let Ok(len) = self.build_remove_device_spinel_into(
                             entry.parent_short,
                             parent_ieee,
                             device_ieee,
+                            &mut spinel_buf,
                         ) {
-                            self.push_immediate_tx(frame);
+                            self.push_immediate_tx_slice(&spinel_buf[..len]);
                         }
                     }
                 }
@@ -474,8 +480,9 @@ impl ZigbeeHost {
 
     /// Decrypt an APS command/data payload using a device's custom link key if provisioned
     /// (with 4-slot expanded AES-128 cipher cache for `DataKey` and constant-time key verification),
-    /// or the pre-expanded well-known `ZigBeeAlliance09` cipher otherwise.
+    /// or the well-known `ZigBeeAlliance09` cipher otherwise.
     ///
+    /// Returns `(aps_frame_counter, plaintext_len, has_custom_link_key)`.
     /// Callers must have already parsed and validated `NwkAuxSecHeader` (`key_type == DataKey`).
     pub(in crate::host) fn decrypt_aps_with_device_key(
         &mut self,
@@ -483,7 +490,7 @@ impl ZigbeeHost {
         aps_hdr_len: usize,
         device_ieee: u64,
         out_plaintext: &mut [u8],
-    ) -> Result<(u32, usize), ApsZclError> {
+    ) -> Result<(u32, usize, bool), ApsZclError> {
         if aps_hdr_len > full_aps_frame.len() {
             return Err(ApsZclError::TooShort);
         }
@@ -513,24 +520,26 @@ impl ZigbeeHost {
                     .insert((device_ieee, Aes128::new(&custom_key)))
                     .1
             };
-            decrypt_aps_command_payload_with_cipher_into(
+            let (fc, len) = decrypt_aps_command_payload_with_cipher_into(
                 full_aps_frame,
                 aps_hdr_len,
                 cipher,
                 ZigbeeKeyType::DataKey,
                 Some(device_ieee),
                 out_plaintext,
-            )
+            )?;
+            Ok((fc, len, true))
         } else {
             let data_cipher = Aes128::new(&ZIGBEE_ALLIANCE_09_KEY);
-            decrypt_aps_command_payload_with_cipher_into(
+            let (fc, len) = decrypt_aps_command_payload_with_cipher_into(
                 full_aps_frame,
                 aps_hdr_len,
                 &data_cipher,
                 ZigbeeKeyType::DataKey,
                 Some(device_ieee),
                 out_plaintext,
-            )
+            )?;
+            Ok((fc, len, false))
         }
     }
 
@@ -956,9 +965,22 @@ impl ZigbeeHost {
             }
             let tclk = Zeroizing::new(*self.device_link_key_ref(cmd.src_ieee));
             let aps_fc = self.alloc_aps_frame_counter()?;
-            let aps_bytes =
-                build_confirm_key_aps(&confirm, aps_cnt, aps_fc, self.config.ext_addr, &tclk)?;
-            let frame = self.build_encrypted_nwk_data_spinel(src_short, true, &aps_bytes)?;
+            let mut aps_buf = Zeroizing::new([0u8; 32]);
+            let aps_len = build_confirm_key_aps_into(
+                &confirm,
+                aps_cnt,
+                aps_fc,
+                self.config.ext_addr,
+                &tclk,
+                aps_buf.as_mut_slice(),
+            )?;
+            let frame =
+                self.build_encrypted_nwk_data_spinel(src_short, true, &aps_buf[..aps_len])?;
+            let aps_bytes = if verified {
+                aps_buf[..aps_len].to_vec()
+            } else {
+                Vec::new()
+            };
             (aps_bytes, frame)
         } else {
             let mut aps_buf = [0u8; 16];
@@ -1275,21 +1297,25 @@ impl ZigbeeHost {
         true
     }
 
-    fn enqueue_failed_confirm_key_reply(
+    fn enqueue_failed_confirm_key_reply_slice(
         &mut self,
         src_addr: u16,
-        confirm_frame: Vec<u8>,
+        confirm_frame: &[u8],
         now_us: u64,
     ) {
         if self.is_sleepy_reply_target(src_addr, now_us) {
             if let Some(dst_ieee) = self.short_to_ieee.get(&src_addr).copied() {
-                let _ =
-                    self.enqueue_direct_pjt_indirect_spinel(dst_ieee, confirm_frame, now_us, true);
+                let _ = self.enqueue_direct_pjt_indirect_spinel(
+                    dst_ieee,
+                    confirm_frame.to_vec(),
+                    now_us,
+                    true,
+                );
                 return;
             }
         }
         if self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8) {
-            self.push_immediate_tx(confirm_frame);
+            self.push_immediate_tx_slice(confirm_frame);
         }
     }
 
@@ -1351,12 +1377,18 @@ impl ZigbeeHost {
                     ApsHeader::command(aps_cnt, false, true).try_encode_into(&mut aps_buf)?;
                 let confirm_bytes = confirm.encode();
                 aps_buf[hdr_len..hdr_len + confirm_bytes.len()].copy_from_slice(&confirm_bytes);
-                let confirm_frame = self.build_encrypted_nwk_data_spinel(
+                let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+                let frame_len = self.build_encrypted_nwk_data_spinel_into(
                     src_addr,
                     true,
                     &aps_buf[..hdr_len + confirm_bytes.len()],
+                    &mut spinel_buf,
                 )?;
-                self.enqueue_failed_confirm_key_reply(src_addr, confirm_frame, now_us);
+                self.enqueue_failed_confirm_key_reply_slice(
+                    src_addr,
+                    &spinel_buf[..frame_len],
+                    now_us,
+                );
             }
             return Ok((
                 HostEvent::TclkVerifyFailed {
@@ -1470,7 +1502,7 @@ impl ZigbeeHost {
                 );
             }
         } else if let Some(confirm_frame) = confirm_frame {
-            self.enqueue_failed_confirm_key_reply(src_addr, confirm_frame, now_us);
+            self.enqueue_failed_confirm_key_reply_slice(src_addr, &confirm_frame, now_us);
         }
         if verified {
             Ok((
