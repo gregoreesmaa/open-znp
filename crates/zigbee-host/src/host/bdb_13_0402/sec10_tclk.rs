@@ -13,12 +13,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::aps_zcl::{
     aes_mmo_hash_slices, build_confirm_key_aps_into, build_transport_link_key_aps,
-    build_transport_link_key_aps_with_cipher, decrypt_aps_command_payload_with_cipher_into,
-    derive_install_code_link_key, derive_key_verify_hash, ApsDeliveryMode, ApsHeader, ApsZclError,
-    ConfirmKeyCommand, RequestKeyCommand, TransportLinkKeyCommand, VerifyKeyCommand,
-    APS_STATUS_ILLEGAL_REQUEST, APS_STATUS_NOT_SUPPORTED, APS_STATUS_SECURITY_FAIL,
-    APS_STATUS_SUCCESS, REQUEST_KEY_TYPE_TC_LINK_KEY, STANDARD_KEY_TYPE_APP_LINK_KEY,
-    ZIGBEE_ALLIANCE_09_KEY,
+    build_transport_link_key_aps_with_cipher,
+    decrypt_aps_command_payload_with_parsed_aux_cipher_into, derive_install_code_link_key,
+    derive_key_verify_hash, ApsDeliveryMode, ApsHeader, ApsZclError, ConfirmKeyCommand,
+    RequestKeyCommand, TransportLinkKeyCommand, VerifyKeyCommand, APS_STATUS_ILLEGAL_REQUEST,
+    APS_STATUS_NOT_SUPPORTED, APS_STATUS_SECURITY_FAIL, APS_STATUS_SUCCESS,
+    REQUEST_KEY_TYPE_TC_LINK_KEY, STANDARD_KEY_TYPE_APP_LINK_KEY, ZIGBEE_ALLIANCE_09_KEY,
 };
 use crate::host::{
     HostError, HostEvent, PendingJoinTimeout, PendingTclkCmdRetry, RxApsMeta, ZigbeeHost,
@@ -26,7 +26,9 @@ use crate::host::{
     MAX_PENDING_TCLK, MAX_PENDING_TCLK_CMD_RETRIES, PENDING_REJOIN_SLEEPY_TTL_US,
     TCLK_CMD_MAX_RETRIES, TCLK_CMD_RETRY_INTERVAL_US,
 };
-use crate::nwk::{build_leave_cmd, DeviceType, LeaveCmd, NeighborEntry, NwkHeader, ZigbeeKeyType};
+use crate::nwk::{
+    build_leave_cmd, DeviceType, LeaveCmd, NeighborEntry, NwkAuxSecHeader, NwkHeader, ZigbeeKeyType,
+};
 
 pub(in crate::host) const TCLK_CIPHER_CACHE_CAP: usize = 4;
 /// Capacity of the compact TCLK / join / APS-command diagnostic ring buffer.
@@ -488,6 +490,8 @@ impl ZigbeeHost {
         &mut self,
         full_aps_frame: &[u8],
         aps_hdr_len: usize,
+        aps_aux: &NwkAuxSecHeader,
+        aps_aux_len: usize,
         device_ieee: u64,
         out_plaintext: &mut [u8],
     ) -> Result<(u32, usize, bool), ApsZclError> {
@@ -520,9 +524,11 @@ impl ZigbeeHost {
                     .insert((device_ieee, Aes128::new(&custom_key)))
                     .1
             };
-            let (fc, len) = decrypt_aps_command_payload_with_cipher_into(
+            let (fc, len) = decrypt_aps_command_payload_with_parsed_aux_cipher_into(
                 full_aps_frame,
                 aps_hdr_len,
+                aps_aux,
+                aps_aux_len,
                 cipher,
                 ZigbeeKeyType::DataKey,
                 Some(device_ieee),
@@ -531,9 +537,11 @@ impl ZigbeeHost {
             Ok((fc, len, true))
         } else {
             let data_cipher = Aes128::new(&ZIGBEE_ALLIANCE_09_KEY);
-            let (fc, len) = decrypt_aps_command_payload_with_cipher_into(
+            let (fc, len) = decrypt_aps_command_payload_with_parsed_aux_cipher_into(
                 full_aps_frame,
                 aps_hdr_len,
+                aps_aux,
+                aps_aux_len,
                 &data_cipher,
                 ZigbeeKeyType::DataKey,
                 Some(device_ieee),
@@ -929,8 +937,9 @@ impl ZigbeeHost {
         }
 
         if !verified && gate_failure_tx {
-            let has_headroom = self.is_sleepy_reply_target(src_short, now_us)
-                || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8);
+            let has_headroom = self.immediate_tx.len()
+                < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+                || self.is_sleepy_reply_target(src_short, now_us);
             if !has_headroom || !self.allow_verify_key_fail_reply(cmd.src_ieee, rx_ctx, now_us) {
                 return Ok((false, 0, Vec::new(), None));
             }
@@ -1065,22 +1074,22 @@ impl ZigbeeHost {
             {
                 return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
             }
-            let will_reply_sleepy = !was_relayed
-                && (self.is_sleepy_direct_neighbor(src_addr)
-                    || self
-                        .pending_rejoin_sleepy
-                        .contains_key(&aps_originator_ieee)
-                    || pjt.is_some_and(|pjt| {
-                        pjt.device_short == src_addr
-                            && pjt.parent_short == COORDINATOR_SHORT_ADDR
-                            && pjt.is_direct_end_device
-                            && !pjt.rx_on_when_idle
-                            && now_us < pjt.deadline_us
-                    }));
-            if !will_reply_sleepy
-                && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
-            {
-                return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
+            if self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8) {
+                let will_reply_sleepy = !was_relayed
+                    && (self.is_sleepy_direct_neighbor(src_addr)
+                        || self
+                            .pending_rejoin_sleepy
+                            .contains_key(&aps_originator_ieee)
+                        || pjt.is_some_and(|pjt| {
+                            pjt.device_short == src_addr
+                                && pjt.parent_short == COORDINATOR_SHORT_ADDR
+                                && pjt.is_direct_end_device
+                                && !pjt.rx_on_when_idle
+                                && now_us < pjt.deadline_us
+                        }));
+                if !will_reply_sleepy {
+                    return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
+                }
             }
             let mut was_staged = false;
             if let Some(&(_, exp, _)) = self.pending_tclk_keys.get(&aps_originator_ieee) {
@@ -1362,8 +1371,8 @@ impl ZigbeeHost {
                 now_us,
             );
             self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
-            if (self.is_sleepy_reply_target(src_addr, now_us)
-                || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8))
+            if (self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+                || self.is_sleepy_reply_target(src_addr, now_us))
                 && self.allow_verify_key_fail_reply(aps_originator_ieee, rx_ctx, now_us)
             {
                 let confirm = ConfirmKeyCommand {

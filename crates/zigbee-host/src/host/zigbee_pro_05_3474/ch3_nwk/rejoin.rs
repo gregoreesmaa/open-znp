@@ -25,7 +25,7 @@ use crate::nwk::{
 
 impl ZigbeeHost {
     fn check_and_record_rejoin_rate_limit_in(
-        last_us_map: &mut crate::fxhash::FxHashMap<u64, u64>,
+        last_us_map: &mut crate::host::SmallSortedMap<u64, u64>,
         window_start_us: &mut u64,
         window_count: &mut u8,
         permit_open: bool,

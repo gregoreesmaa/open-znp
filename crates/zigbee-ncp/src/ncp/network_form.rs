@@ -879,7 +879,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if host.export_device_count() == 0 {
             self.non_ep1_overflowed = false;
         }
-        for (&group_id, members) in &self.group_members {
+        for &(group_id, ref members) in self.group_members.iter() {
             if !members.is_empty() && !self.non_ep1_group_members.contains_key(&group_id) {
                 host.register_group(group_id, members.iter().copied());
             }

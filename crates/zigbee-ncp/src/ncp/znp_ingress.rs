@@ -1,7 +1,6 @@
 //! ZNP MT byte ingress, live NV read overlays, deferred `ZnpServer` actions,
 //! and outbound ZCL sniffers.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::num::NonZeroU8;
 
@@ -25,9 +24,9 @@ use zigbee_znp::{
 };
 
 use super::{
-    flush_host_spinel_into, push_znp_frame_ref_into, FrameQueue, PendingAfConfirm, ZeroizedBytes,
-    ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT,
-    NV_SYS_ID_INTERNAL,
+    flush_host_spinel_into, push_znp_frame_ref_into, FrameQueue, PendingAfConfirm, SmallMap,
+    ZeroizedBytes, ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_HOST_SNAPSHOT,
+    NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
 };
 use crate::zstack_mt_swra198::mt_af::handle_send_af_data;
 use crate::zstack_mt_swra198::mt_zdo::{handle_send_zdo, SendZdoOutcome};
@@ -91,7 +90,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         && (self.group_members.contains_key(&group_id)
                             || self.group_members.len() < MAX_GROUPS)
                     {
-                        self.group_members.entry(group_id).or_default();
+                        self.group_members.get_or_insert_default(group_id);
                     }
                 } else if frame.cmd1 == zdo_cmd::EXT_REMOVE_GROUP {
                     let group_id = u16::from_le_bytes([frame.payload[1], frame.payload[2]]);
@@ -1228,9 +1227,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
 #[inline(never)]
 fn sync_group_member_ieee(
     host: Option<&ZigbeeHost>,
-    group_members: &BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &BTreeMap<u16, Vec<(u16, u8)>>,
-    group_member_ieee: &mut BTreeMap<u16, u64>,
+    group_members: &SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &SmallMap<u16, Vec<(u16, u8)>>,
+    group_member_ieee: &mut SmallMap<u16, u64>,
 ) {
     if let Some(h) = host {
         for members in group_members.values() {

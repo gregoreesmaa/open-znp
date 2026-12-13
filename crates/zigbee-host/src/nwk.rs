@@ -7,7 +7,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::fxhash::FxHashMap;
+use crate::host::{SmallMapEntry, SmallSortedMap};
 
 use ieee802154_core::aes_ccm::{
     ccm_star_decrypt_with_cipher, ccm_star_encrypt_with_cipher, Aes128, CcmError, SecurityLevel,
@@ -1139,14 +1139,24 @@ pub struct NeighborEntry {
 pub const MAX_NEIGHBORS: usize = 256;
 
 /// Neighbor & Router table for Zigbee PRO Link Status and topology tracking.
+///
+/// Stored as a compact `Vec<NeighborEntry>` sorted ascending by `short_addr` (eliminates
+/// `BTreeMap<u16, NeighborEntry>` monomorphization, avoids duplicating the `u16` key + padding,
+/// and keeps Link Status iteration naturally ascending without re-sorting).
 #[derive(Clone, Debug, Default)]
 pub struct NeighborTable {
-    entries: FxHashMap<u16, NeighborEntry>,
+    entries: Vec<NeighborEntry>,
 }
 
 impl NeighborTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    fn find_idx(&self, short_addr: u16) -> Result<usize, usize> {
+        self.entries
+            .binary_search_by_key(&short_addr, |e| e.short_addr)
     }
 
     /// Insert or update a neighbor entry.
@@ -1157,7 +1167,10 @@ impl NeighborTable {
     /// [`DeviceType::EndDevice`] children.
     pub fn upsert(&mut self, entry: NeighborEntry) -> Option<u16> {
         if self.entries.len() < MAX_NEIGHBORS {
-            self.entries.insert(entry.short_addr, entry);
+            match self.find_idx(entry.short_addr) {
+                Ok(idx) => self.entries[idx] = entry,
+                Err(idx) => self.entries.insert(idx, entry),
+            }
             return None;
         }
         self.upsert_at_cap(entry)
@@ -1166,15 +1179,16 @@ impl NeighborTable {
     #[cold]
     #[inline(never)]
     fn upsert_at_cap(&mut self, entry: NeighborEntry) -> Option<u16> {
-        if let Some(existing) = self.entries.get_mut(&entry.short_addr) {
-            *existing = entry;
+        if let Ok(idx) = self.find_idx(entry.short_addr) {
+            self.entries[idx] = entry;
             return None;
         }
-        let victim = self
+        let victim_idx = self
             .entries
-            .values()
-            .filter(|e| e.device_type != DeviceType::EndDevice)
-            .max_by_key(|e| {
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.device_type != DeviceType::EndDevice)
+            .max_by_key(|(_, e)| {
                 let cost_rank = if e.incoming_cost == 0 {
                     8
                 } else {
@@ -1187,24 +1201,29 @@ impl NeighborTable {
                     core::cmp::Reverse(e.short_addr),
                 )
             })
-            .map(|e| e.short_addr);
-        let victim_short = victim?;
-        self.entries.remove(&victim_short);
-        self.entries.insert(entry.short_addr, entry);
+            .map(|(idx, _)| idx)?;
+        let victim_short = self.entries.remove(victim_idx).short_addr;
+        let ins_idx = match self.find_idx(entry.short_addr) {
+            Ok(i) | Err(i) => i,
+        };
+        self.entries.insert(ins_idx, entry);
         Some(victim_short)
     }
 
     pub fn get(&self, short_addr: u16) -> Option<&NeighborEntry> {
-        self.entries.get(&short_addr)
+        let idx = self.find_idx(short_addr).ok()?;
+        Some(&self.entries[idx])
     }
 
     #[inline]
     pub(crate) fn get_mut(&mut self, short_addr: u16) -> Option<&mut NeighborEntry> {
-        self.entries.get_mut(&short_addr)
+        let idx = self.find_idx(short_addr).ok()?;
+        Some(&mut self.entries[idx])
     }
 
     pub fn remove(&mut self, short_addr: u16) -> Option<NeighborEntry> {
-        self.entries.remove(&short_addr)
+        let idx = self.find_idx(short_addr).ok()?;
+        Some(self.entries.remove(idx))
     }
 
     pub fn len(&self) -> usize {
@@ -1217,12 +1236,12 @@ impl NeighborTable {
 
     /// Iterate over all neighbor entries.
     pub fn iter(&self) -> impl Iterator<Item = &NeighborEntry> {
-        self.entries.values()
+        self.entries.iter()
     }
 
     /// Reset a router neighbor's age to `0` and update its `last_seen_us` timestamp.
     pub fn touch(&mut self, short_addr: u16, now_us: u64) {
-        if let Some(entry) = self.entries.get_mut(&short_addr) {
+        if let Some(entry) = self.get_mut(short_addr) {
             entry.age = 0;
             entry.last_seen_us = now_us;
         }
@@ -1234,7 +1253,7 @@ impl NeighborTable {
     /// Per `05-3474-23` §3.6.4.4.2, call this ONLY on incoming `Link Status` (`0x08`) frames;
     /// use [`Self::touch_activity_with_lqi`] for arbitrary data/command frames.
     pub fn touch_with_lqi(&mut self, short_addr: u16, now_us: u64, rx_lqi: Option<(u8, u8)>) {
-        if let Some(entry) = self.entries.get_mut(&short_addr) {
+        if let Some(entry) = self.get_mut(short_addr) {
             entry.age = 0;
             entry.last_seen_us = now_us;
             if let Some((incoming_cost, lqi)) = rx_lqi {
@@ -1252,7 +1271,7 @@ impl NeighborTable {
         now_us: u64,
         rx_lqi: Option<(u8, u8)>,
     ) {
-        if let Some(entry) = self.entries.get_mut(&short_addr) {
+        if let Some(entry) = self.get_mut(short_addr) {
             entry.last_seen_us = now_us;
             if let Some((incoming_cost, lqi)) = rx_lqi {
                 entry.incoming_cost = incoming_cost;
@@ -1264,7 +1283,7 @@ impl NeighborTable {
     /// Update a neighbor's `outgoing_cost` (e.g., from a neighbor's Link Status entry for
     /// the coordinator per Zigbee PRO §3.4.8).
     pub fn set_outgoing_cost(&mut self, short_addr: u16, outgoing_cost: u8) {
-        if let Some(entry) = self.entries.get_mut(&short_addr) {
+        if let Some(entry) = self.get_mut(short_addr) {
             entry.outgoing_cost = outgoing_cost;
         }
     }
@@ -1278,13 +1297,13 @@ impl NeighborTable {
     pub fn age_and_evict_stale_routers(&mut self, max_age: u8) -> Vec<u16> {
         let evict_age = max_age.saturating_add(2);
         let mut evicted = Vec::new();
-        self.entries.retain(|&short_addr, entry| {
+        self.entries.retain_mut(|entry| {
             if entry.device_type != DeviceType::Router {
                 return true;
             }
             entry.age = entry.age.saturating_add(1);
             if entry.age >= evict_age {
-                evicted.push(short_addr);
+                evicted.push(entry.short_addr);
                 false
             } else {
                 if entry.age > max_age {
@@ -1293,20 +1312,16 @@ impl NeighborTable {
                 true
             }
         });
-        crate::fxhash::insertion_sort_by_key(&mut evicted, |&a| a);
         evicted
     }
 
     /// Return all router neighbors sorted ascending by short address (as required by Zigbee Link Status).
     pub fn sorted_routers(&self) -> Vec<NeighborEntry> {
-        let mut routers: Vec<NeighborEntry> = self
-            .entries
-            .values()
+        self.entries
+            .iter()
             .copied()
             .filter(|e| e.device_type == DeviceType::Router)
-            .collect();
-        crate::fxhash::insertion_sort_by_key(&mut routers, |e| e.short_addr);
-        routers
+            .collect()
     }
 
     /// Return at most `max_entries` (typically `LINK_STATUS_MAX_ENTRIES = 20`) strongest FFD
@@ -1319,7 +1334,7 @@ impl NeighborTable {
     pub fn top_k_routers_sorted(&self, max_entries: usize) -> Vec<NeighborEntry> {
         let mut routers: Vec<NeighborEntry> = self
             .entries
-            .values()
+            .iter()
             .copied()
             .filter(|e| e.device_type == DeviceType::Router)
             .collect();
@@ -1339,8 +1354,8 @@ impl NeighborTable {
                 )
             });
             routers.truncate(max_entries);
+            crate::fxhash::insertion_sort_by_key(&mut routers, |e| e.short_addr);
         }
-        crate::fxhash::insertion_sort_by_key(&mut routers, |e| e.short_addr);
         routers
     }
 
@@ -1381,9 +1396,10 @@ impl NeighborTable {
             lqi: 0,
         }; LINK_STATUS_MAX_ENTRIES];
         let mut count = 0usize;
+        let mut replaced = false;
         let mut worst_cached: Option<(usize, (u8, u8, core::cmp::Reverse<u8>, u16))> = None;
 
-        for entry in self.entries.values() {
+        for entry in &self.entries {
             if entry.device_type != DeviceType::Router {
                 continue;
             }
@@ -1416,11 +1432,14 @@ impl NeighborTable {
                 if router_rank(&cand) < worst_rank {
                     selected[worst_idx] = cand;
                     worst_cached = None;
+                    replaced = true;
                 }
             }
         }
 
-        crate::fxhash::insertion_sort_by_key(&mut selected[..count], |e| e.short_addr);
+        if replaced {
+            crate::fxhash::insertion_sort_by_key(&mut selected[..count], |e| e.short_addr);
+        }
         for (dst, src) in out[..count].iter_mut().zip(selected[..count].iter()) {
             *dst = LinkStatusEntry {
                 neighbor_addr: src.short_addr,
@@ -1524,7 +1543,7 @@ pub const MAX_SOURCE_ROUTE_DESTS: usize = 256;
 /// capped at [`MAX_SOURCE_ROUTE_DESTS`] distinct destinations).
 #[derive(Clone, Debug, Default)]
 pub struct SourceRouteCache {
-    routes: FxHashMap<u16, Vec<SourceRouteEntry>>,
+    routes: SmallSortedMap<u16, Vec<SourceRouteEntry>>,
 }
 
 impl SourceRouteCache {
@@ -1664,16 +1683,15 @@ impl SourceRouteCache {
     /// Remove the failed primary route for `dst_addr` and promote the next backup route if one
     /// exists. Returns `true` if a backup route was promoted, `false` if no routes remain.
     pub fn failover(&mut self, dst_addr: u16) -> bool {
-        let alloc::collections::btree_map::Entry::Occupied(mut occ) = self.routes.entry(dst_addr)
-        else {
+        let SmallMapEntry::Occupied { entries, idx } = self.routes.entry(dst_addr) else {
             return false;
         };
-        let list = occ.get_mut();
+        let list = &mut entries[idx].1;
         if !list.is_empty() {
             list.remove(0);
         }
         if list.is_empty() {
-            occ.remove();
+            entries.remove(idx);
             false
         } else {
             true
@@ -1684,17 +1702,16 @@ impl SourceRouteCache {
     /// backup entries (for non-symmetric-neighbor destinations), and promote the next non-empty
     /// backup route if one exists. Returns `true` iff a non-empty backup route remains.
     pub fn failover_non_empty(&mut self, dst_addr: u16) -> bool {
-        let alloc::collections::btree_map::Entry::Occupied(mut occ) = self.routes.entry(dst_addr)
-        else {
+        let SmallMapEntry::Occupied { entries, idx } = self.routes.entry(dst_addr) else {
             return false;
         };
-        let list = occ.get_mut();
+        let list = &mut entries[idx].1;
         if !list.is_empty() {
             list.remove(0);
         }
         list.retain(|e| !e.relays.is_empty());
         if list.is_empty() {
-            occ.remove();
+            entries.remove(idx);
             false
         } else {
             true
@@ -1738,11 +1755,10 @@ impl SourceRouteCache {
     /// immediately when `drop_sole_now` is true (e.g., dead/asymmetric first hop) or after a
     /// second consecutive failover strike so dead routes are not pounded for 30 minutes (LL11-1).
     pub fn failover_or_drop_dead_sole(&mut self, dst_addr: u16, drop_sole_now: bool) -> bool {
-        let alloc::collections::btree_map::Entry::Occupied(mut occ) = self.routes.entry(dst_addr)
-        else {
+        let SmallMapEntry::Occupied { entries, idx } = self.routes.entry(dst_addr) else {
             return false;
         };
-        let list = occ.get_mut();
+        let list = &mut entries[idx].1;
         if list.len() > 1 {
             list.remove(0);
             // NN4-4: Strip empty (`relays.is_empty()`) backup entries when failing over for a
@@ -1751,13 +1767,13 @@ impl SourceRouteCache {
             if !list.is_empty() {
                 return true;
             }
-            occ.remove();
+            entries.remove(idx);
             return false;
         }
         if let Some(sole) = list.first_mut() {
             sole.failover_strikes = sole.failover_strikes.saturating_add(1);
             if drop_sole_now || sole.failover_strikes >= 4 {
-                occ.remove();
+                entries.remove(idx);
             }
         }
         false

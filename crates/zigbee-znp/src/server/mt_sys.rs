@@ -14,6 +14,8 @@ use super::{
     DEFAULT_CHANNEL_MASK, DEFAULT_PAN_ID, MAX_NV_ITEM_LEN,
 };
 
+static ZEROS_256: [u8; 256] = [0u8; 256];
+
 impl<N: NvStore> ZnpServer<N> {
     #[cold]
     #[inline(never)]
@@ -116,6 +118,7 @@ impl<N: NvStore> ZnpServer<N> {
         self.device_state = ZdoDeviceState::Hold;
         self.endpoints.clear();
         self.zdo_callbacks.clear();
+        self.zdo_wildcard_cb = false;
         self.interpan_channel = None;
         self.interpan_endpoint = None;
         self.tc_require_key_exchange = false;
@@ -211,15 +214,17 @@ impl<N: NvStore> ZnpServer<N> {
                                 let target_len = usize::from(item_len).max(init_data.len());
                                 if target_len > MAX_NV_ITEM_LEN {
                                     ZnpStatus::NvBadItemLen.as_u8()
+                                } else if init_data.len() == target_len {
+                                    self.commit_osal_init(id, init_data)
+                                } else if init_data.is_empty() && target_len <= ZEROS_256.len() {
+                                    self.commit_osal_init(id, &ZEROS_256[..target_len])
                                 } else if target_len <= 256 {
                                     let mut buf = Zeroizing::new([0u8; 256]);
-                                    let copy_len = init_data.len().min(target_len);
-                                    buf[..copy_len].copy_from_slice(&init_data[..copy_len]);
+                                    buf[..init_data.len()].copy_from_slice(init_data);
                                     self.commit_osal_init(id, &buf[..target_len])
                                 } else {
                                     let mut buf = vec![0u8; target_len];
-                                    let copy_len = init_data.len().min(target_len);
-                                    buf[..copy_len].copy_from_slice(&init_data[..copy_len]);
+                                    buf[..init_data.len()].copy_from_slice(init_data);
                                     let st = self.commit_osal_init(id, &buf);
                                     buf.as_mut_slice().zeroize();
                                     st
@@ -415,10 +420,9 @@ impl<N: NvStore> ZnpServer<N> {
                                 ZnpStatus::NvBadItemLen.as_u8()
                             }
                             Ok(None) => {
-                                static ZEROS: [u8; 256] = [0u8; 256];
                                 let len = req.length as usize;
-                                let written = if len <= ZEROS.len() {
-                                    self.nv.try_set(sys_id, item_id, sub_id, &ZEROS[..len])
+                                let written = if len <= ZEROS_256.len() {
+                                    self.nv.try_set(sys_id, item_id, sub_id, &ZEROS_256[..len])
                                 } else {
                                     let zeros = vec![0u8; len];
                                     self.nv.try_set(sys_id, item_id, sub_id, &zeros)

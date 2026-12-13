@@ -1,6 +1,5 @@
 //! `HostEvent` -> ZNP AREQ translation and device/group table synchronization helpers.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use subtle::ConstantTimeEq;
@@ -12,7 +11,7 @@ use zigbee_host::{
 };
 use zigbee_znp::{NvStore, ZnpStatus};
 
-use super::{ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS};
+use super::{SmallMap, ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS};
 use crate::zstack_mt_swra198::mt_af::emit_af_incoming_into;
 use crate::zstack_mt_swra198::mt_zdo::emit_zdo_incoming_rsp_into;
 
@@ -352,7 +351,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let matching_shorts: Vec<u16> = self
             .group_member_ieee
             .iter()
-            .filter_map(|(&s, &e)| (e == ieee).then_some(s))
+            .filter_map(|&(s, e)| (e == ieee).then_some(s))
             .collect();
         for old_short in matching_shorts {
             self.remove_from_all_groups(old_short);
@@ -462,10 +461,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         let ieee = u64::from_le_bytes(ext_addr);
         let mut invalidated = self.collect_and_prune_stale_assoc(Some(short_addr));
-        if let Some((&old_short, _)) = self
+        if let Some(&(old_short, _)) = self
             .group_member_ieee
             .iter()
-            .find(|&(&s, &e)| e == ieee && s != short_addr)
+            .find(|&&(s, e)| e == ieee && s != short_addr)
         {
             if !invalidated.contains(&old_short) {
                 invalidated.push(old_short);
@@ -515,8 +514,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 #[cold]
 #[inline(never)]
 fn sync_group_to_host(
-    group_members: &BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &SmallMap<u16, Vec<(u16, u8)>>,
     host: Option<&mut ZigbeeHost>,
     group_id: u16,
 ) {
@@ -543,8 +542,8 @@ fn sync_group_to_host(
 }
 
 pub(crate) fn register_group_in(
-    group_members: &mut BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &mut SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &SmallMap<u16, Vec<(u16, u8)>>,
     non_ep1_overflowed: bool,
     host: Option<&mut ZigbeeHost>,
     group_id: u16,
@@ -555,7 +554,7 @@ pub(crate) fn register_group_in(
     {
         return;
     }
-    let entry = group_members.entry(group_id).or_default();
+    let entry = group_members.get_or_insert_default(group_id);
     for m in members {
         if m != COORD_SHORT_ADDR
             && m < 0xFFF8
@@ -573,8 +572,8 @@ pub(crate) fn register_group_in(
 #[cold]
 #[inline(never)]
 pub(crate) fn register_group_member_ep_in(
-    group_members: &mut BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &mut SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &mut SmallMap<u16, Vec<(u16, u8)>>,
     non_ep1_overflowed: &mut bool,
     host: Option<&mut ZigbeeHost>,
     group_id: u16,
@@ -609,7 +608,7 @@ pub(crate) fn register_group_member_ep_in(
         }
         return;
     }
-    let entry = non_ep1_group_members.entry(group_id).or_default();
+    let entry = non_ep1_group_members.get_or_insert_default(group_id);
     if !entry.contains(&(member, dst_ep)) {
         entry.push((member, dst_ep));
     }
@@ -619,8 +618,8 @@ pub(crate) fn register_group_member_ep_in(
 #[cold]
 #[inline(never)]
 pub(crate) fn remove_from_group_ep_in(
-    group_members: &mut BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &mut SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &mut SmallMap<u16, Vec<(u16, u8)>>,
     host: Option<&mut ZigbeeHost>,
     group_id: u16,
     member: u16,
@@ -656,8 +655,8 @@ pub(crate) fn remove_from_group_ep_in(
 #[cold]
 #[inline(never)]
 pub(crate) fn remove_from_all_groups_ep_in(
-    group_members: &mut BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &mut SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &mut SmallMap<u16, Vec<(u16, u8)>>,
     mut host: Option<&mut ZigbeeHost>,
     member: u16,
     dst_ep: u8,
@@ -700,8 +699,8 @@ pub(crate) fn remove_from_all_groups_ep_in(
 #[cold]
 #[inline(never)]
 pub(crate) fn remove_from_all_groups_in(
-    group_members: &mut BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &mut SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &mut SmallMap<u16, Vec<(u16, u8)>>,
     mut host: Option<&mut ZigbeeHost>,
     member: u16,
 ) {

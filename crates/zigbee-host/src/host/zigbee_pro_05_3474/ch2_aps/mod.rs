@@ -19,7 +19,8 @@ use crate::aps_zcl::{
 };
 #[cfg(feature = "zcl-attr-parse")]
 use crate::aps_zcl::{
-    parse_zcl_read_attributes_response, parse_zcl_report_attributes, ZclValue, ZCL_ATTR_ON_OFF,
+    parse_zcl_read_attributes_response_body, parse_zcl_report_attributes_body, ZclValue,
+    ZCL_ATTR_ON_OFF,
 };
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_ERR, DIAG_CONFIRM_KEY_ACK};
 use crate::host::{
@@ -117,8 +118,9 @@ impl ZigbeeHost {
         // IEEE, NOT the APS originator's IEEE. Resolve the APS originator from the NWK
         // header `src_ieee`, `short_to_ieee[nwk.src_addr]`, or APS aux `source_ieee`
         // before falling back to the 1-hop relay `aux.source_ieee`.
-        let aps_aux_source_ieee = if aps.security {
-            let (aps_aux, _) = match NwkAuxSecHeader::parse(&nwk_payload[aps_len..]) {
+        let aps_aux = if aps.security {
+            let (parsed_aux, parsed_aux_len) = match NwkAuxSecHeader::parse(&nwk_payload[aps_len..])
+            {
                 Ok(parsed) => parsed,
                 Err(err) => {
                     if aps.frame_type == ApsFrameType::Command {
@@ -133,29 +135,25 @@ impl ZigbeeHost {
                     return Err(err.into());
                 }
             };
-            if aps_aux.key_type != ZigbeeKeyType::DataKey {
+            if parsed_aux.key_type != ZigbeeKeyType::DataKey {
                 if aps.frame_type == ApsFrameType::Command {
                     self.record_tclk_diag(
                         DIAG_APS_CMD_ERR,
                         0x80 | 2,
                         src_addr,
-                        (u16::from(aps_aux.key_type as u8) << 8) | u16::from(aps.aps_counter),
+                        (u16::from(parsed_aux.key_type as u8) << 8) | u16::from(aps.aps_counter),
                         now_us,
                     );
                 }
                 return Err(HostError::ApsZcl(ApsZclError::Nwk(
-                    NwkError::InvalidKeyType(aps_aux.key_type as u8),
+                    NwkError::InvalidKeyType(parsed_aux.key_type as u8),
                 )));
             }
-            aps_aux.source_ieee
+            Some((parsed_aux, parsed_aux_len))
         } else {
             None
         };
-        let is_unencrypted_device_annce = aps.frame_type == ApsFrameType::Data
-            && !aps.security
-            && aps.profile_id == Some(PROFILE_ZDO)
-            && aps.dst_endpoint == Some(0)
-            && aps.cluster_id == Some(ZDO_DEVICE_ANNCE);
+        let aps_aux_source_ieee = aps_aux.and_then(|(a, _)| a.source_ieee);
         let verify_key_cmd_ieee = if aps.frame_type == ApsFrameType::Command
             && !aps.security
             && nwk_header.src_ieee.is_none()
@@ -245,9 +243,17 @@ impl ZigbeeHost {
         } else {
             None
         };
-        if !is_unencrypted_device_annce && pending_cmd_joiner_ieee.is_none() {
-            if let (Some(bound_ieee), Some(hdr_ieee)) = (bound_short_ieee, nwk_header.src_ieee) {
-                if hdr_ieee != bound_ieee && pending_tc_rejoin_ieee != Some(hdr_ieee) {
+        if let (Some(bound_ieee), Some(hdr_ieee)) = (bound_short_ieee, nwk_header.src_ieee) {
+            if hdr_ieee != bound_ieee
+                && pending_cmd_joiner_ieee.is_none()
+                && pending_tc_rejoin_ieee != Some(hdr_ieee)
+            {
+                let is_unencrypted_device_annce = aps.frame_type == ApsFrameType::Data
+                    && !aps.security
+                    && aps.profile_id == Some(PROFILE_ZDO)
+                    && aps.dst_endpoint == Some(0)
+                    && aps.cluster_id == Some(ZDO_DEVICE_ANNCE);
+                if !is_unencrypted_device_annce {
                     return Err(HostError::ApsZcl(ApsZclError::Crypto(CcmError::AuthFailed)));
                 }
             }
@@ -289,6 +295,7 @@ impl ZigbeeHost {
                     was_relayed,
                     &aps,
                     aps_len,
+                    aps_aux,
                     nwk_payload,
                     auth_src_ieee,
                     auth_src_was_known,
@@ -301,13 +308,15 @@ impl ZigbeeHost {
                 );
             }
 
-            if aps.security {
+            if let Some((aps_aux, aps_aux_len)) = aps_aux {
                 return self.handle_aps_encrypted_data_rx(
                     nwk_header,
                     mac_src,
                     auth_src_ieee,
                     &aps,
                     aps_len,
+                    &aps_aux,
+                    aps_aux_len,
                     nwk_payload,
                     aps_originator_ieee,
                     rx_ctx,
@@ -501,6 +510,8 @@ impl ZigbeeHost {
         auth_src_ieee: u64,
         aps: &ApsHeader,
         aps_len: usize,
+        aps_aux: &NwkAuxSecHeader,
+        aps_aux_len: usize,
         nwk_payload: &[u8],
         aps_originator_ieee: u64,
         rx_ctx: crate::host::RxContext,
@@ -515,6 +526,8 @@ impl ZigbeeHost {
         let (aps_fc, dec_len, has_custom_link_key) = self.decrypt_aps_with_device_key(
             nwk_payload,
             aps_len,
+            aps_aux,
+            aps_aux_len,
             aps_originator_ieee,
             aps_dec_buf.as_mut_slice(),
         )?;
@@ -814,8 +827,8 @@ impl ZigbeeHost {
                 if let Ok((zcl_hdr, zcl_hdr_len)) = ZclHeader::parse(aps_payload) {
                     if zcl_hdr.frame_type == ZclFrameType::Global {
                         if zcl_hdr.cmd_id == ZCL_CMD_REPORT_ATTRIBUTES {
-                            match parse_zcl_report_attributes(aps_payload) {
-                                Ok((_, reports)) => {
+                            match parse_zcl_report_attributes_body(&aps_payload[zcl_hdr_len..]) {
+                                Ok(reports) => {
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -867,8 +880,10 @@ impl ZigbeeHost {
                                 Err(e) => return Err(e.into()),
                             }
                         } else if zcl_hdr.cmd_id == ZCL_CMD_READ_ATTRIBUTES_RESPONSE {
-                            match parse_zcl_read_attributes_response(aps_payload) {
-                                Ok((_, records)) => {
+                            match parse_zcl_read_attributes_response_body(
+                                &aps_payload[zcl_hdr_len..],
+                            ) {
+                                Ok(records) => {
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -1046,8 +1061,8 @@ impl ZigbeeHost {
                 direct_pjt.is_some_and(|(_, p)| p.is_direct_end_device && !p.rx_on_when_idle);
             if !exempt_headroom
                 && !is_sleepy_direct_pjt
-                && !self.is_sleepy_reply_target(src_addr, now_us)
                 && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+                && !self.is_sleepy_reply_target(src_addr, now_us)
             {
                 return;
             }
@@ -1095,8 +1110,8 @@ impl ZigbeeHost {
             && src_addr != COORDINATOR_SHORT_ADDR
             && src_addr < 0xFFF8
         {
-            if !self.is_sleepy_reply_target(src_addr, now_us)
-                && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+            if self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
+                && !self.is_sleepy_reply_target(src_addr, now_us)
             {
                 return;
             }

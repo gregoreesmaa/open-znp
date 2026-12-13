@@ -4,7 +4,6 @@
 //! `zigbee-ncp` that uses `unsafe`.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -71,7 +70,7 @@ pub struct ZigbeeNcpNvVtable {
 }
 
 enum CacheEntry {
-    Present(Vec<u8>),
+    Present(Box<[u8]>),
     Missing,
 }
 
@@ -84,60 +83,87 @@ impl Drop for CacheEntry {
 }
 
 struct FfiNvCache {
-    entries: BTreeMap<u64, CacheEntry>,
+    /// Sorted by packed `u64` key; bounded by [`MAX_CACHE_ENTRIES`] (128).
+    /// Eliminates `BTreeMap<u64, CacheEntry>` codegen/node overhead and packs
+    /// each entry to 16 B on 32-bit targets (24 B on 64-bit) via `Box<[u8]>`.
+    entries: Vec<(u64, CacheEntry)>,
 }
 
 impl FfiNvCache {
     const fn new() -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: u64) -> Option<&CacheEntry> {
+        let idx = self.entries.binary_search_by_key(&key, |&(k, _)| k).ok()?;
+        Some(&self.entries[idx].1)
+    }
+
+    fn remove(&mut self, key: u64) {
+        if let Ok(idx) = self.entries.binary_search_by_key(&key, |&(k, _)| k) {
+            self.entries.remove(idx);
         }
     }
 
     fn insert(&mut self, key: u64, entry: CacheEntry) {
-        if let Some(slot) = self.entries.get_mut(&key) {
-            *slot = entry;
-            return;
+        match self.entries.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(idx) => {
+                self.entries[idx].1 = entry;
+            }
+            Err(mut idx) => {
+                if self.entries.len() >= MAX_CACHE_ENTRIES {
+                    if let Some(removed) = self.evict_one() {
+                        if removed < idx {
+                            idx -= 1;
+                        }
+                    }
+                }
+                self.entries.insert(idx, (key, entry));
+            }
         }
-        self.evict_if_full();
-        self.entries.insert(key, entry);
     }
 
     fn insert_slice(&mut self, key: u64, value: &[u8]) {
-        if let Some(slot) = self.entries.get_mut(&key) {
-            match slot {
-                CacheEntry::Present(existing) => {
-                    if existing.len() == value.len() {
-                        existing.copy_from_slice(value);
-                    } else {
-                        existing.as_mut_slice().zeroize();
-                        existing.clear();
-                        existing.extend_from_slice(value);
+        match self.entries.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(idx) => match &mut self.entries[idx].1 {
+                CacheEntry::Present(existing) if existing.len() == value.len() => {
+                    existing.copy_from_slice(value);
+                }
+                slot => {
+                    *slot = CacheEntry::Present(value.into());
+                }
+            },
+            Err(mut idx) => {
+                if self.entries.len() >= MAX_CACHE_ENTRIES {
+                    if let Some(removed) = self.evict_one() {
+                        if removed < idx {
+                            idx -= 1;
+                        }
                     }
                 }
-                CacheEntry::Missing => {
-                    *slot = CacheEntry::Present(value.to_vec());
-                }
+                self.entries
+                    .insert(idx, (key, CacheEntry::Present(value.into())));
             }
-            return;
         }
-        self.evict_if_full();
-        self.entries
-            .insert(key, CacheEntry::Present(value.to_vec()));
     }
 
     #[cold]
     #[inline(never)]
-    fn evict_if_full(&mut self) {
-        if self.entries.len() >= MAX_CACHE_ENTRIES {
-            let evict_key = self
-                .entries
-                .iter()
-                .find_map(|(&k, v)| matches!(v, CacheEntry::Missing).then_some(k))
-                .or_else(|| self.entries.keys().next_back().copied());
-            if let Some(k) = evict_key {
-                self.entries.remove(&k);
-            }
+    fn evict_one(&mut self) -> Option<usize> {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|(_, v)| matches!(v, CacheEntry::Missing))
+        {
+            self.entries.remove(pos);
+            Some(pos)
+        } else {
+            let last = self.entries.len().checked_sub(1)?;
+            self.entries.pop();
+            Some(last)
         }
     }
 }
@@ -182,8 +208,8 @@ impl NvStore for FfiNvStore {
             return mem.get(sys_id, item_id, sub_id);
         }
         let key = pack_key(sys_id, item_id, sub_id);
-        match self.cache.borrow().entries.get(&key) {
-            Some(CacheEntry::Present(v)) => return Some(v.clone()),
+        match self.cache.borrow().get(key) {
+            Some(CacheEntry::Present(v)) => return Some(v.to_vec()),
             Some(CacheEntry::Missing) => return None,
             None => {}
         }
@@ -230,9 +256,7 @@ impl NvStore for FfiNvStore {
         let complete = has_len_fn || (n as usize) < buf.len();
         buf.truncate(written);
         if complete && written <= MAX_CACHED_ITEM_BYTES {
-            self.cache
-                .borrow_mut()
-                .insert(key, CacheEntry::Present(buf.clone()));
+            self.cache.borrow_mut().insert_slice(key, &buf);
         }
         Some(buf)
     }
@@ -243,7 +267,7 @@ impl NvStore for FfiNvStore {
             return mem.get_into(sys_id, item_id, sub_id, out);
         }
         let key = pack_key(sys_id, item_id, sub_id);
-        match self.cache.borrow().entries.get(&key) {
+        match self.cache.borrow().get(key) {
             Some(CacheEntry::Present(v)) => {
                 let n = v.len().min(out.len());
                 out[..n].copy_from_slice(&v[..n]);
@@ -313,8 +337,8 @@ impl NvStore for FfiNvStore {
         };
         let key = pack_key(sys_id, item_id, sub_id);
         let cache = self.cache.get_mut();
-        if let Some(CacheEntry::Present(cached)) = cache.entries.get(&key) {
-            if cached.as_slice() == value {
+        if let Some(CacheEntry::Present(cached)) = cache.get(key) {
+            if &**cached == value {
                 return true;
             }
         }
@@ -333,11 +357,11 @@ impl NvStore for FfiNvStore {
             if value.len() <= MAX_CACHED_ITEM_BYTES {
                 cache.insert_slice(key, value);
             } else {
-                cache.entries.remove(&key);
+                cache.remove(key);
             }
             true
         } else {
-            cache.entries.remove(&key);
+            cache.remove(key);
             false
         }
     }
@@ -349,7 +373,7 @@ impl NvStore for FfiNvStore {
         }
         let key = pack_key(sys_id, item_id, sub_id);
         let cache = self.cache.get_mut();
-        if matches!(cache.entries.get(&key), Some(CacheEntry::Missing)) {
+        if matches!(cache.get(key), Some(CacheEntry::Missing)) {
             return false;
         }
         if let Some(del_fn) = self.vtable.del {
@@ -358,7 +382,7 @@ impl NvStore for FfiNvStore {
             if rc >= 0 {
                 cache.insert(key, CacheEntry::Missing);
             } else {
-                cache.entries.remove(&key);
+                cache.remove(key);
             }
             rc > 0
         } else {
@@ -376,7 +400,7 @@ impl NvStore for FfiNvStore {
             return mem.try_len(sys_id, item_id, sub_id);
         }
         let key = pack_key(sys_id, item_id, sub_id);
-        match self.cache.borrow().entries.get(&key) {
+        match self.cache.borrow().get(key) {
             Some(CacheEntry::Present(v)) => return Ok(Some(v.len())),
             Some(CacheEntry::Missing) => return Ok(None),
             None => {}
@@ -433,13 +457,17 @@ impl FfiNvStore {
                     return None;
                 }
                 let written = (m as usize).min(data.len());
-                data.truncate(written);
                 let copy_len = written.min(out.len());
                 out[..copy_len].copy_from_slice(&data[..copy_len]);
                 if written <= MAX_CACHED_ITEM_BYTES {
-                    self.cache
-                        .borrow_mut()
-                        .insert(key, CacheEntry::Present(data));
+                    if written == data.len() && written == data.capacity() {
+                        self.cache
+                            .borrow_mut()
+                            .insert(key, CacheEntry::Present(data.into_boxed_slice()));
+                    } else {
+                        self.cache.borrow_mut().insert_slice(key, &data[..written]);
+                        data.zeroize();
+                    }
                 } else {
                     data.zeroize();
                 }

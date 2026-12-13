@@ -19,7 +19,6 @@ mod spinel_af_bridge;
 mod znp_ingress;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::num::{NonZeroU64, NonZeroU8};
 
@@ -232,6 +231,103 @@ impl Drop for ZeroizedBytes {
     }
 }
 
+/// Compact sorted-vector map for small bounded tables (`<= 64` entries),
+/// eliminating `BTreeMap` monomorphization bloat and per-node heap slack on embedded targets.
+pub(crate) struct SmallMap<K, V>(Vec<(K, V)>);
+
+impl<K, V> Default for SmallMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, V> SmallMap<K, V> {
+    pub(crate) const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[inline]
+    pub(crate) fn iter(&self) -> core::slice::Iter<'_, (K, V)> {
+        self.0.iter()
+    }
+
+    #[inline]
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        self.0.iter_mut().map(|(k, v)| (&*k, v))
+    }
+
+    #[inline]
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    pub(crate) fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) {
+        self.0.retain_mut(|(k, v)| f(k, v));
+    }
+}
+
+impl<K: Ord, V> SmallMap<K, V> {
+    #[inline]
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
+        self.0.binary_search_by(|(k, _)| k.cmp(key)).is_ok()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        let idx = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    #[inline]
+    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let idx = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(&mut self.0[idx].1)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        match self.0.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(idx) => Some(core::mem::replace(&mut self.0[idx].1, value)),
+            Err(idx) => {
+                self.0.insert(idx, (key, value));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let idx = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(self.0.remove(idx).1)
+    }
+
+    pub(crate) fn get_or_insert_default(&mut self, key: K) -> &mut V
+    where
+        V: Default,
+    {
+        match self.0.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(idx) => &mut self.0[idx].1,
+            Err(idx) => {
+                self.0.insert(idx, (key, V::default()));
+                &mut self.0[idx].1
+            }
+        }
+    }
+}
+
 /// Complete onboard Zigbee 3.0 Network Co-Processor bridging Z-Stack 3.x.0 ZNP
 /// serial MT frames to OpenThread Multi-IID Spinel (`IID 1`) radio frames.
 pub struct ZigbeeNcp<N: NvStore> {
@@ -262,11 +358,11 @@ pub struct ZigbeeNcp<N: NvStore> {
     pending_channel_switch: Option<(NonZeroU8, u64)>,
     persisted_nwk_fc: u32,
     persisted_aps_fc: u32,
-    assoc_device_ieee: BTreeMap<u16, u64>,
-    group_members: BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: BTreeMap<u16, Vec<(u16, u8)>>,
+    assoc_device_ieee: SmallMap<u16, u64>,
+    group_members: SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: SmallMap<u16, Vec<(u16, u8)>>,
     non_ep1_overflowed: bool,
-    group_member_ieee: BTreeMap<u16, u64>,
+    group_member_ieee: SmallMap<u16, u64>,
     zdo_tsn: u8,
     init_nwk_fc: u32,
     init_aps_fc: u32,
@@ -348,11 +444,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
             pending_channel_switch: None,
             persisted_nwk_fc: 0,
             persisted_aps_fc: 0,
-            assoc_device_ieee: BTreeMap::new(),
-            group_members: BTreeMap::new(),
-            non_ep1_group_members: BTreeMap::new(),
+            assoc_device_ieee: SmallMap::new(),
+            group_members: SmallMap::new(),
+            non_ep1_group_members: SmallMap::new(),
             non_ep1_overflowed: false,
-            group_member_ieee: BTreeMap::new(),
+            group_member_ieee: SmallMap::new(),
             zdo_tsn: 1,
             init_nwk_fc: 1,
             init_aps_fc: 1,

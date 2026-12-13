@@ -5,7 +5,6 @@
 //! - `AF_INTER_PAN_CTL` channel switching.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
@@ -26,8 +25,8 @@ use crate::ncp::{
     parse_zcl_add_group_id, parse_zcl_on_off_state, parse_zcl_remove_group_id,
     push_pending_non_ack_af_confirm, push_spinel_tx_with_channel_into, push_znp_frame_with_into,
     record_pending_spinel_tx_into, register_group_member_ep_in, remove_from_all_groups_ep_in,
-    remove_from_group_ep_in, FrameQueue, PendingNonAckAfConfirm, PendingSpinelTxConfirm, ZigbeeNcp,
-    COORD_SHORT_ADDR, MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE,
+    remove_from_group_ep_in, FrameQueue, PendingNonAckAfConfirm, PendingSpinelTxConfirm, SmallMap,
+    ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE,
 };
 use crate::zstack_mt_swra198::mt_gp::{
     sniff_zcl_gp_commissioning_mode, sniff_zcl_gp_pairing, GpKeyEntry,
@@ -157,8 +156,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_send_af_data(
     host: Option<&mut ZigbeeHost>,
-    group_members: &mut BTreeMap<u16, Vec<u16>>,
-    non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
+    group_members: &mut SmallMap<u16, Vec<u16>>,
+    non_ep1_group_members: &mut SmallMap<u16, Vec<(u16, u8)>>,
     non_ep1_overflowed: &mut bool,
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,

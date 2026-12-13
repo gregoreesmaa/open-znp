@@ -273,6 +273,9 @@ impl<N: NvStore> ZnpServer<N> {
                             || self.zdo_callbacks.contains(&req.cluster_id)
                         {
                             self.zdo_callbacks.insert(req.cluster_id);
+                            if req.cluster_id == 0xFFFF {
+                                self.zdo_wildcard_cb = true;
+                            }
                             ZnpStatus::Success.as_u8()
                         } else {
                             ZnpStatus::MemError.as_u8()
@@ -286,6 +289,9 @@ impl<N: NvStore> ZnpServer<N> {
                 let status = match ZdoMsgCbRegisterReq::decode(frame.payload) {
                     Ok(req) => {
                         if self.zdo_callbacks.remove(&req.cluster_id) {
+                            if req.cluster_id == 0xFFFF {
+                                self.zdo_wildcard_cb = false;
+                            }
                             ZnpStatus::Success.as_u8()
                         } else {
                             ZnpStatus::Failure.as_u8()

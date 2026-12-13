@@ -15,17 +15,19 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::aps_zcl::{
     build_remove_device_aps_into, build_switch_key_aps, build_switch_key_aps_into,
-    build_transport_key_aps_into, decrypt_aps_command_payload_with_cipher_into, ApsDeliveryMode,
-    ApsHeader, ApsZclError, RemoveDeviceCommand, SwitchKeyCommand, TransportKeyCommand,
-    UpdateDeviceCommand, UpdateDeviceStatus, APS_CMD_REQUEST_KEY, APS_CMD_TUNNEL_DATA,
-    APS_CMD_UPDATE_DEVICE, APS_CMD_VERIFY_KEY,
+    build_transport_key_aps_into, decrypt_aps_command_payload_with_parsed_aux_cipher_into,
+    ApsDeliveryMode, ApsHeader, ApsZclError, RemoveDeviceCommand, SwitchKeyCommand,
+    TransportKeyCommand, UpdateDeviceCommand, UpdateDeviceStatus, APS_CMD_REQUEST_KEY,
+    APS_CMD_TUNNEL_DATA, APS_CMD_UPDATE_DEVICE, APS_CMD_VERIFY_KEY,
 };
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_DUP, DIAG_APS_CMD_ERR};
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_APS_FC,
     DEV_FLAG_HAS_NWK_FC,
 };
-use crate::nwk::{NwkError, NwkFrameControl, NwkHeader, ZigbeeKeyType, NWK_BROADCAST_RX_ON_IDLE};
+use crate::nwk::{
+    NwkAuxSecHeader, NwkError, NwkFrameControl, NwkHeader, ZigbeeKeyType, NWK_BROADCAST_RX_ON_IDLE,
+};
 
 /// Post-dispatch action for an APS-secured command's `incoming_aps_fc` (`05-3474-23` §4.4.1.2 Steps 4 & 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +271,7 @@ impl ZigbeeHost {
         was_relayed: bool,
         aps: &ApsHeader,
         aps_len: usize,
+        aps_aux: Option<(NwkAuxSecHeader, usize)>,
         nwk_payload: &[u8],
         auth_src_ieee: u64,
         auth_src_was_known: bool,
@@ -287,12 +290,14 @@ impl ZigbeeHost {
             PendingTclk,
             InitialJoinKey,
         }
-        if aps.security {
+        if let Some((aps_aux, aps_aux_len)) = aps_aux {
             let mut aps_dec_buf = Zeroizing::new([0u8; MAX_PSDU_LEN]);
             let (aps_fc, dec_len, key_source, has_custom_link_key) = match self
                 .decrypt_aps_with_device_key(
                     nwk_payload,
                     aps_len,
+                    &aps_aux,
+                    aps_aux_len,
                     aps_originator_ieee,
                     aps_dec_buf.as_mut_slice(),
                 ) {
@@ -303,9 +308,11 @@ impl ZigbeeHost {
                             |(_, expires_at_us, _)| *expires_at_us == 0 || now_us < *expires_at_us,
                         ) {
                         let pending_cipher = Aes128::new(pending_key);
-                        Some(decrypt_aps_command_payload_with_cipher_into(
+                        Some(decrypt_aps_command_payload_with_parsed_aux_cipher_into(
                             nwk_payload,
                             aps_len,
+                            &aps_aux,
+                            aps_aux_len,
                             &pending_cipher,
                             ZigbeeKeyType::DataKey,
                             Some(aps_originator_ieee),
@@ -341,9 +348,11 @@ impl ZigbeeHost {
                         let initial_fallback = if allow_initial_fallback {
                             let res = if let Some(ic_key) = ic_key {
                                 let ic_cipher = Aes128::new(ic_key);
-                                decrypt_aps_command_payload_with_cipher_into(
+                                decrypt_aps_command_payload_with_parsed_aux_cipher_into(
                                     nwk_payload,
                                     aps_len,
+                                    &aps_aux,
+                                    aps_aux_len,
                                     &ic_cipher,
                                     ZigbeeKeyType::DataKey,
                                     Some(aps_originator_ieee),
@@ -352,9 +361,11 @@ impl ZigbeeHost {
                             } else {
                                 let data_cipher =
                                     Aes128::new(&crate::aps_zcl::ZIGBEE_ALLIANCE_09_KEY);
-                                decrypt_aps_command_payload_with_cipher_into(
+                                decrypt_aps_command_payload_with_parsed_aux_cipher_into(
                                     nwk_payload,
                                     aps_len,
+                                    &aps_aux,
+                                    aps_aux_len,
                                     &data_cipher,
                                     ZigbeeKeyType::DataKey,
                                     Some(aps_originator_ieee),

@@ -786,54 +786,34 @@ impl ApsHeader {
 /// Build an APS Acknowledgment frame into `buf` (max 9 bytes) without heap allocation,
 /// returning the number of bytes written.
 pub fn build_aps_ack_into(received: &ApsHeader, buf: &mut [u8]) -> usize {
-    let ack = match received.frame_type {
+    match received.frame_type {
         ApsFrameType::Data => {
             let echo_unfrag_ext = received.extended_header
                 && received
                     .ext_hdr
                     .as_ref()
                     .is_some_and(|e| e.fragmentation == 0);
-            ApsHeader {
-                frame_type: ApsFrameType::Ack,
-                delivery_mode: ApsDeliveryMode::Unicast,
-                ack_format: false,
-                security: false,
-                ack_request: false,
-                extended_header: echo_unfrag_ext,
-                dst_endpoint: received.src_endpoint,
-                group_id: None,
-                cluster_id: received.cluster_id,
-                profile_id: received.profile_id,
-                src_endpoint: received.dst_endpoint,
-                aps_counter: received.aps_counter,
-                ext_hdr: if echo_unfrag_ext {
-                    Some(ApsExtendedHeader {
-                        fragmentation: 0,
-                        block_number: None,
-                        ack_bitfield: None,
-                    })
-                } else {
-                    None
-                },
+            let len = if echo_unfrag_ext { 9 } else { 8 };
+            assert!(buf.len() >= len, "ApsHeader::encode_into: buffer too small");
+            let out = &mut buf[..len];
+            out[0] = (ApsFrameType::Ack as u8) | (u8::from(echo_unfrag_ext) << 7);
+            out[1] = received.src_endpoint.unwrap_or(0);
+            out[2..4].copy_from_slice(&received.cluster_id.unwrap_or(0).to_le_bytes());
+            out[4..6].copy_from_slice(&received.profile_id.unwrap_or(PROFILE_HA).to_le_bytes());
+            out[6] = received.dst_endpoint.unwrap_or(0);
+            out[7] = received.aps_counter;
+            if echo_unfrag_ext {
+                out[8] = 0;
             }
+            len
         }
-        _ => ApsHeader {
-            frame_type: ApsFrameType::Ack,
-            delivery_mode: ApsDeliveryMode::Unicast,
-            ack_format: true,
-            security: false,
-            ack_request: false,
-            extended_header: false,
-            dst_endpoint: None,
-            group_id: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
-            aps_counter: received.aps_counter,
-            ext_hdr: None,
-        },
-    };
-    ack.encode_into(buf)
+        _ => {
+            assert!(buf.len() >= 2, "ApsHeader::encode_into: buffer too small");
+            buf[0] = (ApsFrameType::Ack as u8) | (1 << 4);
+            buf[1] = received.aps_counter;
+            2
+        }
+    }
 }
 
 /// Build an extended-header fragmented APS Acknowledgment frame into `buf` (max 11 bytes)
@@ -890,21 +870,22 @@ pub const MAX_APS_DUP_PER_SRC: usize = 8;
 
 const _: () = assert!(APS_DUP_CAP == 64);
 
-#[derive(Clone, Copy, Debug, Default)]
-struct ApsDupSlot {
-    src_addr: u16,
-    aps_counter: u8,
-    security: bool,
-    ts_us: u64,
+#[inline]
+const fn pack_aps_dup_key(src_addr: u16, aps_counter: u8, security: bool) -> u32 {
+    ((src_addr as u32) << 16) | ((aps_counter as u32) << 8) | (security as u32)
 }
 
 /// Fixed-capacity bounded APS duplicate rejection table keyed by `(src16, aps_counter, security)`
 /// with zero heap allocations (default TTL = [`APS_DUP_TTL_US`] = 8 s, Zigbee PRO §2.2.8.4.2).
+///
+/// Uses an SOA layout (`keys: [u32; 64]` + `ts_us: [u64; 64]`, 784 B vs 1,040 B AoS) so
+/// non-matching scans touch only the 256-byte packed key array and compare a single `u32`.
 #[derive(Clone, Debug)]
 pub struct ApsDupTable {
     ttl_us: u64,
     occupied_mask: u64,
-    slots: [ApsDupSlot; APS_DUP_CAP],
+    keys: [u32; APS_DUP_CAP],
+    ts_us: [u64; APS_DUP_CAP],
 }
 
 impl Default for ApsDupTable {
@@ -919,7 +900,8 @@ impl ApsDupTable {
         Self {
             ttl_us,
             occupied_mask: 0,
-            slots: [ApsDupSlot::default(); APS_DUP_CAP],
+            keys: [0u32; APS_DUP_CAP],
+            ts_us: [0u64; APS_DUP_CAP],
         }
     }
 
@@ -942,17 +924,15 @@ impl ApsDupTable {
         security: bool,
         now_us: u64,
     ) -> bool {
+        let needle = pack_aps_dup_key(src_addr, aps_counter, security);
         if self.occupied_mask == 0 {
-            self.slots[0] = ApsDupSlot {
-                src_addr,
-                aps_counter,
-                security,
-                ts_us: now_us,
-            };
+            self.keys[0] = needle;
+            self.ts_us[0] = now_us;
             self.occupied_mask = 1;
             return false;
         }
 
+        let src_hi = u32::from(src_addr);
         let mut oldest_idx = 0usize;
         let mut oldest_ts = u64::MAX;
         let mut src_count = 0usize;
@@ -963,23 +943,24 @@ impl ApsDupTable {
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            let slot = self.slots[i];
-            if now_us.saturating_sub(slot.ts_us) >= self.ttl_us {
+            let ts = self.ts_us[i];
+            if now_us.saturating_sub(ts) >= self.ttl_us {
                 self.occupied_mask &= !(1u64 << i);
                 continue;
             }
-            if slot.src_addr == src_addr {
-                if slot.aps_counter == aps_counter && slot.security == security {
+            let key = self.keys[i];
+            if (key >> 16) == src_hi {
+                if key == needle {
                     return true;
                 }
                 src_count += 1;
-                if slot.ts_us < src_oldest_ts {
-                    src_oldest_ts = slot.ts_us;
+                if ts < src_oldest_ts {
+                    src_oldest_ts = ts;
                     src_oldest_idx = i;
                 }
             }
-            if slot.ts_us < oldest_ts {
-                oldest_ts = slot.ts_us;
+            if ts < oldest_ts {
+                oldest_ts = ts;
                 oldest_idx = i;
             }
         }
@@ -991,12 +972,8 @@ impl ApsDupTable {
         } else {
             oldest_idx
         };
-        self.slots[target] = ApsDupSlot {
-            src_addr,
-            aps_counter,
-            security,
-            ts_us: now_us,
-        };
+        self.keys[target] = needle;
+        self.ts_us[target] = now_us;
         self.occupied_mask |= 1u64 << target;
         false
     }
@@ -1016,16 +993,12 @@ impl ApsDupTable {
         security: bool,
         now_us: u64,
     ) -> bool {
+        let needle = pack_aps_dup_key(src_addr, aps_counter, security);
         let mut mask = self.occupied_mask;
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            let slot = self.slots[i];
-            if slot.src_addr == src_addr
-                && slot.aps_counter == aps_counter
-                && slot.security == security
-                && now_us.saturating_sub(slot.ts_us) < self.ttl_us
-            {
+            if self.keys[i] == needle && now_us.saturating_sub(self.ts_us[i]) < self.ttl_us {
                 return true;
             }
         }
@@ -1034,11 +1007,12 @@ impl ApsDupTable {
 
     /// Remove all tracked entries for `src_addr` (e.g., when a device leaves or rejoins).
     pub fn remove_src(&mut self, src_addr: u16) {
+        let src_hi = u32::from(src_addr);
         let mut mask = self.occupied_mask;
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if self.slots[i].src_addr == src_addr {
+            if (self.keys[i] >> 16) == src_hi {
                 self.occupied_mask &= !(1u64 << i);
             }
         }
@@ -1683,7 +1657,7 @@ pub fn parse_transport_link_key_aps(
     Ok((aps_hdr, frame_counter, cmd))
 }
 
-fn decrypt_aps_command_payload_with_parsed_aux_cipher_into(
+pub(crate) fn decrypt_aps_command_payload_with_parsed_aux_cipher_into(
     full_aps_frame: &[u8],
     aps_hdr_len: usize,
     aux: &NwkAuxSecHeader,
@@ -4392,32 +4366,25 @@ pub fn build_zcl_read_attributes_response(
     out
 }
 
-/// Parse a ZCL `ReadAttributesResponse` (`0x01`) frame into `(ZclHeader, Vec<ReadAttributeStatusRecord>)`.
-pub fn parse_zcl_read_attributes_response(
-    bytes: &[u8],
-) -> Result<(ZclHeader, Vec<ReadAttributeStatusRecord>), ApsZclError> {
-    let (hdr, mut pos) = ZclHeader::parse(bytes)?;
-    if hdr.frame_type != ZclFrameType::Global {
-        return Err(ApsZclError::InvalidFrameControl);
-    }
-    if hdr.cmd_id != ZCL_CMD_READ_ATTRIBUTES_RESPONSE {
-        return Err(ApsZclError::InvalidCommand(hdr.cmd_id));
-    }
-    let mut records = Vec::with_capacity(((bytes.len() - pos) / 3).min(8));
-    while pos < bytes.len() {
-        if bytes.len() < pos + 3 {
+pub(crate) fn parse_zcl_read_attributes_response_body(
+    body: &[u8],
+) -> Result<Vec<ReadAttributeStatusRecord>, ApsZclError> {
+    let mut pos = 0usize;
+    let mut records = Vec::with_capacity((body.len() / 3).min(8));
+    while pos < body.len() {
+        if body.len() < pos + 3 {
             return Err(ApsZclError::TooShort);
         }
-        let attr_id = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
-        let status = bytes[pos + 2];
+        let attr_id = u16::from_le_bytes([body[pos], body[pos + 1]]);
+        let status = body[pos + 2];
         pos += 3;
         let value = if status == ZCL_STATUS_SUCCESS {
-            if bytes.len() < pos + 1 {
+            if body.len() < pos + 1 {
                 return Err(ApsZclError::TooShort);
             }
-            let data_type = bytes[pos];
+            let data_type = body[pos];
             pos += 1;
-            Some(parse_zcl_value(data_type, bytes, &mut pos)?)
+            Some(parse_zcl_value(data_type, body, &mut pos)?)
         } else {
             None
         };
@@ -4427,6 +4394,21 @@ pub fn parse_zcl_read_attributes_response(
             value,
         });
     }
+    Ok(records)
+}
+
+/// Parse a ZCL `ReadAttributesResponse` (`0x01`) frame into `(ZclHeader, Vec<ReadAttributeStatusRecord>)`.
+pub fn parse_zcl_read_attributes_response(
+    bytes: &[u8],
+) -> Result<(ZclHeader, Vec<ReadAttributeStatusRecord>), ApsZclError> {
+    let (hdr, pos) = ZclHeader::parse(bytes)?;
+    if hdr.frame_type != ZclFrameType::Global {
+        return Err(ApsZclError::InvalidFrameControl);
+    }
+    if hdr.cmd_id != ZCL_CMD_READ_ATTRIBUTES_RESPONSE {
+        return Err(ApsZclError::InvalidCommand(hdr.cmd_id));
+    }
+    let records = parse_zcl_read_attributes_response_body(&bytes[pos..])?;
     Ok((hdr, records))
 }
 
@@ -4628,28 +4610,36 @@ fn parse_zcl_value(data_type: u8, bytes: &[u8], pos: &mut usize) -> Result<ZclVa
     Ok(value)
 }
 
+pub(crate) fn parse_zcl_report_attributes_body(
+    body: &[u8],
+) -> Result<Vec<AttributeReport>, ApsZclError> {
+    let mut pos = 0usize;
+    let mut reports = Vec::with_capacity((body.len() / 4).min(8));
+    while pos < body.len() {
+        if body.len() < pos + 3 {
+            return Err(ApsZclError::TooShort);
+        }
+        let attr_id = u16::from_le_bytes([body[pos], body[pos + 1]]);
+        let data_type = body[pos + 2];
+        pos += 3;
+        let value = parse_zcl_value(data_type, body, &mut pos)?;
+        reports.push(AttributeReport { attr_id, value });
+    }
+    Ok(reports)
+}
+
 /// Parse a ZCL `ReportAttributes` (`0x0A`) frame into `(ZclHeader, Vec<AttributeReport>)`.
 pub fn parse_zcl_report_attributes(
     bytes: &[u8],
 ) -> Result<(ZclHeader, Vec<AttributeReport>), ApsZclError> {
-    let (hdr, mut pos) = ZclHeader::parse(bytes)?;
+    let (hdr, pos) = ZclHeader::parse(bytes)?;
     if hdr.frame_type != ZclFrameType::Global {
         return Err(ApsZclError::InvalidFrameControl);
     }
     if hdr.cmd_id != ZCL_CMD_REPORT_ATTRIBUTES {
         return Err(ApsZclError::InvalidCommand(hdr.cmd_id));
     }
-    let mut reports = Vec::with_capacity(((bytes.len() - pos) / 4).min(8));
-    while pos < bytes.len() {
-        if bytes.len() < pos + 3 {
-            return Err(ApsZclError::TooShort);
-        }
-        let attr_id = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
-        let data_type = bytes[pos + 2];
-        pos += 3;
-        let value = parse_zcl_value(data_type, bytes, &mut pos)?;
-        reports.push(AttributeReport { attr_id, value });
-    }
+    let reports = parse_zcl_report_attributes_body(&bytes[pos..])?;
     Ok((hdr, reports))
 }
 

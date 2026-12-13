@@ -33,7 +33,6 @@ use crate::aps_zcl::{
     AttributeReport, DeviceAnnce, ReadAttributeStatusRecord, UpdateDeviceCommand, APS_DUP_TTL_US,
     ZDO_CLUSTER_MGMT_PERMIT_JOINING_REQ,
 };
-use crate::fxhash::FxHashMap;
 use crate::nwk::{
     is_green_power_nwk_fcf, is_interpan_nwk_fcf, NeighborEntry, NeighborTable, NwkError,
     SourceRouteCache, ZigbeeBeaconPayload, MAX_END_DEVICE_CHILDREN, NWK_BROADCAST_ROUTERS,
@@ -644,6 +643,12 @@ impl Drop for PendingTunnelRetry {
     }
 }
 
+// All runtime tables in `ZigbeeHost`, `NeighborTable`, and `SourceRouteCache` now use
+// `SmallSortedMap` / sorted `Vec` (zero `BTreeMap` monomorphizations in `zigbee-host` runtime).
+// Type-level marker keeps `fxhash::FxHashMap` (outside this file's ownership) warning-free
+// with zero runtime or flash cost until `fxhash::FxHashMap` is removed.
+const _: Option<crate::fxhash::FxHashMap<(), ()>> = None;
+
 /// Compact sorted-`Vec` map for small/cold integer-keyed tables (`#![no_std]`, deterministic
 /// ascending key order, zero heap allocation when empty, eliminates per-type `BTreeMap` flash bloat).
 #[derive(Clone, Debug)]
@@ -682,6 +687,17 @@ impl<'a, K, V> SmallMapEntry<'a, K, V> {
             Self::Occupied { entries, idx } => &mut entries[idx].1,
             Self::Vacant { entries, idx, key } => {
                 entries.insert(idx, (key, V::default()));
+                &mut entries[idx].1
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn or_insert_with(self, f: impl FnOnce() -> V) -> &'a mut V {
+        match self {
+            Self::Occupied { entries, idx } => &mut entries[idx].1,
+            Self::Vacant { entries, idx, key } => {
+                entries.insert(idx, (key, f()));
                 &mut entries[idx].1
             }
         }
@@ -812,6 +828,17 @@ impl<'a, K, V> IntoIterator for &'a SmallSortedMap<K, V> {
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.entries.iter().map(|(k, v)| (k, v))
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a mut SmallSortedMap<K, V> {
+    type Item = (&'a K, &'a mut V);
+    type IntoIter =
+        core::iter::Map<core::slice::IterMut<'a, (K, V)>, fn(&'a mut (K, V)) -> (&'a K, &'a mut V)>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
     }
 }
 
@@ -1124,18 +1151,18 @@ pub struct ZigbeeHost {
     source_routes: SourceRouteCache,
     route_discovery: Box<RouteDiscoveryTable>,
     incoming_btt: zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt,
-    short_to_ieee: FxHashMap<u16, u64>,
-    devices: FxHashMap<u64, DeviceRecord>,
+    short_to_ieee: SmallSortedMap<u16, u64>,
+    devices: SmallSortedMap<u64, DeviceRecord>,
     sorted_export_ieees: Vec<u64>,
     sorted_link_key_ieees: Vec<u64>,
     sorted_direct_ed_entries: Vec<(u16, u16)>,
     export_order_dirty: bool,
     device_access_seq: u32,
     local_endpoints: Vec<LocalEndpointDesc>,
-    unsecured_rejoin_last_us: FxHashMap<u64, u64>,
+    unsecured_rejoin_last_us: SmallSortedMap<u64, u64>,
     unsecured_rejoin_window_start_us: u64,
     unsecured_rejoin_window_count: u8,
-    router_tc_rejoin_last_us: FxHashMap<u64, u64>,
+    router_tc_rejoin_last_us: SmallSortedMap<u64, u64>,
     router_tc_rejoin_window_start_us: u64,
     router_tc_rejoin_window_count: u8,
     denied_assoc_window_start_us: u64,
@@ -1147,8 +1174,8 @@ pub struct ZigbeeHost {
     addr_table_dirty: bool,
     rx_fc_dirty: bool,
     indirect_tx_queue: SmallSortedMap<u64, VecDeque<IndirectTxEntry>>,
-    rejoin_poll_aliases: FxHashMap<u16, u64>,
-    pending_rejoin_sleepy: FxHashMap<u64, u64>,
+    rejoin_poll_aliases: SmallSortedMap<u16, u64>,
+    pending_rejoin_sleepy: SmallSortedMap<u64, u64>,
     pending_tc_rejoin_fc_reset: SmallSortedMap<u64, PendingTcRejoinEntry>,
     next_indirect_tx_expiry_us: u64,
     next_child_aging_due_us: u64,
@@ -1171,7 +1198,7 @@ pub struct ZigbeeHost {
     child_keepalive_received: SmallSortedSet<u64>,
     current_end_device_children: u8,
     aged_out_children: Vec<u64>,
-    aged_out_leave_last_us: FxHashMap<u64, u64>,
+    aged_out_leave_last_us: SmallSortedMap<u64, u64>,
     aged_out_leave_window_start_us: u64,
     aged_out_leave_window_count: u8,
     next_router_short: u16,
@@ -1187,8 +1214,8 @@ pub struct ZigbeeHost {
     next_link_status_due_us: Option<u64>,
     last_beacon_tx_us: Option<u64>,
     last_orphan_realign_tx_us: Option<u64>,
-    orphan_realign_last_us: FxHashMap<u64, u64>,
-    addr_conflict_last_us: FxHashMap<u64, u64>,
+    orphan_realign_last_us: SmallSortedMap<u64, u64>,
+    addr_conflict_last_us: SmallSortedMap<u64, u64>,
     zdo_reply_window_start_us: u64,
     zdo_reply_window_count: u8,
     route_reply_window_start_us: u64,
@@ -1202,11 +1229,11 @@ pub struct ZigbeeHost {
     unassoc_req_key_window_count: u8,
     update_device_join_window_start_us: u64,
     update_device_join_window_count: u8,
-    update_device_join_last_us: FxHashMap<u64, u64>,
-    req_key_last_us: FxHashMap<u64, u64>,
+    update_device_join_last_us: SmallSortedMap<u64, u64>,
+    req_key_last_us: SmallSortedMap<u64, u64>,
     verify_key_fail_window_start_us: u64,
     verify_key_fail_window_count: u8,
-    verify_key_fail_last_us: FxHashMap<u64, u64>,
+    verify_key_fail_last_us: SmallSortedMap<u64, u64>,
     last_failover_mtorr_us: Option<u64>,
     next_mtorr_due_us: Option<u64>,
     last_tick_us: u64,
@@ -1296,18 +1323,18 @@ impl ZigbeeHost {
             source_routes: SourceRouteCache::new(),
             route_discovery: Self::new_boxed_route_discovery(),
             incoming_btt: zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt::new(),
-            short_to_ieee: FxHashMap::default(),
-            devices: FxHashMap::default(),
+            short_to_ieee: SmallSortedMap::new(),
+            devices: SmallSortedMap::new(),
             sorted_export_ieees: Vec::new(),
             sorted_link_key_ieees: Vec::new(),
             sorted_direct_ed_entries: Vec::new(),
             export_order_dirty: true,
             device_access_seq: 0,
             local_endpoints: Vec::new(),
-            unsecured_rejoin_last_us: FxHashMap::default(),
+            unsecured_rejoin_last_us: SmallSortedMap::new(),
             unsecured_rejoin_window_start_us: 0,
             unsecured_rejoin_window_count: 0,
-            router_tc_rejoin_last_us: FxHashMap::default(),
+            router_tc_rejoin_last_us: SmallSortedMap::new(),
             router_tc_rejoin_window_start_us: 0,
             router_tc_rejoin_window_count: 0,
             denied_assoc_window_start_us: 0,
@@ -1319,8 +1346,8 @@ impl ZigbeeHost {
             addr_table_dirty: false,
             rx_fc_dirty: false,
             indirect_tx_queue: SmallSortedMap::new(),
-            rejoin_poll_aliases: FxHashMap::default(),
-            pending_rejoin_sleepy: FxHashMap::default(),
+            rejoin_poll_aliases: SmallSortedMap::new(),
+            pending_rejoin_sleepy: SmallSortedMap::new(),
             pending_tc_rejoin_fc_reset: SmallSortedMap::new(),
             next_indirect_tx_expiry_us: u64::MAX,
             next_child_aging_due_us: 0,
@@ -1343,7 +1370,7 @@ impl ZigbeeHost {
             child_keepalive_received: SmallSortedSet::new(),
             current_end_device_children: 0,
             aged_out_children: Vec::new(),
-            aged_out_leave_last_us: FxHashMap::default(),
+            aged_out_leave_last_us: SmallSortedMap::new(),
             aged_out_leave_window_start_us: 0,
             aged_out_leave_window_count: 0,
             next_router_short: 0x1000,
@@ -1359,8 +1386,8 @@ impl ZigbeeHost {
             next_link_status_due_us: None,
             last_beacon_tx_us: None,
             last_orphan_realign_tx_us: None,
-            orphan_realign_last_us: FxHashMap::default(),
-            addr_conflict_last_us: FxHashMap::default(),
+            orphan_realign_last_us: SmallSortedMap::new(),
+            addr_conflict_last_us: SmallSortedMap::new(),
             zdo_reply_window_start_us: 0,
             zdo_reply_window_count: 0,
             route_reply_window_start_us: 0,
@@ -1374,11 +1401,11 @@ impl ZigbeeHost {
             unassoc_req_key_window_count: 0,
             update_device_join_window_start_us: 0,
             update_device_join_window_count: 0,
-            update_device_join_last_us: FxHashMap::default(),
-            req_key_last_us: FxHashMap::default(),
+            update_device_join_last_us: SmallSortedMap::new(),
+            req_key_last_us: SmallSortedMap::new(),
             verify_key_fail_window_start_us: 0,
             verify_key_fail_window_count: 0,
-            verify_key_fail_last_us: FxHashMap::default(),
+            verify_key_fail_last_us: SmallSortedMap::new(),
             last_failover_mtorr_us: None,
             next_mtorr_due_us: None,
             last_tick_us: 0,
@@ -1491,21 +1518,27 @@ impl ZigbeeHost {
         let seq = self.device_access_seq;
         if self.devices.len() < MAX_DEVICES {
             return match self.devices.entry(ieee) {
-                alloc::collections::btree_map::Entry::Occupied(occ) => {
-                    let rec = occ.into_mut();
+                SmallMapEntry::Occupied { entries, idx } => {
+                    let rec = &mut entries[idx].1;
                     rec.last_seen_seq = seq;
                     Some(rec)
                 }
-                alloc::collections::btree_map::Entry::Vacant(vac) => {
+                SmallMapEntry::Vacant { entries, idx, key } => {
                     self.export_order_dirty = true;
                     self.sorted_export_ieees.clear();
                     self.sorted_link_key_ieees.clear();
                     self.sorted_direct_ed_entries.clear();
-                    let rec = vac.insert(DeviceRecord {
-                        last_seen_seq: seq,
-                        ..DeviceRecord::default()
-                    });
-                    Some(rec)
+                    entries.insert(
+                        idx,
+                        (
+                            key,
+                            DeviceRecord {
+                                last_seen_seq: seq,
+                                ..DeviceRecord::default()
+                            },
+                        ),
+                    );
+                    Some(&mut entries[idx].1)
                 }
             };
         }

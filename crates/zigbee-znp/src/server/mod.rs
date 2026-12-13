@@ -327,6 +327,7 @@ pub struct ZnpServer<N: NvStore> {
     capabilities: u16,
     endpoints: BTreeMap<u8, AfEndpoint>,
     zdo_callbacks: BTreeSet<u16>,
+    zdo_wildcard_cb: bool,
     /// Sorted `(ieee_u64, short_addr)` pairs (binary-searched; avoids a separate
     /// `BTreeMap<u64, u16>` monomorphization and B-tree node heap overhead).
     addr_mgr: Vec<(u64, u16)>,
@@ -363,6 +364,7 @@ impl<N: NvStore> ZnpServer<N> {
             capabilities: mt_cap::DEFAULT,
             endpoints: BTreeMap::new(),
             zdo_callbacks: BTreeSet::new(),
+            zdo_wildcard_cb: false,
             addr_mgr: Vec::new(),
             use_external_addr_mgr: false,
             assoc_devices: Vec::new(),
@@ -620,7 +622,7 @@ impl<N: NvStore> ZnpServer<N> {
     /// (or wildcard `0xFFFF`).
     #[inline]
     pub fn has_zdo_callback(&self, cluster_id: u16) -> bool {
-        self.zdo_callbacks.contains(&cluster_id) || self.zdo_callbacks.contains(&0xFFFF)
+        self.zdo_wildcard_cb || self.zdo_callbacks.contains(&cluster_id)
     }
 
     /// Override the reported `SYS_VERSION` response.

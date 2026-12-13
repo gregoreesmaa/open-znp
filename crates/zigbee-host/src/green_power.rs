@@ -143,6 +143,7 @@ pub enum GpError {
 }
 
 impl core::fmt::Display for GpError {
+    #[cold]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::TooShort => f.write_str("GP frame too short"),
@@ -321,14 +322,8 @@ pub fn parse_gp_frame<'a>(
 
     let (src_id, src_ieee, endpoint, sec_frame_counter, mic, payload_slice) = match frame_type {
         GpFrameType::Maintenance => {
-            // Per ZGP 14-0563 §A.1.4.1: Maintenance GPDFs omit SrcID/Endpoint/SecFC/MIC
+            // Per ZGP 14-0563 §A.1.4.1: Maintenance GPDFs omit ExtNWKFCF/SrcID/Endpoint/SecFC/MIC
             // and are always unsecured, carrying only command_id + command_payload.
-            if !matches!(security_level, GpSecurityLevel::NoSecurity) {
-                return Err(GpError::InvalidSecurityLevel(security_level as u8));
-            }
-            if cur.is_empty() {
-                return Err(GpError::TooShort);
-            }
             (None, None, None, None, None, cur)
         }
         GpFrameType::Data => {
@@ -347,22 +342,12 @@ pub fn parse_gp_frame<'a>(
             };
 
             let (sec_frame_counter, mic, payload_slice) = match security_level {
-                GpSecurityLevel::NoSecurity => {
-                    if cur.is_empty() {
-                        return Err(GpError::TooShort);
-                    }
-                    (None, None, cur)
-                }
+                GpSecurityLevel::NoSecurity => (None, None, cur),
                 GpSecurityLevel::Full4ByteFc4ByteMic
                 | GpSecurityLevel::Encrypted4ByteFc4ByteMic => {
                     let (raw_fc, rest) = cur.split_first_chunk::<4>().ok_or(GpError::TooShort)?;
                     cur = rest;
-                    // Must contain at least 1 byte command_id + 4 bytes MIC.
-                    if cur.len() < 5 {
-                        return Err(GpError::TooShort);
-                    }
-                    let (body, mic_slice) = cur.split_at(cur.len() - 4);
-                    let mic_arr: [u8; 4] = [mic_slice[0], mic_slice[1], mic_slice[2], mic_slice[3]];
+                    let (body, &mic_arr) = cur.split_last_chunk::<4>().ok_or(GpError::TooShort)?;
                     (Some(u32::from_le_bytes(*raw_fc)), Some(mic_arr), body)
                 }
             };
@@ -603,40 +588,25 @@ pub fn encrypt_gp_frame_into(
         return Ok(body_end);
     };
 
-    match frame.security_level {
-        GpSecurityLevel::NoSecurity => Ok(body_end),
-        GpSecurityLevel::Full4ByteFc4ByteMic => {
-            let (aad, mic_rest) = out.split_at_mut(body_end);
-            if let Err(e) = ccm_star_encrypt(
-                key,
-                &nonce,
-                aad,
-                &mut [],
-                SecurityLevel::Mic32,
-                &mut mic_rest[..4],
-            ) {
-                out[..total_len].zeroize();
-                return Err(GpError::Crypto(e));
+    let out_frame = &mut out[..total_len];
+    let res = {
+        let (body_part, mic_out) = out_frame.split_at_mut(body_end);
+        let (aad, ct_buf, sec_level): (&[u8], &mut [u8], SecurityLevel) = match frame.security_level
+        {
+            GpSecurityLevel::NoSecurity => return Ok(body_end),
+            GpSecurityLevel::Full4ByteFc4ByteMic => (body_part, &mut [], SecurityLevel::Mic32),
+            GpSecurityLevel::Encrypted4ByteFc4ByteMic => {
+                let (aad, ct) = body_part.split_at_mut(hdr_len);
+                (aad, ct, SecurityLevel::EncMic32)
             }
-            Ok(total_len)
-        }
-        GpSecurityLevel::Encrypted4ByteFc4ByteMic => {
-            let (aad, rest) = out.split_at_mut(hdr_len);
-            let (ct_buf, mic_rest) = rest.split_at_mut(body_len);
-            if let Err(e) = ccm_star_encrypt(
-                key,
-                &nonce,
-                aad,
-                ct_buf,
-                SecurityLevel::EncMic32,
-                &mut mic_rest[..4],
-            ) {
-                out[..total_len].zeroize();
-                return Err(GpError::Crypto(e));
-            }
-            Ok(total_len)
-        }
+        };
+        ccm_star_encrypt(key, &nonce, aad, ct_buf, sec_level, mic_out)
+    };
+    if let Err(e) = res {
+        out_frame.zeroize();
+        return Err(GpError::Crypto(e));
     }
+    Ok(total_len)
 }
 
 /// Verify and/or decrypt a parsed Zigbee Green Power frame into `out`, returning the plaintext
@@ -651,97 +621,66 @@ pub fn decrypt_gp_frame_into(
     out: &mut [u8],
 ) -> Result<usize, GpError> {
     let body_len = 1 + frame.command_payload.len();
-    if out.len() < body_len {
-        return Err(GpError::BufferTooSmall);
-    }
+    let dst = out.get_mut(..body_len).ok_or(GpError::BufferTooSmall)?;
 
-    if matches!(frame.frame_type, GpFrameType::Maintenance) {
-        out[0] = frame.command_id;
-        out[1..body_len].copy_from_slice(frame.command_payload);
+    if matches!(frame.frame_type, GpFrameType::Maintenance)
+        || matches!(frame.security_level, GpSecurityLevel::NoSecurity)
+    {
+        dst[0] = frame.command_id;
+        dst[1..].copy_from_slice(frame.command_payload);
         return Ok(body_len);
     }
 
-    match frame.security_level {
-        GpSecurityLevel::NoSecurity => {
-            out[0] = frame.command_id;
-            out[1..body_len].copy_from_slice(frame.command_payload);
-            Ok(body_len)
-        }
-        GpSecurityLevel::Full4ByteFc4ByteMic => {
-            let fc = frame
-                .sec_frame_counter
-                .ok_or(GpError::MissingSecurityFrameCounter)?;
-            if fc == u32::MAX {
-                return Err(GpError::FrameCounterExhausted);
-            }
-            let mic = frame.mic.ok_or(GpError::MissingMic)?;
-            let expected_len = frame
-                .payload_offset
-                .checked_add(body_len)
-                .and_then(|n| n.checked_add(4))
-                .ok_or(GpError::TooShort)?;
-            if raw_nwk.len() < expected_len {
-                return Err(GpError::TooShort);
-            }
-
-            let nonce = build_gp_nonce(
-                frame.app_id,
-                frame.direction,
-                frame.src_id,
-                frame.src_ieee,
-                fc,
-            )?;
-            let aad = &raw_nwk[..frame.payload_offset + body_len];
-            if let Err(e) = ccm_star_decrypt(key, &nonce, aad, &mut [], &mic, SecurityLevel::Mic32)
-            {
-                out[..body_len].zeroize();
-                return Err(GpError::Crypto(e));
-            }
-
-            out[0] = frame.command_id;
-            out[1..body_len].copy_from_slice(frame.command_payload);
-            Ok(body_len)
-        }
-        GpSecurityLevel::Encrypted4ByteFc4ByteMic => {
-            let fc = frame
-                .sec_frame_counter
-                .ok_or(GpError::MissingSecurityFrameCounter)?;
-            if fc == u32::MAX {
-                return Err(GpError::FrameCounterExhausted);
-            }
-            let mic = frame.mic.ok_or(GpError::MissingMic)?;
-            let ct_end = frame
-                .payload_offset
-                .checked_add(body_len)
-                .ok_or(GpError::TooShort)?;
-            let expected_len = ct_end.checked_add(4).ok_or(GpError::TooShort)?;
-            if raw_nwk.len() < expected_len {
-                return Err(GpError::TooShort);
-            }
-
-            let nonce = build_gp_nonce(
-                frame.app_id,
-                frame.direction,
-                frame.src_id,
-                frame.src_ieee,
-                fc,
-            )?;
-            let aad = &raw_nwk[..frame.payload_offset];
-            out[..body_len].copy_from_slice(&raw_nwk[frame.payload_offset..ct_end]);
-            if let Err(e) = ccm_star_decrypt(
-                key,
-                &nonce,
-                aad,
-                &mut out[..body_len],
-                &mic,
-                SecurityLevel::EncMic32,
-            ) {
-                out[..body_len].zeroize();
-                return Err(GpError::Crypto(e));
-            }
-            Ok(body_len)
-        }
+    let fc = frame
+        .sec_frame_counter
+        .ok_or(GpError::MissingSecurityFrameCounter)?;
+    if fc == u32::MAX {
+        return Err(GpError::FrameCounterExhausted);
     }
+    let mic = frame.mic.ok_or(GpError::MissingMic)?;
+    let ct_end = frame
+        .payload_offset
+        .checked_add(body_len)
+        .ok_or(GpError::TooShort)?;
+    let expected_len = ct_end.checked_add(4).ok_or(GpError::TooShort)?;
+    if raw_nwk.len() < expected_len {
+        return Err(GpError::TooShort);
+    }
+
+    let nonce = build_gp_nonce(
+        frame.app_id,
+        frame.direction,
+        frame.src_id,
+        frame.src_ieee,
+        fc,
+    )?;
+
+    let is_encrypted = matches!(
+        frame.security_level,
+        GpSecurityLevel::Encrypted4ByteFc4ByteMic
+    );
+    let res = {
+        let (aad, ct_buf, sec_level): (&[u8], &mut [u8], SecurityLevel) = if is_encrypted {
+            dst.copy_from_slice(&raw_nwk[frame.payload_offset..ct_end]);
+            (
+                &raw_nwk[..frame.payload_offset],
+                &mut *dst,
+                SecurityLevel::EncMic32,
+            )
+        } else {
+            (&raw_nwk[..ct_end], &mut [], SecurityLevel::Mic32)
+        };
+        ccm_star_decrypt(key, &nonce, aad, ct_buf, &mic, sec_level)
+    };
+    if let Err(e) = res {
+        dst.zeroize();
+        return Err(GpError::Crypto(e));
+    }
+    if !is_encrypted {
+        dst[0] = frame.command_id;
+        dst[1..].copy_from_slice(frame.command_payload);
+    }
+    Ok(body_len)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -853,23 +792,39 @@ impl GpReplayTable {
             return Err(GpError::FrameCounterExhausted);
         }
         let ep = Self::normalize_endpoint(app_id, endpoint);
-        let mut first_free: Option<usize> = None;
-        let mut oldest_shared: Option<(usize, u64)> = None;
-        let mut oldest_any: Option<(usize, u64)> = None;
-        let mut exact_idx: Option<usize> = None;
-        let mut ieee_wildcard_max: Option<(usize, u32)> = None;
-        let mut ieee_any_max_fc: Option<u32> = None;
-        let mut ieee_any_individual = false;
-        let mut ieee_wildcard_individual = false;
-        let is_ieee_wildcard_ep = app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF);
+        let target = if self.count == 0 {
+            0
+        } else {
+            let mut first_free: Option<usize> = None;
+            let mut oldest_shared: Option<(usize, u64)> = None;
+            let mut oldest_any: Option<(usize, u64)> = None;
+            let mut exact_idx: Option<usize> = None;
+            let mut ieee_wildcard_max: Option<(usize, u32)> = None;
+            let mut ieee_any_max_fc: Option<u32> = None;
+            let mut ieee_any_individual = false;
+            let mut ieee_wildcard_individual = false;
+            let is_ieee_wildcard_ep = app_id == GpAppId::Ieee && matches!(ep, 0x00 | 0xFF);
+            let is_full = self.count == GP_REPLAY_CAP;
 
-        for (i, entry) in self.entries.iter().enumerate() {
-            if entry.occupied {
-                if entry.app_id == app_id && entry.device_id == device_id {
-                    if entry.endpoint == ep {
-                        exact_idx = Some(i);
-                    }
-                    if app_id == GpAppId::Ieee {
+            for (i, entry) in self.entries.iter_mut().enumerate() {
+                if entry.occupied {
+                    if entry.app_id == app_id && entry.device_id == device_id {
+                        if app_id == GpAppId::SrcId {
+                            if !is_individual && entry.is_individual {
+                                return Err(GpError::ReplayDetected);
+                            }
+                            if (!is_individual || entry.is_individual) && fc <= entry.last_fc {
+                                return Err(GpError::ReplayDetected);
+                            }
+                            self.seq = self.seq.wrapping_add(1);
+                            entry.last_fc = fc;
+                            entry.lru_seq = self.seq;
+                            entry.is_individual |= is_individual;
+                            return Ok(());
+                        }
+                        if entry.endpoint == ep {
+                            exact_idx = Some(i);
+                        }
                         if entry.is_individual {
                             ieee_any_individual = true;
                             if matches!(entry.endpoint, 0x00 | 0xFF) {
@@ -887,94 +842,85 @@ impl GpReplayTable {
                             }
                         }
                     }
+                    if is_full {
+                        if oldest_any.is_none_or(|(_, s)| entry.lru_seq < s) {
+                            oldest_any = Some((i, entry.lru_seq));
+                        }
+                        if !entry.is_individual
+                            && oldest_shared.is_none_or(|(_, s)| entry.lru_seq < s)
+                        {
+                            oldest_shared = Some((i, entry.lru_seq));
+                        }
+                    }
+                } else if first_free.is_none() {
+                    first_free = Some(i);
                 }
-                if oldest_any.is_none_or(|(_, s)| entry.lru_seq < s) {
-                    oldest_any = Some((i, entry.lru_seq));
-                }
-                if !entry.is_individual && oldest_shared.is_none_or(|(_, s)| entry.lru_seq < s) {
-                    oldest_shared = Some((i, entry.lru_seq));
-                }
-            } else if first_free.is_none() {
-                first_free = Some(i);
             }
-        }
 
-        if app_id == GpAppId::Ieee {
-            if is_ieee_wildcard_ep {
-                if !is_individual && ieee_any_individual {
-                    return Err(GpError::ReplayDetected);
-                }
-                if let Some(max_fc) = ieee_any_max_fc {
-                    if fc <= max_fc {
+            if app_id == GpAppId::Ieee {
+                if is_ieee_wildcard_ep {
+                    if !is_individual && ieee_any_individual {
                         return Err(GpError::ReplayDetected);
                     }
-                }
-                if let Some(idx) = exact_idx.or_else(|| ieee_wildcard_max.map(|(i, _)| i)) {
-                    if !is_individual && self.entries[idx].is_individual {
+                    if let Some(max_fc) = ieee_any_max_fc {
+                        if fc <= max_fc {
+                            return Err(GpError::ReplayDetected);
+                        }
+                    }
+                    if let Some(idx) = exact_idx.or_else(|| ieee_wildcard_max.map(|(i, _)| i)) {
+                        if !is_individual && self.entries[idx].is_individual {
+                            return Err(GpError::ReplayDetected);
+                        }
+                        self.seq = self.seq.wrapping_add(1);
+                        let entry = &mut self.entries[idx];
+                        entry.last_fc = fc;
+                        entry.lru_seq = self.seq;
+                        entry.is_individual |= is_individual;
+                        return Ok(());
+                    }
+                } else {
+                    if !is_individual && ieee_wildcard_individual {
                         return Err(GpError::ReplayDetected);
                     }
-                    self.seq = self.seq.wrapping_add(1);
-                    let entry = &mut self.entries[idx];
-                    entry.last_fc = fc;
-                    entry.lru_seq = self.seq;
-                    entry.is_individual |= is_individual;
-                    return Ok(());
+                    if let Some(idx) = exact_idx {
+                        if !is_individual && self.entries[idx].is_individual {
+                            return Err(GpError::ReplayDetected);
+                        }
+                        if (!is_individual || self.entries[idx].is_individual)
+                            && fc <= self.entries[idx].last_fc
+                        {
+                            return Err(GpError::ReplayDetected);
+                        }
+                    }
+                    if let Some((w_idx, w_fc)) = ieee_wildcard_max {
+                        if !is_individual && self.entries[w_idx].is_individual {
+                            return Err(GpError::ReplayDetected);
+                        }
+                        if fc <= w_fc {
+                            return Err(GpError::ReplayDetected);
+                        }
+                    }
+                    if let Some(idx) = exact_idx.or_else(|| ieee_wildcard_max.map(|(i, _)| i)) {
+                        self.seq = self.seq.wrapping_add(1);
+                        let entry = &mut self.entries[idx];
+                        entry.last_fc = fc;
+                        entry.lru_seq = self.seq;
+                        entry.is_individual |= is_individual;
+                        return Ok(());
+                    }
                 }
+            }
+
+            if let Some(idx) = first_free {
+                idx
+            } else if is_individual {
+                oldest_shared.or(oldest_any).map_or(0, |(idx, _)| idx)
+            } else if let Some((idx, _)) = oldest_shared {
+                idx
             } else {
-                if !is_individual && ieee_wildcard_individual {
-                    return Err(GpError::ReplayDetected);
-                }
-                if let Some(idx) = exact_idx {
-                    if !is_individual && self.entries[idx].is_individual {
-                        return Err(GpError::ReplayDetected);
-                    }
-                    if (!is_individual || self.entries[idx].is_individual)
-                        && fc <= self.entries[idx].last_fc
-                    {
-                        return Err(GpError::ReplayDetected);
-                    }
-                }
-                if let Some((w_idx, w_fc)) = ieee_wildcard_max {
-                    if !is_individual && self.entries[w_idx].is_individual {
-                        return Err(GpError::ReplayDetected);
-                    }
-                    if fc <= w_fc {
-                        return Err(GpError::ReplayDetected);
-                    }
-                }
-                if let Some(idx) = exact_idx.or_else(|| ieee_wildcard_max.map(|(i, _)| i)) {
-                    self.seq = self.seq.wrapping_add(1);
-                    let entry = &mut self.entries[idx];
-                    entry.last_fc = fc;
-                    entry.lru_seq = self.seq;
-                    entry.is_individual |= is_individual;
-                    return Ok(());
-                }
-            }
-        } else if let Some(idx) = exact_idx {
-            let entry = &mut self.entries[idx];
-            if !is_individual && entry.is_individual {
+                // All slots are pinned by individual-key entries; refuse shared-key eviction.
                 return Err(GpError::ReplayDetected);
             }
-            if (!is_individual || entry.is_individual) && fc <= entry.last_fc {
-                return Err(GpError::ReplayDetected);
-            }
-            self.seq = self.seq.wrapping_add(1);
-            entry.last_fc = fc;
-            entry.lru_seq = self.seq;
-            entry.is_individual |= is_individual;
-            return Ok(());
-        }
-
-        let target = if let Some(idx) = first_free {
-            idx
-        } else if is_individual {
-            oldest_shared.or(oldest_any).map_or(0, |(idx, _)| idx)
-        } else if let Some((idx, _)) = oldest_shared {
-            idx
-        } else {
-            // All slots are pinned by individual-key entries; refuse shared-key eviction.
-            return Err(GpError::ReplayDetected);
         };
         if !self.entries[target].occupied {
             self.count += 1;
@@ -1279,38 +1225,41 @@ impl GpDuplicateTable {
             GpAppId::SrcId => 0,
             GpAppId::Ieee => endpoint,
         };
-        let mut first_free: Option<usize> = None;
-        let mut oldest_idx = 0usize;
-        let mut oldest_seq = u64::MAX;
-        let mut matched_idx: Option<usize> = None;
+        let target = if self.count == 0 {
+            0
+        } else {
+            let mut first_free: Option<usize> = None;
+            let mut oldest_idx = 0usize;
+            let mut oldest_seq = u64::MAX;
+            let mut matched = false;
 
-        for (i, entry) in self.entries.iter_mut().enumerate() {
-            if entry.occupied && now_us >= entry.expires_at_us {
-                entry.occupied = false;
-                self.count -= 1;
-            }
-            if entry.occupied {
-                if entry.app_id == app_id
-                    && entry.device_id == device_id
-                    && entry.endpoint == ep
-                    && entry.mac_seq == mac_seq
-                {
-                    matched_idx = Some(i);
+            for (i, entry) in self.entries.iter_mut().enumerate() {
+                if entry.occupied && now_us >= entry.expires_at_us {
+                    entry.occupied = false;
+                    self.count -= 1;
                 }
-                if entry.lru_seq < oldest_seq {
-                    oldest_seq = entry.lru_seq;
-                    oldest_idx = i;
+                if entry.occupied {
+                    if entry.app_id == app_id
+                        && entry.device_id == device_id
+                        && entry.endpoint == ep
+                        && entry.mac_seq == mac_seq
+                    {
+                        matched = true;
+                    }
+                    if entry.lru_seq < oldest_seq {
+                        oldest_seq = entry.lru_seq;
+                        oldest_idx = i;
+                    }
+                } else if first_free.is_none() {
+                    first_free = Some(i);
                 }
-            } else if first_free.is_none() {
-                first_free = Some(i);
             }
-        }
 
-        if matched_idx.is_some() {
-            return true;
-        }
-
-        let target = first_free.unwrap_or(oldest_idx);
+            if matched {
+                return true;
+            }
+            first_free.unwrap_or(oldest_idx)
+        };
         if !self.entries[target].occupied {
             self.count += 1;
         }
