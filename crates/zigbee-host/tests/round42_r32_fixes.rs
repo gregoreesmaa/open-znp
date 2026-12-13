@@ -721,12 +721,24 @@ fn kk11_1_standard_secured_rejoin_rejects_router_and_verified_tclk_short_rebind(
         1,
         &aps_rtr,
     );
+    // PP7-4 (`05-3474-23` §4.7.3.2 & `SWRA198` §3.12.2.30): StandardSecuredRejoin for a router
+    // still in `neighbors` is now accepted so router short-address updates propagate.
     let ev_rtr = host.handle_spinel_rx(&rx_rtr, 200_000).unwrap();
-    assert_eq!(ev_rtr, HostEvent::IgnoredMacFrame(FrameType::Data));
+    assert_eq!(
+        ev_rtr,
+        HostEvent::UpdateDevice {
+            parent_short,
+            cmd: UpdateDeviceCommand {
+                device_ieee: rtr_ieee,
+                device_short: 0x3299,
+                status: UpdateDeviceStatus::StandardSecuredRejoin,
+            },
+        }
+    );
     assert_eq!(
         host.ieee_to_short(rtr_ieee),
-        Some(rtr_short),
-        "KK11-1: router neighbor must not be rebound by StandardSecuredRejoin"
+        Some(0x3299),
+        "PP7-4: router neighbor StandardSecuredRejoin updates short address"
     );
 
     // (b) Verified-TCLK device 0x3212.

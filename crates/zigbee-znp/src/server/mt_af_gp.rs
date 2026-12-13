@@ -51,6 +51,7 @@ impl<N: NvStore> ZnpServer<N> {
                     if self.interpan_endpoint == Some(req.endpoint) {
                         self.interpan_endpoint = None;
                     }
+                    self.groups.retain(|(ep, _, _)| *ep != req.endpoint);
                     let status = if self.endpoints.remove(&req.endpoint).is_some() {
                         ZnpStatus::Success.as_u8()
                     } else {

@@ -184,6 +184,31 @@ impl RouteDiscoveryTable {
         };
     }
 
+    /// Check whether a non-expired coordinator-originated discovery entry exists for
+    /// `(route_req_id, responder_addr)` without lowering `best_path_cost` (`PP4-1`).
+    pub(in crate::host) fn has_active_originated(
+        &mut self,
+        route_req_id: u8,
+        responder_addr: u16,
+        now_us: u64,
+    ) -> bool {
+        for entry in self.entries.iter_mut() {
+            if entry.occupied {
+                if now_us.saturating_sub(entry.updated_at_us) >= ROUTE_DISCOVERY_TTL_US {
+                    entry.occupied = false;
+                    continue;
+                }
+                if entry.src_addr == COORDINATOR_SHORT_ADDR
+                    && entry.route_req_id == route_req_id
+                    && entry.dst_addr == responder_addr
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Match an incoming Route Reply against a non-expired coordinator-originated discovery
     /// entry and accept only strictly lower `total_return_cost` (`05-3474-23` §3.6.4.5.2, `NN4-3`).
     pub(in crate::host) fn accept_reply(
@@ -759,20 +784,18 @@ impl ZigbeeHost {
             && reply.responder_addr != COORDINATOR_SHORT_ADDR
             && reply.responder_addr < 0xFFF8
         {
-            // NN4-3 / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
-            // coordinator-originated Route Discovery entry and strictly lower cumulative
-            // return path cost (`reply.path_cost` already includes the final hop cost).
-            if !self.route_discovery.accept_reply(
-                reply.route_req_id,
-                reply.responder_addr,
-                u16::from(reply.path_cost),
-                now_us,
-            ) {
-                return Ok(());
-            }
+            // PP4-1 (`05-3474-23` §3.6.4.5.2): Validate source-route hops and asymmetry
+            // BEFORE mutating `route_discovery.best_path_cost`, so a malformed or asymmetric
+            // Route Reply cannot poison discovery cost and block a subsequent valid reply.
+            let first_hop_asymmetric = self
+                .neighbors
+                .get(mac_hop)
+                .is_some_and(|n| n.outgoing_cost == 0);
+            let mut relays = [0u16; MAX_SOURCE_ROUTE_HOPS];
+            let mut count = 0usize;
+            let direct_zero_hop: bool;
             if let Some(sr) = nwk_header.source_route.as_ref() {
-                let mut relays = [0u16; MAX_SOURCE_ROUTE_HOPS];
-                let mut count = 0usize;
+                direct_zero_hop = false;
                 for &hop in sr.relays.iter().rev() {
                     if count >= MAX_SOURCE_ROUTE_HOPS {
                         return Ok(());
@@ -798,39 +821,54 @@ impl ZigbeeHost {
                     relays[count] = mac_hop;
                     count += 1;
                 }
-                if count > 0 {
-                    let first_hop_asymmetric = self
-                        .neighbors
-                        .get(mac_hop)
-                        .is_some_and(|n| n.outgoing_cost == 0);
-                    if first_hop_asymmetric {
-                        self.source_routes.insert_slice_backup_only(
-                            reply.responder_addr,
-                            &relays[..count],
-                            now_us,
-                        );
-                    } else {
-                        self.source_routes
-                            .insert_slice(reply.responder_addr, &relays[..count], now_us);
-                    }
+                if count == 0 {
+                    return Ok(());
                 }
             } else if mac_hop != COORDINATOR_SHORT_ADDR
                 && mac_hop < 0xFFF8
                 && mac_hop != reply.responder_addr
             {
-                let first_hop_asymmetric = self
-                    .neighbors
-                    .get(mac_hop)
-                    .is_some_and(|n| n.outgoing_cost == 0);
-                if first_hop_asymmetric {
-                    self.source_routes.insert_slice_backup_only(
-                        reply.responder_addr,
-                        &[mac_hop],
-                        now_us,
-                    );
+                direct_zero_hop = false;
+                relays[0] = mac_hop;
+                count = 1;
+            } else if mac_hop == reply.responder_addr && !first_hop_asymmetric {
+                // PP4-2: Direct 0-hop Route Reply from responder promotes `&[]` direct route.
+                direct_zero_hop = true;
+            } else {
+                return Ok(());
+            }
+
+            if first_hop_asymmetric {
+                if !self.route_discovery.has_active_originated(
+                    reply.route_req_id,
+                    reply.responder_addr,
+                    now_us,
+                ) {
+                    return Ok(());
+                }
+                self.source_routes.insert_slice_backup_only(
+                    reply.responder_addr,
+                    &relays[..count],
+                    now_us,
+                );
+            } else {
+                // NN4-3 / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
+                // coordinator-originated Route Discovery entry and strictly lower cumulative
+                // return path cost (`reply.path_cost` already includes the final hop cost).
+                if !self.route_discovery.accept_reply(
+                    reply.route_req_id,
+                    reply.responder_addr,
+                    u16::from(reply.path_cost),
+                    now_us,
+                ) {
+                    return Ok(());
+                }
+                if direct_zero_hop {
+                    self.source_routes
+                        .insert_slice(reply.responder_addr, &[], now_us);
                 } else {
                     self.source_routes
-                        .insert_slice(reply.responder_addr, &[mac_hop], now_us);
+                        .insert_slice(reply.responder_addr, &relays[..count], now_us);
                 }
             }
         }

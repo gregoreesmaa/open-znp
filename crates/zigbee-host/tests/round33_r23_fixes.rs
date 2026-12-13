@@ -24,7 +24,7 @@ use zigbee_host::nwk::{
     NWK_BROADCAST_ALL, NWK_BROADCAST_RX_ON_IDLE, NWK_CMD_LEAVE,
 };
 use zigbee_host::{
-    encrypt_nwk_frame, ApsHeader, HostError, HostEvent, NwkAuxSecHeader, NwkFrameControl,
+    encrypt_nwk_frame, ApsHeader, HostEvent, NwkAuxSecHeader, NwkFrameControl,
     NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_AT_CAPACITY,
     MAC_ASSOC_STATUS_SUCCESS, MAX_INDIRECT_TX_DEVICES, MAX_PENDING_JOIN_INDIRECT_DEVICES,
 };
@@ -1138,10 +1138,41 @@ fn r23_bb12_2_verified_tclk_leave_and_update_device_left_clear_transient_state()
         4,
         &vk_aps2,
     );
+    // PP7-2 (`05-3474-23` §4.4.7.2.3 & §4.4.8.1.3): After NWK Leave cleared the device's
+    // transient state, a NWK-only Verify-Key with an invalid hash returns `TclkVerifyFailed`
+    // and emits a rate-limited Confirm-Key(SECURITY_FAIL).
+    let fc_before = host.aps_frame_counter();
     assert_eq!(
-        host.handle_spinel_rx(&vk_rx2, 5_000),
-        Err(HostError::ApsZcl(
-            zigbee_host::aps_zcl::ApsZclError::SecurityNotEnabled
-        ))
+        host.handle_spinel_rx(&vk_rx2, 5_000).unwrap(),
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        }
     );
+    let fc_after = host.aps_frame_counter();
+    // Device still retains its verified TCLK on NWK Leave (Z11-3), so Confirm-Key is encrypted
+    // once; an immediate retry is rate-limited and burns zero additional APS FC.
+    assert!(fc_after <= fc_before + 1);
+    let mut vk_aps3 = ApsHeader::command(4, false, true).encode();
+    vk_aps3.extend_from_slice(&bad_vk);
+    let vk_rx3 = build_secured_nwk_rx_ex(
+        Addr::Short(dev_short),
+        Addr::Short(COORD_SHORT),
+        dev_short,
+        COORD_SHORT,
+        dev_ieee,
+        Some(dev_ieee),
+        NwkFrameType::Data,
+        false,
+        6,
+        5,
+        5,
+        &vk_aps3,
+    );
+    assert_eq!(
+        host.handle_spinel_rx(&vk_rx3, 6_000).unwrap(),
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        }
+    );
+    assert_eq!(host.aps_frame_counter(), fc_after);
 }

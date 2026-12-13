@@ -260,12 +260,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             raw.zeroize();
                             if let (Some(snap), Some(host)) = (decoded, self.host.as_ref()) {
                                 let cfg = host.config();
-                                if snap.ext_addr == cfg.ext_addr
-                                    && snap.pan_id == cfg.pan_id
-                                    && snap.extended_pan_id == cfg.extended_pan_id
-                                    && bool::from(snap.network_key.ct_eq(&cfg.network_key))
-                                {
-                                    (snap.outgoing_nwk_fc, snap.outgoing_aps_fc)
+                                if snap.ext_addr == cfg.ext_addr {
+                                    let snap_nwk_fc =
+                                        if bool::from(snap.network_key.ct_eq(&cfg.network_key)) {
+                                            snap.outgoing_nwk_fc
+                                        } else {
+                                            0
+                                        };
+                                    (snap_nwk_fc, snap.outgoing_aps_fc)
                                 } else {
                                     (0, 0)
                                 }

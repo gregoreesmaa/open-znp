@@ -547,6 +547,14 @@ impl ZigbeeHost {
         *self.device_link_key_ref(device_ieee)
     }
 
+    /// Return `true` if `device_ieee` has a verified unique Trust Center Link Key in `devices`.
+    pub fn has_verified_tclk(&self, device_ieee: u64) -> bool {
+        self.devices
+            .get(&device_ieee)
+            .and_then(|r| r.link_key)
+            .is_some()
+    }
+
     /// Return the initial join link key for `device_ieee`: its registered install-code key
     /// if present, otherwise [`ZIGBEE_ALLIANCE_09_KEY`]. Used for `Transport-Key(NWK)` on
     /// MAC Association so factory-reset Zigbee 3.0 devices can re-pair while keeping their
@@ -764,7 +772,7 @@ impl ZigbeeHost {
                 }
             }
         }
-        if verified {
+        if verified && (promote_pending || aps_secured) {
             self.clear_aged_out_child(cmd.src_ieee);
             let pending_join = self.pending_join_timeouts.remove(&cmd.src_ieee);
             if let Some(pjt) = pending_join {
@@ -934,12 +942,9 @@ impl ZigbeeHost {
             dst_ieee: cmd.src_ieee,
         };
         let aps_cnt = self.shaper.alloc_aps_counter();
-        let has_pending_key = self.has_active_pending_tclk(cmd.src_ieee, now_us);
-        let encrypt_confirm = verified
-            || has_pending_key
-            || (aps_secured
-                && (self.devices.contains_key(&cmd.src_ieee)
-                    || self.install_code_keys.contains_key(&cmd.src_ieee)));
+        let has_key_entry = self.device_custom_link_key_ref(cmd.src_ieee).is_some()
+            || self.has_active_pending_tclk(cmd.src_ieee, now_us);
+        let encrypt_confirm = cmd.key_type == REQUEST_KEY_TYPE_TC_LINK_KEY && has_key_entry;
         let aps_bytes = if encrypt_confirm {
             if verified {
                 let prev_ts = self
@@ -1340,35 +1345,6 @@ impl ZigbeeHost {
         // possession via HMAC-AES-MMO(TCLK, 0x03).
         let verify = VerifyKeyCommand::parse(cmd_payload)?;
         let had_pending = self.has_active_pending_tclk(verify.src_ieee, now_us);
-        let in_grace_window = self.last_confirm_keys.iter().any(|&(s, _, ts)| {
-            s == src_addr && now_us.saturating_sub(ts) <= crate::host::VERIFY_KEY_RETRY_GRACE_US
-        });
-        if !aps.security && !had_pending && !in_grace_window {
-            // 05-3474-23 Table 4-7 & §4.4.7.2.3 Steps 6–10: Verify-Key is sent with NWK
-            // security only (`aps.security == false`), including by already-verified
-            // devices re-verifying their TCLK after the retry grace window has expired.
-            // Allow processing when the payload authenticates possession of the device's
-            // active link key (or install-code key) in constant time; reject unsolicited
-            // or invalid-hash frames before allocating any APS frame counter.
-            let valid_existing_key_hash = verify.key_type == REQUEST_KEY_TYPE_TC_LINK_KEY
-                && verify.src_ieee == aps_originator_ieee
-                && self
-                    .device_custom_link_key_ref(verify.src_ieee)
-                    .is_some_and(|key| {
-                        let expected = Zeroizing::new(derive_key_verify_hash(key));
-                        bool::from(expected.ct_eq(&verify.initiator_hash))
-                    });
-            if !valid_existing_key_hash {
-                self.record_tclk_diag(
-                    DIAG_VERIFY_KEY_FAIL,
-                    3,
-                    src_addr,
-                    u16::from(aps.aps_counter),
-                    now_us,
-                );
-                return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
-            }
-        }
         self.clear_pending_tunnel_retry(aps_originator_ieee);
         if verify.src_ieee != aps_originator_ieee {
             self.record_tclk_diag(

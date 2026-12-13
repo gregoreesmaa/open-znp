@@ -67,6 +67,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 status,
             } => {
                 if *status == MAC_ASSOC_STATUS_SUCCESS {
+                    self.remove_from_all_groups(*assigned_short);
                     // Defense-in-depth: never send Transport-Key encrypted with the default
                     // ZigBeeAlliance09 key when bdbJoinUsesInstallCodeKey is active.
                     let refused_missing_ic = self.host.as_ref().is_some_and(|host| {
@@ -142,6 +143,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
             HostEvent::UpdateDevice { parent_short, cmd } => {
                 if cmd.status != UpdateDeviceStatus::DeviceLeft {
+                    if cmd.status == UpdateDeviceStatus::StandardUnsecuredJoin
+                        && !self
+                            .host
+                            .as_ref()
+                            .is_some_and(|h| h.has_verified_tclk(cmd.device_ieee))
+                    {
+                        self.remove_from_all_groups(cmd.device_short);
+                    }
                     if self
                         .host
                         .as_ref()

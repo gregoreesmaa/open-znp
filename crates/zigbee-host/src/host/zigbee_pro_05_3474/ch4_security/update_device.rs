@@ -348,17 +348,9 @@ impl ZigbeeHost {
                 {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
-                let known_short = self.ieee_to_short(upd.device_ieee);
-                if known_short.is_some_and(|s| {
-                    self.neighbors
-                        .get(s)
-                        .is_some_and(|n| n.device_type == crate::nwk::DeviceType::Router)
-                }) {
-                    return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
-                }
-                // NN10-1 (`05-3474-23` §4.7.3.2): Allow StandardSecuredRejoin to update
-                // `short_to_ieee` and seed fallback source routes even when `old != device_short`
-                // or from legacy HA 1.2 routers (`!originator_has_unique_key`), while preserving
+                // NN10-1 / PP7-4 (`05-3474-23` §4.7.3.2 & `SWRA198` §3.12.2.30): Allow
+                // StandardSecuredRejoin (including for routers still in `self.neighbors`) to
+                // update `short_to_ieee` and seed fallback source routes while preserving
                 // verified `link_key`/FCs and never displacing another verified-TCLK device.
                 if upd.device_short != COORDINATOR_SHORT_ADDR && upd.device_short < 0xFFF8 {
                     if let Some(&existing_ieee) = self.short_to_ieee.get(&upd.device_short) {
@@ -519,7 +511,7 @@ impl ZigbeeHost {
                     }
                     self.prev_nwk_incoming_fc.remove(&upd.device_ieee);
                     self.aps_dup_table.remove_src(upd.device_short);
-                    self.shaper.purge_device(upd.device_short);
+                    self.shaper.purge_device_queues_keep_groups(upd.device_short);
                 }
                 if !has_unique_key && !is_known_well_known {
                     self.record_pending_join_timeout(

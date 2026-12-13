@@ -141,7 +141,10 @@ impl ZigbeeHost {
             Addr::Extended(e) => e == device_ieee,
             Addr::None => false,
         };
-        if nwk_header.dst_addr != COORDINATOR_SHORT_ADDR || !is_direct_hop {
+        if nwk_header.dst_addr != COORDINATOR_SHORT_ADDR
+            || nwk_header.frame_ctrl.multicast
+            || !is_direct_hop
+        {
             return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
         }
         // Per-IEEE cooldown (5 s open, 15 s closed) and global rate limit (4/s open, 2/s closed)
@@ -559,7 +562,11 @@ impl ZigbeeHost {
             Addr::Extended(e) => e == device_ieee,
             Addr::None => false,
         };
-        if !is_direct_hop || device_ieee != auth_src_ieee {
+        if nwk_header.dst_addr != COORDINATOR_SHORT_ADDR
+            || nwk_header.frame_ctrl.multicast
+            || !is_direct_hop
+            || device_ieee != auth_src_ieee
+        {
             return Ok((HostEvent::NwkCommand { src_addr, cmd_id }, None));
         }
         let is_ffd = req.is_ffd();

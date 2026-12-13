@@ -170,7 +170,8 @@ impl StormShaper {
 
 
     /// Purge all buffered, in-flight, coalescing, verification, and cached-state entries
-    /// associated with `short_addr` (e.g., when a device leaves or its short address is reassigned).
+    /// associated with `short_addr` (e.g., when a device leaves or its short address is reassigned),
+    /// including removing `short_addr` from all registered groups.
     pub fn purge_device(&mut self, short_addr: u16) {
         if let Some(gids) = self.member_to_groups.remove(&short_addr) {
             for &gid in gids.as_slice() {
@@ -186,6 +187,14 @@ impl StormShaper {
                 }
             }
         }
+        self.purge_device_queues_keep_groups(short_addr);
+    }
+
+    /// Purge all buffered, in-flight, coalescing, verification, and cached-state entries
+    /// associated with `short_addr` while preserving `groups`/`member_to_groups` membership
+    /// (e.g., on Trust Center Rejoin so `ZigbeeNcp::group_members` and `StormShaper::groups`
+    /// stay in sync).
+    pub fn purge_device_queues_keep_groups(&mut self, short_addr: u16) {
         self.known_light_states.remove(&short_addr);
         self.pending_on_off.remove(short_addr);
         if !self.pending_zcl.is_empty() {

@@ -162,18 +162,20 @@ impl ZigbeeHost {
         if target_nwk != COORDINATOR_SHORT_ADDR {
             return (0, page, 0);
         }
-        // `NeighborTable` is `BTreeMap`-backed (`FxHashMap<u16, NeighborEntry>`), so
-        // `self.neighbors.iter()` yields entries in strictly ascending `short_addr` order.
+        // Sort EndDevice neighbor short addresses ascending on the stack for deterministic
+        // pagination (`NeighborTable` is `FxHashMap`-backed, so iteration order is unsorted).
+        let mut sorted = [0u16; crate::nwk::MAX_NEIGHBORS];
+        let mut total = 0usize;
+        for n in self.neighbors.iter() {
+            if n.device_type == DeviceType::EndDevice && total < sorted.len() {
+                sorted[total] = n.short_addr;
+                total += 1;
+            }
+        }
+        sorted[..total].sort_unstable();
         let start = usize::from(start_index);
         let mut count = 0usize;
-        for short in self
-            .neighbors
-            .iter()
-            .filter(|n| n.device_type == DeviceType::EndDevice)
-            .map(|n| n.short_addr)
-            .skip(start)
-            .take(page.len())
-        {
+        for &short in sorted[..total].iter().skip(start).take(page.len()) {
             page[count] = short;
             count += 1;
         }

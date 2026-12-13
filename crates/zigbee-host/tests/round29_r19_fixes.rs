@@ -22,7 +22,7 @@ use zigbee_host::nwk::{
     NWK_CMD_ROUTE_RECORD, NWK_PASSIVE_ACK_TIMEOUT_US,
 };
 use zigbee_host::{
-    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, ApsZclError, HostError, HostEvent,
+    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, HostError, HostEvent,
     NwkAuxSecHeader, NwkError, NwkFrameControl, NwkFrameType, NwkHeader, ZigbeeHost,
     ZigbeeHostConfig, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_SUCCESS,
 };
@@ -1001,16 +1001,81 @@ fn r19_x11_5_unsecured_verify_key_gated_and_no_aps_fc_burn() {
         1,
         &aps,
     );
-    let err = host.handle_spinel_rx(&rx, 100_000).unwrap_err();
+    // PP7-2 (`05-3474-23` §4.4.7.2.3 & §4.4.8.1.3): NWK-only Verify-Key with bad hash from a
+    // device with a key entry emits rate-limited Confirm-Key(SECURITY_FAIL); rapid repeat is
+    // rate-limited (0 extra APS FC burn), and a device without a key entry burns 0 APS FC.
+    let ev = host.handle_spinel_rx(&rx, 100_000).unwrap();
     assert_eq!(
-        err,
-        HostError::ApsZcl(ApsZclError::SecurityNotEnabled),
-        "X11-5: unsolicited NWK-only Verify-Key must be rejected"
+        ev,
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        },
+        "PP7-2: NWK-only Verify-Key with bad hash must emit TclkVerifyFailed"
+    );
+    let fc_after_first = host.aps_frame_counter();
+    assert_eq!(fc_after_first, fc_before + 1);
+    let _ = host.tick(100_000);
+    // Immediate repeat within cooldown is rate-limited and burns zero additional APS FC.
+    let mut aps2 = ApsHeader::command(2, false, false).encode();
+    aps2.extend_from_slice(&verify.encode());
+    let rx2 = build_secured_nwk_rx(
+        Addr::Short(dev_short),
+        Addr::Short(COORD_SHORT),
+        dev_short,
+        COORD_SHORT,
+        dev_ieee,
+        None,
+        NwkFrameType::Data,
+        2,
+        2,
+        2,
+        &aps2,
+    );
+    assert_eq!(
+        host.handle_spinel_rx(&rx2, 200_000).unwrap(),
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        }
     );
     assert_eq!(
         host.aps_frame_counter(),
-        fc_before,
-        "X11-5: rejected unsecured Verify-Key must not burn aps_frame_counter"
+        fc_after_first,
+        "PP7-2: rate-limited Verify-Key failure must burn zero additional aps_frame_counter"
+    );
+    // Device with NO key entry burns zero APS FC on NWK-only Verify-Key failure.
+    let nokey_short = 0x3199u16;
+    let nokey_ieee = 0x0015_8D00_3199_0001u64;
+    host.import_backup_device(nokey_short, nokey_ieee, None);
+    let verify_nokey = VerifyKeyCommand {
+        key_type: REQUEST_KEY_TYPE_TC_LINK_KEY,
+        src_ieee: nokey_ieee,
+        initiator_hash: [0x00u8; 16],
+    };
+    let mut aps_nk = ApsHeader::command(1, false, false).encode();
+    aps_nk.extend_from_slice(&verify_nokey.encode());
+    let rx_nk = build_secured_nwk_rx(
+        Addr::Short(nokey_short),
+        Addr::Short(COORD_SHORT),
+        nokey_short,
+        COORD_SHORT,
+        nokey_ieee,
+        None,
+        NwkFrameType::Data,
+        1,
+        1,
+        1,
+        &aps_nk,
+    );
+    assert_eq!(
+        host.handle_spinel_rx(&rx_nk, 300_000).unwrap(),
+        HostEvent::TclkVerifyFailed {
+            device_ieee: nokey_ieee,
+        }
+    );
+    assert_eq!(
+        host.aps_frame_counter(),
+        fc_after_first,
+        "PP7-2: unencrypted Confirm-Key without key entry must burn zero aps_frame_counter"
     );
 }
 

@@ -656,14 +656,20 @@ impl ZigbeeHost {
                         .filter(|&s| s != COORDINATOR_SHORT_ADDR && s < 0xFFF8);
                     let mut child_state_changed = self.remove_end_device_child(device_ieee);
                     self.clear_aged_out_child(device_ieee);
+                    self.pending_join_timeouts.remove(&device_ieee);
                     self.pending_rejoin_sleepy.remove(&device_ieee);
                     self.clear_indirect_tx_and_aliases(device_ieee);
                     if let Some(s) = short_addr {
                         self.neighbors.remove(s);
                         self.neighbor_link_costs.remove(&s);
-                        self.source_routes.remove(s);
+                        self.source_routes.invalidate_addr(s);
+                        self.shaper.purge_device(s);
+                        self.pending_tclk_cmd_retries.retain(|r| r.src_short != s);
+                        self.clear_aps_frag_slots_for(s, Some(device_ieee));
                         child_state_changed |= self.sleepy_neighbors.remove(&s);
                         child_state_changed |= self.end_device_timeouts.remove(&s).is_some();
+                    } else {
+                        self.clear_aps_frag_slots_for(0xFFFF, Some(device_ieee));
                     }
                     if child_state_changed {
                         self.addr_table_dirty = true;

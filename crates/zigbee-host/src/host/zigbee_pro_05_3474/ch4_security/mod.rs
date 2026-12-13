@@ -738,25 +738,9 @@ impl ZigbeeHost {
                 }
                 let upd = UpdateDeviceCommand::parse(cmd_payload)?;
                 // Zigbee PRO `05-3474-23` §4.4.1.3 Table 4-7 (p. 429) & §4.4.1.4 (p. 430):
-                // Accept APS-encrypted Update-Device from routers using either a unique TCLK
-                // or the well-known `ZigBeeAlliance09` key in mixed Zigbee 3.0 + HA 1.2 meshes;
-                // still require `aps.security == true` for DeviceLeft or children with custom keys.
-                if (upd.status == UpdateDeviceStatus::DeviceLeft
-                    || self.device_custom_link_key_ref(upd.device_ieee).is_some())
-                    && !aps.security
-                {
-                    return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
-                }
-                if upd.status == UpdateDeviceStatus::DeviceLeft
-                    && self
-                        .devices
-                        .get(&upd.device_ieee)
-                        .and_then(|r| r.link_key)
-                        .is_some()
-                    && !originator_has_unique_key
-                {
-                    return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
-                }
+                // Accept APS-encrypted or NWK-secured Update-Device from Global Link Key
+                // (HA 1.2) routers even for Z3.0 children; `originator_has_unique_key => aps.security`
+                // is enforced above and `update_device.rs` preserves verified TCLKs/FCs.
                 let upd_status = upd.status;
                 let event = self.handle_update_device_inner(
                     src_addr,

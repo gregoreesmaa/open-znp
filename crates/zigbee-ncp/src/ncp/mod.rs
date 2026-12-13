@@ -430,7 +430,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.decoder.reset();
         self.znp_tx.clear();
         self.pending_af_confirms.clear();
-        self.pending_spinel_tx.clear();
+        for (_, entry) in &mut self.pending_spinel_tx {
+            entry.af_confirm = None;
+        }
         self.pending_non_ack_af_confirms.clear();
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();

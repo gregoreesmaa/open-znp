@@ -560,10 +560,15 @@ fn spec_4_4_9_2_update_device_from_well_known_key_router_accepted() {
         4,
         &aps4,
     );
-    // S11-5: Well-known-key router CANNOT evict a TCLK-provisioned device via Update-Device(DeviceLeft).
+    // PP7-3 (`05-3474-23` Table 4-7): Well-known-key router's Update-Device(DeviceLeft) is
+    // accepted while `update_device.rs` preserves the verified-TCLK child's binding and TCLK.
     assert_eq!(
-        host.handle_spinel_rx(&rx4, 4_000),
-        Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled))
+        host.handle_spinel_rx(&rx4, 4_000).unwrap(),
+        HostEvent::DeviceLeft {
+            short_addr: tclk_child_short,
+            ieee: tclk_child_ieee,
+            rejoin: false,
+        }
     );
     assert_eq!(host.short_to_ieee(tclk_child_short), Some(tclk_child_ieee));
 }

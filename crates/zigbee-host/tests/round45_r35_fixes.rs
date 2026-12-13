@@ -13,7 +13,7 @@ use ieee802154_core::spinel::{
 };
 use zigbee_host::aps_zcl::{
     build_node_desc_req, build_zcl_on_off, decrypt_aps_command_payload, derive_key_verify_hash,
-    ApsDeliveryMode, ApsHeader, ApsZclError, ConfirmKeyCommand, DeviceAnnce, OnOffCmd,
+    ApsDeliveryMode, ApsHeader, ConfirmKeyCommand, DeviceAnnce, OnOffCmd,
     UpdateDeviceCommand, UpdateDeviceStatus, VerifyKeyCommand, APS_STATUS_SUCCESS, CLUSTER_ON_OFF,
     PROFILE_HA, REQUEST_KEY_TYPE_TC_LINK_KEY, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ,
     ZIGBEE_ALLIANCE_09_KEY,
@@ -27,7 +27,7 @@ use zigbee_host::nwk::{
     NWK_BROADCAST_RX_ON_IDLE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
 };
 use zigbee_host::storm_shaper::{BroadcastTx, StormShaper, StormShaperConfig};
-use zigbee_host::{HostError, HostEvent, ZigbeeHost, ZigbeeHostConfig};
+use zigbee_host::{HostEvent, ZigbeeHost, ZigbeeHostConfig};
 
 const COORD_SHORT: u16 = 0x0000;
 const COORD_IEEE: u64 = 0x0012_4B00_4535_0001;
@@ -863,7 +863,8 @@ fn pr5_1_verified_key_nwk_only_verify_key_succeeds_and_invalid_hash_rejected() {
     let dev_tclk = [0xA5u8; 16];
     host.import_backup_device(dev_short, dev_ieee, Some(dev_tclk));
 
-    // 1. Invalid hash on NWK-only Verify-Key -> rejected with SecurityNotEnabled & zero FC burn.
+    // 1. PP7-2 (`05-3474-23` §4.4.7.2.3): Invalid hash on NWK-only Verify-Key returns
+    //    `TclkVerifyFailed` and emits rate-limited `Confirm-Key(SECURITY_FAIL)`.
     let fc_before_bad = host.aps_frame_counter();
     let bad_verify = VerifyKeyCommand {
         key_type: REQUEST_KEY_TYPE_TC_LINK_KEY,
@@ -886,18 +887,21 @@ fn pr5_1_verified_key_nwk_only_verify_key_succeeds_and_invalid_hash_rejected() {
         &bad_aps,
     );
     assert_eq!(
-        host.handle_spinel_rx(&rx_bad, 100_000).unwrap_err(),
-        HostError::ApsZcl(ApsZclError::SecurityNotEnabled),
-        "PR5-1: unsolicited NWK-only Verify-Key with invalid hash must be rejected"
+        host.handle_spinel_rx(&rx_bad, 100_000).unwrap(),
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        },
+        "PP7-2: NWK-only Verify-Key with invalid hash must emit TclkVerifyFailed"
     );
     assert_eq!(
         host.aps_frame_counter(),
-        fc_before_bad,
-        "PR5-1: rejected invalid-hash Verify-Key must burn zero aps_frame_counter"
+        fc_before_bad + 1,
+        "PP7-2: device with verified key encrypts Confirm-Key(SECURITY_FAIL)"
     );
-    assert!(
-        host.tick(100_000).is_empty(),
-        "PR5-1: rejected invalid-hash Verify-Key must not enqueue Confirm-Key"
+    assert_eq!(
+        host.tick(100_000).len(),
+        1,
+        "PP7-2: failed Verify-Key enqueues Confirm-Key(SECURITY_FAIL)"
     );
 
     // 2. Valid HMAC-AES-MMO(TCLK, 0x03) hash on NWK-only Verify-Key -> succeeds & emits Confirm-Key(SUCCESS).

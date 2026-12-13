@@ -10,7 +10,7 @@ use ieee802154_core::spinel::{
 };
 use zigbee_host::aps_zcl::{
     build_aps_ack, build_zcl_on_off, derive_key_verify_hash, AddrRsp, ApsDeliveryMode, ApsHeader,
-    ApsZclError, DeviceAnnce, IeeeAddrReq, NwkAddrReq, OnOffCmd, UpdateDeviceCommand,
+    DeviceAnnce, IeeeAddrReq, NwkAddrReq, OnOffCmd, UpdateDeviceCommand,
     UpdateDeviceStatus, VerifyKeyCommand, ZclHeader, CLUSTER_ON_OFF, REQUEST_KEY_TYPE_TC_LINK_KEY,
     ZDO_DEVICE_ANNCE, ZDO_IEEE_ADDR_REQ, ZDO_IEEE_ADDR_RSP, ZDO_NWK_ADDR_REQ, ZDO_NWK_ADDR_RSP,
     ZDO_PARENT_ANNCE, ZDO_STATUS_DEVICE_NOT_FOUND, ZDO_STATUS_INV_REQUESTTYPE,
@@ -778,10 +778,11 @@ fn r4_s11_5_update_device_left_protects_direct_children_and_tclk() {
         1,
         &aps,
     );
-    // Rejected because originator lacks unique key while target has verified TCLK.
+    // PP7-3: Well-known-key router's Update-Device(DeviceLeft) reaches `update_device.rs`,
+    // which still protects direct coordinator children (returns IgnoredMacFrame).
     assert_eq!(
-        host.handle_spinel_rx(&rx, 1_000),
-        Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled))
+        host.handle_spinel_rx(&rx, 1_000).unwrap(),
+        HostEvent::IgnoredMacFrame(FrameType::Data)
     );
     assert_eq!(host.short_to_ieee(child_short), Some(child_ieee));
 

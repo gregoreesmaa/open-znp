@@ -596,15 +596,21 @@ fn m8_2_expired_pending_tclk_rejected_in_verify_key_and_aps_decrypt() {
         3,
         &aps_vk,
     );
-    // R20 Y9-5: Unencrypted Verify-Key with expired pending_tclk_keys is rejected early
-    // with SecurityNotEnabled (before allocating a Confirm-Key reply).
-    let res_vk = host.handle_spinel_rx(&rx_vk, after_expiry);
+    // PP7-2 (`05-3474-23` §4.4.7.2.3): Expired pending_tclk_keys must NOT verify or promote;
+    // returns TclkVerifyFailed and emits unencrypted Confirm-Key(SECURITY_FAIL) with 0 APS FC burn.
+    let fc_before = host.aps_frame_counter();
+    let res_vk = host.handle_spinel_rx(&rx_vk, after_expiry).unwrap();
     assert_eq!(
         res_vk,
-        Err(zigbee_host::HostError::ApsZcl(
-            zigbee_host::ApsZclError::SecurityNotEnabled,
-        )),
-        "M8-2 / Y9-5: expired pending_tclk_keys must reject unencrypted Verify-Key"
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        },
+        "M8-2 / PP7-2: expired pending_tclk_keys must fail Verify-Key"
+    );
+    assert_eq!(
+        host.aps_frame_counter(),
+        fc_before,
+        "PP7-2: failed Verify-Key with no key entry must burn zero aps_frame_counter"
     );
     assert_eq!(
         host.device_link_key(dev_ieee),

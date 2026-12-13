@@ -103,6 +103,21 @@ impl StormShaper {
         self.config.verification_delay_us = delay_us;
         self.config.verification_stagger_us = stagger_us;
         if !enabled {
+            let mut removed_in_flight = false;
+            for v in &self.pending_verifications {
+                if let Some(cnt) = v.probe_aps_counter {
+                    if matches!(
+                        self.in_flight.get(&(v.dst_addr, cnt)),
+                        Some(tx) if tx.cluster_id == CLUSTER_ON_OFF && tx.dst_ep == 1
+                    ) {
+                        self.in_flight.remove(&(v.dst_addr, cnt));
+                        removed_in_flight = true;
+                    }
+                }
+            }
+            if removed_in_flight {
+                self.recompute_next_in_flight_timeout(self.last_tick_us);
+            }
             self.pending_verifications.clear();
             self.unsent_verifications = 0;
             self.next_verification_due_us = u64::MAX;
@@ -512,6 +527,9 @@ impl StormShaper {
                     self.stats.deduped_commands += (before - self.pending_zcl.len()) as u64;
                 }
                 self.cancel_on_superseded_unicasts(short_addr);
+            }
+            if self.pending_on_off.is_empty() && self.pending_zcl.is_empty() {
+                self.coalesce_window_start_us = None;
             }
             let tsn = self.alloc_zcl_tsn();
             let cmd = if on { OnOffCmd::On } else { OnOffCmd::Off };

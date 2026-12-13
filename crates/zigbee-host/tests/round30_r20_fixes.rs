@@ -24,7 +24,7 @@ use zigbee_host::nwk::{
 };
 use zigbee_host::storm_shaper::{StormShaper, StormShaperConfig};
 use zigbee_host::{
-    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, ApsZclError, HostError, HostEvent,
+    decrypt_nwk_frame, encrypt_nwk_frame, ApsHeader, HostEvent,
     NwkAuxSecHeader, NwkFrameControl, NwkFrameType, NwkHeader, ZigbeeHost, ZigbeeHostConfig,
     MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS,
 };
@@ -938,11 +938,21 @@ fn r20_y11_4_y11_5_y11_6_y9_5_dos_and_tclk_hardening() {
         &vk_aps,
     );
     // Advance past 15s BDB_TC_NODE_JOIN_TIMEOUT_US WITHOUT calling tick().
-    let err = host_vk.handle_spinel_rx(&vk_rx, 20_000_000);
+    // PP7-2: Expired pending TCLK fails verification (TclkVerifyFailed), does not promote,
+    // and emits unencrypted Confirm-Key(SECURITY_FAIL) with zero aps_frame_counter burn.
+    let fc_before = host_vk.aps_frame_counter();
+    let ev = host_vk.handle_spinel_rx(&vk_rx, 20_000_000).unwrap();
     assert_eq!(
-        err,
-        Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled)),
-        "Y9-5: expired pending TCLK must not authorize unencrypted Verify-Key"
+        ev,
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev_ieee,
+        },
+        "Y9-5 / PP7-2: expired pending TCLK must not verify"
+    );
+    assert_eq!(host_vk.aps_frame_counter(), fc_before);
+    assert_eq!(
+        host_vk.device_link_key(dev_ieee),
+        zigbee_host::ZIGBEE_ALLIANCE_09_KEY
     );
 }
 

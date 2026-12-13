@@ -359,6 +359,9 @@ impl ZigbeeHost {
         lqi: u8,
         now_us: u64,
     ) -> Result<(), HostError> {
+        if nwk_header.dst_addr != COORDINATOR_SHORT_ADDR || nwk_header.frame_ctrl.multicast {
+            return Ok(());
+        }
         let src_addr = nwk_header.src_addr;
         let req = parse_end_device_timeout_req_cmd(nwk_payload)?;
         let is_direct_hop = mac_src == Addr::Short(src_addr);
@@ -502,6 +505,9 @@ impl ZigbeeHost {
         nwk_payload: &[u8],
         now_us: u64,
     ) -> Result<(), HostError> {
+        if nwk_header.dst_addr != COORDINATOR_SHORT_ADDR || nwk_header.frame_ctrl.multicast {
+            return Ok(());
+        }
         let src_addr = nwk_header.src_addr;
         let req = parse_end_device_timeout_req_cmd(nwk_payload)?;
         let is_known_router = self

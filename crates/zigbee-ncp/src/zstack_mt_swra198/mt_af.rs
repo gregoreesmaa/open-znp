@@ -591,21 +591,19 @@ pub(crate) fn handle_send_af_data(
                 };
                 if ok && use_ot_stream_raw_meta {
                     if let Some(aps_cnt) = non_ack_aps_cnt {
-                        if !host.is_sleepy_reply_target(dst_short, now_us) {
-                            push_pending_non_ack_af_confirm(
-                                pending_non_ack_af_confirms,
-                                evicted_confirms,
-                                PendingNonAckAfConfirm {
-                                    is_broadcast: false,
-                                    dst_addr: dst_short,
-                                    aps_counter: aps_cnt,
-                                    src_endpoint: req.src_endpoint,
-                                    trans_id: req.trans_id,
-                                    enqueued_at_us: now_us,
-                                },
-                            );
-                            confirm_deferred = true;
-                        }
+                        push_pending_non_ack_af_confirm(
+                            pending_non_ack_af_confirms,
+                            evicted_confirms,
+                            PendingNonAckAfConfirm {
+                                is_broadcast: false,
+                                dst_addr: dst_short,
+                                aps_counter: aps_cnt,
+                                src_endpoint: req.src_endpoint,
+                                trans_id: req.trans_id,
+                                enqueued_at_us: now_us,
+                            },
+                        );
+                        confirm_deferred = true;
                     }
                 }
                 // Y4-1: Sniff ZCL Groups commands across ALL dst_endpoint values ONLY AFTER

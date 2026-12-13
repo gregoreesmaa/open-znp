@@ -424,6 +424,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     }
                 }
                 restored = true;
+            } else if snap.ext_addr == coord_ieee {
+                // PP6-1: Even when PAN/EPID/NWK-key changed and full snapshot device restore is
+                // skipped, preserve monotonic APS FC (keyed by coord_ieee) and NWK FC (when the
+                // network key matches) so CCM* nonces are never reused across re-form/restore.
+                if snap.outgoing_aps_fc > 0 {
+                    host.raise_aps_frame_counter(
+                        snap.outgoing_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                    );
+                }
+                if bool::from(snap.network_key.ct_eq(&*key)) && snap.outgoing_nwk_fc > 0 {
+                    host.raise_nwk_frame_counter(
+                        snap.outgoing_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                    );
+                }
             }
         }
 
@@ -860,7 +874,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // nor NV_NWK_ACTIVE_KEY_INFO[1..17] has a non-zero key, so ZNP backup exports
         // (NV_NWK_ACTIVE_KEY_INFO / NV_NWKKEY) and subsequent boots always observe
         // the real active key rather than `[0u8; 16]`.
-        if !precfg_io_err && !active_io_err && !has_precfg_key && !has_active_key {
+        if !self.snapshot_write_blocked && !has_precfg_key && !has_active_key {
             let mut active_key_info = Zeroizing::new([0u8; 17]);
             active_key_info[0] = self
                 .host

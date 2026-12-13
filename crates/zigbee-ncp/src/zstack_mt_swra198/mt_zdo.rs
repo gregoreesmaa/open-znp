@@ -890,15 +890,18 @@ fn build_local_addr_rsp(
             out.extend_from_slice(&target_short.to_le_bytes());
             out.push(start_index);
             out.push(0); // NumAssocDev placeholder
+            let mut sorted = [0u16; zigbee_host::MAX_NEIGHBORS];
+            let mut total = 0usize;
+            for n in host.neighbors().iter() {
+                if n.device_type == zigbee_host::DeviceType::EndDevice && total < sorted.len() {
+                    sorted[total] = n.short_addr;
+                    total += 1;
+                }
+            }
+            sorted[..total].sort_unstable();
             let mut count = 0u8;
-            for n in host
-                .neighbors()
-                .iter()
-                .filter(|n| n.device_type == zigbee_host::DeviceType::EndDevice)
-                .skip(usize::from(start_index))
-                .take(35)
-            {
-                out.extend_from_slice(&n.short_addr.to_le_bytes());
+            for &short_addr in sorted[..total].iter().skip(usize::from(start_index)).take(35) {
+                out.extend_from_slice(&short_addr.to_le_bytes());
                 count += 1;
             }
             out[12] = count;
@@ -925,14 +928,25 @@ fn build_local_mgmt_lqi_rsp(host: Option<&ZigbeeHost>, start_index: u8) -> Vec<u
         out.push(start_index);
         let count_pos = out.len();
         out.push(0);
+        let mut sorted = [0u16; zigbee_host::MAX_NEIGHBORS];
+        let mut sorted_len = 0usize;
+        for n in host.neighbors().iter() {
+            if sorted_len < sorted.len() {
+                sorted[sorted_len] = n.short_addr;
+                sorted_len += 1;
+            }
+        }
+        sorted[..sorted_len].sort_unstable();
         let mut count = 0u8;
         let ext_pan = host.config().extended_pan_id.to_le_bytes();
-        for n in host
-            .neighbors()
+        for &short_addr in sorted[..sorted_len]
             .iter()
             .skip(usize::from(start_index))
             .take(3)
         {
+            let Some(n) = host.neighbors().get(short_addr) else {
+                continue;
+            };
             let dev_type: u8 = match n.device_type {
                 DeviceType::Coordinator => 0x00,
                 DeviceType::Router => 0x01,

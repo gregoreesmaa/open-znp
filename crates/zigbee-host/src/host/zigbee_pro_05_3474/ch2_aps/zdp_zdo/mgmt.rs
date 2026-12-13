@@ -33,15 +33,26 @@ impl ZigbeeHost {
             depth: 0,
             lqi: 0,
         }; MGMT_LQI_MAX_ENTRIES_PER_RSP];
-        // `NeighborTable` is `BTreeMap`-backed (`FxHashMap<u16, NeighborEntry>`), so
-        // `self.neighbors.iter()` yields entries in strictly ascending `short_addr` order.
+        // Sort neighbor short addresses ascending on the stack for deterministic pagination
+        // (`NeighborTable` is `FxHashMap`-backed, so iteration order is unsorted).
+        let mut sorted = [0u16; crate::nwk::MAX_NEIGHBORS];
+        let mut total = 0usize;
+        for n in self.neighbors.iter() {
+            if total < sorted.len() {
+                sorted[total] = n.short_addr;
+                total += 1;
+            }
+        }
+        sorted[..total].sort_unstable();
         let mut entry_count = 0usize;
-        for n in self
-            .neighbors
+        for &short_addr in sorted[..total]
             .iter()
             .skip(start)
             .take(MGMT_LQI_MAX_ENTRIES_PER_RSP)
         {
+            let Some(n) = self.neighbors.get(short_addr) else {
+                continue;
+            };
             let dev_type: u8 = match n.device_type {
                 DeviceType::Coordinator => 0x00,
                 DeviceType::Router => 0x01,
