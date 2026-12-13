@@ -66,7 +66,7 @@ const NV_SUB_HOST_SNAPSHOT: u16 = 0x0000;
 /// `outgoing_nwk_fc: u32 LE || outgoing_aps_fc: u32 LE`) under `NV_SYS_ID_INTERNAL = 0xFE`,
 /// `sub_id = 0x0000`.
 pub const NV_ITEM_HOST_FC: u16 = 0x0003;
-const NV_SUB_HOST_FC: u16 = 0x0000;
+pub(super) const NV_SUB_HOST_FC: u16 = 0x0000;
 
 /// Periodic dirty-snapshot flush interval in [`ZigbeeNcp::tick`] (60 seconds).
 const SNAPSHOT_FLUSH_INTERVAL_US: u64 = 60_000_000;
@@ -334,6 +334,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) server: ZnpServer<N>,
     decoder: MtFrameDecoder,
     pub(crate) host: Option<Box<ZigbeeHost>>,
+    pub(crate) pre_start_snapshot_host: Option<Box<ZigbeeHost>>,
     pub(crate) coordinator_ieee: u64,
     tclk_seed: Option<Zeroizing<[u8; 32]>>,
     pub(crate) znp_tx: FrameQueue,
@@ -355,7 +356,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     last_tick_us: u64,
     pub(crate) interpan_set_at_us: Option<u64>,
     boot_mtorr_due_us: Option<NonZeroU64>,
-    pending_channel_switch: Option<(NonZeroU8, u64)>,
+    pub(crate) pending_channel_switch: Option<(NonZeroU8, u64)>,
     persisted_nwk_fc: u32,
     persisted_aps_fc: u32,
     assoc_device_ieee: SmallMap<u16, u64>,
@@ -461,6 +462,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             server,
             decoder: MtFrameDecoder::new(),
             host: None,
+            pre_start_snapshot_host: None,
             coordinator_ieee,
             tclk_seed,
             znp_tx: FrameQueue::new(),
@@ -582,6 +584,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.server.interpan_channel().is_none() {
             self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
         }
+        self.push_znp_frame_ref(MtFrameRef::areq(
+            MtSubsys::Zdo,
+            zigbee_znp::zdo_cmd::STATE_CHANGE_IND,
+            &[0x09],
+        ));
     }
 
     #[cold]

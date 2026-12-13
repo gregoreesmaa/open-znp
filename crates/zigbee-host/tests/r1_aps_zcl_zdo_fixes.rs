@@ -474,7 +474,7 @@ fn a1_3_4_5_6_aps_frag_dup_ack_encrypted_frag_and_strict_aps_ack_matching() {
     assert_eq!(tx1.len(), 1);
     let (_, ack1, _) = decode_outgoing_aps(&tx1[0]);
     assert_eq!(ack1.ext_hdr.unwrap().block_number, Some(1));
-    assert_eq!(ack1.ext_hdr.unwrap().ack_bitfield, Some(0xFF));
+    assert_eq!(ack1.ext_hdr.unwrap().ack_bitfield, Some(0x01));
 
     // A1 #3: Retransmitted final fragment MUST re-send Frag ACK before returning DuplicateApsFrame!
     let f1_dup = build_enc_frag(0x02, 1, 12, &full_zcl[3..]);
@@ -495,7 +495,7 @@ fn a1_3_4_5_6_aps_frag_dup_ack_encrypted_frag_and_strict_aps_ack_matching() {
     let (_, ack1_dup, _) = decode_outgoing_aps(&tx1_dup[0]);
     assert_eq!(ack1_dup.frame_type, ApsFrameType::Ack);
     assert_eq!(ack1_dup.ext_hdr.unwrap().block_number, Some(1));
-    assert_eq!(ack1_dup.ext_hdr.unwrap().ack_bitfield, Some(0xFF));
+    assert_eq!(ack1_dup.ext_hdr.unwrap().ack_bitfield, Some(0x01));
 
     // A1 #5: Strict APS ACK matching — Command ACK or mismatched cluster/endpoint MUST NOT clear in-flight.
     let aps_cnt = host

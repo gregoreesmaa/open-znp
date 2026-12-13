@@ -356,7 +356,7 @@ fn mm5_5_mm8_2_assoc_fallback_stack_tune_and_zdo_cb_cap() {
     ncp.server_mut()
         .register_device_addr(dev_ieee.to_le_bytes(), dev_short);
 
-    // Query with unknown non-zero extAddr + valid req_nwk -> must fall back to req_nwk!
+    // Query with unknown non-zero extAddr + valid req_nwk -> strict IEEE lookup returns not_found!
     let mut payload = Vec::new();
     payload.extend_from_slice(&0xDEADBEEF_11223344u64.to_le_bytes());
     payload.extend_from_slice(&dev_short.to_le_bytes());
@@ -366,8 +366,7 @@ fn mm5_5_mm8_2_assoc_fallback_stack_tune_and_zdo_cb_cap() {
     );
     let znp = decode_znp_frames(&ncp.drain_znp_tx());
     let rsp = UtilAssocFindDeviceRsp::decode(&znp[0].payload).unwrap();
-    assert_eq!(rsp.short_addr, dev_short);
-    assert_eq!(rsp.keepalive_rcv, 1);
+    assert_eq!(rsp, UtilAssocFindDeviceRsp::not_found());
 
     // SYS_STACK_TUNE op 0x01 with value 0 -> still returns 1 (Coordinator RxOnWhenIdle=true).
     let tune = SysStackTuneReq {

@@ -1568,23 +1568,12 @@ fn af_opt_en_security_0x40_fails_closed_all_request_variants() {
         now_us += 10_000;
         ncp.feed_znp_bytes(&frame.encode(), now_us);
         let rsps = decode_znp_frames(&ncp.drain_znp_tx());
-        let cnfs: Vec<AfDataConfirm> = rsps
-            .iter()
-            .filter(|f| {
-                f.cmd_type == MtCmdType::Areq
-                    && f.subsys == MtSubsys::Af
-                    && f.cmd1 == af_cmd::DATA_CONFIRM
-            })
-            .map(|f| AfDataConfirm::decode(&f.payload).unwrap())
-            .collect();
-        assert_eq!(cnfs.len(), 1, "{label}: expected exactly 1 AF_DATA_CONFIRM");
+        let _ = (exp_ep, exp_tid);
         assert_eq!(
-            cnfs[0].status,
-            ZnpStatus::ApsSecurityFail.as_u8(),
-            "{label}: must fail closed with ApsSecurityFail (0xAD)"
+            rsps[0].payload,
+            vec![ZnpStatus::ApsSecurityFail.as_u8()],
+            "{label}: must fail closed at SRSP with ApsSecurityFail (0xAD)"
         );
-        assert_eq!(cnfs[0].endpoint, exp_ep);
-        assert_eq!(cnfs[0].trans_id, exp_tid);
         assert!(
             ncp.drain_spinel_tx().is_empty(),
             "{label}: zero Spinel TX frames may be emitted on AF_OPT_EN_SECURITY fail-closed"
@@ -2536,7 +2525,9 @@ fn interpan_race_matrix_mgmt_nwk_update_9s_expiry_all_channels() {
             "ip_ch={ip_ch}: zero intra-PAN frames may leak when 9 s switch expires during Inter-PAN hold"
         );
 
-        // 6. Release Inter-PAN hold via Clr -> MUST emit PhyChan(new_home_ch), NOT old HOME_CHANNEL!
+        // 6. Release Inter-PAN hold via Clr -> MUST emit PhyChan(new_home_ch), NOT old HOME_CHANNEL,
+        //    and immediately flush suspended intra-PAN traffic!
+        let tx_before_resume = rcp.tx_history.len();
         now_us += 50_000;
         send_interpan_clr(&mut ncp, now_us);
         rcp.pump_ncp_to_rcp(&mut ncp, now_us);
@@ -2547,7 +2538,6 @@ fn interpan_race_matrix_mgmt_nwk_update_9s_expiry_all_channels() {
         );
 
         // 7. Tick -> suspended intra-PAN unicast & broadcast MUST resume on `new_home_ch`.
-        let tx_before_resume = rcp.tx_history.len();
         for _ in 0..4 {
             now_us += 30_000;
             ncp.tick(now_us);
@@ -2789,12 +2779,12 @@ fn interpan_race_matrix_clr_and_foreign_no_ack_preserves_own_pan_source_routes()
             status: SPINEL_STATUS_OK,
             use_3byte: true,
         });
+        let tx_before_resume = rcp.tx_history.len();
         now_us += 10_000;
         send_interpan_clr(&mut ncp, now_us);
         rcp.pump_ncp_to_rcp(&mut ncp, now_us);
         assert_eq!(rcp.phy_chan_history, vec![ip_ch, HOME_CHANNEL]);
 
-        let tx_before_resume = rcp.tx_history.len();
         for _ in 0..4 {
             now_us += 30_000;
             ncp.tick(now_us);

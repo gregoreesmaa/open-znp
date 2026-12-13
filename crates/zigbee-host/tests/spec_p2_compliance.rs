@@ -208,7 +208,7 @@ fn spec_p2_aps_fragmentation_rx_reassembly_and_extended_ack() {
         Some(ApsExtendedHeader {
             fragmentation: 0x01,
             block_number: Some(0),
-            ack_bitfield: Some(0xFF),
+            ack_bitfield: Some(0x01),
         })
     );
 
@@ -275,7 +275,7 @@ fn spec_p2_aps_fragmentation_rx_reassembly_and_extended_ack() {
         Some(ApsExtendedHeader {
             fragmentation: 0x02,
             block_number: Some(1),
-            ack_bitfield: Some(0xFF),
+            ack_bitfield: Some(0x01),
         })
     );
 
@@ -310,7 +310,7 @@ fn spec_p2_aps_fragmentation_rx_reassembly_and_extended_ack() {
         Some(ApsExtendedHeader {
             fragmentation: 0x02,
             block_number: Some(2),
-            ack_bitfield: Some(0xFF),
+            ack_bitfield: Some(0x01),
         })
     );
 

@@ -281,8 +281,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
         );
     }
 
-    pub(super) fn flush_host_spinel(&mut self, now_us: u64) -> bool {
-        if self.server.interpan_channel().is_some() {
+    pub(crate) fn flush_host_spinel(&mut self, now_us: u64) -> bool {
+        let interpan_off_channel = self
+            .server
+            .interpan_channel()
+            .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
+        if interpan_off_channel {
             return false;
         }
         let mut evicted_confirms = Vec::new();
@@ -388,8 +392,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     pub(super) fn drain_canceled_aps_confirms_to_af_confirms(&mut self) {
-        let canceled = match self.host.as_mut() {
-            Some(host) => host.take_canceled_tx_confirms(),
+        let (canceled, expired_indirect) = match self.host.as_mut() {
+            Some(host) => (
+                host.take_canceled_tx_confirms(),
+                host.drain_expired_indirect_tx_confirms(),
+            ),
             None => return,
         };
         for confirm in canceled {
@@ -409,6 +416,18 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 ) {
                     self.push_af_data_confirm(status, ep, trans_id);
                 }
+            }
+        }
+        for (dst_addr, aps_counter) in expired_indirect {
+            let status = ZnpStatus::MacTransactionExpired.as_u8();
+            self.resolve_pending_af_confirms(dst_addr, aps_counter, status);
+            while let Some((ep, trans_id)) = take_non_ack_af_confirm(
+                &mut self.pending_non_ack_af_confirms,
+                false,
+                dst_addr,
+                aps_counter,
+            ) {
+                self.push_af_data_confirm(status, ep, trans_id);
             }
         }
     }
@@ -692,6 +711,20 @@ pub(crate) fn flush_host_spinel_into(
                 SpinelTxMeta::Other => (false, None),
             }
         } else {
+            if let SpinelTxMeta::UnicastNoAck {
+                dst_addr,
+                aps_counter,
+            } = meta
+            {
+                if let Some((ep, trans_id)) = take_non_ack_af_confirm(
+                    pending_non_ack_af_confirms,
+                    false,
+                    dst_addr,
+                    aps_counter,
+                ) {
+                    evicted_confirms.push((ZnpStatus::Success.as_u8(), ep, trans_id));
+                }
+            }
             (false, None)
         };
         let emitted_tid = push_spinel_tx_with_channel_into(

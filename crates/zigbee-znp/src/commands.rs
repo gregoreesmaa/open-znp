@@ -195,6 +195,8 @@ pub mod util_cmd {
     pub const ADDRMGR_EXT_ADDR_LOOKUP: u8 = 0x40;
     pub const ASSOC_FIND_DEVICE: u8 = 0x49;
     pub const ASSOC_GET_WITH_ADDRESS: u8 = 0x4A;
+    pub const ASSOC_REMOVE: u8 = 0x4B;
+    pub const ASSOC_ADD: u8 = 0x4C;
 }
 
 /// `APP_CNF` (`0x0F`) command IDs.
@@ -1675,8 +1677,9 @@ impl AfIncomingMsg {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let data_len = self.data.len().min(255);
         let has_trailer = self.mac_src_addr.is_some() && self.msg_result_radius.is_some();
+        let max_data = if has_trailer { 230 } else { 233 };
+        let data_len = self.data.len().min(max_data);
         let mut hdr = [0u8; 17];
         hdr[0..2].copy_from_slice(&self.group_id.to_le_bytes());
         hdr[2..4].copy_from_slice(&self.cluster_id.to_le_bytes());

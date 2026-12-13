@@ -1068,7 +1068,7 @@ fn s3_aps_frag_host_two_block_reassembly_and_window1_acks() {
     assert_eq!(acks0.len(), 1, "block 0 must emit fragmented APS ACK");
     let eh0 = acks0[0].aps_hdr.ext_hdr.expect("frag ACK has ext_hdr");
     assert_eq!(eh0.block_number, Some(0));
-    assert_eq!(eh0.ack_bitfield, Some(0xFF));
+    assert_eq!(eh0.ack_bitfield, Some(0x01));
 
     let aps1 = build_frag_aps(1, 1, 0x0000, PROFILE_HA, 0x2A, 2, 1, b1);
     let rx1 = build_device_nwk_data_spinel(src_short, src_ieee, COORD_SHORT, COORD_SHORT, 2, &aps1);
@@ -1092,7 +1092,7 @@ fn s3_aps_frag_host_two_block_reassembly_and_window1_acks() {
         .ext_hdr
         .expect("final frag ACK has ext_hdr");
     assert_eq!(eh1.block_number, Some(1));
-    assert_eq!(eh1.ack_bitfield, Some(0xFF));
+    assert_eq!(eh1.ack_bitfield, Some(0x01));
 }
 
 #[test]
@@ -1190,7 +1190,7 @@ fn s3_aps_frag_host_total_blocks_exceeds_max_rejected() {
     let src_short = 0x4104u16;
     let src_ieee = 0x0015_8D00_4104_0001u64;
 
-    for (fc, total) in [(1u32, 5u8), (2, 16), (3, 0xFF)] {
+    for (fc, total) in [(1u32, 7u8), (2, 16), (3, 0xFF)] {
         let aps = build_frag_aps(
             1,
             1,

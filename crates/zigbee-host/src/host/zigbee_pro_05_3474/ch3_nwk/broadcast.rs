@@ -24,7 +24,7 @@ use crate::nwk::{
 use crate::storm_shaper::{BroadcastTx, BTT_WINDOW_US};
 
 /// Maximum concurrent entries in the incoming Broadcast Transaction Table (`05-3474-23` Table 3-81).
-pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 32;
+pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 64;
 
 /// Maximum concurrent incoming BTT entries held by a single `src_addr` (`6`), preventing one
 /// noisy or compromised sender from exhausting all 32 BTT slots and blackholing other sources.

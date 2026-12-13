@@ -437,8 +437,10 @@ impl<N: NvStore> ZnpServer<N> {
             NV_CHANLIST if data.len() >= 4 => {
                 let mask = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
                 self.primary_channel_mask = mask;
-                if let Some(ch) = first_channel_from_mask(mask) {
-                    self.channel = ch;
+                if !(11..=26).contains(&self.channel) || (mask & (1u32 << self.channel)) == 0 {
+                    if let Some(ch) = first_channel_from_mask(mask) {
+                        self.channel = ch;
+                    }
                 }
             }
             _ => {}
@@ -447,16 +449,6 @@ impl<N: NvStore> ZnpServer<N> {
 
     pub(super) fn read_configured_network_key(&self) -> Option<Zeroizing<[u8; 16]>> {
         let mut buf = Zeroizing::new([0u8; 18]);
-        if self
-            .nv
-            .get_into(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID, &mut buf[..17])
-            == Some(16)
-            && buf[..16] != [0u8; 16]
-        {
-            let mut key = Zeroizing::new([0u8; 16]);
-            key.copy_from_slice(&buf[..16]);
-            return Some(key);
-        }
         if let Some(len) = self.nv.get_into(
             NV_SYS_ID_OSAL,
             NV_NWK_ACTIVE_KEY_INFO,
@@ -468,6 +460,16 @@ impl<N: NvStore> ZnpServer<N> {
                 key.copy_from_slice(&buf[1..17]);
                 return Some(key);
             }
+        }
+        if self
+            .nv
+            .get_into(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID, &mut buf[..17])
+            == Some(16)
+            && buf[..16] != [0u8; 16]
+        {
+            let mut key = Zeroizing::new([0u8; 16]);
+            key.copy_from_slice(&buf[..16]);
+            return Some(key);
         }
         None
     }

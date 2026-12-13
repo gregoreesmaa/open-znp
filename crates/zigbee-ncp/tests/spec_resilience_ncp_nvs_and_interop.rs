@@ -1981,31 +1981,29 @@ fn silent_sed_15s_pending_af_confirm_timeout_emits_aps_no_ack_and_purges_indirec
     assert_eq!(ncp.host().unwrap().in_flight_count(), 1);
     let _ = ncp.drain_spinel_tx();
 
-    // Advance in 1 s steps up to t0 + 14.9 s (before 15 s PendingAfConfirm timeout).
-    for sec in 1u64..=14 {
+    // Advance in 1 s steps up to t0 + 7 s (before 7.68 s MAC_TRANSACTION_PERSISTENCE_TIME_US).
+    for sec in 1u64..=7 {
         ncp.tick(t0 + sec * 1_000_000);
         let znp = decode_znp(&ncp.drain_znp_tx());
         assert!(
             extract_af_confirms(&znp).is_empty(),
-            "must not emit AF_DATA_CONFIRM before 15 s (at {sec}s)"
+            "must not emit AF_DATA_CONFIRM before 7.68 s (at {sec}s)"
         );
     }
-    ncp.tick(t0 + 14_900_000);
-    assert!(extract_af_confirms(&decode_znp(&ncp.drain_znp_tx())).is_empty());
 
-    // Advance to t0 + 15.0 s -> PendingAfConfirm expires, emits ApsNoAck (0xB7), AND purges
-    // both `in_flight` and `indirect_tx_queue`!
-    ncp.tick(t0 + 15_000_000);
-    let znp_at_15 = decode_znp(&ncp.drain_znp_tx());
-    let confirms = extract_af_confirms(&znp_at_15);
+    // Advance to t0 + 8.0 s -> indirect TX expires, emits MacTransactionExpired (0xF0),
+    // AND aborts `in_flight` + purges `indirect_tx_queue`!
+    ncp.tick(t0 + 8_000_000);
+    let znp_at_8 = decode_znp(&ncp.drain_znp_tx());
+    let confirms = extract_af_confirms(&znp_at_8);
     assert_eq!(confirms.len(), 1);
-    assert_eq!(confirms[0].status, ZnpStatus::ApsNoAck.as_u8());
+    assert_eq!(confirms[0].status, ZnpStatus::MacTransactionExpired.as_u8());
     assert_eq!(confirms[0].endpoint, 1);
     assert_eq!(confirms[0].trans_id, 42);
     assert_eq!(
         ncp.host().unwrap().in_flight_count(),
         0,
-        "in_flight must be purged on 15 s timeout"
+        "in_flight must be purged on indirect TX expiry"
     );
     assert_eq!(
         ncp.host().unwrap().indirect_tx_len(sed_ieee),
@@ -2063,12 +2061,12 @@ fn silent_sed_waking_before_15s_receives_buffered_frame_and_acks_successfully() 
     let _ = send_mt(&mut ncp, &sed_req.to_frame(), t0);
     let _ = ncp.drain_spinel_tx();
 
-    // Advance to t0 + 10 s (still within 15 s window) and have SED poll.
-    ncp.tick(t0 + 10_000_000);
+    // Advance to t0 + 5 s (within 7.68 s indirect TX persistence window) and have SED poll.
+    ncp.tick(t0 + 5_000_000);
     let _ = ncp.drain_spinel_tx();
     let poll_psdu = build_mac_data_poll_psdu(TEST_PAN_ID, sed_short, 0x88);
     let _ = ncp
-        .feed_spinel_frame(&wrap_spinel_rx(&poll_psdu), t0 + 10_100_000)
+        .feed_spinel_frame(&wrap_spinel_rx(&poll_psdu), t0 + 5_100_000)
         .expect("feed SED poll");
 
     // Extract delivered APS header to build matching APS ACK.
@@ -2163,25 +2161,26 @@ fn silent_sed_multiple_queued_frames_purge_only_expired_aps_counter_preserving_n
     };
     let _ = send_mt(&mut ncp, &req1.to_frame(), t0);
 
-    // Frame 2 at t0 + 10 s (so at t0 + 15.1 s Frame 1 is expired while Frame 2 is 5.1 s old).
+    // Frame 2 at t0 + 4 s (so at t0 + 8.0 s Frame 1 has expired after 7.68 s while Frame 2 is queued).
     let req2 = AfDataRequest {
         trans_id: 2,
         data: vec![0x00, 0x02, 0x00, 0x05, 0x00],
         ..req1
     };
-    let _ = send_mt(&mut ncp, &req2.to_frame(), t0 + 10_000_000);
+    let _ = send_mt(&mut ncp, &req2.to_frame(), t0 + 4_000_000);
     assert!(ncp.host().unwrap().indirect_tx_len(sed_ieee) >= 1);
     let _ = ncp.drain_spinel_tx();
     let _ = ncp.drain_znp_tx();
 
-    // Advance to t0 + 15.1 s: Frame 1 expires and is purged from both in_flight and indirect_tx_queue.
-    ncp.tick(t0 + 15_100_000);
+    // Advance to t0 + 8.0 s: Frame 1 expires (7.68 s) with MacTransactionExpired (0xF0) and is purged
+    // from both in_flight and indirect_tx_queue.
+    ncp.tick(t0 + 8_000_000);
     let confirms = extract_af_confirms(&decode_znp(&ncp.drain_znp_tx()));
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0].trans_id, 1);
-    assert_eq!(confirms[0].status, ZnpStatus::ApsNoAck.as_u8());
+    assert_eq!(confirms[0].status, ZnpStatus::MacTransactionExpired.as_u8());
     // Next tick drains queued Frame 2 into indirect_tx_queue now that Frame 1's in_flight slot is free.
-    ncp.tick(t0 + 15_200_000);
+    ncp.tick(t0 + 8_100_000);
     assert_eq!(
         ncp.host().unwrap().indirect_tx_len(sed_ieee),
         1,
@@ -2189,10 +2188,10 @@ fn silent_sed_multiple_queued_frames_purge_only_expired_aps_counter_preserving_n
     );
     let _ = ncp.drain_spinel_tx();
 
-    // SED polls at t0 + 16 s -> receives Frame 2!
+    // SED polls at t0 + 10 s (within 7.68 s of Frame 2 entering indirect_tx_queue at 8.1 s) -> receives Frame 2!
     let poll_psdu = build_mac_data_poll_psdu(TEST_PAN_ID, sed_short, 0x91);
     let _ = ncp
-        .feed_spinel_frame(&wrap_spinel_rx(&poll_psdu), t0 + 16_000_000)
+        .feed_spinel_frame(&wrap_spinel_rx(&poll_psdu), t0 + 10_000_000)
         .unwrap();
     let tx = ncp.drain_spinel_tx();
     let delivered = tx.iter().any(|raw| {

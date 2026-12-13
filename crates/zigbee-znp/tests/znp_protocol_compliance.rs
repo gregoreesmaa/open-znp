@@ -24,8 +24,8 @@ use zigbee_znp::{
     ZnpStatus, EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_LEGACY_ZNP,
     EX_NWK_SEC_MATERIAL_TABLE, EX_TCLK_IC_TABLE, EX_TCLK_TABLE, MAX_FRAME_LEN, MAX_PAYLOAD_LEN,
     MIN_FRAME_LEN, NV_BDBNODEISONANETWORK, NV_CHANLIST, NV_EXTADDR, NV_EXTENDED_PAN_ID, NV_NIB,
-    NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID, NV_PANID,
-    NV_PRECFGKEY, NV_SECURITY_LEVEL, NV_STARTUP_OPTION, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
+    NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_NWK_ALTERN_KEY_INFO, NV_PANID, NV_PRECFGKEY,
+    NV_SECURITY_LEVEL, NV_STARTUP_OPTION, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
     NV_ZNP_HAS_CONFIGURED_ZSTACK3, SOF,
 };
 
@@ -670,7 +670,7 @@ fn sys_extended_nv_create_length_read_write_update_delete_roundtrip() {
     let key = SysNvKeyReq {
         sys_id: NV_SYS_ID_ZSTACK,
         item_id: EX_TCLK_TABLE,
-        sub_id: 0x0020,
+        sub_id: 0x0080,
     };
 
     // Create 20-byte entry -> Success; duplicate create -> Failure
@@ -1485,13 +1485,14 @@ fn legacy_osal_nv_and_extended_zstack_nv_namespaces_never_collide() {
     let shared_item_id: u16 = 0x0001;
     let orig_ieee = server.ieee_addr();
 
-    // Create and write extended NV (sys_id = 0x01, item_id = 0x0001, sub_id = 0x0000)
+    // Create and write extended NV (sys_id = 0x01, item_id = 0x0001 = EX_ADDRMGR, sub_id = 0x0080)
+    let ext_sub_id: u16 = 0x0080;
     let out = wire_dispatch(
         &mut server,
         SysNvCreateReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: shared_item_id,
-            sub_id: NV_OSAL_SUB_ID,
+            sub_id: ext_sub_id,
             length: 4,
         }
         .to_frame(),
@@ -1504,7 +1505,7 @@ fn legacy_osal_nv_and_extended_zstack_nv_namespaces_never_collide() {
         SysNvWriteReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: shared_item_id,
-            sub_id: NV_OSAL_SUB_ID,
+            sub_id: ext_sub_id,
             offset: 0,
             value: ext_val.clone(),
         }
@@ -1536,7 +1537,7 @@ fn legacy_osal_nv_and_extended_zstack_nv_namespaces_never_collide() {
     let ext_key = SysNvKeyReq {
         sys_id: NV_SYS_ID_ZSTACK,
         item_id: shared_item_id,
-        sub_id: NV_OSAL_SUB_ID,
+        sub_id: ext_sub_id,
     };
     let out = wire_dispatch(&mut server, ext_key.to_frame(sys_cmd::NV_LENGTH));
     assert_eq!(out.responses[0].payload, 4u32.to_le_bytes());
@@ -1546,7 +1547,7 @@ fn legacy_osal_nv_and_extended_zstack_nv_namespaces_never_collide() {
         SysNvReadReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: shared_item_id,
-            sub_id: NV_OSAL_SUB_ID,
+            sub_id: ext_sub_id,
             offset: 0,
             len: 4,
         }
@@ -1575,7 +1576,7 @@ fn legacy_osal_nv_and_extended_zstack_nv_namespaces_never_collide() {
         SysNvReadReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: shared_item_id,
-            sub_id: NV_OSAL_SUB_ID,
+            sub_id: ext_sub_id,
             offset: 0,
             len: 4,
         }

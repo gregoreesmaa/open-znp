@@ -747,7 +747,20 @@ impl StormShaper {
     }
 
     /// Allocate the next monotonic APS counter.
+    /// Allocate an APS counter for broadcast/groupcast frames that does not collide with
+    /// any currently queued broadcast/groupcast in `broadcast_queue` (probing up to 256 values).
     pub fn alloc_aps_counter(&mut self) -> u8 {
+        for _ in 0..256 {
+            let c = self.next_aps_counter;
+            self.next_aps_counter = self.next_aps_counter.wrapping_add(1);
+            let busy = self
+                .broadcast_queue
+                .iter()
+                .any(|q| q.aps_counter == Some(c));
+            if !busy {
+                return c;
+            }
+        }
         let c = self.next_aps_counter;
         self.next_aps_counter = self.next_aps_counter.wrapping_add(1);
         c

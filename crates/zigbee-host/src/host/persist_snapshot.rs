@@ -48,6 +48,7 @@ impl ZigbeeHost {
             rec.link_key = Some(key);
             if key_changed {
                 self.addr_table_dirty = true;
+                self.invalidate_export_order();
             }
             self.invalidate_tclk_cipher_cache(ieee);
         }

@@ -777,7 +777,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         };
 
         let mut zcl_buf = [0u8; 144];
-        zcl_buf[0] = 0x01; // ZCL cluster-specific, client-to-server
+        zcl_buf[0] = 0x11; // ZCL cluster-specific, client-to-server, DisableDefaultResponse = 1
         zcl_buf[1] = seq_num;
         zcl_buf[2] = zcl_cmd;
         zcl_buf[3..5].copy_from_slice(&options.to_le_bytes());
@@ -819,6 +819,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let gp_meta = RxApsMeta {
             dst_endpoint: ENDPOINT_GREEN_POWER,
             group_id: 0x0000,
+            profile_id: zigbee_host::PROFILE_GP,
             was_groupcast: false,
             was_broadcast: false,
             aps_counter: zcl_buf[1],

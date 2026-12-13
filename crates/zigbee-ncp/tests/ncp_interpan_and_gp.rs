@@ -433,7 +433,7 @@ fn green_power_stub_nwk_rx_emits_ep242_zcl_gp_notification() {
     // [0x01, tsn=0x42, cmd=0x00, options=0x4000 LE, src_id=0x01020304 LE,
     //  sec_fc=0x00000042 LE, gpd_cmd=0x22, payload_len=0, gpp_short=0x0000 LE, gpp_distance=0xFF]
     let expected_zcl = vec![
-        0x01, 0x42, 0x00, // ZCL hdr: cluster-specific C->S, tsn, GP Notification
+        0x11, 0x42, 0x00, // ZCL hdr: cluster-specific C->S, DDR=1, tsn, GP Notification
         0x00, 0x50, // options: AppId=0, gpTxQueueFull (bit 12), ProxyInfoPresent (bit 14)
         0x04, 0x03, 0x02, 0x01, // gpd_id (SrcId)
         0x42, 0x00, 0x00, 0x00, // gpd_sec_fc (MAC seq_num for unsecured)
@@ -525,7 +525,7 @@ fn green_power_stub_nwk_rx_emits_ep242_zcl_gp_notification() {
     // Commissioning Notification (0x04): options = RxAfterTx(bit 3) | ProxyInfoPresent(bit 11) = 0x0808
     // gpp_distance: lqi_2bit = (220 >> 6) = 3, rssi_6bit = ((-50 + 110) / 2) = 30 -> (3 << 6) | 30 = 0xDE
     let expected_comm_zcl = vec![
-        0x01, 0x77, 0x04, // ZCL hdr: GP Commissioning Notification
+        0x11, 0x77, 0x04, // ZCL hdr: DDR=1, GP Commissioning Notification
         0x08, 0x08, // options: RxAfterTx | ProxyInfoPresent
         0xDD, 0xCC, 0xBB, 0xAA, // gpd_id
         0x77, 0x00, 0x00, 0x00, // gpd_sec_fc

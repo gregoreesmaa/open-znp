@@ -276,6 +276,23 @@ impl ZigbeeHost {
                         child_state_changed = true;
                     }
                 }
+            } else if !is_direct_hop {
+                // Update a stale 1-hop `[Router A]` source route to `[Router B]` when a relayed
+                // `Device_annce` arrives authenticated via `Router B`.
+                if let Addr::Short(mac_hop) = mac_src {
+                    if mac_hop != COORDINATOR_SHORT_ADDR
+                        && mac_hop < 0xFFF8
+                        && mac_hop != annce.nwk_addr
+                        && self.short_to_ieee.get(&mac_hop) == Some(&auth_src_ieee)
+                        && self
+                            .source_routes
+                            .get_relays(annce.nwk_addr)
+                            .is_some_and(|r| r.len() == 1 && r[0] != mac_hop)
+                    {
+                        self.source_routes
+                            .insert_slice(annce.nwk_addr, &[mac_hop], now_us);
+                    }
+                }
             }
             if cleared_sleepy {
                 self.remove_indirect_tx_and_sync_src_match(annce.ieee_addr);

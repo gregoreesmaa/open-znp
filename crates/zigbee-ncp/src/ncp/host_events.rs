@@ -243,7 +243,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
             }
             HostEvent::NwkCommand { src_addr, cmd_id } => {
-                if *cmd_id == NWK_CMD_ROUTE_RECORD {
+                if *cmd_id == NWK_CMD_ROUTE_RECORD
+                    && self
+                        .host
+                        .as_deref()
+                        .is_some_and(ZigbeeHost::last_route_record_accepted)
+                {
                     self.emit_zdo_src_rtg_ind(*src_addr);
                 }
             }

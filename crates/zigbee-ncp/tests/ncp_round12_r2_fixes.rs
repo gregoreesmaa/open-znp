@@ -376,12 +376,12 @@ fn r2_b9_2_af_data_request_ext_rejects_unsupported_dst_addr_mode() {
         ncp.feed_znp_bytes(&req.to_frame().encode(), 100_000 + (i as u64) * 1_000);
         let znp_frames = decode_znp(&ncp.drain_znp_tx());
         if bad_mode == 0x00 {
-            let confirms = collect_af_confirms(&znp_frames);
             assert_eq!(
-                confirms,
-                vec![(ZnpStatus::UnsupportedMode.as_u8(), 1, 50 + i as u8)],
-                "dst_addr_mode=0x00 (NotPresent) must return UnsupportedMode confirm"
+                znp_frames[0].payload,
+                vec![ZnpStatus::UnsupportedMode.as_u8()],
+                "dst_addr_mode=0x00 (NotPresent) must return UnsupportedMode SRSP"
             );
+            assert!(collect_af_confirms(&znp_frames).is_empty());
         } else {
             // SWRA198 §3.2.1.3: Reserved dst_addr_mode values are rejected at SRSP with InvalidParam.
             assert_eq!(

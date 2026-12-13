@@ -84,7 +84,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         } else {
             (0x00, [0u8; 8])
         };
-        let tsn = payload.get(1).copied().unwrap_or(0);
+        let tsn = zcl_tsn(payload);
         let msg = AfIncomingMsgExtRef {
             group_id: group_id.unwrap_or(0),
             cluster_id,
@@ -144,6 +144,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.interpan_set_at_us = None;
                 if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
                     self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
+                    self.flush_host_spinel(now_us);
                 }
             }
             zigbee_znp::InterPanCtlAction::Reg { .. } | zigbee_znp::InterPanCtlAction::Chk => {}
@@ -173,7 +174,7 @@ pub(crate) fn handle_send_af_data(
     use_ot_stream_raw_meta: bool,
     interpan_channel: Option<u8>,
     fc_persist_blocked: bool,
-    last_tick_us: u64,
+    _last_tick_us: u64,
     registered_profile_id: Option<u16>,
     req: AfSendRequestRef<'_>,
     now_us: u64,
@@ -181,10 +182,10 @@ pub(crate) fn handle_send_af_data(
     const AF_OPT_ACK_REQUEST: u8 = 0x10;
     const AF_OPT_EN_SECURITY: u8 = 0x40;
     const AF_OPT_SKIP_ROUTING: u8 = 0x80;
-    let interpan_active = interpan_channel.is_some();
     let Some(host) = host else {
         return (ZnpStatus::Failure.as_u8(), false, None, false);
     };
+    let interpan_off_channel = interpan_channel.is_some_and(|ch| ch != host.config().channel);
 
     // Inter-PAN / Touchlink TX (13-0402 §10.2.1): matches TI Z-Stack's
     // `StubAPS_InterPan(panId, endPoint)` rule so normal intra-PAN ZLL traffic
@@ -269,7 +270,7 @@ pub(crate) fn handle_send_af_data(
                 pending_spinel_tx,
                 pending_non_ack_af_confirms,
                 use_ot_stream_raw_meta,
-                interpan_active,
+                interpan_off_channel,
                 &mut confirm_deferred,
                 now_us,
             ) {
@@ -311,7 +312,7 @@ pub(crate) fn handle_send_af_data(
                 pending_spinel_tx,
                 pending_non_ack_af_confirms,
                 use_ot_stream_raw_meta,
-                interpan_active,
+                interpan_off_channel,
                 &mut confirm_deferred,
                 now_us,
             ) {
@@ -321,19 +322,57 @@ pub(crate) fn handle_send_af_data(
         }
         // Short unicast (0x02 with dst_short < 0xFFF8) or IEEE unicast (0x03)
         0x02 | 0x03 => {
-            {
-                let skip_routing = (req.options & AF_OPT_SKIP_ROUTING) != 0;
-                // Seed any caller-provided source route (AF_DATA_REQUEST_SRC_RTG) into
-                // ZigbeeHost's source route cache and fall through into StormShaper so
-                // multi-hop devices get full coalescing and 20 ms MultiPAN pacing.
-                if !skip_routing && !req.relay_list.is_empty() {
-                    host.seed_source_route(dst_short, req.relay_list, last_tick_us);
+            if dst_short == COORD_SHORT_ADDR && is_green_power {
+                // Local Green Power TX to coordinator (0x0000): short-circuit locally without
+                // self-unicast OTA TX while still running the GP pairing/commissioning sniffer.
+                true
+            } else {
+                let mut skip_routing = (req.options & AF_OPT_SKIP_ROUTING) != 0;
+                // Validate and reverse any caller-provided source route (`AF_DATA_REQUEST_SRC_RTG`)
+                // and verify MTU against the candidate relay count BEFORE mutating `SourceRouteCache`.
+                // TI Z-Stack `AF_DATA_REQUEST_SRC_RTG` supplies relays coordinator->destination;
+                // Zigbee NWK source-route subframes & `SourceRouteCache` store destination->coordinator.
+                let mut validated_relays = [0u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS];
+                let mut validated_relays_len: Option<usize> = None;
+                let max_payload_len = if let Some(relays) = req.relay_list {
+                    if !skip_routing {
+                        if relays.is_empty() {
+                            validated_relays_len = Some(0);
+                            skip_routing = true;
+                            host.max_unicast_payload_len_for_relays(dst_short, None)
+                        } else {
+                            if relays.len() > zigbee_host::MAX_SOURCE_ROUTE_HOPS {
+                                return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
+                            }
+                            for (i, &hop) in relays.iter().rev().enumerate() {
+                                if hop == COORD_SHORT_ADDR
+                                    || hop >= 0xFFF8
+                                    || hop == dst_short
+                                    || validated_relays[..i].contains(&hop)
+                                {
+                                    return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
+                                }
+                                validated_relays[i] = hop;
+                            }
+                            validated_relays_len = Some(relays.len());
+                            host.max_unicast_payload_len_for_relays(
+                                dst_short,
+                                Some(&validated_relays[..relays.len()]),
+                            )
+                        }
+                    } else {
+                        host.max_unicast_payload_len_with_options(dst_short, true)
+                    }
+                } else {
+                    host.max_unicast_payload_len_with_options(dst_short, skip_routing)
+                };
+
+                if req.data.len() > max_payload_len {
+                    return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
                 }
 
-                if req.data.len()
-                    > host.max_unicast_payload_len_with_options(dst_short, skip_routing)
-                {
-                    return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
+                if let Some(n) = validated_relays_len {
+                    host.seed_source_route(dst_short, &validated_relays[..n], now_us);
                 }
 
                 let ack_req = (req.options & AF_OPT_ACK_REQUEST) != 0;
@@ -381,7 +420,10 @@ pub(crate) fn handle_send_af_data(
                 } else {
                     false
                 };
-                if ok && use_ot_stream_raw_meta && !is_zdo {
+                if ok
+                    && (use_ot_stream_raw_meta || host.is_sleepy_reply_target(dst_short, now_us))
+                    && !is_zdo
+                {
                     if let Some(aps_cnt) = non_ack_aps_cnt {
                         push_pending_non_ack_af_confirm(
                             pending_non_ack_af_confirms,
@@ -407,7 +449,8 @@ pub(crate) fn handle_send_af_data(
                 // Y4-1: Sniff ZCL Groups commands across ALL dst_endpoint values ONLY AFTER
                 // enqueue succeeds. Any non-EP1 member taints the group in StormShaper so
                 // EP-1-only coalescing never actuates an EP-11 Hue bulb or EP-2 relay.
-                if ok && req.cluster_id == CLUSTER_GROUPS {
+                // Guard with `!is_zdo` so `ZDO_SIMPLE_DESC_REQ (0x0004)` never collides with ZCL Groups.
+                if ok && !is_zdo && req.cluster_id == CLUSTER_GROUPS {
                     if let Some(group_id) = parse_zcl_add_group_id(req.data) {
                         register_group_member_ep_in(
                             group_members,
@@ -439,7 +482,7 @@ pub(crate) fn handle_send_af_data(
                 }
                 // Y4-2: When `async_confirm` is Some, defer `flush_host_spinel_into` until
                 // `ncp.rs` registers `async_af_confirm` into `pending_af_confirms`.
-                if !interpan_active && async_confirm.is_none() {
+                if !interpan_off_channel && async_confirm.is_none() {
                     flush_host_spinel_into(
                         Some(host),
                         spinel_tx,
@@ -508,6 +551,7 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
     let (
         dst_endpoint,
         group_id,
+        profile_id,
         was_groupcast,
         was_broadcast,
         trans_seq_num,
@@ -518,6 +562,7 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
         Some(m) => (
             m.dst_endpoint,
             m.group_id,
+            m.profile_id,
             m.was_groupcast,
             u8::from(m.was_broadcast),
             m.aps_counter,
@@ -528,10 +573,11 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
         None => (
             1,
             0x0000,
+            PROFILE_HA,
             false,
             0,
-            data.get(1).copied().unwrap_or(0),
-            1,
+            zcl_tsn(data),
+            0,
             src_addr,
             30,
         ),
@@ -567,10 +613,37 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
         );
     };
     if !was_groupcast {
-        emit_for_ep(dst_endpoint);
+        if dst_endpoint == 0xFF {
+            let mut matched = false;
+            for ep in server.endpoints().values() {
+                if ep.app_prof_id == profile_id {
+                    emit_for_ep(ep.endpoint);
+                    matched = true;
+                }
+            }
+            if !matched {
+                emit_for_ep(if server.endpoints().contains_key(&1) {
+                    1
+                } else {
+                    0xFF
+                });
+            }
+        } else {
+            emit_for_ep(dst_endpoint);
+        }
         return;
     }
     emit_af_groupcast_incoming_into(server, group_id, cluster_id, emit_for_ep);
+}
+
+#[inline]
+fn zcl_tsn(payload: &[u8]) -> u8 {
+    let idx = if payload.first().is_some_and(|&fc| (fc & 0x04) != 0) {
+        3
+    } else {
+        1
+    };
+    payload.get(idx).copied().unwrap_or(0)
 }
 
 #[cold]

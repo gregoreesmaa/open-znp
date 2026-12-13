@@ -282,7 +282,7 @@ fn backup_restore_path_a_seed_derived_tclk_and_path_b_explicit_aps_link_key() {
     let mut tclk_a = [0u8; 19];
     tclk_a[8..16].copy_from_slice(&dev_a_ieee.to_le_bytes());
     tclk_a[16] = 0x02; // VERIFIED seed-derived TCLK
-    tclk_a[17] = 0x02; // UNIQUE
+    tclk_a[17] = 0x01; // UNIQUE (seed-derived)
     tclk_a[18] = seed_shift;
     nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 5, &tclk_a);
 
@@ -290,7 +290,7 @@ fn backup_restore_path_a_seed_derived_tclk_and_path_b_explicit_aps_link_key() {
     let mut tclk_c = [0u8; 19];
     tclk_c[8..16].copy_from_slice(&dev_c_ieee.to_le_bytes());
     tclk_c[16] = 0x03; // DEFAULT_KEY
-    tclk_c[17] = 0x01; // GLOBAL
+    tclk_c[17] = 0x02; // GLOBAL
     tclk_c[18] = 3;
     nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 6, &tclk_c);
 
@@ -414,7 +414,7 @@ fn authoritative_ex_addrmgr_live_overlay_shadows_stale_nv_and_zeroes_empty_slots
     let rsp0 = decode_znp(&ncp.drain_znp_tx());
     assert_eq!(rsp0[0].payload[0], ZnpStatus::Success.as_u8());
     assert_eq!(rsp0[0].payload[1], 11);
-    assert_eq!(rsp0[0].payload[2], 0x01);
+    assert_eq!(rsp0[0].payload[2], 0x02);
     assert_eq!(
         u16::from_le_bytes([rsp0[0].payload[3], rsp0[0].payload[4]]),
         0x3333

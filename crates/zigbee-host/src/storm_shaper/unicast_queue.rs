@@ -602,8 +602,19 @@ impl StormShaper {
 
     /// Abort an in-flight unicast transaction immediately (e.g. unbuildable oversized frame)
     /// without waiting for APS retry timeouts.
+    /// Abort an in-flight OR queued unicast transaction by `(dst_addr, aps_counter)`.
     pub(crate) fn abort_in_flight(&mut self, dst_addr: u16, aps_counter: u8) -> bool {
+        let mut removed = false;
+        if let Some(pos) = self
+            .unicast_queue
+            .iter()
+            .position(|u| u.dst_addr == dst_addr && u.aps_counter == aps_counter)
+        {
+            self.unicast_queue.remove(pos);
+            removed = true;
+        }
         if self.in_flight.remove(&(dst_addr, aps_counter)).is_some() {
+            removed = true;
             if !self.pending_verifications.is_empty() {
                 let before = self.pending_verifications.len();
                 self.pending_verifications.retain(|v| {
@@ -614,10 +625,8 @@ impl StormShaper {
                 }
             }
             self.recompute_next_in_flight_timeout(self.last_tick_us);
-            true
-        } else {
-            false
         }
+        removed
     }
 
     pub(super) fn recompute_next_in_flight_timeout(&mut self, now_us: u64) {

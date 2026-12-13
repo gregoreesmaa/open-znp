@@ -125,6 +125,9 @@ impl<N: NvStore> ZnpServer<N> {
             self.extended_pan_id = self.ieee_addr;
             self.primary_channel_mask = DEFAULT_CHANNEL_MASK;
             self.channel = DEFAULT_CHANNEL;
+        } else {
+            self.nwk_cfg_needs_reconcile = true;
+            let _ = self.reconcile_nwk_cfg();
         }
         // P0-4: Always reconcile NV_EXTADDR on reset so deleting EXTADDR followed by
         // SYS_RESET_REQ (zigpy-znp reset/restore flow) re-seeds the hardware IEEE address.
@@ -413,20 +416,24 @@ impl<N: NvStore> ZnpServer<N> {
             }
             sys_cmd::STACK_TUNE => match SysStackTuneReq::decode(frame.payload) {
                 Ok(req) => {
-                    if req.operation == 0x00 {
-                        self.tx_power = req.value;
-                    }
+                    let clamped_val = if req.operation == 0x00 {
+                        let clamped = req.value.clamp(-20, 20);
+                        self.tx_power = clamped;
+                        clamped
+                    } else {
+                        req.value
+                    };
                     // LL10-6 / MM5-5: For op 0x01 (RxOnWhenIdle), Coordinator always has
                     // RxOnWhenIdle = true (1) regardless of requested value.
                     let rsp_val = if req.operation == 0x01 {
                         1u8
                     } else {
-                        req.value as u8
+                        clamped_val as u8
                     };
                     let buf = [rsp_val];
                     on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::STACK_TUNE, &buf));
                     if req.operation == 0x00 {
-                        on_action(ZnpActionRef::SetTxPower { dbm: req.value });
+                        on_action(ZnpActionRef::SetTxPower { dbm: clamped_val });
                     }
                 }
                 Err(_) => {
@@ -460,9 +467,11 @@ impl<N: NvStore> ZnpServer<N> {
                     Ok(req) => {
                         let (sys_id, item_id, sub_id) =
                             normalize_nv_key(req.sys_id, req.item_id, req.sub_id);
-                        match self.nv.try_len(sys_id, item_id, sub_id) {
+                        match self.nv_try_effective_len(sys_id, item_id, sub_id) {
                             Err(()) | Ok(Some(_)) => ZnpStatus::NvOperFailed.as_u8(),
-                            Ok(None) if req.length as usize > MAX_NV_ITEM_LEN => {
+                            Ok(None)
+                                if req.length == 0 || req.length as usize > MAX_NV_ITEM_LEN =>
+                            {
                                 ZnpStatus::NvBadItemLen.as_u8()
                             }
                             Ok(None) => {

@@ -307,13 +307,13 @@ mod tests {
         let coord_ieee = [0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02, 0x03, 0x04];
         let mut server = ZnpServer::new(InMemoryNvStore::new(), coord_ieee);
 
-        // Extended NV create / write / length / read / update / delete
+        // Extended NV create / write / length / read / update / delete (sub_id >= 64 has no virtual default)
         let out = wire_roundtrip(
             &mut server,
             SysNvCreateReq {
                 sys_id: NV_SYS_ID_ZSTACK,
                 item_id: EX_TCLK_TABLE,
-                sub_id: 0x0002,
+                sub_id: 0x0080,
                 length: 16,
             }
             .to_frame(),
@@ -325,7 +325,7 @@ mod tests {
             SysNvWriteReq {
                 sys_id: NV_SYS_ID_ZSTACK,
                 item_id: EX_TCLK_TABLE,
-                sub_id: 0x0002,
+                sub_id: 0x0080,
                 offset: 4,
                 value: vec![0xDE, 0xAD, 0xBE, 0xEF],
             }
@@ -338,7 +338,7 @@ mod tests {
             SysNvKeyReq {
                 sys_id: NV_SYS_ID_ZSTACK,
                 item_id: EX_TCLK_TABLE,
-                sub_id: 0x0002,
+                sub_id: 0x0080,
             }
             .to_frame(sys_cmd::NV_LENGTH),
         );
@@ -349,7 +349,7 @@ mod tests {
             SysNvReadReq {
                 sys_id: NV_SYS_ID_ZSTACK,
                 item_id: EX_TCLK_TABLE,
-                sub_id: 0x0002,
+                sub_id: 0x0080,
                 offset: 4,
                 len: 4,
             }
@@ -578,7 +578,7 @@ mod tests {
             |act| {
                 if let ZnpActionRef::SendAfData(req) = act {
                     assert_eq!(req.dst_short_addr(), 0x2222);
-                    assert_eq!(req.relay_list, &[0x1111, 0x1112]);
+                    assert_eq!(req.relay_list, Some(&[0x1111, 0x1112][..]));
                     assert_eq!(req.data, &[0x01, 0x02, 0x03]);
                 }
                 got_action = Some(act.to_owned());

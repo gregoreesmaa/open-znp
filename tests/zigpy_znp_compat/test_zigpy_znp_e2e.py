@@ -24,6 +24,26 @@ Test matrix:
       BDBStartCommissioning, typed ZDO.ActiveEpReq/NodeDescReq/BindReq,
       AF.DataRequest broadcast AF.DataConfirm, AF.IncomingMsg 3-byte trailer,
       SYS.SetTxPower)
+  T8: ZHA (zigpy-znp) Groupcast (AddrMode.Group, dst_ep=None/0) -> PROFILE_HA + AF.DataConfirm
+  T9: D1/D2 dual-client ZDO & 3-hop source routing (AF.DataRequestSrcRtg reversal,
+      empty SourceRoute bypass, 0-hop Route Record -> ZDO.SrcRtgInd([]) + ExtRouteChk,
+      Z2M cached routing, ZDO.ExtRouteDisc options/radius, malformed relay rejection)
+  T10: D3 dual-client inbound groupcast (WasBroadcast=0) & broadcast fanout +
+       outbound broadcast (0xFFFD/0xFFFC valid, 0xFFFE/0xFFF8 INVALID_PARAM)
+  T11: D4 dual-client transmit options (ZHA ACK_REQUEST 0x30/radius=0 vs Z2M non-ACK
+       0x00/radius=30/0xE9 NO_ACK), AF_OPT_EN_SECURITY (0x40) fail-closed, SKIP_ROUTING (0x80)
+  T12: D5 sleepy child 0xF0 recovery, UTIL.AssocAdd/AssocGetWithAddress/AssocRemove
+       round-trip, AF.DataRequestExt(mode=0x00) SRSP UnsupportedMode
+  T13: D6 unaligned struct sizes (28B/29B/21B/110B/322B), 500B chunked 16-bit & 8-bit
+       OSALNVWriteExt across restart, ClearState|ClearConfig clearing NV_ITEM_HOST_FC
+  T14: D7 multi-channel backup restore with is_child=True, pre-start & post-start
+       load_network_info fidelity, NV_NWK_ACTIVE_KEY_INFO vs NV_PRECFGKEY precedence,
+       BDBAddInstallCode format=0x01 & 0x02 + invalid IEEE/CRC rejection
+  T15: D8 energy scan immediate 0x84 (ZHA 0x0038 & Z2M 0x2537), 0xFF mask+manager NV
+       persistence, BDBSetChannel out-of-band rejection & BDBStartCommissioning modes
+  T16: D9 skip_bootloader (256x0xEF + SYS.Ping < 0.5s), SYS.ResetReq + immediate close
+       FC persistence, AF_INTER_PAN_CTL(Set, 25) + partial MT frame + abrupt TCP drop
+       restoring home Ch 15, 5x watchdog_feed() < 0.5s during concurrent burst
 """
 
 from __future__ import annotations
@@ -34,6 +54,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -49,6 +70,7 @@ from zigpy_znp.api import ZNP
 from zigpy_znp.zigbee.application import ControllerApplication
 
 from mock_spinel_rcp import (
+    SPINEL_STATUS_NO_ACK,
     EndpointDescriptor,
     MockSpinelRcpServer,
     VirtualZigbeeDevice,
@@ -1114,5 +1136,1340 @@ async def test_t8_zigpy_znp_groupcast_uses_profile_ha_and_emits_data_confirm(tmp
             )
             assert aps["src_ep"] == 1
             assert aps["payload"] == zcl_payload
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Helpers for T9–T16
+# ---------------------------------------------------------------------------
+
+
+async def _wait_tx_frame(
+    rcp: MockSpinelRcpServer,
+    predicate: Any,
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        for frame in rcp.tx_frames:
+            if predicate(frame):
+                return frame
+        await asyncio.sleep(0.02)
+    raise TimeoutError(f"Timed out waiting for matching OTA TX frame (total={len(rcp.tx_frames)})")
+
+
+async def _osal_nv_read_all(z2m: RawZnpClient, item_id: int, total_len: int) -> bytes:
+    out = bytearray()
+    while len(out) < total_len:
+        st, chunk = await z2m.osal_nv_read_ext(item_id, offset=len(out))
+        assert st == 0x00, f"OSAL_NV_READ_EXT({item_id:#x}, off={len(out)}) failed: {st:#x}"
+        assert chunk, f"OSAL_NV_READ_EXT({item_id:#x}, off={len(out)}) returned empty chunk"
+        out.extend(chunk)
+    return bytes(out[:total_len])
+
+
+# ---------------------------------------------------------------------------
+# T9: D1/D2 Dual-Client ZDO & 3-Hop Source Routing
+# ---------------------------------------------------------------------------
+
+
+async def test_t9_d1_d2_dual_client_zdo_and_three_hop_source_routing(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t9_nv.bin"
+    db_path = tmp_path / "t9_zigbee.db"
+
+    router1 = VirtualZigbeeDevice(
+        short_addr=0x3001,
+        ieee=0x0015_8D00_0030_0001,
+        manufacturer="IKEA of Sweden",
+        model="TRADFRI router 1",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    router2 = VirtualZigbeeDevice(
+        short_addr=0x3002,
+        ieee=0x0015_8D00_0030_0002,
+        manufacturer="IKEA of Sweden",
+        model="TRADFRI router 2",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    target = VirtualZigbeeDevice(
+        short_addr=0x3003,
+        ieee=0x0015_8D00_0030_0003,
+        manufacturer="LUMI",
+        model="lumi.switch.target",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        for dev in (router1, router2, target):
+            h.rcp.add_peer(dev)
+
+        # Phase 1: ZHA (zigpy-znp) source routing, 0-hop route record, ExtRouteDisc, malformed relays
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            nwk_key = bytes(app.state.network_info.network_key.key)
+            h.rcp.set_network_key(nwk_key)
+
+            # 1a. AF.DataRequestSrcRtg([R1, R2]) reverses to OTA [R2, R1] with mac_dst=R1
+            h.rcp.tx_frames.clear()
+            zcl_on = b"\x11\x10\x01"
+            cnf_fut = app._znp.wait_for_response(c.AF.DataConfirm.Callback(partial=True, TSN=0x10))
+            srsp = await app._znp.request(
+                c.AF.DataRequestSrcRtg.Req(
+                    DstAddr=target.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x10,
+                    Options=c.af.TransmitOptions.NONE,
+                    Radius=30,
+                    SourceRoute=[router1.short_addr, router2.short_addr],
+                    Data=zcl_on,
+                )
+            )
+            assert srsp.Status == t.Status.SUCCESS
+            cnf = await asyncio.wait_for(cnf_fut, timeout=3.0)
+            assert cnf.Status == t.Status.SUCCESS
+
+            src_rtg_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("dst_addr") == target.short_addr
+                and (f.get("aps") or {}).get("cluster_id") == 0x0006,
+            )
+            assert src_rtg_frame["mac"]["dst_addr"] == router1.short_addr
+            sr = src_rtg_frame["nwk"]["source_route"]
+            assert sr is not None
+            assert sr["relay_count"] == 2
+            assert sr["relay_index"] == 1
+            assert sr["relays"] == [router2.short_addr, router1.short_addr]
+
+            # 1b. AF.DataRequestSrcRtg with SourceRoute=[] bypasses source routing
+            h.rcp.tx_frames.clear()
+            cnf_fut = app._znp.wait_for_response(c.AF.DataConfirm.Callback(partial=True, TSN=0x11))
+            srsp = await app._znp.request(
+                c.AF.DataRequestSrcRtg.Req(
+                    DstAddr=target.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x11,
+                    Options=c.af.TransmitOptions.NONE,
+                    Radius=30,
+                    SourceRoute=[],
+                    Data=b"\x11\x11\x00",
+                )
+            )
+            assert srsp.Status == t.Status.SUCCESS
+            cnf = await asyncio.wait_for(cnf_fut, timeout=3.0)
+            assert cnf.Status == t.Status.SUCCESS
+
+            direct_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("dst_addr") == target.short_addr
+                and (f.get("aps") or {}).get("payload") == b"\x11\x11\x00",
+            )
+            assert direct_frame["nwk"]["source_route"] is None
+            assert direct_frame["mac"]["dst_addr"] == target.short_addr
+
+            # 1c. ZDO.ExtRouteDisc options/radius (MTORR with/without cache + unicast RREQ)
+            # Wait past BOOT_MTORR_DELAY_US (2.0s) so boot_mtorr cannot coalesce over our test MTORR.
+            await asyncio.sleep(2.2)
+            h.rcp.tx_frames.clear()
+            disc_mto_rc = await app._znp.request(
+                c.ZDO.ExtRouteDisc.Req(
+                    Dst=0xFFFC,
+                    Options=c.zdo.RouteDiscoveryOptions.MTO_WITH_ROUTE_CACHE,
+                    Radius=7,
+                )
+            )
+            assert disc_mto_rc.Status == t.Status.SUCCESS
+            f_mto_rc = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("frame_type") == 1
+                and (f.get("nwk") or {}).get("payload", b"")[:1] == b"\x01"
+                and (f.get("nwk") or {}).get("radius") == 7,
+                timeout=10.0,
+            )
+            assert ((f_mto_rc["nwk"]["payload"][1] >> 3) & 0x03) == 1
+
+            h.rcp.tx_frames.clear()
+            disc_mto_nrc = await app._znp.request(
+                c.ZDO.ExtRouteDisc.Req(
+                    Dst=0xFFFC,
+                    Options=c.zdo.RouteDiscoveryOptions.MTO_WITHOUT_ROUTE_CACHE,
+                    Radius=5,
+                )
+            )
+            assert disc_mto_nrc.Status == t.Status.SUCCESS
+            f_mto_nrc = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("frame_type") == 1
+                and (f.get("nwk") or {}).get("payload", b"")[:1] == b"\x01"
+                and (f.get("nwk") or {}).get("radius") == 5,
+                timeout=10.0,
+            )
+            assert ((f_mto_nrc["nwk"]["payload"][1] >> 3) & 0x03) == 2
+
+            h.rcp.tx_frames.clear()
+            disc_uni = await app._znp.request(
+                c.ZDO.ExtRouteDisc.Req(
+                    Dst=target.short_addr,
+                    Options=c.zdo.RouteDiscoveryOptions.UNICAST,
+                    Radius=6,
+                )
+            )
+            assert disc_uni.Status == t.Status.SUCCESS
+            f_uni = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("frame_type") == 1
+                and (f.get("nwk") or {}).get("payload", b"")[:1] == b"\x01"
+                and (f.get("nwk") or {}).get("radius") == 6,
+                timeout=10.0,
+            )
+            assert struct.unpack_from("<H", f_uni["nwk"]["payload"], 3)[0] == target.short_addr
+
+            # 1d. 0-hop Route Record -> ZDO.SrcRtgInd([]) + ExtRouteChk == SUCCESS
+            src_rtg_ind_fut = app._znp.wait_for_response(
+                c.ZDO.SrcRtgInd.Callback(partial=True, DstAddr=router1.short_addr)
+            )
+            await h.rcp.inject_nwk_route_record(router1, [], mac_src_short=router1.short_addr)
+            src_rtg_ind = await asyncio.wait_for(src_rtg_ind_fut, timeout=3.0)
+            assert src_rtg_ind.DstAddr == router1.short_addr
+            assert list(src_rtg_ind.Relays) == []
+
+            chk_rsp = await app._znp.request(
+                c.ZDO.ExtRouteChk.Req(
+                    Dst=router1.short_addr,
+                    RtStatus=c.zdo.RouteStatus.ACTIVE,
+                    Options=c.zdo.RouteOptions.MTO_ROUTE,
+                )
+            )
+            assert chk_rsp.Status == t.Status.SUCCESS
+
+            # 1e. Malformed relay rejection (>12 hops, 0x0000, duplicate hop)
+            srsp_over = await app._znp.request(
+                c.AF.DataRequestSrcRtg.Req(
+                    DstAddr=target.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x12,
+                    Options=c.af.TransmitOptions.NONE,
+                    Radius=30,
+                    SourceRoute=[0x1001 + i for i in range(13)],
+                    Data=b"\x11\x12\x01",
+                )
+            )
+            assert srsp_over.Status == t.Status.INVALID_PARAMETER
+
+            for bad_tsn, bad_relays in (
+                (0x13, [0x0000]),
+                (0x14, [router1.short_addr, router1.short_addr]),
+                (0x15, [target.short_addr]),
+            ):
+                cnf_fut = app._znp.wait_for_response(
+                    c.AF.DataConfirm.Callback(partial=True, TSN=bad_tsn)
+                )
+                srsp_bad = await app._znp.request(
+                    c.AF.DataRequestSrcRtg.Req(
+                        DstAddr=target.short_addr,
+                        DstEndpoint=1,
+                        SrcEndpoint=1,
+                        ClusterId=0x0006,
+                        TSN=bad_tsn,
+                        Options=c.af.TransmitOptions.NONE,
+                        Radius=30,
+                        SourceRoute=bad_relays,
+                        Data=bytes([0x11, bad_tsn, 0x01]),
+                    )
+                )
+                if srsp_bad.Status == t.Status.SUCCESS:
+                    bad_cnf = await asyncio.wait_for(cnf_fut, timeout=3.0)
+                    assert bad_cnf.Status == t.Status.INVALID_PARAMETER
+                else:
+                    cnf_fut.cancel()
+                    assert srsp_bad.Status == t.Status.INVALID_PARAMETER
+        finally:
+            await app.shutdown()
+
+        # Phase 2: Z2M (RawZnpClient) cached source routing + typed ZDO UnbindReq/MgmtLeaveReq
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            # Start restored network after app.shutdown() soft-reset
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x04])))[0] == 0x00
+            while True:
+                st_ind = await z2m.wait_areq(SUBSYS_ZDO, 0xC0, timeout=4.0)
+                if st_ind and st_ind[0] == 0x09:
+                    break
+            # Register EP 1 (HA)
+            reg_rsp = await z2m.sreq(SUBSYS_AF, 0x00, struct.pack("<BHHBBBB", 1, 0x0104, 0x0005, 0, 0, 0, 0))
+            assert reg_rsp[0] in (0x00, 0xB8)
+
+            # Inject 2-hop Route Record for target -> coordinator caches [R2, R1]
+            await h.rcp.inject_nwk_route_record(
+                target,
+                [router2.short_addr, router1.short_addr],
+                mac_src_short=router1.short_addr,
+            )
+            ind = await z2m.wait_areq(SUBSYS_ZDO, 0xC4, timeout=3.0)
+            ind_dst, ind_cnt = struct.unpack_from("<HB", ind, 0)
+            assert ind_dst == target.short_addr
+            assert ind_cnt == 2
+            assert list(struct.unpack_from("<HH", ind, 3)) == [router2.short_addr, router1.short_addr]
+
+            # Z2M plain AF.DataRequest uses cached source route [R2, R1] with mac_dst=R1
+            h.rcp.tx_frames.clear()
+            zcl_z2m = b"\x11\x22\x01"
+            af_req = struct.pack(
+                "<HBBHBBBB",
+                target.short_addr,
+                1,
+                1,
+                0x0006,
+                0x22,
+                0x00,
+                30,
+                len(zcl_z2m),
+            ) + zcl_z2m
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, af_req))[0] == 0x00
+            af_cnf = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0)
+            assert af_cnf[0] == 0x00 and af_cnf[2] == 0x22
+
+            cached_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("dst_addr") == target.short_addr
+                and (f.get("aps") or {}).get("payload") == zcl_z2m,
+            )
+            assert cached_frame["mac"]["dst_addr"] == router1.short_addr
+            assert cached_frame["nwk"]["source_route"] is not None
+            assert cached_frame["nwk"]["source_route"]["relays"] == [router2.short_addr, router1.short_addr]
+
+            # Typed ZDO.UnbindReq (0x22) -> ZDO.UnbindRsp (0xA2)
+            unbind_payload = struct.pack(
+                "<HQBHBQB",
+                router1.short_addr,
+                router1.ieee,
+                1,
+                0x0006,
+                0x03,
+                COORDINATOR_IEEE_INT,
+                1,
+            )
+            assert (await z2m.sreq(SUBSYS_ZDO, 0x22, unbind_payload))[0] == 0x00
+            unbind_rsp = await z2m.wait_areq(SUBSYS_ZDO, 0xA2, timeout=3.0)
+            assert unbind_rsp[2] == 0x00
+
+            # Typed ZDO.MgmtLeaveReq (0x34) -> ZDO.MgmtLeaveRsp (0xB4)
+            leave_payload = struct.pack("<HQB", router1.short_addr, router1.ieee, 0x00)
+            assert (await z2m.sreq(SUBSYS_ZDO, 0x34, leave_payload))[0] == 0x00
+            leave_rsp = await z2m.wait_areq(SUBSYS_ZDO, 0xB4, timeout=3.0)
+            assert leave_rsp[2] == 0x00
+        finally:
+            await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T10: D3 Dual-Client Inbound Groupcast & Broadcast Fanout + Outbound Broadcast
+# ---------------------------------------------------------------------------
+
+
+async def test_t10_d3_dual_client_inbound_groupcast_and_outbound_broadcast(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t10_nv.bin"
+    db_path = tmp_path / "t10_zigbee.db"
+
+    sender = VirtualZigbeeDevice(
+        short_addr=0x4001,
+        ieee=0x0015_8D00_0040_0001,
+        manufacturer="IKEA of Sweden",
+        model="TRADFRI remote",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(sender)
+
+        # Phase 1: ZHA inbound groupcast (AddrMode.Group, WasBroadcast == 0) + outbound broadcast
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+
+            received_packets: list[zigpy_t.ZigbeePacket] = []
+            orig_packet_received = app.packet_received
+
+            def spy_packet_received(packet: zigpy_t.ZigbeePacket) -> None:
+                received_packets.append(packet)
+                orig_packet_received(packet)
+
+            app.packet_received = spy_packet_received  # type: ignore[method-assign]
+
+            inc_fut = app._znp.wait_for_response(
+                c.AF.IncomingMsg.Callback(partial=True, GroupId=0x1234, ClusterId=0x0006)
+            )
+            await h.rcp.inject_aps_groupcast(
+                dev=sender,
+                group_id=0x1234,
+                src_ep=1,
+                cluster_id=0x0006,
+                zcl_payload=b"\x01\x55\x02",
+            )
+            inc_msg = await asyncio.wait_for(inc_fut, timeout=3.0)
+            assert inc_msg.GroupId == 0x1234
+            assert inc_msg.WasBroadcast == 0
+
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while asyncio.get_running_loop().time() < deadline:
+                if any(
+                    p.dst.addr_mode == zigpy_t.AddrMode.Group and p.dst.address == 0x1234
+                    for p in received_packets
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert any(
+                p.dst.addr_mode == zigpy_t.AddrMode.Group and p.dst.address == 0x1234
+                for p in received_packets
+            ), f"ZHA did not receive AddrMode.Group(0x1234): {received_packets}"
+
+            # Outbound broadcast 0xFFFD and 0xFFFC succeed
+            for tsn, bcast_addr in ((0x61, 0xFFFD), (0x62, 0xFFFC)):
+                h.rcp.tx_frames.clear()
+                cnf_fut = app._znp.wait_for_response(c.AF.DataConfirm.Callback(partial=True, TSN=tsn))
+                srsp = await app._znp.request(
+                    c.AF.DataRequestExt.Req(
+                        DstAddrModeAddress=t.AddrModeAddress(
+                            mode=t.AddrMode.Broadcast,
+                            address=t.NWK(bcast_addr),
+                        ),
+                        DstEndpoint=0xFF,
+                        DstPanId=0x0000,
+                        SrcEndpoint=1,
+                        ClusterId=0x0006,
+                        TSN=tsn,
+                        Options=c.af.TransmitOptions.NONE,
+                        Radius=30,
+                        Data=bytes([0x11, tsn, 0x01]),
+                    )
+                )
+                assert srsp.Status == t.Status.SUCCESS
+                cnf = await asyncio.wait_for(cnf_fut, timeout=10.0)
+                assert cnf.Status == t.Status.SUCCESS
+                await _wait_tx_frame(
+                    h.rcp,
+                    lambda f, a=bcast_addr: (f.get("nwk") or {}).get("dst_addr") == a,
+                    timeout=10.0,
+                )
+
+            # Outbound invalid broadcast targets 0xFFFE and 0xFFF8 return INVALID_PARAMETER
+            for bad_addr in (0xFFFE, 0xFFF8):
+                srsp_bad = await app._znp.request(
+                    c.AF.DataRequestExt.Req(
+                        DstAddrModeAddress=t.AddrModeAddress(
+                            mode=t.AddrMode.Broadcast,
+                            address=t.NWK(bad_addr),
+                        ),
+                        DstEndpoint=0xFF,
+                        DstPanId=0x0000,
+                        SrcEndpoint=1,
+                        ClusterId=0x0006,
+                        TSN=0x63,
+                        Options=c.af.TransmitOptions.NONE,
+                        Radius=30,
+                        Data=b"\x11\x63\x01",
+                    )
+                )
+                assert srsp_bad.Status == t.Status.INVALID_PARAMETER
+        finally:
+            await app.shutdown()
+
+        # Phase 2: Z2M inbound groupcast, dst_ep=0xFF profile fanout, outbound broadcast guards
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            # Start restored network after app.shutdown() soft-reset
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x04])))[0] == 0x00
+            while True:
+                st_ind = await z2m.wait_areq(SUBSYS_ZDO, 0xC0, timeout=4.0)
+                if st_ind and st_ind[0] == 0x09:
+                    break
+            # Register two HA endpoints (EP 1, EP 2) and one non-HA ZLL endpoint (EP 10)
+            for ep, prof in ((1, 0x0104), (2, 0x0104), (10, 0xC05E)):
+                rsp = await z2m.sreq(SUBSYS_AF, 0x00, struct.pack("<BHHBBBB", ep, prof, 0x0005, 0, 0, 0, 0))
+                assert rsp[0] in (0x00, 0xB8)
+
+            # Inbound APS Groupcast -> group_id=0x1234, was_broadcast=0
+            await h.rcp.inject_aps_groupcast(
+                dev=sender,
+                group_id=0x1234,
+                src_ep=1,
+                cluster_id=0x0006,
+                zcl_payload=b"\x01\x56\x02",
+            )
+            inc = await z2m.wait_areq(SUBSYS_AF, 0x81, timeout=3.0)
+            gid, cid, src_addr, src_ep, dst_ep, was_bcast = struct.unpack_from("<HHHBBB", inc, 0)
+            assert gid == 0x1234
+            assert cid == 0x0006
+            assert src_addr == sender.short_addr
+            assert was_bcast == 0
+
+            # Inbound APS Broadcast (dst_ep=0xFF, profile=0x0104) fans out to EP 1 & EP 2 only
+            await h.rcp.inject_aps_broadcast(
+                dev=sender,
+                dst_short=0xFFFD,
+                dst_ep=0xFF,
+                src_ep=1,
+                cluster_id=0x0006,
+                zcl_payload=b"\x01\x57\x00",
+                profile_id=0x0104,
+            )
+            seen_eps: set[int] = set()
+            for _ in range(2):
+                b_inc = await z2m.wait_areq(SUBSYS_AF, 0x81, timeout=3.0)
+                _, _, _, _, b_dst_ep, b_was_bcast = struct.unpack_from("<HHHBBB", b_inc, 0)
+                assert b_was_bcast == 1
+                seen_eps.add(b_dst_ep)
+            assert seen_eps == {1, 2}, f"Expected fanout to HA EPs {{1, 2}}, got {seen_eps}"
+            # Ensure EP 10 (profile 0xC05E) did NOT receive a copy
+            with pytest.raises(TimeoutError):
+                await z2m.wait_areq(SUBSYS_AF, 0x81, timeout=0.25)
+
+            # Outbound broadcast 0xFFFD & 0xFFFC succeed; 0xFFFE & 0xFFF8 return 0x02
+            for tsn, bcast_addr in ((0x71, 0xFFFD), (0x72, 0xFFFC)):
+                req = struct.pack("<HBBHBBBB", bcast_addr, 0xFF, 1, 0x0006, tsn, 0x00, 30, 3) + b"\x11\x71\x01"
+                assert (await z2m.sreq(SUBSYS_AF, 0x01, req))[0] == 0x00
+                cnf = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=10.0)
+                assert cnf[0] == 0x00 and cnf[2] == tsn
+
+            for bad_addr in (0xFFFE, 0xFFF8):
+                req = struct.pack("<HBBHBBBB", bad_addr, 0xFF, 1, 0x0006, 0x73, 0x00, 30, 3) + b"\x11\x73\x01"
+                assert (await z2m.sreq(SUBSYS_AF, 0x01, req))[0] == 0x02
+        finally:
+            await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T11: D4 Dual-Client Transmit Options & Security Guards
+# ---------------------------------------------------------------------------
+
+
+async def test_t11_d4_dual_client_transmit_options_and_security_guards(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t11_nv.bin"
+    db_path = tmp_path / "t11_zigbee.db"
+
+    relay = VirtualZigbeeDevice(
+        short_addr=0x5001,
+        ieee=0x0015_8D00_0050_0001,
+        manufacturer="IKEA of Sweden",
+        model="TRADFRI relay",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    target = VirtualZigbeeDevice(
+        short_addr=0x5002,
+        ieee=0x0015_8D00_0050_0002,
+        manufacturer="LUMI",
+        model="lumi.plug.d4",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(relay)
+        h.rcp.add_peer(target)
+
+        # Phase 1: ZHA ACK_REQUEST (0x30, radius=0) & AF_OPT_EN_SECURITY (0x40) fail-closed
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+
+            h.rcp.tx_frames.clear()
+            cnf_fut = app._znp.wait_for_response(c.AF.DataConfirm.Callback(partial=True, TSN=0x31))
+            srsp = await app._znp.request(
+                c.AF.DataRequestExt.Req(
+                    DstAddrModeAddress=t.AddrModeAddress(
+                        mode=t.AddrMode.NWK,
+                        address=t.NWK(target.short_addr),
+                    ),
+                    DstEndpoint=1,
+                    DstPanId=0x0000,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x31,
+                    Options=(
+                        c.af.TransmitOptions.ACK_REQUEST
+                        | c.af.TransmitOptions.SUPPRESS_ROUTE_DISC_NETWORK
+                    ),
+                    Radius=0,
+                    Data=b"\x11\x31\x01",
+                )
+            )
+            assert srsp.Status == t.Status.SUCCESS
+            cnf = await asyncio.wait_for(cnf_fut, timeout=3.0)
+            assert cnf.Status == t.Status.SUCCESS
+
+            ack_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("aps") or {}).get("payload") == b"\x11\x31\x01",
+            )
+            assert ack_frame["aps"]["ack_req"] is True
+            assert ack_frame["nwk"]["radius"] == 30
+
+            # ZHA AF_OPT_EN_SECURITY (0x40) fails closed with 0xB1 / 0xAD and emits no OTA frame to target
+            h.rcp.tx_frames.clear()
+            sec_srsp = await app._znp.request(
+                c.AF.DataRequestExt.Req(
+                    DstAddrModeAddress=t.AddrModeAddress(
+                        mode=t.AddrMode.NWK,
+                        address=t.NWK(target.short_addr),
+                    ),
+                    DstEndpoint=1,
+                    DstPanId=0x0000,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x32,
+                    Options=c.af.TransmitOptions.ENABLE_SECURITY,
+                    Radius=30,
+                    Data=b"\x11\x32\x01",
+                )
+            )
+            assert int(sec_srsp.Status) in (0xB1, 0xAD)
+            await asyncio.sleep(0.1)
+            assert not any(
+                (f.get("nwk") or {}).get("dst_addr") == target.short_addr
+                for f in h.rcp.tx_frames
+            )
+        finally:
+            await app.shutdown()
+
+        # Phase 2: Z2M non-ACK (0x00, radius=30, 0xE9 on NO_ACK), 0x40 guard, SKIP_ROUTING (0x80)
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            # Start restored network after app.shutdown() soft-reset
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x04])))[0] == 0x00
+            while True:
+                st_ind = await z2m.wait_areq(SUBSYS_ZDO, 0xC0, timeout=4.0)
+                if st_ind and st_ind[0] == 0x09:
+                    break
+            reg = await z2m.sreq(SUBSYS_AF, 0x00, struct.pack("<BHHBBBB", 1, 0x0104, 0x0005, 0, 0, 0, 0))
+            assert reg[0] in (0x00, 0xB8)
+
+            # Non-ACK success
+            h.rcp.tx_frames.clear()
+            req_ok = struct.pack("<HBBHBBBB", target.short_addr, 1, 1, 0x0006, 0x41, 0x00, 30, 3) + b"\x11\x41\x01"
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, req_ok))[0] == 0x00
+            cnf_ok = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0)
+            assert cnf_ok[0] == 0x00 and cnf_ok[2] == 0x41
+            non_ack_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("aps") or {}).get("payload") == b"\x11\x41\x01",
+            )
+            assert non_ack_frame["aps"]["ack_req"] is False
+            assert non_ack_frame["nwk"]["radius"] == 30
+
+            # Non-ACK with SPINEL_STATUS_NO_ACK (17) -> AF.DataConfirm 0xE9 (MAC_NO_ACK)
+            h.rcp.tx_status_overrides.append(SPINEL_STATUS_NO_ACK)
+            req_noack = struct.pack("<HBBHBBBB", target.short_addr, 1, 1, 0x0006, 0x42, 0x00, 30, 3) + b"\x11\x42\x01"
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, req_noack))[0] == 0x00
+            cnf_noack = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0)
+            assert cnf_noack[0] == 0xE9 and cnf_noack[2] == 0x42
+
+            # Z2M AF_OPT_EN_SECURITY (0x40) fails closed with 0xB1 / 0xAD and zero OTA TX to target
+            h.rcp.tx_frames.clear()
+            req_sec = struct.pack("<HBBHBBBB", target.short_addr, 1, 1, 0x0006, 0x43, 0x40, 30, 3) + b"\x11\x43\x01"
+            sec_rsp = await z2m.sreq(SUBSYS_AF, 0x01, req_sec)
+            assert sec_rsp[0] in (0xB1, 0xAD)
+            await asyncio.sleep(0.1)
+            assert not any(
+                (f.get("nwk") or {}).get("dst_addr") == target.short_addr
+                for f in h.rcp.tx_frames
+            )
+
+            # Seed cached source route [relay] for target, then bypass with SKIP_ROUTING (0x80)
+            await h.rcp.inject_nwk_route_record(target, [relay.short_addr], mac_src_short=relay.short_addr)
+            await z2m.wait_areq(SUBSYS_ZDO, 0xC4, timeout=3.0)
+
+            h.rcp.tx_frames.clear()
+            req_skip = struct.pack("<HBBHBBBB", target.short_addr, 1, 1, 0x0006, 0x44, 0x80, 30, 3) + b"\x11\x44\x01"
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, req_skip))[0] == 0x00
+            cnf_skip = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0)
+            assert cnf_skip[0] == 0x00 and cnf_skip[2] == 0x44
+            skip_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("aps") or {}).get("payload") == b"\x11\x44\x01",
+            )
+            assert skip_frame["nwk"]["source_route"] is None
+            assert skip_frame["mac"]["dst_addr"] == target.short_addr
+        finally:
+            await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T12: D5 Sleepy Child 0xF0 Recovery & SRSP Validation
+# ---------------------------------------------------------------------------
+
+
+async def test_t12_d5_sleepy_child_0xf0_recovery_and_srsp_validation(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t12_nv.bin"
+    nwk_key = bytes.fromhex("2122232425262728292a2b2c2d2e2f30")
+
+    sleepy = VirtualZigbeeDevice(
+        short_addr=0x6001,
+        ieee=0x0015_8D00_0060_0001,
+        manufacturer="IKEA of Sweden",
+        model="RODRET direct child",
+        logical_type=2,
+        rx_on_when_idle=False,
+        parent_short=None,
+        auto_poll=False,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file, network_key=nwk_key) as h:
+        h.rcp.add_peer(sleepy)
+
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            await z2m.z2m_bootstrap_network(
+                pan_id=0x6162,
+                ext_pan_id=0x6655443322110099,
+                channel=15,
+                network_key=nwk_key,
+            )
+            assert (await z2m.sreq(SUBSYS_AF, 0x00, struct.pack("<BHHBBBB", 1, 0x0104, 0x0005, 0, 0, 0, 0)))[0] == 0x00
+
+            # 1. UTIL.AssocAdd (shortAddr(2) + extAddr(8) + nodeRelation(1)=0x01 sleepy child)
+            add_rsp = await z2m.sreq(
+                SUBSYS_UTIL,
+                0x4C,
+                struct.pack("<HQB", sleepy.short_addr, sleepy.ieee, 0x01),
+            )
+            assert add_rsp[0] == 0x00
+
+            # UTIL.AssocGetWithAddress returns 29B struct with matching short_addr & node_relation
+            get_rsp = await z2m.sreq(
+                SUBSYS_UTIL,
+                0x4A,
+                struct.pack("<QH", sleepy.ieee, 0x0000),
+            )
+            assert len(get_rsp) == 29
+            found_short, _addr_idx, found_rel = struct.unpack_from("<HHB", get_rsp, 0)
+            assert found_short == sleepy.short_addr
+            assert found_rel == 0x01
+
+            # 2. Direct sleepy child non-ACK send WITH explicit poll -> AF.DataConfirm(0x00)
+            req_poll = struct.pack("<HBBHBBBB", sleepy.short_addr, 1, 1, 0x0006, 0x51, 0x00, 30, 3) + b"\x11\x51\x01"
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, req_poll))[0] == 0x00
+            await asyncio.sleep(0.1)
+            await h.rcp.send_sleepy_poll(sleepy)
+            cnf_ok = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0)
+            assert cnf_ok[0] == 0x00 and cnf_ok[2] == 0x51
+
+            # 3. Direct sleepy child non-ACK send WITHOUT poll -> expires after 7.68s with 0xF0
+            req_exp = struct.pack("<HBBHBBBB", sleepy.short_addr, 1, 1, 0x0006, 0x52, 0x00, 30, 3) + b"\x11\x52\x00"
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, req_exp))[0] == 0x00
+            cnf_exp = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=10.5)
+            assert cnf_exp[0] == 0xF0 and cnf_exp[2] == 0x52
+
+            # 4. UTIL.AssocRemove -> subsequent AssocGetWithAddress returns not-found (0xFFFF)
+            rem_rsp = await z2m.sreq(SUBSYS_UTIL, 0x4B, struct.pack("<Q", sleepy.ieee))
+            assert rem_rsp[0] == 0x00
+            get_after = await z2m.sreq(SUBSYS_UTIL, 0x4A, struct.pack("<QH", sleepy.ieee, 0x0000))
+            assert struct.unpack_from("<H", get_after, 0)[0] == 0xFFFF
+
+            # 5. AF.DataRequestExt(mode=0x00) -> SRSP UnsupportedMode (0x12 / 18 decimal)
+            # Payload: mode(1)+addr(8)+dstEp(1)+pan(2)+srcEp(1)+cluster(2)+tsn(1)+opt(1)+rad(1)+len(2)+data
+            bad_ext = struct.pack(
+                "<BQBHBHBBBH",
+                0x00,
+                0,
+                1,
+                0x0000,
+                1,
+                0x0006,
+                0x53,
+                0x00,
+                30,
+                3,
+            ) + b"\x11\x53\x01"
+            ext_srsp = await z2m.sreq(SUBSYS_AF, 0x02, bad_ext)
+            assert ext_srsp[0] == int(t.Status.UNSUPPORTED_MODE)
+        finally:
+            await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T13: D6 Unaligned Structs, 500B Chunked NV & Factory Reset FC Clearing
+# ---------------------------------------------------------------------------
+
+
+async def test_t13_d6_unaligned_structs_500b_chunked_nv_and_factory_reset_fc(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t13_nv.bin"
+    db_path = tmp_path / "t13_zigbee.db"
+
+    blob_16 = bytes((i * 7 + 3) & 0xFF for i in range(500))
+    blob_8 = bytes((i * 13 + 5) & 0xFF for i in range(500))
+
+    async with NcpHostHarness(nv_file) as h:
+        # 1. Restore a high-FC backup via ZHA so NV_NIB/NV_NWKKEY/NV_ITEM_HOST_FC are populated
+        backup_dict = {
+            "metadata": {
+                "format": "zigpy/open-coordinator-backup",
+                "version": 1,
+                "source": "zigpy-znp-test",
+                "internal": {"date": "2026-12-13T10:00:00.000Z"},
+            },
+            "stack_specific": {"zstack": {}},
+            "coordinator_ieee": COORDINATOR_IEEE_HEX,
+            "pan_id": "7172",
+            "extended_pan_id": "7766554433221100",
+            "nwk_update_id": 1,
+            "security_level": 5,
+            "channel": 15,
+            "channel_mask": [15],
+            "network_key": {
+                "key": "3132333435363738393a3b3c3d3e3f40",
+                "sequence_number": 0,
+                "frame_counter": 25000,
+            },
+            "devices": [],
+        }
+        app1 = ControllerApplication(make_zigpy_config(h.znp_port, db_path))
+        await app1.startup(auto_form=True)
+        try:
+            await app1.backups.restore_backup(
+                zigpy.backups.NetworkBackup.from_open_coordinator_json(backup_dict)
+            )
+            await app1.load_network_info(load_devices=False)
+            assert app1.state.network_info.network_key.tx_counter >= 25000
+        finally:
+            await app1.shutdown()
+
+        # 2. Check unaligned struct sizes (28B/29B/21B/110B/322B) & write 500B chunked NV items
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            find_rsp = await z2m.sreq(SUBSYS_UTIL, 0x49, bytes([0]))
+            assert len(find_rsp) == 28, f"Expected 28B UTIL_ASSOC_FIND_DEVICE, got {len(find_rsp)}"
+
+            get_rsp = await z2m.sreq(SUBSYS_UTIL, 0x4A, struct.pack("<QH", 0, 0))
+            assert len(get_rsp) == 29, f"Expected 29B UTIL_ASSOC_GET_WITH_ADDRESS, got {len(get_rsp)}"
+
+            for item_id, expected_len in ((0x0082, 21), (0x0021, 110), (0x004C, 322)):
+                len_rsp = await z2m.sreq(SUBSYS_SYS, 0x13, struct.pack("<H", item_id))
+                actual_len = struct.unpack_from("<H", len_rsp, 0)[0]
+                assert actual_len == expected_len, (
+                    f"NV item {item_id:#06x}: expected {expected_len}B, got {actual_len}B"
+                )
+
+            # Initialize 500B items 0x0401 (16-bit write) & 0x0402 (8-bit write)
+            for item_id in (0x0401, 0x0402):
+                init_rsp = await z2m.sreq(SUBSYS_SYS, 0x07, struct.pack("<HHB", item_id, 500, 0))
+                assert init_rsp[0] in (0x00, 0x09)
+
+            # Write 500B in 100B chunks using 16-bit length OSALNVWriteExt (Id:u16, Off:u16, Len:u16, Val)
+            for off in range(0, 500, 100):
+                chunk = blob_16[off : off + 100]
+                wr = await z2m.sreq(
+                    SUBSYS_SYS,
+                    0x1D,
+                    struct.pack("<HHH", 0x0401, off, len(chunk)) + chunk,
+                )
+                assert wr[0] == 0x00
+
+            # Write 500B in 100B chunks using 8-bit length OSALNVWriteExt (Id:u16, Off:u16, Len:u8, Val)
+            for off in range(0, 500, 100):
+                chunk = blob_8[off : off + 100]
+                wr = await z2m.sreq(
+                    SUBSYS_SYS,
+                    0x1D,
+                    struct.pack("<HHB", 0x0402, off, len(chunk)) + chunk,
+                )
+                assert wr[0] == 0x00
+        finally:
+            await z2m.close()
+
+        # 3. Restart zigbee-ncp-host and verify both 500B blobs persisted byte-for-byte
+        await h.restart()
+
+        z2m2 = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m2.connect()
+        try:
+            assert await _osal_nv_read_all(z2m2, 0x0401, 500) == blob_16
+            assert await _osal_nv_read_all(z2m2, 0x0402, 500) == blob_8
+
+            # 4. Factory reset (ClearConfig | ClearState = 0x03) + SYS.ResetReq(Soft) clears NV_ITEM_HOST_FC
+            await z2m2.osal_nv_init_and_write(0x0003, bytes([0x03]))
+            await z2m2.areq(SUBSYS_SYS, 0x00, bytes([0x01]))
+            await z2m2.wait_areq(SUBSYS_SYS, 0x80, timeout=3.0)
+        finally:
+            await z2m2.close()
+
+        # Form a brand-new network and verify high FC (25000) did NOT leak into fresh network
+        app2 = ControllerApplication(make_zigpy_config(h.znp_port, tmp_path / "t13_fresh.db"))
+        await app2.startup(auto_form=True)
+        try:
+            await app2.load_network_info(load_devices=False)
+            assert app2.state.network_info.network_key.tx_counter < 25000, (
+                f"NV_ITEM_HOST_FC leaked across ClearState|ClearConfig: "
+                f"tx_counter={app2.state.network_info.network_key.tx_counter}"
+            )
+        finally:
+            await app2.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T14: D7 Multi-Channel Backup, Pre-Start Load, Rotated Key & Install Codes
+# ---------------------------------------------------------------------------
+
+
+async def test_t14_d7_multichannel_backup_pre_start_rotated_key_and_install_codes(
+    tmp_path: Path,
+) -> None:
+    # Part A: Multi-channel [11, 15, 20, 25] on Ch 20 + is_child=True + pre-start & post-start fidelity
+    nv_file_a = tmp_path / "t14a_nv.bin"
+    child_ieee = "00158d0001140001"
+    router_ieee = "00158d0001140002"
+    nwk_key_hex = "4142434445464748494a4b4c4d4e4f50"
+    backup_dict = {
+        "metadata": {
+            "format": "zigpy/open-coordinator-backup",
+            "version": 1,
+            "source": "zigpy-znp-test",
+            "internal": {"date": "2026-12-13T10:00:00.000Z"},
+        },
+        "stack_specific": {"zstack": {}},
+        "coordinator_ieee": COORDINATOR_IEEE_HEX,
+        "pan_id": "1415",
+        "extended_pan_id": "1414141414141414",
+        "nwk_update_id": 3,
+        "security_level": 5,
+        "channel": 20,
+        "channel_mask": [11, 15, 20, 25],
+        "network_key": {
+            "key": nwk_key_hex,
+            "sequence_number": 0,
+            "frame_counter": 1200,
+        },
+        "devices": [
+            {
+                "nwk_address": "2211",
+                "ieee_address": child_ieee,
+                "is_child": True,
+                "link_key": {
+                    "key": "aa11bb22cc33dd44ee55ff6600771188",
+                    "tx_counter": 10,
+                    "rx_counter": 20,
+                },
+            },
+            {
+                "nwk_address": "2212",
+                "ieee_address": router_ieee,
+                "is_child": False,
+                "link_key": {
+                    "key": "11aa22bb33cc44dd55ee66ff77008811",
+                    "tx_counter": 30,
+                    "rx_counter": 40,
+                },
+            },
+        ],
+    }
+    backup = zigpy.backups.NetworkBackup.from_open_coordinator_json(backup_dict)
+
+    async with NcpHostHarness(nv_file_a) as h:
+        app1 = ControllerApplication(make_zigpy_config(h.znp_port, tmp_path / "t14a1.db"))
+        await app1.startup(auto_form=True)
+        try:
+            await app1.backups.restore_backup(backup)
+        finally:
+            await app1.shutdown()
+
+        await h.restart()
+
+        # Pre-start load_network_info(load_devices=True) BEFORE start_network()
+        app2 = ControllerApplication(make_zigpy_config(h.znp_port, tmp_path / "t14a2.db"))
+        await app2.connect()
+        try:
+            await app2.load_network_info(load_devices=True)
+            pre_net = app2.state.network_info
+            assert pre_net.channel == 20
+            assert set(pre_net.channel_mask) == {11, 15, 20, 25}
+            assert int(pre_net.pan_id) == 0x1415
+            assert bytes(pre_net.network_key.key) == bytes.fromhex(nwk_key_hex)
+            pre_ieees = {str(k).replace(":", "").lower() for k in pre_net.nwk_addresses}
+            assert child_ieee in pre_ieees
+            assert router_ieee in pre_ieees
+            assert zigpy_t.EUI64.convert(child_ieee) in pre_net.children
+
+            # Now start_network() and verify post-start load_network_info(load_devices=True)
+            await app2.start_network()
+            await app2.load_network_info(load_devices=True)
+            post_net = app2.state.network_info
+            assert post_net.channel == 20
+            assert set(post_net.channel_mask) == {11, 15, 20, 25}
+            assert bytes(post_net.network_key.key) == bytes.fromhex(nwk_key_hex)
+            assert zigpy_t.EUI64.convert(child_ieee) in post_net.children
+
+            # Part C: BDBAddInstallCode format=0x01 (Z2M BDB MMO vector) & format=0x02 (ZHA key)
+            # Standard Zigbee BDB MMO install code (16B + 2B CRC-16 = 18B)
+            bdb_ic = bytes.fromhex("83FED3407A939723A5C639B26916D505C3B5")
+            ic_rsp_1 = await app2._znp.request(
+                c.AppConfig.BDBAddInstallCode.Req(
+                    InstallCodeFormat=c.app_config.InstallCodeFormat.InstallCodeAndCRC,
+                    IEEE=t.EUI64.convert("00:15:8d:00:01:14:00:91"),
+                    InstallCode=bdb_ic,
+                )
+            )
+            assert ic_rsp_1.Status == t.Status.SUCCESS
+
+            ic_rsp_2 = await app2._znp.request(
+                c.AppConfig.BDBAddInstallCode.Req(
+                    InstallCodeFormat=c.app_config.InstallCodeFormat.KeyDerivedFromInstallCode,
+                    IEEE=t.EUI64.convert("00:15:8d:00:01:14:00:92"),
+                    InstallCode=bytes.fromhex("66B6900981E1EE3CA4206B6B861C02BB"),
+                )
+            )
+            assert ic_rsp_2.Status == t.Status.SUCCESS
+
+            # Reject zero IEEE, broadcast IEEE, coordinator IEEE, bad CRC, all-zero key
+            for bad_fmt, bad_ieee, bad_code in (
+                (c.app_config.InstallCodeFormat.KeyDerivedFromInstallCode, "00:00:00:00:00:00:00:00", b"\x11" * 16),
+                (c.app_config.InstallCodeFormat.KeyDerivedFromInstallCode, "ff:ff:ff:ff:ff:ff:ff:ff", b"\x11" * 16),
+                (c.app_config.InstallCodeFormat.KeyDerivedFromInstallCode, COORDINATOR_IEEE_HEX, b"\x11" * 16),
+                (c.app_config.InstallCodeFormat.InstallCodeAndCRC, "00:15:8d:00:01:14:00:93", bdb_ic[:-1] + bytes([bdb_ic[-1] ^ 0xFF])),
+                (c.app_config.InstallCodeFormat.KeyDerivedFromInstallCode, "00:15:8d:00:01:14:00:94", b"\x00" * 16),
+            ):
+                bad_rsp = await app2._znp.request(
+                    c.AppConfig.BDBAddInstallCode.Req(
+                        InstallCodeFormat=bad_fmt,
+                        IEEE=t.EUI64.convert(bad_ieee),
+                        InstallCode=bad_code,
+                    )
+                )
+                assert bad_rsp.Status == t.Status.INVALID_PARAMETER
+        finally:
+            await app2.shutdown()
+
+    # Part B: NV_NWK_ACTIVE_KEY_INFO (0x003A) takes precedence over NV_PRECFGKEY (0x0062)
+    nv_file_b = tmp_path / "t14b_nv.bin"
+    precfg_key = bytes.fromhex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    rotated_key = bytes.fromhex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+    async with NcpHostHarness(nv_file_b, network_key=rotated_key) as h_b:
+        z2m = RawZnpClient("127.0.0.1", h_b.znp_port)
+        await z2m.connect()
+        try:
+            # Write rotated key into NV_NWK_ACTIVE_KEY_INFO (0x003A: seq(1) + key(16))
+            await z2m.osal_nv_init_and_write(0x003A, bytes([0x01]) + rotated_key)
+            # Bootstrap with precfg_key in NV_PRECFGKEY (0x0062)
+            await z2m.z2m_bootstrap_network(
+                pan_id=0x1416,
+                ext_pan_id=0x1616161616161616,
+                channel=15,
+                network_key=precfg_key,
+            )
+            assert (await z2m.sreq(SUBSYS_AF, 0x00, struct.pack("<BHHBBBB", 1, 0x0104, 0x0005, 0, 0, 0, 0)))[0] == 0x00
+
+            # Send a broadcast frame; MockSpinelRcpServer holds ONLY rotated_key, so
+            # successful NWK decryption proves NV_NWK_ACTIVE_KEY_INFO won over NV_PRECFGKEY!
+            h_b.rcp.tx_frames.clear()
+            req = struct.pack("<HBBHBBBB", 0xFFFD, 0xFF, 1, 0x0006, 0x99, 0x00, 30, 3) + b"\x11\x99\x01"
+            assert (await z2m.sreq(SUBSYS_AF, 0x01, req))[0] == 0x00
+            cnf = await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0)
+            assert cnf[0] == 0x00
+            dec_frame = await _wait_tx_frame(
+                h_b.rcp,
+                lambda f: (f.get("aps") or {}).get("payload") == b"\x11\x99\x01",
+            )
+            assert dec_frame["nwk"] is not None
+        finally:
+            await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T15: D8 Energy Scan Immediate 0x84, 0xFF Mask+Manager NV Persistence & BDB Modes
+# ---------------------------------------------------------------------------
+
+
+async def test_t15_d8_energy_scan_nwk_update_0xff_and_bdb_modes(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t15_nv.bin"
+    db_path = tmp_path / "t15_zigbee.db"
+
+    async with NcpHostHarness(nv_file) as h:
+        # Phase 1: ZHA AF.DataRequestExt(0x0038) energy scan -> immediate 0x84, 0xFF persistence
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            # Register ZDO callback for 0x8038
+            reg_cb = await app._znp.request(c.ZDO.MsgCallbackRegister.Req(ClusterId=0x8038))
+            assert reg_cb.Status == t.Status.SUCCESS
+
+            # Energy scan (scan_duration = 3) -> immediate ZDO.MsgCbIncoming(0x8038, status=0x84)
+            cb_fut = app._znp.wait_for_response(
+                c.ZDO.MsgCbIncoming.Callback(partial=True, ClusterId=0x8038)
+            )
+            t0 = time.monotonic()
+            zdo_scan_req = struct.pack("<BIBB", 0x71, (1 << 15), 3, 1)
+            srsp = await app._znp.request(
+                c.AF.DataRequestExt.Req(
+                    DstAddrModeAddress=t.AddrModeAddress(mode=t.AddrMode.NWK, address=t.NWK(0x0000)),
+                    DstEndpoint=0,
+                    DstPanId=0x0000,
+                    SrcEndpoint=0,
+                    ClusterId=0x0038,
+                    TSN=0x71,
+                    Options=c.af.TransmitOptions.NONE,
+                    Radius=30,
+                    Data=zdo_scan_req,
+                )
+            )
+            assert srsp.Status == t.Status.SUCCESS
+            cb = await asyncio.wait_for(cb_fut, timeout=2.0)
+            assert (time.monotonic() - t0) < 1.5
+            assert cb.Data[0] == 0x84  # NOT_SUPPORTED
+
+            # 0xFF channel mask + nwk_update_id + nwk_manager_addr NV persistence via ZHA
+            zha_mask = (1 << 15) | (1 << 20) | (1 << 25)
+            zdo_upd_ff = struct.pack("<BIBBH", 0x72, zha_mask, 0xFF, 7, 0x0000)
+            srsp_ff = await app._znp.request(
+                c.AF.DataRequestExt.Req(
+                    DstAddrModeAddress=t.AddrModeAddress(mode=t.AddrMode.NWK, address=t.NWK(0x0000)),
+                    DstEndpoint=0,
+                    DstPanId=0x0000,
+                    SrcEndpoint=0,
+                    ClusterId=0x0038,
+                    TSN=0x72,
+                    Options=c.af.TransmitOptions.NONE,
+                    Radius=30,
+                    Data=zdo_upd_ff,
+                )
+            )
+            assert srsp_ff.Status == t.Status.SUCCESS
+        finally:
+            await app.shutdown()
+
+        # Restart and verify ZHA's 0xFF update persisted in NV_NIB & NV_CHANLIST
+        await h.restart()
+
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            st, chan_bytes = await z2m.osal_nv_read_ext(0x0084)
+            assert st == 0x00
+            assert struct.unpack_from("<I", chan_bytes, 0)[0] == zha_mask
+            nib_after_zha = await _osal_nv_read_all(z2m, 0x0021, 110)
+            assert struct.unpack_from("<I", nib_after_zha, 36)[0] == zha_mask
+            assert nib_after_zha[109] == 7
+
+            # Phase 2: Z2M ZDO.MgmtNWKUpdateReq (0x2537) energy scan -> immediate 0x84
+            # Start restored network so Z2M ZDO commands have an active host
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x04])))[0] == 0x00
+            while True:
+                st_ind = await z2m.wait_areq(SUBSYS_ZDO, 0xC0, timeout=4.0)
+                if st_ind and st_ind[0] == 0x09:
+                    break
+            # Consume the BDBCommissioningNotification emitted for FORMATION (mode=0x02)
+            _form_notif = await z2m.wait_areq(SUBSYS_APP_CNF, 0x80, timeout=3.0)
+            # Payload: DstAddr(2) + DstAddrMode(1) + ChannelMask(4) + ScanDuration(1) + ScanCount(1) + NwkManagerAddr(2)
+            req_scan = struct.pack("<HBIBBH", 0x0000, 0x02, (1 << 15), 3, 1, 0x0000)
+            assert (await z2m.sreq(SUBSYS_ZDO, 0x37, req_scan))[0] == 0x00
+            notify = await z2m.wait_areq(SUBSYS_ZDO, 0xB8, timeout=2.0)
+            # ZDO_MGMT_NWK_UPDATE_NOTIFY: SrcAddr(2) + Status(1) + ...
+            assert notify[2] == 0x84
+
+            # Z2M 0xFF mask + nwk_manager_addr NV persistence
+            z2m_mask = (1 << 11) | (1 << 15)
+            req_ff = struct.pack("<HBIBBH", 0x0000, 0x02, z2m_mask, 0xFF, 0, 0x1234)
+            assert (await z2m.sreq(SUBSYS_ZDO, 0x37, req_ff))[0] == 0x00
+            await asyncio.sleep(0.1)
+            st2, chan_bytes2 = await z2m.osal_nv_read_ext(0x0084)
+            assert st2 == 0x00
+            assert struct.unpack_from("<I", chan_bytes2, 0)[0] == z2m_mask
+            nib_after_z2m = await _osal_nv_read_all(z2m, 0x0021, 110)
+            assert struct.unpack_from("<I", nib_after_z2m, 36)[0] == z2m_mask
+            assert struct.unpack_from("<H", nib_after_z2m, 105)[0] == 0x1234
+
+            # Phase 3: BDBSetChannel out-of-band rejection & BDBStartCommissioning modes
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x08, struct.pack("<BI", 1, 1 << 10)))[0] == 0x02
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x08, struct.pack("<BI", 1, 1 << 27)))[0] == 0x02
+
+            # BDBStartCommissioning(NETWORK_STEERING = 0x02) -> notification with mode == 0x01 (NWK_STEERING)
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x02])))[0] == 0x00
+            notif_steer = await z2m.wait_areq(SUBSYS_APP_CNF, 0x80, timeout=3.0)
+            assert notif_steer[0] == 0x00  # Success
+            assert notif_steer[1] == 0x01  # NWK_STEERING
+
+            # BDBStartCommissioning(TOUCHLINK = 0x01) -> failure notification with mode == 0x04
+            assert (await z2m.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x01])))[0] == 0x00
+            notif_tl = await z2m.wait_areq(SUBSYS_APP_CNF, 0x80, timeout=3.0)
+            assert notif_tl[0] == 0x01  # Failure
+            assert notif_tl[1] == 0x04  # TOUCHLINK
+        finally:
+            await z2m.close()
+
+
+# ---------------------------------------------------------------------------
+# T16: D9 Skip Bootloader, Unclean Disconnect Inter-PAN Restore & Watchdog
+# ---------------------------------------------------------------------------
+
+
+async def test_t16_d9_skip_bootloader_unclean_disconnect_interpan_and_watchdog(
+    tmp_path: Path,
+) -> None:
+    nv_file = tmp_path / "t16_nv.bin"
+    db_path = tmp_path / "t16_zigbee.db"
+
+    peer = VirtualZigbeeDevice(
+        short_addr=0x7001,
+        ieee=0x0015_8D00_0070_0001,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING burst target",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(peer)
+
+        # 1. 256x0xEF skip_bootloader magic bytes + SYS.Ping completes in < 0.5s
+        reader, writer = await asyncio.open_connection("127.0.0.1", h.znp_port)
+        try:
+            t0 = time.monotonic()
+            writer.write((b"\xef" * 256) + encode_mt_frame(MT_SREQ, SUBSYS_SYS, 0x01, b""))
+            await writer.drain()
+            # Read SRSP: 0xFE, len=2, 0x61, 0x01, caps(2), fcs(1) = 7 bytes
+            sof = await asyncio.wait_for(reader.readexactly(1), timeout=0.5)
+            while sof[0] != 0xFE:
+                sof = await asyncio.wait_for(reader.readexactly(1), timeout=0.5)
+            hdr = await asyncio.wait_for(reader.readexactly(3), timeout=0.5)
+            assert hdr[1] == (MT_SRSP | SUBSYS_SYS) and hdr[2] == 0x01
+            _rest = await asyncio.wait_for(reader.readexactly(hdr[0] + 1), timeout=0.5)
+            elapsed_ping = time.monotonic() - t0
+            assert elapsed_ping < 0.5, f"256x0xEF + SYS.Ping took {elapsed_ping:.3f}s"
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+        # 2. Form network on Ch 15, advance FC, then SYS.ResetReq(Soft) + immediate TCP close
+        nwk_key = bytes.fromhex("5152535455565758595a5b5c5d5e5f60")
+        h.rcp.set_network_key(nwk_key)
+
+        z2m = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m.connect()
+        try:
+            await z2m.z2m_bootstrap_network(
+                pan_id=0x7677,
+                ext_pan_id=0x7777777777777777,
+                channel=15,
+                network_key=nwk_key,
+            )
+            assert (await z2m.sreq(SUBSYS_AF, 0x00, struct.pack("<BHHBBBB", 1, 0x0104, 0x0005, 0, 0, 0, 0)))[0] == 0x00
+            for i in range(5):
+                req = struct.pack("<HBBHBBBB", peer.short_addr, 1, 1, 0x0006, 0x80 + i, 0x00, 30, 3) + bytes([0x11, i, 0x01])
+                assert (await z2m.sreq(SUBSYS_AF, 0x01, req))[0] == 0x00
+                assert (await z2m.wait_areq(SUBSYS_AF, 0x80, timeout=3.0))[0] == 0x00
+
+            # Read current FC from EX_NWK_SEC_MATERIAL_TABLE (sys=1, item=7, sub=0)
+            # SYS_NV_READ: sys_id(1) + item_id(2) + sub_id(2) + offset(2) + len(1) = 8 bytes
+            sec_rsp = await z2m.sreq(SUBSYS_SYS, 0x33, struct.pack("<BHHHB", 0x01, 0x0007, 0x0000, 0, 4))
+            assert sec_rsp[0] == 0x00
+            fc_before_reset = struct.unpack_from("<I", sec_rsp, 2)[0]
+            assert fc_before_reset >= 5
+
+            # Send SYS.ResetReq(Soft) and immediately close socket
+            await z2m.areq(SUBSYS_SYS, 0x00, bytes([0x01]))
+        finally:
+            await z2m.close()
+
+        await h.restart()
+
+        # Verify FC persisted across SYS.ResetReq + immediate close + restart
+        z2m_check = RawZnpClient("127.0.0.1", h.znp_port)
+        await z2m_check.connect()
+        try:
+            # Start restored network
+            assert (await z2m_check.sreq(SUBSYS_APP_CNF, 0x05, bytes([0x04])))[0] == 0x00
+            while True:
+                st_ind = await z2m_check.wait_areq(SUBSYS_ZDO, 0xC0, timeout=4.0)
+                if st_ind and st_ind[0] == 0x09:
+                    break
+            sec_after = await z2m_check.sreq(SUBSYS_SYS, 0x33, struct.pack("<BHHHB", 0x01, 0x0007, 0x0000, 0, 4))
+            assert sec_after[0] == 0x00
+            fc_after_restart = struct.unpack_from("<I", sec_after, 2)[0]
+            assert fc_after_restart >= fc_before_reset
+
+            # 3. AF_INTER_PAN_CTL(Set, 25) + partial MT frame + abrupt TCP drop restores home Ch 15
+            ip_rsp = await z2m_check.sreq(SUBSYS_AF, 0x10, bytes([0x01, 25]))
+            assert ip_rsp[0] == 0x00
+            deadline = asyncio.get_running_loop().time() + 1.5
+            while asyncio.get_running_loop().time() < deadline and h.rcp.channel != 25:
+                await asyncio.sleep(0.02)
+            assert h.rcp.channel == 25
+
+            # Write partial/truncated MT frame and abruptly drop TCP without InterPan Clr
+            assert z2m_check._writer is not None
+            z2m_check._writer.write(b"\xfe\x20\x21\x01\x00")
+            await z2m_check._writer.drain()
+        finally:
+            await z2m_check.close()
+
+        # Home channel 15 must be restored automatically on unclean disconnect
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while asyncio.get_running_loop().time() < deadline and h.rcp.channel != 15:
+            await asyncio.sleep(0.02)
+        assert h.rcp.channel == 15, f"Expected home Ch 15 restored after disconnect, got {h.rcp.channel}"
+
+        # 4. 5x watchdog_feed() < 0.5s during concurrent AF TX burst
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=False,
+            start_radio=True,
+        )
+        try:
+            async def burst_tx() -> None:
+                for idx in range(8):
+                    await app._znp.request(
+                        c.AF.DataRequestExt.Req(
+                            DstAddrModeAddress=t.AddrModeAddress(
+                                mode=t.AddrMode.NWK,
+                                address=t.NWK(peer.short_addr),
+                            ),
+                            DstEndpoint=1,
+                            DstPanId=0x0000,
+                            SrcEndpoint=1,
+                            ClusterId=0x0006,
+                            TSN=0xA0 + idx,
+                            Options=c.af.TransmitOptions.NONE,
+                            Radius=30,
+                            Data=bytes([0x11, 0xA0 + idx, 0x01]),
+                        )
+                    )
+
+            burst_task = asyncio.create_task(burst_tx())
+            t_wd = time.monotonic()
+            for _ in range(5):
+                await app.watchdog_feed()
+            wd_elapsed = time.monotonic() - t_wd
+            await burst_task
+            assert wd_elapsed < 0.5, f"5x watchdog_feed() during burst took {wd_elapsed:.3f}s"
         finally:
             await app.shutdown()

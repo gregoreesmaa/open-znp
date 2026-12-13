@@ -90,7 +90,8 @@ pub struct AfSendRequestRef<'a> {
     pub options: u8,
     pub radius: u8,
     /// Optional source-routing relay list (populated by `AF_DATA_REQUEST_SRC_RTG`).
-    pub relay_list: &'a [u16],
+    /// `None` for `AF_DATA_REQUEST` / `AF_DATA_REQUEST_EXT`; `Some(relays)` for `AF_DATA_REQUEST_SRC_RTG`.
+    pub relay_list: Option<&'a [u16]>,
     pub data: &'a [u8],
 }
 
@@ -113,7 +114,7 @@ impl<'a> AfSendRequestRef<'a> {
             trans_id: self.trans_id,
             options: self.options,
             radius: self.radius,
-            relay_list: self.relay_list.to_vec(),
+            relay_list: self.relay_list.map(|r| r.to_vec()).unwrap_or_default(),
             data: self.data.to_vec(),
         }
     }
@@ -175,6 +176,14 @@ pub enum ZnpActionRef<'a> {
     SetJoinUsesInstallCodeKey(bool),
     /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
     SetTcRequireKeyExchange(bool),
+    /// Remove a device from the coordinator association/child table (`UTIL_ASSOC_REMOVE`).
+    AssocRemove { ext_addr: [u8; 8] },
+    /// Add/update a device in the coordinator association/child table (`UTIL_ASSOC_ADD`).
+    AssocAdd {
+        short_addr: u16,
+        ext_addr: [u8; 8],
+        node_relation: u8,
+    },
 }
 
 impl<'a> ZnpActionRef<'a> {
@@ -236,6 +245,18 @@ impl<'a> ZnpActionRef<'a> {
                 ZnpAction::SetJoinUsesInstallCodeKey(*enabled)
             }
             Self::SetTcRequireKeyExchange(require) => ZnpAction::SetTcRequireKeyExchange(*require),
+            Self::AssocRemove { ext_addr } => ZnpAction::AssocRemove {
+                ext_addr: *ext_addr,
+            },
+            Self::AssocAdd {
+                short_addr,
+                ext_addr,
+                node_relation,
+            } => ZnpAction::AssocAdd {
+                short_addr: *short_addr,
+                ext_addr: *ext_addr,
+                node_relation: *node_relation,
+            },
         }
     }
 }
@@ -283,6 +304,14 @@ pub enum ZnpAction {
     SetJoinUsesInstallCodeKey(bool),
     /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
     SetTcRequireKeyExchange(bool),
+    /// Remove a device from the coordinator association/child table (`UTIL_ASSOC_REMOVE`).
+    AssocRemove { ext_addr: [u8; 8] },
+    /// Add/update a device in the coordinator association/child table (`UTIL_ASSOC_ADD`).
+    AssocAdd {
+        short_addr: u16,
+        ext_addr: [u8; 8],
+        node_relation: u8,
+    },
 }
 
 /// Result of handling one incoming [`MtFrame`].
@@ -802,7 +831,12 @@ impl<N: NvStore> ZnpServer<N> {
         self.extended_pan_id = extended_pan_id;
         self.channel = channel;
         if (11..=26).contains(&channel) {
-            let mask = 1u32 << channel;
+            let active_bit = 1u32 << channel;
+            let mask = if (self.primary_channel_mask & active_bit) != 0 {
+                self.primary_channel_mask
+            } else {
+                active_bit
+            };
             self.primary_channel_mask = mask;
             if allow_nwk_cfg_write {
                 self.set_osal_if_changed(NV_CHANLIST, &mask.to_le_bytes());
@@ -873,6 +907,7 @@ impl<N: NvStore> ZnpServer<N> {
                 pan_id,
                 extended_pan_id,
                 channel,
+                self.primary_channel_mask,
                 security_level,
             );
             if (nib_present_110 && nib == scratch[..110])
@@ -965,7 +1000,7 @@ impl<N: NvStore> ZnpServer<N> {
         let key_seq_num = active_info_seq.or(nwk_key_seq).unwrap_or(0x00);
         let key_material_io_err = precfg_io_err || active_info_io_err;
         let existing_fc = sec_mat_fc.max(nwk_key_fc);
-        if let Some(active_key) = precfg_key.as_deref().or(active_info_key.as_deref()) {
+        if let Some(active_key) = active_info_key.as_deref().or(precfg_key.as_deref()) {
             let active_info_write_ok =
                 !key_material_io_err && (active_info_seq.is_some() || !nwk_key_io_err);
             let mut active_key_info = Zeroizing::new([0u8; 17]);
@@ -1228,7 +1263,9 @@ impl<N: NvStore> ZnpServer<N> {
             MtSubsys::Sys => self.handle_sys_ref(frame, on_response, on_action),
             MtSubsys::Af => self.handle_af_ref(frame, on_response, on_action),
             MtSubsys::Zdo => self.handle_zdo_ref(frame, on_response, on_action),
-            MtSubsys::Util => self.handle_util_ref(frame, on_response, lookup_short, lookup_assoc),
+            MtSubsys::Util => {
+                self.handle_util_ref(frame, on_response, on_action, lookup_short, lookup_assoc)
+            }
             MtSubsys::AppCnf => self.handle_app_cnf_ref(frame, on_response, on_action),
             MtSubsys::Sapi => self.handle_sapi_ref(frame, on_response),
             MtSubsys::Gp => self.handle_gp_ref(frame, on_response),
@@ -1242,8 +1279,15 @@ impl<N: NvStore> ZnpServer<N> {
 
     fn build_form_network_action_ref(&self) -> ZnpActionRef<'static> {
         let network_key = self.read_configured_network_key();
+        let channel_mask = if self.primary_channel_mask != 0 {
+            self.primary_channel_mask
+        } else if self.secondary_channel_mask != 0 {
+            self.secondary_channel_mask
+        } else {
+            DEFAULT_CHANNEL_MASK
+        };
         ZnpActionRef::FormNetwork {
-            channel_mask: self.primary_channel_mask,
+            channel_mask,
             pan_id: self.pan_id,
             extended_pan_id: self.extended_pan_id,
             network_key,
@@ -1316,6 +1360,7 @@ const NIB_TEMPLATE: [u8; 110] = {
 /// Update live runtime fields in a 110-byte unaligned Z-Stack 3.x Network Information Base
 /// (`NV_NIB` = `0x0021`) in-place, preserving restored fields such as `nwkUpdateId` and
 /// `nwkManagerAddr`.
+#[allow(clippy::too_many_arguments)]
 fn update_unaligned_nib(
     nib: &mut [u8; 110],
     short_addr: u16,
@@ -1323,6 +1368,7 @@ fn update_unaligned_nib(
     pan_id: u16,
     extended_pan_id: [u8; 8],
     channel: u8,
+    primary_channel_mask: u32,
     security_level: u8,
 ) {
     nib[12] = security_level; // SecurityLevel
@@ -1331,7 +1377,12 @@ fn update_unaligned_nib(
     nib[25..33].copy_from_slice(&coord_ieee); // nwkCoordExtAddress
     nib[33..35].copy_from_slice(&pan_id.to_le_bytes()); // nwkPanId
     let chan_mask = if (11..=26).contains(&channel) {
-        1u32 << channel
+        let active_bit = 1u32 << channel;
+        if (primary_channel_mask & active_bit) != 0 {
+            primary_channel_mask
+        } else {
+            active_bit
+        }
     } else {
         DEFAULT_CHANNEL_MASK
     };

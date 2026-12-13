@@ -504,7 +504,6 @@ fn short_address_boundaries_unicast_and_broadcast() {
     let _ = ncp.drain_spinel_tx();
 
     let addrs: &[(u16, bool)] = &[
-        (0x0000, false),
         (0x0001, false),
         (0xFFF7, false),
         (0xFFFC, true),

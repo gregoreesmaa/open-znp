@@ -418,8 +418,8 @@ fn spec_p2_util_assoc_reports_real_node_relation() {
     // Query UTIL_ASSOC_FIND_DEVICE for indices 0, 1, 2
     for (idx, (exp_short, exp_rel)) in [
         (router_short, 0x05u8),
-        (sed_short, 0x01u8),
-        (rfd_short, 0x02u8),
+        (sed_short, 0x06u8), // non-direct end device -> OTHER (0x06), not direct child (0x01)
+        (rfd_short, 0x06u8), // non-direct end device -> OTHER (0x06), not direct child (0x02)
     ]
     .into_iter()
     .enumerate()

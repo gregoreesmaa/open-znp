@@ -684,7 +684,7 @@ fn s1_10_aps_header_encoded_len_and_try_encode_into_exact_boundary_all_variants(
                 ext_hdr: Some(ApsExtendedHeader {
                     fragmentation: 1,
                     block_number: Some(0),
-                    ack_bitfield: Some(0xFF),
+                    ack_bitfield: Some(0x01),
                 }),
             },
             11,
@@ -1388,7 +1388,7 @@ fn s3_35_aps_frag_w1_two_block_reassembly_and_window1_acks() {
         Some(ApsExtendedHeader {
             fragmentation: 1,
             block_number: Some(0),
-            ack_bitfield: Some(0xFF),
+            ack_bitfield: Some(0x01),
         })
     );
 
@@ -1416,7 +1416,7 @@ fn s3_35_aps_frag_w1_two_block_reassembly_and_window1_acks() {
         Some(ApsExtendedHeader {
             fragmentation: 2,
             block_number: Some(1),
-            ack_bitfield: Some(0xFF),
+            ack_bitfield: Some(0x01),
         })
     );
 }
@@ -1545,7 +1545,7 @@ fn s3_39_aps_frag_w1_total_blocks_exceeding_max_rejected_no_ack() {
     let mut host = new_test_host();
     let dev_short = 0x3005u16;
     let dev_ieee = 0x0015_8D00_3005_0001u64;
-    for (idx, total) in [5u8, 8, 9, 255].into_iter().enumerate() {
+    for (idx, total) in [7u8, 8, 9, 255].into_iter().enumerate() {
         let aps = build_frag_aps(
             ApsDeliveryMode::Unicast,
             0x41 + idx as u8,

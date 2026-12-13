@@ -282,16 +282,20 @@ fn nn1_2_non_ack_unicast_and_groupcast_cancellation_records_confirms() {
             build_zcl_on_off(6, OnOffCmd::On),
         )
         .unwrap();
+    // Sleepy child non-ACK unicast is buffered in indirect_tx_queue and its confirm is
+    // deferred until the child polls or the entry expires (MAC_TRANSACTION_PERSISTENCE_TIME_US).
     let _ = host.tick(50_000);
-    assert!(host
-        .take_canceled_tx_confirms()
-        .contains(&zigbee_host::CanceledTxConfirm {
-            is_ack: false,
-            is_broadcast: false,
-            dst_addr: sed,
-            aps_counter: c4,
-            is_superseded: true,
-        }));
+    assert!(
+        host.take_canceled_tx_confirms().is_empty(),
+        "sleepy non-ACK unicast must defer confirm until poll or expiry"
+    );
+    assert_eq!(host.indirect_tx_len(sed_ieee), 1);
+    let _ = host.tick(50_000 + 8_000_000);
+    assert!(
+        host.drain_expired_indirect_tx_confirms()
+            .contains(&(sed, c4)),
+        "expired sleepy non-ACK unicast must emit MacTransactionExpired confirm"
+    );
 }
 
 /// NN3-1 (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM* succeeds,

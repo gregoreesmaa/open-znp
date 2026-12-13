@@ -462,13 +462,18 @@ impl ZigbeeHost {
 
     /// Enqueue a Zigbee PRO Many-to-One Route Request (`MTORR`) through the broadcast rate limiter.
     pub fn enqueue_mtorr(&mut self, with_route_record_table: bool) -> bool {
+        self.enqueue_mtorr_with_radius(with_route_record_table, 30)
+    }
+
+    /// Enqueue a Zigbee PRO Many-to-One Route Request (`MTORR`) with an explicit NWK radius.
+    pub fn enqueue_mtorr_with_radius(&mut self, with_route_record_table: bool, radius: u8) -> bool {
         let req_id = self.route_req_id;
         self.route_req_id = self.route_req_id.wrapping_add(1);
         let payload = build_mtorr_cmd(req_id, with_route_record_table);
         self.shaper.enqueue_broadcast(BroadcastTx {
             dst_addr: NWK_BROADCAST_ROUTERS,
             is_nwk_command: true,
-            radius: 30,
+            radius: if radius == 0 { 30 } else { radius },
             payload,
         })
     }
@@ -586,6 +591,7 @@ impl ZigbeeHost {
         rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
+        self.last_route_record_accepted = false;
         let Addr::Short(mac_hop) = mac_src else {
             return Ok(());
         };
@@ -637,6 +643,7 @@ impl ZigbeeHost {
                         .insert_slice(relays[i], &relays[i + 1..count], now_us);
                 }
             }
+            self.last_route_record_accepted = true;
         }
 
         Ok(())

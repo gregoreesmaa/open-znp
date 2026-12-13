@@ -604,7 +604,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     assert_eq!(acks.len(), 4);
     for a in &acks {
         assert_eq!(a.block_number, 0);
-        assert_eq!(a.ack_bitfield, 0xFF);
+        assert_eq!(a.ack_bitfield, 0x01);
     }
 
     // --- Perturbation A: Out-of-order block 2 for Peer 0 (expecting block 1) ---
@@ -673,7 +673,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].block_number, 1);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // Simulated ACK loss -> equal-FC encrypted retry of block 1!
     now_us += 50_000;
@@ -702,7 +702,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].dst_addr, 0x2002);
     assert_eq!(acks[0].block_number, 1);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // --- Perturbation D: Unencrypted duplicate retransmit of Peer 2 block 0 ---
     now_us += 10_000;
@@ -731,7 +731,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].dst_addr, 0x2003);
     assert_eq!(acks[0].block_number, 0);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // --- Complete all 4 transactions interleaved ---
     now_us += 20_000;
@@ -829,7 +829,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 2);
     assert_eq!(acks[1].block_number, 2);
-    assert_eq!(acks[1].ack_bitfield, 0xFF);
+    assert_eq!(acks[1].ack_bitfield, 0x01);
 
     // Peer 0 block 2 -> completes exact reassembled payload!
     now_us += 20_000;
@@ -851,7 +851,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].block_number, 2);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // Peer 1 blocks 2 & 3 -> completes exact reassembled payload!
     now_us += 20_000;
@@ -906,7 +906,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 2);
     assert_eq!(acks[1].block_number, 3);
-    assert_eq!(acks[1].ack_bitfield, 0xFF);
+    assert_eq!(acks[1].ack_bitfield, 0x01);
 
     // --- Post-completion retransmit of Peer 0 final block with EQUAL aps_fc within 8 s TTL ---
     // MUST suppress second delivery AND re-ACK with 0xFF!
@@ -936,7 +936,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].dst_addr, 0x2001);
     assert_eq!(acks[0].block_number, 2);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // --- Post-completion retransmit of unencrypted Peer 2 within 8 s TTL ---
     assert_eq!(
@@ -963,7 +963,7 @@ fn aps_frag_multi_peer_interleaved_encrypted_and_unencrypted_exact_once_with_los
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].block_number, 2);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // --- Advance past 8 s APS_DUP_TTL_US -> same aps_counter 0x10 can be reused cleanly ---
     now_us += APS_DUP_TTL_US + 1;
@@ -1161,7 +1161,7 @@ fn aps_frag_single_block_total_blocks_1_under_aps_security_and_invalid_headers()
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].aps_counter, 0x61);
     assert_eq!(acks[0].block_number, 0);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // Retransmit with EQUAL aps_fc == incoming_aps_fc -> DuplicateApsFrame + re-ACK (0, 0xFF).
     now_us += 50_000;
@@ -1189,7 +1189,7 @@ fn aps_frag_single_block_total_blocks_1_under_aps_security_and_invalid_headers()
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].block_number, 0);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // Invalid fragmented headers MUST be rejected:
     // 1. total_blocks == 0
@@ -1198,9 +1198,9 @@ fn aps_frag_single_block_total_blocks_1_under_aps_security_and_invalid_headers()
         ch.send_frag(0, PROFILE_HA, 0xFC20, 1, 1, 0x62, true, None, 1, 0, &payload, now_us),
         Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader))
     );
-    // 2. total_blocks == 5 (> APS_FRAG_MAX_BLOCKS = 4)
+    // 2. total_blocks == 7 (> APS_FRAG_MAX_BLOCKS = 6)
     assert_eq!(
-        ch.send_frag(0, PROFILE_HA, 0xFC20, 1, 1, 0x63, true, None, 1, 5, &payload, now_us),
+        ch.send_frag(0, PROFILE_HA, 0xFC20, 1, 1, 0x63, true, None, 1, 7, &payload, now_us),
         Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader))
     );
     // 3. subsequent fragment with block_idx == 0
@@ -1319,7 +1319,7 @@ fn aps_frag_sleepy_child_acks_routed_to_indirect_tx_not_immediate_tx() {
     assert_eq!(acks[0].dst_addr, 0x6001);
     assert_eq!(acks[0].aps_counter, 0x70);
     assert_eq!(acks[0].block_number, 0);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 
     // Block 1 arrives -> reassembled payload delivered, ACK queued in indirect_tx!
     now_us += 50_000;
@@ -1352,7 +1352,7 @@ fn aps_frag_sleepy_child_acks_routed_to_indirect_tx_not_immediate_tx() {
     let acks = ch.drain_frag_acks(now_us);
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0].block_number, 1);
-    assert_eq!(acks[0].ack_bitfield, 0xFF);
+    assert_eq!(acks[0].ack_bitfield, 0x01);
 }
 
 #[test]

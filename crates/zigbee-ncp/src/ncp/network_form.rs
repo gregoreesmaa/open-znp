@@ -11,9 +11,9 @@ use zigbee_host::{
     LINK_STATUS_JITTER_US, SNAPSHOT_FC_SAFETY_JUMP,
 };
 use zigbee_znp::nv::{
-    EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_TCLK_TABLE, NV_APS_LINK_KEY_TABLE,
-    NV_NIB, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_OSAL_SUB_ID, NV_PRECFGKEY, NV_SYS_ID_OSAL,
-    NV_SYS_ID_ZSTACK, NV_TCLK_SEED,
+    EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_TCLK_IC_TABLE, EX_TCLK_TABLE,
+    NV_APS_LINK_KEY_TABLE, NV_NIB, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_NWK_ALTERN_KEY_INFO,
+    NV_OSAL_SUB_ID, NV_PRECFGKEY, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK, NV_TCLK_SEED,
 };
 use zigbee_znp::{NvStore, UtilAssocFindDeviceRsp};
 
@@ -189,6 +189,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let has_precfg_key = probed_precfg_key.is_some();
         let has_active_key = probed_active_key.is_some();
 
+        // Clear any lazily cached pre-start snapshot host now that we are forming/starting.
+        self.pre_start_snapshot_host = None;
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
         // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109], probing
         // fail-closed with `try_len` before `get_into` (OO6-2).
@@ -301,6 +303,43 @@ impl<N: NvStore> ZigbeeNcp<N> {
         host.set_periodic_link_status(true);
         host.set_link_status_jitter_us(LINK_STATUS_JITTER_US);
         host.set_join_uses_install_code_key(self.server.join_uses_install_code_key());
+
+        // Load NV_NWK_ALTERN_KEY_INFO (0x003B) if present and distinct from the active key
+        // so frames encrypted under a pre-rotation alternate key still decrypt during key rollover.
+        match self
+            .server
+            .nv()
+            .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID)
+        {
+            Err(()) => {
+                self.snapshot_write_blocked = true;
+            }
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                let mut alt_buf = Zeroizing::new([0u8; 17]);
+                match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_NWK_ALTERN_KEY_INFO,
+                    NV_OSAL_SUB_ID,
+                    &mut alt_buf[..],
+                ) {
+                    Some(n) if n >= 17 => {
+                        let alt_seq = alt_buf[0];
+                        let mut alt_key = Zeroizing::new([0u8; 16]);
+                        alt_key.copy_from_slice(&alt_buf[1..17]);
+                        if *alt_key != [0u8; 16]
+                            && (alt_seq != network_key_seq_num || !bool::from(alt_key.ct_eq(&*key)))
+                        {
+                            host.set_previous_network_key(alt_seq, *alt_key);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.snapshot_write_blocked = true;
+                    }
+                }
+            }
+        }
 
         // Restore persisted devices, link keys, and frame counters (ZigbeeHost::restore_snapshot
         // applies the +1024 FC safety jump) when resuming the same network.
@@ -472,6 +511,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // from zigbee-herdsman / zigpy-znp), import paired devices from EX_ADDRMGR
         // (and any per-device APS link keys from EX_TCLK_TABLE / EX_APS_KEY_DATA_TABLE).
         if !restored {
+            let mut addrmgr_assoc_shorts: alloc::vec::Vec<u16> = alloc::vec::Vec::new();
             for sub_id in 0u16..256 {
                 match self
                     .server
@@ -507,6 +547,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             && short_addr < 0xFFF8
                         {
                             host.import_backup_device(short_addr, ext_addr, None);
+                            if (user & 0x01) != 0 {
+                                addrmgr_assoc_shorts.push(short_addr);
+                            }
                             let before_first = self.server.assoc_devices().first().copied();
                             self.server
                                 .register_device_addr(ext_addr.to_le_bytes(), short_addr);
@@ -605,8 +648,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     continue;
                 }
                 backup_max_aps_fc = backup_max_aps_fc.max(tx_fc);
-                // 0x02 = ZDSecMgr TCLK verified key (seed-derived).
-                if has_tclk_seed && n >= 19 && tclk_buf[16] == 0x02 {
+                // 0x02 = ZDSecMgr TCLK verified key (seed-derived when keyType is 0x00/0x01;
+                // 0x02 = Global Link Key is NOT seed-derived).
+                if has_tclk_seed
+                    && n >= 19
+                    && tclk_buf[16] == 0x02
+                    && matches!(tclk_buf[17], 0x00 | 0x01)
+                {
                     let seed_shift = usize::from(tclk_buf[18]) % 16;
                     let short_addr = host.ieee_to_short(ext_addr).unwrap_or(0xFFFE);
                     let ext_le = ext_addr.to_le_bytes();
@@ -621,6 +669,42 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             Some(*derived),
                             (rx_fc > 0).then_some(rx_fc),
                         );
+                    }
+                } else if n >= 19 && (tclk_buf[17] == 0x03 || tclk_buf[16] == 0x03) {
+                    // Install-code TCLK stored in EX_TCLK_IC_TABLE[SeedShift_IcIndex].
+                    let ic_idx = u16::from(tclk_buf[18]);
+                    match self
+                        .server
+                        .nv()
+                        .try_len(NV_SYS_ID_ZSTACK, EX_TCLK_IC_TABLE, ic_idx)
+                    {
+                        Err(()) => {
+                            self.snapshot_write_blocked = true;
+                        }
+                        Ok(None) => {}
+                        Ok(Some(_)) => {
+                            let mut ic_key = Zeroizing::new([0u8; 16]);
+                            match self.server.nv().get_into(
+                                NV_SYS_ID_ZSTACK,
+                                EX_TCLK_IC_TABLE,
+                                ic_idx,
+                                &mut ic_key[..],
+                            ) {
+                                Some(16) if *ic_key != [0u8; 16] => {
+                                    let short_addr = host.ieee_to_short(ext_addr).unwrap_or(0xFFFE);
+                                    host.import_backup_device_with_rx_fc(
+                                        short_addr,
+                                        ext_addr,
+                                        Some(*ic_key),
+                                        (rx_fc > 0).then_some(rx_fc),
+                                    );
+                                }
+                                Some(_) => {}
+                                None => {
+                                    self.snapshot_write_blocked = true;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -654,7 +738,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
             if let Some(table) = aps_link_key_table_opt {
                 if table.len() >= 2 {
                     let entry_count = usize::from(u16::from_le_bytes([table[0], table[1]]));
-                    for chunk in table[2..].as_chunks::<5>().0.iter().take(entry_count) {
+                    for (idx, chunk) in table[2..]
+                        .as_chunks::<5>()
+                        .0
+                        .iter()
+                        .take(entry_count)
+                        .enumerate()
+                    {
+                        if idx > 0 && *chunk == [0u8; 5] {
+                            continue;
+                        }
                         let ami = u16::from_le_bytes([chunk[0], chunk[1]]);
                         let key_nv_id = u16::from_le_bytes([chunk[2], chunk[3]]);
                         if ami == 0xFFFE || ami == 0xFFFF || key_nv_id == 0xFFFF {
@@ -782,6 +875,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             // Restore direct end-device child / sleepy state from EX_DEVICE_LIST
             // (`associated_devices_t`: shortAddr u16 LE [0..2], addrIdx u16 LE [2..4],
             // nodeRelation u8 [4] where CHILD_RFD = 1, CHILD_RFD_RX_IDLE = 2).
+            let mut ex_device_list_shorts: alloc::vec::Vec<u16> = alloc::vec::Vec::new();
             for sub_id in 0u16..256 {
                 match self
                     .server
@@ -813,6 +907,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 .set_assoc_node_relation(short_addr, node_relation);
                         }
                         if short_addr != COORD_SHORT_ADDR && short_addr < 0xFFF8 {
+                            ex_device_list_shorts.push(short_addr);
                             if node_relation == 0x01 {
                                 host.mark_backup_end_device(short_addr, false);
                             } else if node_relation == 0x02 {
@@ -821,6 +916,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         }
                     }
                     Some(_) => {}
+                }
+            }
+            // Fallback for EX_ADDRMGR entries carrying Assoc (0x01) that were not explicitly
+            // listed in EX_DEVICE_LIST: mark them as direct EndDevice children.
+            for short_addr in addrmgr_assoc_shorts {
+                if !ex_device_list_shorts.contains(&short_addr) {
+                    if let Some(ext_addr) = host.short_to_ieee(short_addr) {
+                        if !host.is_direct_end_device_child(ext_addr) {
+                            host.mark_backup_end_device(short_addr, false);
+                        }
+                    }
                 }
             }
         }
@@ -1056,7 +1162,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if let Some(table) = aps_link_key_table_opt {
             if table.len() >= 2 {
                 let entry_count = usize::from(u16::from_le_bytes([table[0], table[1]]));
-                for chunk in table[2..].as_chunks::<5>().0.iter().take(entry_count) {
+                for (idx, chunk) in table[2..]
+                    .as_chunks::<5>()
+                    .0
+                    .iter()
+                    .take(entry_count)
+                    .enumerate()
+                {
+                    if idx > 0 && *chunk == [0u8; 5] {
+                        continue;
+                    }
                     let ami = u16::from_le_bytes([chunk[0], chunk[1]]);
                     let key_nv_id = u16::from_le_bytes([chunk[2], chunk[3]]);
                     if ami == 0xFFFE || ami == 0xFFFF || key_nv_id == 0xFFFF {

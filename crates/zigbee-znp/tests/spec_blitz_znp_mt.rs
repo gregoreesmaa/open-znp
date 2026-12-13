@@ -958,9 +958,26 @@ fn sys_osal_nv_delete_and_length_semantics() {
 fn sys_nv_extended_crud_boundary_lengths_0_1_240_250_4096_4097() {
     let mut server = new_server();
 
-    // Valid lengths: 0, 1, 240, 250, 4096
-    for (idx, &length) in [0u32, 1, 240, 250, 4096].iter().enumerate() {
-        let sub_id = idx as u16;
+    // Length 0 must be rejected with NvBadItemLen.
+    let c0 = wire_dispatch(
+        &mut server,
+        SysNvCreateReq {
+            sys_id: NV_SYS_ID_ZSTACK,
+            item_id: EX_TCLK_TABLE,
+            sub_id: 0x0080,
+            length: 0,
+        }
+        .to_frame(),
+    );
+    assert_eq!(
+        c0.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()],
+        "SYS_NV_CREATE len=0 must fail with NvBadItemLen"
+    );
+
+    // Valid lengths: 1, 240, 250, 4096 (sub_id >= 64 has no virtual default)
+    for (idx, &length) in [1u32, 240, 250, 4096].iter().enumerate() {
+        let sub_id = 0x0081 + idx as u16;
         let c = wire_dispatch(
             &mut server,
             SysNvCreateReq {
@@ -1410,7 +1427,14 @@ fn af_data_request_ext_all_addr_modes_0x00_to_0x0f() {
             }
             .to_frame(),
         );
-        if valid_modes.contains(&mode) {
+        if mode == 0x00 {
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::UnsupportedMode.as_u8()],
+                "addr_mode 0x00 must return UnsupportedMode"
+            );
+            assert!(out.actions.is_empty());
+        } else if valid_modes.contains(&mode) {
             assert_eq!(
                 out.responses[0].payload,
                 vec![ZnpStatus::Success.as_u8()],
@@ -2653,12 +2677,13 @@ fn util_assoc_get_with_address_ext_hit_ext_miss_nwk_fallback_and_both_miss() {
     let rsp2 = UtilAssocFindDeviceRsp::decode(&out2.responses[0].payload).unwrap();
     assert_eq!(rsp2.short_addr, 0x4001);
 
-    // 3. Unknown non-zero ExtAddr -> fallback to NwkAddr (0x4001)
+    // 3. Unknown non-zero ExtAddr -> strict IEEE lookup returns not_found (no nwkAddr fallback)
     let out3 = wire_dispatch(&mut server, make_req([0xEE; 8], 0x4001));
     let rsp3 = UtilAssocFindDeviceRsp::decode(&out3.responses[0].payload).unwrap();
     assert_eq!(
-        rsp3.short_addr, 0x4001,
-        "extAddr miss must fall back to nwkAddr lookup"
+        rsp3,
+        UtilAssocFindDeviceRsp::not_found(),
+        "unknown non-zero extAddr must not fall back to nwkAddr lookup"
     );
 
     // 4. Both ExtAddr and NwkAddr unknown -> not_found sentinel
@@ -3117,7 +3142,7 @@ fn sys_nv_duplicate_create_returns_error_and_preserves_existing_data() {
         SysNvCreateReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: EX_TCLK_TABLE,
-            sub_id: 0x0010,
+            sub_id: 0x0080,
             length: 4,
         }
         .to_frame(),
@@ -3129,7 +3154,7 @@ fn sys_nv_duplicate_create_returns_error_and_preserves_existing_data() {
         SysNvWriteReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: EX_TCLK_TABLE,
-            sub_id: 0x0010,
+            sub_id: 0x0080,
             offset: 0,
             value: vec![0xDE, 0xAD, 0xBE, 0xEF],
         }
@@ -3143,7 +3168,7 @@ fn sys_nv_duplicate_create_returns_error_and_preserves_existing_data() {
         SysNvCreateReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: EX_TCLK_TABLE,
-            sub_id: 0x0010,
+            sub_id: 0x0080,
             length: 4,
         }
         .to_frame(),
@@ -3159,7 +3184,7 @@ fn sys_nv_duplicate_create_returns_error_and_preserves_existing_data() {
         SysNvReadReq {
             sys_id: NV_SYS_ID_ZSTACK,
             item_id: EX_TCLK_TABLE,
-            sub_id: 0x0010,
+            sub_id: 0x0080,
             offset: 0,
             len: 4,
         }

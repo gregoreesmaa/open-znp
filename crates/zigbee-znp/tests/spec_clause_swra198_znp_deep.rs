@@ -1409,8 +1409,24 @@ fn swra198_3_8_1_27_sys_nv_create_boundaries_duplicate_oversize_and_fault() {
         );
     }
 
-    // Valid lengths: 0, 1, 256 (static zeros), 257 (heap zeros), 4096 (max).
-    for (sub_id, len) in [(1u16, 0u32), (2, 1), (3, 256), (4, 257), (5, 4096)] {
+    // Length 0 must be rejected with NvBadItemLen.
+    let zero_out = wire_dispatch(
+        &mut server,
+        SysNvCreateReq {
+            sys_id: NV_SYS_ID_ZSTACK,
+            item_id: 0x0020,
+            sub_id: 1,
+            length: 0,
+        }
+        .to_frame(),
+    );
+    assert_eq!(
+        zero_out.responses[0].payload,
+        vec![ZnpStatus::NvBadItemLen.as_u8()]
+    );
+
+    // Valid lengths: 1, 256 (static zeros), 257 (heap zeros), 4096 (max).
+    for (sub_id, len) in [(2u16, 1u32), (3, 256), (4, 257), (5, 4096)] {
         let out = wire_dispatch(
             &mut server,
             SysNvCreateReq {
@@ -2027,20 +2043,29 @@ fn swra198_3_2_1_1_af_register_endpoint_range_0_to_255() {
         assert!(!server.endpoints().contains_key(&ep));
     }
 
-    // Every endpoint 1..=254 succeeds once, and second registration returns DuplicateEntry (0xB8).
+    // Valid endpoints 1..=240 and 242 succeed once, and second registration returns DuplicateEntry (0xB8).
+    // Reserved endpoints 241 and 243..=254 must be rejected with InvalidParam.
     for ep in 1u8..=254 {
-        assert_eq!(
-            register_endpoint(&mut server, ep, 0x0104, vec![0x0000], vec![0x0019]),
-            ZnpStatus::Success.as_u8(),
-            "ep={ep}"
-        );
-        assert_eq!(
-            register_endpoint(&mut server, ep, 0x0104, vec![], vec![]),
-            ZnpStatus::DuplicateEntry.as_u8(),
-            "dup ep={ep}"
-        );
+        if matches!(ep, 1..=240 | 242) {
+            assert_eq!(
+                register_endpoint(&mut server, ep, 0x0104, vec![0x0000], vec![0x0019]),
+                ZnpStatus::Success.as_u8(),
+                "ep={ep}"
+            );
+            assert_eq!(
+                register_endpoint(&mut server, ep, 0x0104, vec![], vec![]),
+                ZnpStatus::DuplicateEntry.as_u8(),
+                "dup ep={ep}"
+            );
+        } else {
+            assert_eq!(
+                register_endpoint(&mut server, ep, 0x0104, vec![0x0000], vec![0x0019]),
+                ZnpStatus::InvalidParam.as_u8(),
+                "reserved ep={ep}"
+            );
+        }
     }
-    assert_eq!(server.endpoints().len(), 254);
+    assert_eq!(server.endpoints().len(), 241);
 }
 
 #[test]
@@ -2233,13 +2258,14 @@ fn swra198_3_2_1_2_af_data_request_length_boundaries_0_min_max_truncated() {
         }
     }
 
-    // Broadcast addresses >= 0xFFF8 map to dst_addr_mode = 0x0F; 0xFFF7 maps to 0x02.
+    // Broadcast addresses 0xFFFC/0xFFFD/0xFFFF map to dst_addr_mode = 0x0F; 0xFFF7 maps to 0x02.
+    // Reserved 0xFFF8..=0xFFFA and 0xFFFE are rejected with InvalidParam.
     for (addr, expected_mode) in [
-        (0xFFF7u16, 0x02u8),
-        (0xFFF8, 0x0F),
-        (0xFFFC, 0x0F),
-        (0xFFFD, 0x0F),
-        (0xFFFF, 0x0F),
+        (0xFFF7u16, Some(0x02u8)),
+        (0xFFF8, None),
+        (0xFFFC, Some(0x0F)),
+        (0xFFFD, Some(0x0F)),
+        (0xFFFF, Some(0x0F)),
     ] {
         let out = wire_dispatch(
             &mut server,
@@ -2255,9 +2281,17 @@ fn swra198_3_2_1_2_af_data_request_length_boundaries_0_min_max_truncated() {
             }
             .to_frame(),
         );
-        match &out.actions[0] {
-            ZnpAction::SendAfData(req) => assert_eq!(req.dst_addr_mode, expected_mode),
-            other => panic!("unexpected action: {other:?}"),
+        if let Some(mode) = expected_mode {
+            match &out.actions[0] {
+                ZnpAction::SendAfData(req) => assert_eq!(req.dst_addr_mode, mode),
+                other => panic!("unexpected action: {other:?}"),
+            }
+        } else {
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::InvalidParam.as_u8()]
+            );
+            assert!(out.actions.is_empty());
         }
     }
 }
@@ -2289,13 +2323,21 @@ fn swra198_3_2_1_2_af_data_request_options_bitmask_and_radius_preserved() {
             }
             .to_frame(),
         );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-        match &out.actions[0] {
-            ZnpAction::SendAfData(req) => {
-                assert_eq!(req.options, options);
-                assert_eq!(req.radius, radius);
+        if (options & 0x40) != 0 {
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::ApsSecurityFail.as_u8()]
+            );
+            assert!(out.actions.is_empty());
+        } else {
+            assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+            match &out.actions[0] {
+                ZnpAction::SendAfData(req) => {
+                    assert_eq!(req.options, options);
+                    assert_eq!(req.radius, radius);
+                }
+                other => panic!("unexpected action: {other:?}"),
             }
-            other => panic!("unexpected action: {other:?}"),
         }
     }
 }
@@ -2320,7 +2362,14 @@ fn swra198_3_2_1_3_af_data_request_ext_all_256_addr_modes_exhaustively() {
             }
             .to_frame(),
         );
-        if matches!(mode, 0x00 | 0x01 | 0x02 | 0x03 | 0x0F) {
+        if mode == 0x00 {
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::UnsupportedMode.as_u8()],
+                "mode=0x00"
+            );
+            assert!(out.actions.is_empty());
+        } else if matches!(mode, 0x01 | 0x02 | 0x03 | 0x0F) {
             assert_eq!(
                 out.responses[0].payload,
                 vec![ZnpStatus::Success.as_u8()],

@@ -10,6 +10,48 @@ use super::{
 };
 
 impl<N: NvStore> ZnpServer<N> {
+    #[allow(clippy::too_many_arguments)]
+    fn validate_af_send_request(
+        &self,
+        dst_addr_mode: u8,
+        dst_short: u16,
+        dst_endpoint: u8,
+        dst_pan_id: u16,
+        src_endpoint: u8,
+        cluster_id: u16,
+        options: u8,
+    ) -> Result<(), ZnpStatus> {
+        const AF_OPT_EN_SECURITY: u8 = 0x40;
+        const ENDPOINT_GREEN_POWER: u8 = 242;
+        const CLUSTER_GREEN_POWER: u16 = 0x0021;
+
+        if dst_addr_mode == 0x00 {
+            return Err(ZnpStatus::UnsupportedMode);
+        }
+        if !matches!(dst_addr_mode, 0x01 | 0x02 | 0x03 | 0x0F) {
+            return Err(ZnpStatus::InvalidParam);
+        }
+        if (options & AF_OPT_EN_SECURITY) != 0 {
+            return Err(ZnpStatus::ApsSecurityFail);
+        }
+        let is_interpan = dst_endpoint == 0xFE || (dst_pan_id != 0 && dst_pan_id != self.pan_id);
+        if !is_interpan && matches!(dst_addr_mode, 0x02 | 0x0F) {
+            if dst_short == 0xFFFE || (0xFFF8..=0xFFFA).contains(&dst_short) {
+                return Err(ZnpStatus::InvalidParam);
+            }
+            if dst_addr_mode == 0x02 && dst_short == 0x0000 {
+                let is_zdo = dst_endpoint == 0 || src_endpoint == 0;
+                let is_green_power = dst_endpoint == ENDPOINT_GREEN_POWER
+                    || src_endpoint == ENDPOINT_GREEN_POWER
+                    || cluster_id == CLUSTER_GREEN_POWER;
+                if !is_zdo && !is_green_power {
+                    return Err(ZnpStatus::InvalidParam);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn handle_af_ref(
         &mut self,
@@ -21,7 +63,7 @@ impl<N: NvStore> ZnpServer<N> {
             af_cmd::REGISTER => {
                 let status = match AfRegisterReq::decode(frame.payload) {
                     Ok(req) => {
-                        if req.endpoint == 0 || req.endpoint == 0xFF {
+                        if !matches!(req.endpoint, 1..=240 | 242) {
                             ZnpStatus::InvalidParam.as_u8()
                         } else if let alloc::collections::btree_map::Entry::Vacant(e) =
                             self.endpoints.entry(req.endpoint)
@@ -63,6 +105,24 @@ impl<N: NvStore> ZnpServer<N> {
             }
             af_cmd::DATA_REQUEST => match AfDataRequestRef::decode(frame.payload) {
                 Ok(req) => {
+                    let dst_addr_mode = if req.dst_addr >= 0xFFF8 { 0x0F } else { 0x02 };
+                    if let Err(st) = self.validate_af_send_request(
+                        dst_addr_mode,
+                        req.dst_addr,
+                        req.dst_endpoint,
+                        self.pan_id,
+                        req.src_endpoint,
+                        req.cluster_id,
+                        req.options,
+                    ) {
+                        emit_status_srsp(
+                            MtSubsys::Af,
+                            af_cmd::DATA_REQUEST,
+                            st.as_u8(),
+                            on_response,
+                        );
+                        return;
+                    }
                     let mut dst_addr = [0u8; 8];
                     dst_addr[0..2].copy_from_slice(&req.dst_addr.to_le_bytes());
                     emit_status_srsp(
@@ -72,7 +132,7 @@ impl<N: NvStore> ZnpServer<N> {
                         on_response,
                     );
                     on_action(ZnpActionRef::SendAfData(AfSendRequestRef {
-                        dst_addr_mode: if req.dst_addr >= 0xFFF8 { 0x0F } else { 0x02 },
+                        dst_addr_mode,
                         dst_addr,
                         dst_endpoint: req.dst_endpoint,
                         dst_pan_id: self.pan_id,
@@ -81,7 +141,7 @@ impl<N: NvStore> ZnpServer<N> {
                         trans_id: req.trans_id,
                         options: req.options,
                         radius: req.radius,
-                        relay_list: &[],
+                        relay_list: None,
                         data: req.data,
                     }));
                 }
@@ -95,7 +155,25 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             },
             af_cmd::DATA_REQUEST_EXT => match AfDataRequestExtRef::decode(frame.payload) {
-                Ok(req) if matches!(req.dst_addr_mode, 0x00 | 0x01 | 0x02 | 0x03 | 0x0F) => {
+                Ok(req) => {
+                    let dst_short = u16::from_le_bytes([req.dst_addr[0], req.dst_addr[1]]);
+                    if let Err(st) = self.validate_af_send_request(
+                        req.dst_addr_mode,
+                        dst_short,
+                        req.dst_endpoint,
+                        req.dst_pan_id,
+                        req.src_endpoint,
+                        req.cluster_id,
+                        req.options,
+                    ) {
+                        emit_status_srsp(
+                            MtSubsys::Af,
+                            af_cmd::DATA_REQUEST_EXT,
+                            st.as_u8(),
+                            on_response,
+                        );
+                        return;
+                    }
                     emit_status_srsp(
                         MtSubsys::Af,
                         af_cmd::DATA_REQUEST_EXT,
@@ -112,11 +190,11 @@ impl<N: NvStore> ZnpServer<N> {
                         trans_id: req.trans_id,
                         options: req.options,
                         radius: req.radius,
-                        relay_list: &[],
+                        relay_list: None,
                         data: req.data,
                     }));
                 }
-                Ok(_) | Err(_) => {
+                Err(_) => {
                     emit_status_srsp(
                         MtSubsys::Af,
                         af_cmd::DATA_REQUEST_EXT,
@@ -127,6 +205,24 @@ impl<N: NvStore> ZnpServer<N> {
             },
             af_cmd::DATA_REQUEST_SRC_RTG => match AfDataRequestSrcRtgRef::decode(frame.payload) {
                 Ok(req) if req.relays().len() <= 12 => {
+                    let dst_addr_mode = if req.dst_addr >= 0xFFF8 { 0x0F } else { 0x02 };
+                    if let Err(st) = self.validate_af_send_request(
+                        dst_addr_mode,
+                        req.dst_addr,
+                        req.dst_endpoint,
+                        self.pan_id,
+                        req.src_endpoint,
+                        req.cluster_id,
+                        req.options,
+                    ) {
+                        emit_status_srsp(
+                            MtSubsys::Af,
+                            af_cmd::DATA_REQUEST_SRC_RTG,
+                            st.as_u8(),
+                            on_response,
+                        );
+                        return;
+                    }
                     let mut dst_addr = [0u8; 8];
                     dst_addr[0..2].copy_from_slice(&req.dst_addr.to_le_bytes());
                     emit_status_srsp(
@@ -136,7 +232,7 @@ impl<N: NvStore> ZnpServer<N> {
                         on_response,
                     );
                     on_action(ZnpActionRef::SendAfData(AfSendRequestRef {
-                        dst_addr_mode: if req.dst_addr >= 0xFFF8 { 0x0F } else { 0x02 },
+                        dst_addr_mode,
                         dst_addr,
                         dst_endpoint: req.dst_endpoint,
                         dst_pan_id: self.pan_id,
@@ -145,7 +241,7 @@ impl<N: NvStore> ZnpServer<N> {
                         trans_id: req.trans_id,
                         options: req.options,
                         radius: req.radius,
-                        relay_list: req.relays(),
+                        relay_list: Some(req.relays()),
                         data: req.data,
                     }));
                 }

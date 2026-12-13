@@ -773,9 +773,29 @@ impl StormShaper {
     ) {
         if dst_ep != 1
             || payload.len() < 3
-            || (payload[0] & 0x0F) != 0x01
+            || (payload[0] & 0x0B) != 0x01
             || (self.pending_on_off.is_empty() && self.pending_zcl.is_empty())
         {
+            return;
+        }
+        // Manufacturer-specific cluster-specific client->server command (bit 2 set):
+        // prune pending coalesced entries for `dst_addr` on this cluster so an older
+        // buffered MoveToLevel / Color / OnOff never overtakes a manuf-specific command
+        // (e.g. Aqara 0x115F / IKEA 0x117C).
+        if (payload[0] & 0x04) != 0 {
+            if payload.len() < 5 {
+                return;
+            }
+            if cluster_id == CLUSTER_ON_OFF {
+                self.pending_on_off.remove(dst_addr);
+            }
+            if !self.pending_zcl.is_empty() {
+                self.pending_zcl
+                    .retain(|(addr, _, cmd)| !(*addr == dst_addr && cmd.cluster_id == cluster_id));
+            }
+            if self.pending_on_off.is_empty() && self.pending_zcl.is_empty() {
+                self.coalesce_window_start_us = None;
+            }
             return;
         }
         let cmd_id = payload[2];
@@ -835,7 +855,15 @@ impl StormShaper {
                         });
                     }
                 }
-                0x05 | 0x06 => {
+                0x01..=0x03 => {
+                    // Move / Step / Stop (without OnOff) invalidate any pending coalesced Level cmd.
+                    if !self.pending_zcl.is_empty() {
+                        self.pending_zcl.retain(|(addr, _, cmd)| {
+                            !(*addr == dst_addr && cmd.cluster_id == CLUSTER_LEVEL_CONTROL)
+                        });
+                    }
+                }
+                0x05..=0x07 => {
                     self.pending_on_off.remove(dst_addr);
                     if !self.pending_zcl.is_empty() {
                         self.pending_zcl.retain(|(addr, _, cmd)| {
@@ -845,14 +873,24 @@ impl StormShaper {
                 }
                 _ => return,
             },
-            CLUSTER_COLOR_CONTROL
-                if ColorSubKind::from_cmd_id(cmd_id).is_some() && !self.pending_zcl.is_empty() =>
-            {
-                self.pending_zcl.retain(|(addr, _, cmd)| {
-                    !(*addr == dst_addr
-                        && cmd.cluster_id == CLUSTER_COLOR_CONTROL
-                        && Self::zcl_cmd_supersedes(CLUSTER_COLOR_CONTROL, cmd_id, cmd.cmd_id))
-                });
+            CLUSTER_COLOR_CONTROL if !self.pending_zcl.is_empty() => {
+                if ColorSubKind::from_cmd_id(cmd_id).is_some() {
+                    self.pending_zcl.retain(|(addr, _, cmd)| {
+                        !(*addr == dst_addr
+                            && cmd.cluster_id == CLUSTER_COLOR_CONTROL
+                            && Self::zcl_cmd_supersedes(CLUSTER_COLOR_CONTROL, cmd_id, cmd.cmd_id))
+                    });
+                } else if matches!(
+                    cmd_id,
+                    0x01 | 0x02 | 0x04 | 0x05 | 0x08 | 0x09 | 0x47 | 0x4B | 0x4C
+                ) {
+                    // Move / Step / StopMoveStep invalidate any pending coalesced Color cmd.
+                    self.pending_zcl.retain(|(addr, _, cmd)| {
+                        !(*addr == dst_addr && cmd.cluster_id == CLUSTER_COLOR_CONTROL)
+                    });
+                } else {
+                    return;
+                }
             }
             _ => return,
         }
@@ -1040,12 +1078,21 @@ impl StormShaper {
             return;
         };
         let mut deduped = 0u64;
+        for &member in members {
+            self.known_light_states.remove(&member);
+        }
         if !self.pending_on_off.is_empty() {
             let before = self.pending_on_off.len();
             for &member in members {
                 self.pending_on_off.remove(member);
             }
             deduped += before.saturating_sub(self.pending_on_off.len()) as u64;
+        }
+        if (expected_on == Some(false) || expected_on.is_none()) && !self.pending_zcl.is_empty() {
+            let before = self.pending_zcl.len();
+            self.pending_zcl
+                .retain(|(addr, _, _)| members.binary_search(addr).is_err());
+            deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
         }
         if expected_on == Some(true) {
             if !self.pending_zcl.is_empty() {

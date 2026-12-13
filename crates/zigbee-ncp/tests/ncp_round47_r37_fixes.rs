@@ -395,17 +395,27 @@ fn pp11_1_pp9_3_pp12_2_spinel_tid_and_sleepy_non_ack_confirm() {
         }),
         "PP12-2: paced sleepy non-ACK unicast must not emit premature synthetic AF_DATA_CONFIRM(Success)"
     );
-    // Advance past 20 ms pacing -> now queued to indirect_tx_queue -> truthfully resolves Success!
+    // Advance past 20 ms pacing -> now queued to indirect_tx_queue; confirm remains deferred until
+    // the sleepy child polls or the entry expires after MAC_TRANSACTION_PERSISTENCE_TIME_US (7.68 s).
     ncp.tick(230_000);
+    let znp_queued = decode_znp_frames(&ncp.drain_znp_tx());
+    assert!(
+        !znp_queued
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "sleepy non-ACK unicast must defer AF_DATA_CONFIRM until child polls or expires"
+    );
+    // Advance past 7.68 s -> expires with MacTransactionExpired (0xF0).
+    ncp.tick(230_000 + 8_000_000);
     let znp_done = decode_znp_frames(&ncp.drain_znp_tx());
     assert!(
         znp_done.iter().any(|f| {
             f.cmd_type == MtCmdType::Areq
                 && f.subsys == MtSubsys::Af
                 && f.cmd1 == af_cmd::DATA_CONFIRM
-                && f.payload == [ZnpStatus::Success.as_u8(), 1, 0x52]
+                && f.payload == [ZnpStatus::MacTransactionExpired.as_u8(), 1, 0x52]
         }),
-        "PP12-2: sleepy non-ACK unicast must resolve Success via CanceledTxConfirm once handed to indirect TX"
+        "expired sleepy non-ACK unicast must resolve with MacTransactionExpired (0xF0)"
     );
 }
 

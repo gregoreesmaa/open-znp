@@ -895,7 +895,7 @@ fn af_data_request_src_rtg_seeds_source_route_and_routes_through_storm_shaper() 
         .source_routes()
         .build_subframe(0x3001)
         .expect("AF_DATA_REQUEST_SRC_RTG must seed ZigbeeHost source route cache");
-    assert_eq!(seeded.relays, vec![0x1111, 0x1112]);
+    assert_eq!(seeded.relays, vec![0x1112, 0x1111]);
 
     let tx_frames = ncp.drain_spinel_tx();
     let mut saw_src_routed = false;
@@ -909,8 +909,8 @@ fn af_data_request_src_rtg_seeds_source_route_and_routes_through_storm_shaper() 
                         .header
                         .source_route
                         .expect("expected NWK source route subframe");
-                    assert_eq!(sr.relays, vec![0x1111, 0x1112]);
-                    assert_eq!(mac.prefix.dst_addr, Addr::Short(0x1112));
+                    assert_eq!(sr.relays, vec![0x1112, 0x1111]);
+                    assert_eq!(mac.prefix.dst_addr, Addr::Short(0x1111));
                     saw_src_routed = true;
                 }
             }

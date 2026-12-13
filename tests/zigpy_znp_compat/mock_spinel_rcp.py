@@ -12,6 +12,7 @@ import asyncio
 import logging
 import struct
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -151,7 +152,7 @@ PROP_MAX_CHILDREN = 0x150C
 
 SPINEL_STATUS_OK = 0
 SPINEL_STATUS_UNIMPLEMENTED = 4
-SPINEL_STATUS_NO_ACK = 16
+SPINEL_STATUS_NO_ACK = 17
 SPINEL_STATUS_RESET_POWER_ON = 112
 SPINEL_STATUS_RESET_SOFTWARE = 114
 
@@ -393,8 +394,19 @@ def decrypt_nwk_frame(
         pos += 8
     if has_multicast:
         pos += 1
+    source_route_info: Optional[dict[str, Any]] = None
     if source_route:
         relay_count = nwk_bytes[pos]
+        relay_index = nwk_bytes[pos + 1]
+        relays = [
+            struct.unpack_from("<H", nwk_bytes, pos + 2 + i * 2)[0]
+            for i in range(relay_count)
+        ]
+        source_route_info = {
+            "relay_count": relay_count,
+            "relay_index": relay_index,
+            "relays": relays,
+        }
         pos += 2 + relay_count * 2
 
     nwk_hdr_bytes = nwk_bytes[:pos]
@@ -408,6 +420,7 @@ def decrypt_nwk_frame(
             "seq_num": seq_num,
             "dst_ieee": dst_ieee,
             "src_ieee": src_ieee,
+            "source_route": source_route_info,
             "security": False,
             "payload": nwk_bytes[pos:],
         }
@@ -448,6 +461,7 @@ def decrypt_nwk_frame(
         "seq_num": seq_num,
         "dst_ieee": dst_ieee,
         "src_ieee": src_ieee or aux_src_ieee,
+        "source_route": source_route_info,
         "security": True,
         "nwk_fc": fc,
         "key_seq": key_seq,
@@ -560,8 +574,20 @@ def build_aps_data(
     payload: bytes,
     delivery_mode: int = 0,
     ack_req: bool = False,
+    group_addr: Optional[int] = None,
 ) -> bytes:
     fcf = (delivery_mode << 2) | ((1 if ack_req else 0) << 6)
+    if delivery_mode == 3:
+        gid = (group_addr if group_addr is not None else dst_ep) & 0xFFFF
+        return struct.pack(
+            "<BHHHBB",
+            fcf,
+            gid,
+            cluster_id & 0xFFFF,
+            profile_id & 0xFFFF,
+            src_ep & 0xFF,
+            aps_counter & 0xFF,
+        ) + payload
     return struct.pack(
         "<BBHHBB",
         fcf,
@@ -625,6 +651,9 @@ class VirtualZigbeeDevice:
     aps_counter: int = 1
     zcl_seq: int = 1
     on_off_state: bool = False
+    auto_poll: bool = True
+    drop_aps_ack: bool = False
+    mac_no_ack: bool = False
     received_zcl_commands: list[dict[str, Any]] = field(default_factory=list)
 
     def next_mac_seq(self) -> int:
@@ -734,6 +763,7 @@ class MockSpinelRcpServer:
         self.peers: dict[int, VirtualZigbeeDevice] = {}
         self.tx_frames: list[dict[str, Any]] = []
         self.spinel_prop_log: list[tuple[int, Optional[int], bytes]] = []
+        self.tx_status_overrides: deque[int] = deque()
 
         self._server: Optional[asyncio.AbstractServer] = None
         self._writer: Optional[asyncio.StreamWriter] = None
@@ -800,6 +830,7 @@ class MockSpinelRcpServer:
         aps_payload: bytes,
         delivery_mode: int = 0,
         ack_req: bool = False,
+        group_addr: Optional[int] = None,
     ) -> None:
         if self.network_key is None:
             raise RuntimeError("MockSpinelRcpServer.network_key must be set before sending peer frames")
@@ -812,6 +843,7 @@ class MockSpinelRcpServer:
             payload=aps_payload,
             delivery_mode=delivery_mode,
             ack_req=ack_req,
+            group_addr=group_addr,
         )
         nwk = encrypt_nwk_frame(
             dst_addr=dst_short,
@@ -897,6 +929,100 @@ class MockSpinelRcpServer:
             src_ep=src_ep,
             aps_payload=zcl,
         )
+
+    async def inject_nwk_route_record(
+        self,
+        src_dev: VirtualZigbeeDevice,
+        relays: list[int],
+        mac_src_short: Optional[int] = None,
+    ) -> None:
+        """Send an encrypted NWK Route Record (cmd 0x05) from ``src_dev`` to coordinator."""
+        if self.network_key is None:
+            raise RuntimeError("MockSpinelRcpServer.network_key must be set before sending Route Record")
+        cmd_payload = bytes([0x05, len(relays)]) + b"".join(struct.pack("<H", r) for r in relays)
+        mac_src = (
+            mac_src_short
+            if mac_src_short is not None
+            else (relays[-1] if relays else src_dev.short_addr)
+        )
+        # Zigbee PRO §4.3.1: NWK auxiliary security header is signed by the immediate
+        # MAC transmitter (last-hop relay), not the original NWK source.
+        signer = self.peers.get(mac_src, src_dev)
+        nwk = encrypt_nwk_frame(
+            dst_addr=0x0000,
+            src_addr=src_dev.short_addr,
+            src_ieee=signer.ieee,
+            nwk_seq=src_dev.next_nwk_seq(),
+            nwk_fc=signer.next_nwk_fc(),
+            network_key=self.network_key,
+            aps_payload=cmd_payload,
+            frame_type=1,  # NWK Command
+        )
+        mac = build_mac_data_frame(
+            pan_id=self.pan_id,
+            dst_short=0x0000,
+            src_short=mac_src,
+            seq=signer.next_mac_seq(),
+            payload=nwk,
+            ack_req=True,
+        )
+        await self.send_rx_psdu(mac)
+
+    async def inject_aps_groupcast(
+        self,
+        dev: VirtualZigbeeDevice,
+        group_id: int,
+        src_ep: int,
+        cluster_id: int,
+        zcl_payload: bytes,
+        profile_id: int = 0x0104,
+    ) -> None:
+        """Send an encrypted inbound APS Groupcast (delivery_mode=3) from ``dev``."""
+        await self.send_aps_from_peer(
+            dev=dev,
+            dst_short=0xFFFD,
+            dst_ep=0,
+            cluster_id=cluster_id,
+            profile_id=profile_id,
+            src_ep=src_ep,
+            aps_payload=zcl_payload,
+            delivery_mode=3,
+            group_addr=group_id,
+        )
+
+    async def inject_aps_broadcast(
+        self,
+        dev: VirtualZigbeeDevice,
+        dst_short: int,
+        dst_ep: int,
+        src_ep: int,
+        cluster_id: int,
+        zcl_payload: bytes,
+        profile_id: int = 0x0104,
+    ) -> None:
+        """Send an encrypted inbound APS Broadcast (delivery_mode=2) from ``dev``."""
+        await self.send_aps_from_peer(
+            dev=dev,
+            dst_short=dst_short,
+            dst_ep=dst_ep,
+            cluster_id=cluster_id,
+            profile_id=profile_id,
+            src_ep=src_ep,
+            aps_payload=zcl_payload,
+            delivery_mode=2,
+        )
+
+    async def send_sleepy_poll(self, dev: VirtualZigbeeDevice) -> None:
+        """Explicitly inject a MAC Data Request (Poll, cmd=0x04) from a sleepy child."""
+        if self._writer is None or self._writer.is_closing():
+            return
+        poll = build_mac_data_request(
+            pan_id=self.pan_id,
+            dst_short=0x0000,
+            src_short=dev.short_addr,
+            seq=dev.next_mac_seq(),
+        )
+        await self.send_rx_psdu(poll)
 
     async def _handle_client(
         self,
@@ -1021,22 +1147,14 @@ class MockSpinelRcpServer:
 
     async def _poll_sleepy_peer(self, dev: VirtualZigbeeDevice, delay_s: float = 0.02) -> None:
         await asyncio.sleep(delay_s)
-        if self._writer is None or self._writer.is_closing():
-            return
-        poll = build_mac_data_request(
-            pan_id=self.pan_id,
-            dst_short=0x0000,
-            src_short=dev.short_addr,
-            seq=dev.next_mac_seq(),
-        )
-        await self.send_rx_psdu(poll)
+        await self.send_sleepy_poll(dev)
 
     async def _handle_prop_insert(self, iid: int, tid: int, prop: Optional[int], payload: bytes) -> None:
         if prop == PROP_MAC_SRC_MATCH_SHORT_ENTRIES and len(payload) >= 2:
             short_addr = struct.unpack_from("<H", payload, 0)[0]
             self.src_match_short.add(short_addr)
             dev = self.peers.get(short_addr)
-            if dev is not None and not dev.rx_on_when_idle:
+            if dev is not None and not dev.rx_on_when_idle and dev.auto_poll:
                 asyncio.create_task(self._poll_sleepy_peer(dev))
         elif prop == PROP_MAC_SRC_MATCH_EXT_ENTRIES and len(payload) >= 8:
             self.src_match_ext.add(struct.unpack_from(">Q", payload, 0)[0])
@@ -1056,11 +1174,21 @@ class MockSpinelRcpServer:
         mac = parse_mac_data_frame(psdu)
         record: dict[str, Any] = {"psdu": psdu, "tx_meta": tx_meta, "mac": mac}
 
+        # Determine Spinel StreamRaw TX completion status (with optional fault injection).
+        tx_status = SPINEL_STATUS_OK
+        if self.tx_status_overrides:
+            tx_status = self.tx_status_overrides.popleft()
+        elif mac is not None:
+            mac_dst_dev = self.peers.get(mac.get("dst_addr"))
+            if mac_dst_dev is not None and mac_dst_dev.mac_no_ack:
+                tx_status = SPINEL_STATUS_NO_ACK
+        record["tx_status"] = tx_status
+
         # OpenThread Spinel StreamRaw TX completion: PROP_LAST_STATUS with 3 bytes
-        # (status=0 OK, frame_pending=0, header_updated=0) so zigbee-ncp's
+        # (status, frame_pending=0, header_updated=0) so zigbee-ncp's
         # `use_ot_stream_raw_meta` gate accepts it immediately.
         if tid != 0:
-            await self._send_spinel(iid, tid, CMD_PROP_VALUE_IS, PROP_LAST_STATUS, bytes([SPINEL_STATUS_OK, 0, 0]))
+            await self._send_spinel(iid, tid, CMD_PROP_VALUE_IS, PROP_LAST_STATUS, bytes([tx_status, 0, 0]))
 
         if mac is None or self.network_key is None:
             self.tx_frames.append(record)
@@ -1076,6 +1204,9 @@ class MockSpinelRcpServer:
         record["aps"] = aps
         self.tx_frames.append(record)
 
+        if tx_status != SPINEL_STATUS_OK:
+            return
+
         if aps is None or aps.get("frame_type") != 0:
             return
 
@@ -1085,7 +1216,7 @@ class MockSpinelRcpServer:
             await self._dispatch_peer_aps(dev, nwk, aps)
             # If the coordinator set MAC frame_pending=1 for a sleepy child,
             # send another MAC Data Poll to drain the next queued indirect frame.
-            if not dev.rx_on_when_idle and ((mac["fcf"] >> 4) & 1):
+            if not dev.rx_on_when_idle and dev.auto_poll and ((mac["fcf"] >> 4) & 1):
                 asyncio.create_task(self._poll_sleepy_peer(dev))
         elif dst_short >= 0xFFF8:
             # Broadcast (e.g. Mgmt_Permit_Joining_req) - record only; peers don't unicast-reply to broadcast ZDO
@@ -1098,7 +1229,7 @@ class MockSpinelRcpServer:
         aps: dict[str, Any],
     ) -> None:
         # Send APS ACK first if requested
-        if aps.get("ack_req") and self.network_key is not None:
+        if aps.get("ack_req") and not dev.drop_aps_ack and self.network_key is not None:
             ack_aps = build_aps_ack(
                 dst_ep=aps["src_ep"],
                 cluster_id=aps["cluster_id"],
@@ -1170,9 +1301,15 @@ class MockSpinelRcpServer:
         elif cluster_id == 0x0021:  # Bind_req
             rsp = struct.pack("<BB", tsn, 0x00)
             await self.send_aps_from_peer(dev, 0x0000, 0, 0x8021, 0x0000, 0, rsp)
+        elif cluster_id == 0x0022:  # Unbind_req
+            rsp = struct.pack("<BB", tsn, 0x00)
+            await self.send_aps_from_peer(dev, 0x0000, 0, 0x8022, 0x0000, 0, rsp)
         elif cluster_id == 0x0031:  # Mgmt_Lqi_req
             rsp = struct.pack("<BBBBB", tsn, 0x00, 0, 0, 0)
             await self.send_aps_from_peer(dev, 0x0000, 0, 0x8031, 0x0000, 0, rsp)
+        elif cluster_id == 0x0034:  # Mgmt_Leave_req
+            rsp = struct.pack("<BB", tsn, 0x00)
+            await self.send_aps_from_peer(dev, 0x0000, 0, 0x8034, 0x0000, 0, rsp)
         elif cluster_id == 0x0036:  # Mgmt_Permit_Joining_req
             rsp = struct.pack("<BB", tsn, 0x00)
             await self.send_aps_from_peer(dev, 0x0000, 0, 0x8036, 0x0000, 0, rsp)

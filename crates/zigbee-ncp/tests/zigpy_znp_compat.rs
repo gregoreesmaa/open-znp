@@ -358,7 +358,7 @@ fn p0_5_ex_tclk_table_uses_exact_ti_byte_layout() {
     tclk[4..8].copy_from_slice(&rx_fc.to_le_bytes());
     tclk[8..16].copy_from_slice(&dev_ieee.to_le_bytes());
     tclk[16] = 0x02; // verified
-    tclk[17] = 0x02; // unique
+    tclk[17] = 0x01; // unique (seed-derived)
     tclk[18] = seed_shift;
     nv.set(NV_SYS_ID_ZSTACK, EX_TCLK_TABLE, 0, &tclk);
 
@@ -423,8 +423,8 @@ fn p1_2_aps_link_key_auth_opt_and_addrmgr_security_bit() {
 
     // EX_ADDRMGR[0] = router with key -> 0x02 (Security only)
     // EX_ADDRMGR[1] = direct ED child with key -> 0x03 (Assoc | Security)
-    // EX_ADDRMGR[2] = keyless device -> 0x01 (Assoc)
-    for (sub_id, expected_type) in [(0u16, 0x02u8), (1u16, 0x03u8), (2u16, 0x01u8)] {
+    // EX_ADDRMGR[2] = keyless router -> 0x02 (Security fallback; Assoc 0x01 only for direct ED children)
+    for (sub_id, expected_type) in [(0u16, 0x02u8), (1u16, 0x03u8), (2u16, 0x02u8)] {
         let rsps = send_znp(
             &mut ncp,
             &SysNvReadReq {
@@ -588,10 +588,17 @@ fn p0_6_and_p1_5_ep0_uses_profile_zdo_suppresses_confirm_and_preserves_z2m() {
         data: vec![0x43, 60, 0x01],
     };
     let rsps_b = send_znp(&mut ncp, &zdo_bcast.to_frame(), 3_000);
-    assert_eq!(
-        rsps_b.len(),
-        1,
-        "SRSP only, NO AF_DATA_CONFIRM for ep=0 ZDO broadcast"
+    assert!(
+        !rsps_b
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "NO AF_DATA_CONFIRM for ep=0 ZDO broadcast"
+    );
+    assert!(
+        rsps_b
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::PERMIT_JOIN_IND),
+        "broadcast Mgmt_Permit_Joining_req (0x0036) must loop back locally and emit ZDO_PERMIT_JOIN_IND"
     );
     let sp_b = ncp.drain_spinel_tx();
     let (_, aps_b, _) = sp_b

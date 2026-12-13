@@ -568,7 +568,7 @@ impl ZigbeeHost {
                                 now_us,
                             ) {
                                 self.enqueue_aps_frag_ack(
-                                    src_addr, aps, ack_blk, 0xFF, rx_ctx, now_us,
+                                    src_addr, aps, ack_blk, 0x01, rx_ctx, now_us,
                                 );
                                 return Ok((
                                     HostEvent::DuplicateApsFrame {
@@ -600,7 +600,7 @@ impl ZigbeeHost {
                             }
                             if active_frag_dup {
                                 self.enqueue_aps_frag_ack(
-                                    src_addr, aps, ack_blk, 0xFF, rx_ctx, now_us,
+                                    src_addr, aps, ack_blk, 0x01, rx_ctx, now_us,
                                 );
                                 return Ok((
                                     HostEvent::DuplicateApsFrame {
@@ -737,12 +737,15 @@ impl ZigbeeHost {
             Addr::Extended(e) => self.ieee_to_short(e).unwrap_or(nwk_header.src_addr),
             Addr::None => nwk_header.src_addr,
         };
+        let was_groupcast = aps.delivery_mode == ApsDeliveryMode::Group;
         RxApsMeta {
             dst_endpoint: aps.dst_endpoint.unwrap_or(1),
             group_id: aps.group_id.unwrap_or(0x0000),
-            was_groupcast: aps.delivery_mode == ApsDeliveryMode::Group,
-            was_broadcast: nwk_header.dst_addr >= 0xFFF8
-                || aps.delivery_mode == ApsDeliveryMode::Broadcast,
+            profile_id: aps.profile_id.unwrap_or(PROFILE_HA),
+            was_groupcast,
+            was_broadcast: !was_groupcast
+                && (nwk_header.dst_addr >= 0xFFF8
+                    || aps.delivery_mode == ApsDeliveryMode::Broadcast),
             aps_counter: aps.aps_counter,
             radius: nwk_header.radius,
             security_use: aps.security,
@@ -1193,7 +1196,7 @@ impl ZigbeeHost {
             } else {
                 blk_field
             };
-            self.enqueue_aps_frag_ack(src_addr, aps, ack_blk, 0xFF, rx_ctx, now_us);
+            self.enqueue_aps_frag_ack(src_addr, aps, ack_blk, 0x01, rx_ctx, now_us);
             return Ok((
                 HostEvent::DuplicateApsFrame {
                     src_addr,
@@ -1219,7 +1222,7 @@ impl ZigbeeHost {
             }
             if total_blocks == 1 {
                 // Fast path: single-block fragmented payload needs no reassembly slot or copy.
-                self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
+                self.enqueue_aps_frag_ack(src_addr, aps, 0, 0x01, rx_ctx, now_us);
                 if aps.security || allow_dup_insert {
                     self.aps_dup_table.check_and_insert_with_security(
                         src_addr,
@@ -1262,7 +1265,7 @@ impl ZigbeeHost {
             }) {
                 let reack_first = slots[existing_idx].next_expected_block == 1;
                 if reack_first {
-                    self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
+                    self.enqueue_aps_frag_ack(src_addr, aps, 0, 0x01, rx_ctx, now_us);
                 }
                 return Ok((
                     HostEvent::DuplicateApsFrame {
@@ -1314,8 +1317,8 @@ impl ZigbeeHost {
             slot.len = frag_payload.len();
             slot.last_rx_us = now_us;
 
-            // Window size 1: ACK block 0 with ack_bitfield = 0xFF (§2.2.8.4.5.4 p. 105).
-            self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
+            // Window size 1: ACK block 0 with ack_bitfield = 0x01 (§2.2.8.4.5.4 p. 105).
+            self.enqueue_aps_frag_ack(src_addr, aps, 0, 0x01, rx_ctx, now_us);
 
             return Ok((
                 HostEvent::ApsFragmentReceived {
@@ -1360,7 +1363,7 @@ impl ZigbeeHost {
         if block_idx < expected {
             // Duplicate retransmit of the most recently received block: re-ACK so sender advances.
             if block_idx + 1 == expected {
-                self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, rx_ctx, now_us);
+                self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0x01, rx_ctx, now_us);
             }
             return Ok((
                 HostEvent::DuplicateApsFrame {
@@ -1392,7 +1395,7 @@ impl ZigbeeHost {
             slot.next_expected_block == total_blocks
         };
 
-        self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, rx_ctx, now_us);
+        self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0x01, rx_ctx, now_us);
 
         if is_complete {
             let mut reassembled = Zeroizing::new([0u8; APS_FRAG_MAX_PAYLOAD]);
@@ -1518,18 +1521,29 @@ impl ZigbeeHost {
     /// Variant of [`Self::max_unicast_payload_len`] that accounts for `skip_routing`
     /// (`AF_SKIP_ROUTING = 0x80`), which suppresses any cached source-route relay subframe.
     pub fn max_unicast_payload_len_with_options(&self, dst_addr: u16, skip_routing: bool) -> usize {
-        const MAC_AND_FCS_LEN: usize = 11;
-        const NWK_BASE_LEN: usize = 8;
-        const NWK_MIC_LEN: usize = 4;
-        const APS_UNICAST_HDR_LEN: usize = 8;
-
         let sr_relays = if skip_routing || self.should_skip_source_route(dst_addr) {
             None
         } else {
             self.source_routes.get_relays(dst_addr)
         };
-        let sr_len = sr_relays.map_or(0, |r| 2 + r.len() * 2);
-        let mac_dst = sr_relays
+        self.max_unicast_payload_len_for_relays(dst_addr, sr_relays)
+    }
+
+    /// Compute the maximum APS unicast payload length for `dst_addr` using an explicit
+    /// candidate source-route relay slice (without mutating [`SourceRouteCache`]).
+    pub fn max_unicast_payload_len_for_relays(
+        &self,
+        dst_addr: u16,
+        sr_relays: Option<&[u16]>,
+    ) -> usize {
+        const MAC_AND_FCS_LEN: usize = 11;
+        const NWK_BASE_LEN: usize = 8;
+        const NWK_MIC_LEN: usize = 4;
+        const APS_UNICAST_HDR_LEN: usize = 8;
+
+        let effective_relays = sr_relays.filter(|r| !r.is_empty());
+        let sr_len = effective_relays.map_or(0, |r| 2 + r.len() * 2);
+        let mac_dst = effective_relays
             .and_then(|r| r.last().copied())
             .unwrap_or(dst_addr);
         let use_compact =

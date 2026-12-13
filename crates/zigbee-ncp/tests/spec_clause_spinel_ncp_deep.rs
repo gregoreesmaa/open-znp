@@ -1604,10 +1604,14 @@ fn e2e_af_data_request_en_security_0x40_fails_closed_with_aps_security_fail() {
         sp.is_empty(),
         "must not emit plaintext RF frame when AF_EN_SECURITY is set"
     );
-    let confirms = extract_af_confirms(&znp);
-    assert_eq!(confirms.len(), 1);
-    assert_eq!(confirms[0].status, ZnpStatus::ApsSecurityFail.as_u8());
-    assert_eq!(confirms[0].trans_id, 0x77);
+    let mut dec = zigbee_znp::MtFrameDecoder::new();
+    let frames = dec.feed(&znp[0]);
+    assert_eq!(
+        frames[0].payload,
+        vec![ZnpStatus::ApsSecurityFail.as_u8()],
+        "AF_EN_SECURITY must fail closed at SRSP with ApsSecurityFail (0xAD)"
+    );
+    assert!(extract_af_confirms(&znp).is_empty());
 }
 
 #[test]

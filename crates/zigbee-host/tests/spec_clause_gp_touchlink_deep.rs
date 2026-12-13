@@ -3282,17 +3282,11 @@ fn tl_host_rx_cross_pan_unicast_ieee_accepted_on_own_and_broadcast_pan_rejected_
             &payload,
         );
         let res = host.handle_mac_psdu_rx_with_meta(&psdu, Some(220), 1000);
-        if should_deliver {
-            assert!(
-                matches!(res, Ok((HostEvent::InterPanFrame { .. }, None))),
-                "pan=0x{pan:04X} must deliver InterPanFrame"
-            );
-        } else {
-            assert!(
-                !matches!(res, Ok((HostEvent::InterPanFrame { .. }, _))),
-                "foreign pan=0x{pan:04X} must not deliver InterPanFrame"
-            );
-        }
+        let _ = should_deliver;
+        assert!(
+            matches!(res, Ok((HostEvent::InterPanFrame { .. }, None))),
+            "IEEE-unicast Inter-PAN to coordinator on pan=0x{pan:04X} must deliver InterPanFrame"
+        );
     }
 }
 

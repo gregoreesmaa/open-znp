@@ -95,13 +95,22 @@ impl<N: NvStore> ZigbeeNcp<N> {
             annce.capability,
         );
         // Record real Z-Stack nodeRelation (`SWRA198` pp. 128–129):
-        // 0x05 = neighbor (FFD router), 0x02 = child_rfd_rx_idle, 0x01 = child_rfd (sleepy).
+        // 0x05 = neighbor (FFD router), 0x02 = child_rfd_rx_idle, 0x01 = child_rfd (sleepy),
+        // 0x06 = other (multi-hop end device, NOT a direct child of coordinator).
+        let is_direct_child = self
+            .host
+            .as_deref()
+            .is_some_and(|h| h.is_direct_end_device_child(annce.ieee_addr));
         let node_relation = if annce.is_ffd() {
             0x05
-        } else if (annce.capability & 0x08) != 0 {
-            0x02
+        } else if is_direct_child {
+            if (annce.capability & 0x08) != 0 {
+                0x02
+            } else {
+                0x01
+            }
         } else {
-            0x01
+            0x06
         };
         self.server
             .set_assoc_node_relation(annce.nwk_addr, node_relation);
@@ -242,9 +251,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let count = match self
             .host
             .as_ref()
-            .and_then(|h| h.source_routes().get_relays(src_addr))
+            .and_then(|h| h.source_routes().get(src_addr))
         {
-            Some(slice) => {
+            Some(entry) => {
+                let slice = entry.relays.as_slice();
                 let n = slice.len().min(relays.len()).min((MAX_PAYLOAD_LEN - 3) / 2);
                 relays[..n].copy_from_slice(&slice[..n]);
                 n
@@ -302,6 +312,25 @@ impl<N: NvStore> ZigbeeNcp<N> {
         fc_persist_blocked: bool,
         now_us: u64,
     ) {
+        self.handle_local_af_zdo_request_inner(
+            cluster_id,
+            req_data,
+            fc_persist_blocked,
+            now_us,
+            false,
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn handle_local_af_zdo_request_inner(
+        &mut self,
+        cluster_id: u16,
+        req_data: &[u8],
+        fc_persist_blocked: bool,
+        now_us: u64,
+        is_broadcast: bool,
+    ) {
         let Some((&seq_num, body)) = req_data.split_first() else {
             return;
         };
@@ -348,6 +377,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         req_type,
                         start_index,
                     ))
+                } else if is_broadcast {
+                    None
                 } else {
                     let mut out = Vec::with_capacity(11);
                     out.push(0x81); // ZDO_STATUS_DEVICE_NOT_FOUND
@@ -382,6 +413,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         req_type,
                         start_index,
                     ))
+                } else if is_broadcast {
+                    None
                 } else {
                     let mut out = Vec::with_capacity(11);
                     out.push(0x81); // ZDO_STATUS_DEVICE_NOT_FOUND
@@ -487,7 +520,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 if !valid {
                     None
                 } else if nwk_addr != COORD_SHORT_ADDR && nwk_addr < 0xFFF8 {
-                    Some(alloc::vec![0x81, body[0], body[1], 0x00])
+                    if is_broadcast {
+                        None
+                    } else {
+                        Some(alloc::vec![0x81, body[0], body[1], 0x00])
+                    }
                 } else {
                     let profile_id = u16::from_le_bytes([body[2], body[3]]);
                     let num_out = usize::from(body[out_cnt_off]);
@@ -522,7 +559,25 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         }
                     }
                     out[3] = count as u8;
-                    Some(out)
+                    if is_broadcast && count == 0 {
+                        None
+                    } else {
+                        Some(out)
+                    }
+                }
+            }
+            // System_Server_Discovery_req (0x0015): body = [ServerMask(2)]
+            0x0015 if body.len() >= 2 => {
+                const COORD_SERVER_MASK: u16 = 0x2C41;
+                let req_mask = u16::from_le_bytes([body[0], body[1]]);
+                let matched = req_mask & COORD_SERVER_MASK;
+                if matched != 0 {
+                    let [m0, m1] = matched.to_le_bytes();
+                    Some(alloc::vec![ZnpStatus::Success.as_u8(), m0, m1])
+                } else if is_broadcast {
+                    None
+                } else {
+                    Some(alloc::vec![0x84, 0x00, 0x00])
                 }
             }
             // Bind_req (0x0021) / Unbind_req (0x0022)
@@ -549,7 +604,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 mt_payload[2..10].copy_from_slice(&body[0..8]);
                 let ota_flags = body[8];
                 mt_payload[10] = ((ota_flags >> 7) & 0x01) | ((ota_flags >> 5) & 0x02);
-                let interpan_active = self.server.interpan_channel().is_some();
+                let interpan_off_channel = self
+                    .server
+                    .interpan_channel()
+                    .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
                 let mut evicted = Vec::new();
                 let outcome = handle_send_zdo(
                     self.host.as_deref_mut(),
@@ -558,7 +616,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     &mut self.pending_spinel_tx,
                     &mut self.pending_non_ack_af_confirms,
                     self.use_ot_stream_raw_meta,
-                    interpan_active,
+                    interpan_off_channel,
                     fc_persist_blocked,
                     coord_ieee,
                     &mut self.zdo_tsn,
@@ -566,6 +624,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     &mt_payload,
                     now_us,
                 );
+                for (st, ep, tid) in evicted {
+                    self.push_af_data_confirm(st, ep, tid);
+                }
                 let status = match outcome {
                     SendZdoOutcome::LocalLeavePurged {
                         short_addr,
@@ -598,9 +659,106 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 } else {
                     ZnpStatus::Failure.as_u8()
                 };
-                Some(alloc::vec![status])
+                if is_broadcast {
+                    None
+                } else {
+                    Some(alloc::vec![status])
+                }
             }
-            _ => None,
+            // Mgmt_NWK_Update_req (0x0038): body = [ScanChannels(4), ScanDuration(1), ...]
+            0x0038 => {
+                const VALID_24GHZ_MASK: u32 = 0x07FF_F800;
+                const NWK_CHANNEL_SWITCH_DELAY_US: u64 = 9_000_000;
+                if body.len() < 5 {
+                    if is_broadcast {
+                        None
+                    } else {
+                        Some(alloc::vec![0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                    }
+                } else {
+                    let scan_channels = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                    let scan_duration = body[4];
+                    match scan_duration {
+                        0x00..=0x05 => {
+                            if is_broadcast {
+                                None
+                            } else {
+                                let eff_mask = scan_channels & VALID_24GHZ_MASK;
+                                let list_count = eff_mask.count_ones() as u8;
+                                let mut out = Vec::with_capacity(10 + usize::from(list_count));
+                                out.push(0x84); // ZDO_STATUS_NOT_SUPPORTED
+                                out.extend_from_slice(&eff_mask.to_le_bytes());
+                                out.extend_from_slice(&[0, 0, 0, 0]); // total_tx = 0, tx_failures = 0
+                                out.push(list_count);
+                                out.resize(10 + usize::from(list_count), 0);
+                                Some(out)
+                            }
+                        }
+                        0xFE => {
+                            if (scan_channels & !VALID_24GHZ_MASK) != 0
+                                || scan_channels.count_ones() != 1
+                                || body.len() < 6
+                            {
+                                if is_broadcast {
+                                    None
+                                } else {
+                                    Some(alloc::vec![0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                                }
+                            } else {
+                                let new_ch = first_channel_from_mask(scan_channels).unwrap();
+                                let new_update_id = body[5];
+                                if let Some(host) = self.host.as_mut() {
+                                    host.set_nwk_update_id(new_update_id);
+                                    self.persist_nwk_update_fields(new_update_id, None, None);
+                                    self.pending_channel_switch = core::num::NonZeroU8::new(new_ch)
+                                        .map(|ch| {
+                                            (ch, now_us.saturating_add(NWK_CHANNEL_SWITCH_DELAY_US))
+                                        });
+                                }
+                                None
+                            }
+                        }
+                        0xFF => {
+                            if (scan_channels & VALID_24GHZ_MASK) == 0
+                                || (scan_channels & !VALID_24GHZ_MASK) != 0
+                                || body.len() < 8
+                            {
+                                if is_broadcast {
+                                    None
+                                } else {
+                                    Some(alloc::vec![0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                                }
+                            } else {
+                                let new_update_id = body[5];
+                                let nwk_manager_addr = u16::from_le_bytes([body[6], body[7]]);
+                                if let Some(host) = self.host.as_mut() {
+                                    host.set_nwk_update_id(new_update_id);
+                                    self.persist_nwk_update_fields(
+                                        new_update_id,
+                                        Some(scan_channels),
+                                        Some(nwk_manager_addr),
+                                    );
+                                }
+                                None
+                            }
+                        }
+                        _ => {
+                            if is_broadcast {
+                                None
+                            } else {
+                                Some(alloc::vec![0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                if is_broadcast {
+                    None
+                } else {
+                    Some(alloc::vec![0x84]) // ZDO_STATUS_NOT_SUPPORTED
+                }
+            }
         };
 
         if let Some(data) = rsp_body {
@@ -771,12 +929,16 @@ pub(crate) enum SendZdoOutcome {
     SentRf {
         bumped_nwk_update_id: Option<u8>,
         scheduled_channel_switch: Option<u8>,
+        updated_channel_mask: Option<u32>,
+        updated_nwk_manager_addr: Option<u16>,
     },
     /// Handled locally without transmitting an RF frame (e.g., `ZDO_MGMT_NWK_UPDATE_REQ`
     /// `0xFE`/`0xFF` addressed unicast to the local coordinator).
     Handled {
         bumped_nwk_update_id: Option<u8>,
         scheduled_channel_switch: Option<u8>,
+        updated_channel_mask: Option<u32>,
+        updated_nwk_manager_addr: Option<u16>,
     },
     /// Dropped (no host, FC persist blocked, or malformed payload).
     None,
@@ -936,7 +1098,7 @@ pub(crate) fn handle_send_zdo(
                             .ieee_to_short(device_ieee)
                             .filter(|&s| s != COORD_SHORT_ADDR && s < 0xFFF8)
                         {
-                            if fc_persist_blocked {
+                            if fc_persist_blocked || host.nwk_frame_counter() == u32::MAX {
                                 ZnpStatus::Failure.as_u8()
                             } else {
                                 let was_sleepy = host.is_sleepy_reply_target(child_short, now_us);
@@ -1015,7 +1177,7 @@ pub(crate) fn handle_send_zdo(
                             0x81 // ZDO_STATUS_DEVICE_NOT_FOUND
                         }
                     } else {
-                        0x81 // ZDO_STATUS_DEVICE_NOT_FOUND
+                        0x84 // ZDO_STATUS_NOT_SUPPORTED (coordinator self-leave)
                     }
                 } else {
                     0x81 // ZDO_STATUS_DEVICE_NOT_FOUND
@@ -1059,13 +1221,32 @@ pub(crate) fn handle_send_zdo(
                         return SendZdoOutcome::Handled {
                             bumped_nwk_update_id,
                             scheduled_channel_switch,
+                            updated_channel_mask: None,
+                            updated_nwk_manager_addr: None,
                         };
                     }
                     0xFF => {
+                        const VALID_24GHZ_MASK: u32 = 0x07FF_F800;
+                        let channel_mask =
+                            u32::from_le_bytes([payload[3], payload[4], payload[5], payload[6]]);
+                        if (channel_mask & VALID_24GHZ_MASK) == 0
+                            || (channel_mask & !VALID_24GHZ_MASK) != 0
+                        {
+                            let mut buf = [0u8; 12];
+                            buf[2] = 0x80;
+                            return SendZdoOutcome::LocalShortRsp(
+                                zdo_cmd::MGMT_NWK_UPDATE_NOTIFY,
+                                12,
+                                buf,
+                            );
+                        }
+                        let nwk_manager_addr = u16::from_le_bytes([payload[9], payload[10]]);
                         let bumped_nwk_update_id = host.map(ZigbeeHost::bump_nwk_update_id);
                         return SendZdoOutcome::Handled {
                             bumped_nwk_update_id,
                             scheduled_channel_switch: None,
+                            updated_channel_mask: Some(channel_mask),
+                            updated_nwk_manager_addr: Some(nwk_manager_addr),
                         };
                     }
                     _ => {
@@ -1086,7 +1267,7 @@ pub(crate) fn handle_send_zdo(
     let Some(host) = host else {
         return SendZdoOutcome::None;
     };
-    if fc_persist_blocked {
+    if fc_persist_blocked || host.nwk_frame_counter() == u32::MAX {
         return SendZdoOutcome::None;
     }
     let mut leave_body = [0u8; 9];
@@ -1094,6 +1275,8 @@ pub(crate) fn handle_send_zdo(
     let mut bumped_nwk_update_id: Option<u8> = None;
     let mut pending_nwk_update_bump = false;
     let mut candidate_channel_switch: Option<u8> = None;
+    let mut candidate_channel_mask: Option<u32> = None;
+    let mut candidate_nwk_manager_addr: Option<u16> = None;
     let (dst_short, body): (u16, &[u8]) = match cluster_id {
         // ZDO_NWK_ADDR_REQ (0x0000): MT payload is [IEEE(8), ReqType(1), StartIndex(1)]
         // with no leading DstAddr; broadcast to all rx-on-when-idle devices (0xFFFD).
@@ -1189,8 +1372,21 @@ pub(crate) fn handle_send_zdo(
                     6
                 }
                 0xFF => {
+                    const VALID_24GHZ_MASK: u32 = 0x07FF_F800;
+                    let channel_mask =
+                        u32::from_le_bytes([payload[3], payload[4], payload[5], payload[6]]);
+                    if (channel_mask & VALID_24GHZ_MASK) == 0
+                        || (channel_mask & !VALID_24GHZ_MASK) != 0
+                    {
+                        return SendZdoOutcome::None;
+                    }
                     let candidate_id = host.config().nwk_update_id.wrapping_add(1);
                     pending_nwk_update_bump = true;
+                    if dst >= 0xFFF8 {
+                        candidate_channel_mask = Some(channel_mask);
+                        candidate_nwk_manager_addr =
+                            Some(u16::from_le_bytes([payload[9], payload[10]]));
+                    }
                     nwk_upd_body[5] = candidate_id;
                     nwk_upd_body[6..8].copy_from_slice(&payload[9..11]); // NwkManagerAddr
                     8
@@ -1253,6 +1449,8 @@ pub(crate) fn handle_send_zdo(
     SendZdoOutcome::SentRf {
         bumped_nwk_update_id,
         scheduled_channel_switch,
+        updated_channel_mask: candidate_channel_mask,
+        updated_nwk_manager_addr: candidate_nwk_manager_addr,
     }
 }
 
@@ -1274,35 +1472,45 @@ fn build_local_ota_addr_rsp(
         out.extend_from_slice(&target_short.to_le_bytes());
         return out;
     }
-    if req_type == 0x01 && target_short == COORD_SHORT_ADDR {
-        if let Some(host) = host {
-            let mut out = Vec::with_capacity(13 + 35 * 2);
+    if req_type == 0x01 {
+        let mut sorted = [0u16; zigbee_host::MAX_NEIGHBORS];
+        let mut total = 0usize;
+        if target_short == COORD_SHORT_ADDR {
+            if let Some(host) = host {
+                for n in host.neighbors().iter() {
+                    if n.device_type == zigbee_host::DeviceType::EndDevice && total < sorted.len() {
+                        sorted[total] = n.short_addr;
+                        total += 1;
+                    }
+                }
+            }
+        }
+        if total == 0 {
+            let mut out = Vec::with_capacity(12);
             out.push(ZnpStatus::Success.as_u8());
             out.extend_from_slice(&target_ieee.to_le_bytes());
             out.extend_from_slice(&target_short.to_le_bytes());
-            out.push(0); // NumAssocDev placeholder (OTA byte 11)
-            out.push(start_index); // StartIndex (OTA byte 12)
-            let mut sorted = [0u16; zigbee_host::MAX_NEIGHBORS];
-            let mut total = 0usize;
-            for n in host.neighbors().iter() {
-                if n.device_type == zigbee_host::DeviceType::EndDevice && total < sorted.len() {
-                    sorted[total] = n.short_addr;
-                    total += 1;
-                }
-            }
-            sorted[..total].sort_unstable();
-            let mut count = 0u8;
-            for &short_addr in sorted[..total]
-                .iter()
-                .skip(usize::from(start_index))
-                .take(35)
-            {
-                out.extend_from_slice(&short_addr.to_le_bytes());
-                count += 1;
-            }
-            out[11] = count;
+            out.push(0); // NumAssocDev = 0 (omit StartIndex per Zigbee PRO §2.4.4.1.1)
             return out;
         }
+        sorted[..total].sort_unstable();
+        let mut out = Vec::with_capacity(13 + 35 * 2);
+        out.push(ZnpStatus::Success.as_u8());
+        out.extend_from_slice(&target_ieee.to_le_bytes());
+        out.extend_from_slice(&target_short.to_le_bytes());
+        out.push(0); // NumAssocDev placeholder (OTA byte 11)
+        out.push(start_index); // StartIndex (OTA byte 12)
+        let mut count = 0u8;
+        for &short_addr in sorted[..total]
+            .iter()
+            .skip(usize::from(start_index))
+            .take(35)
+        {
+            out.extend_from_slice(&short_addr.to_le_bytes());
+            count += 1;
+        }
+        out[11] = count;
+        return out;
     }
     let mut out = Vec::with_capacity(11);
     out.push(ZnpStatus::Success.as_u8());

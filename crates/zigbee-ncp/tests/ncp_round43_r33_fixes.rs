@@ -243,12 +243,11 @@ fn ll9_2_ll10_1_af_en_security_fails_closed() {
     };
     ncp.feed_znp_bytes(&req.to_frame().encode(), 50_000);
     let znp = decode_znp_frames(&ncp.drain_znp_tx());
-    let cfm = znp
-        .iter()
-        .find(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
-        .expect("missing AF_DATA_CONFIRM");
-    let cfm = AfDataConfirm::decode(&cfm.payload).unwrap();
-    assert_eq!(cfm.status, ZnpStatus::ApsSecurityFail.as_u8());
+    assert_eq!(
+        znp[0].payload,
+        vec![ZnpStatus::ApsSecurityFail.as_u8()],
+        "AF_EN_SECURITY must fail closed with ApsSecurityFail SRSP"
+    );
     assert!(
         ncp.drain_spinel_tx().is_empty(),
         "AF_EN_SECURITY rejection must not emit plaintext RF frame"

@@ -483,6 +483,8 @@ impl ZigbeeHost {
                 let mut queue_emptied = false;
                 let mut more_pending = false;
                 let mut direct_followup: Vec<Vec<u8>> = Vec::new();
+                let mut expired_aps: Vec<u8> = Vec::new();
+                let mut popped_aps: Option<u8> = None;
                 let next_psdu = match self.indirect_tx_queue.get_mut(&device_ieee) {
                     Some(queue) => {
                         let mut popped = None;
@@ -490,8 +492,12 @@ impl ZigbeeHost {
                             if now_us.saturating_sub(entry.enqueued_at_us)
                                 >= MAC_TRANSACTION_PERSISTENCE_TIME_US
                             {
+                                if let Some(cnt) = entry.aps_counter {
+                                    expired_aps.push(cnt);
+                                }
                                 continue;
                             }
+                            popped_aps = entry.aps_counter;
                             popped = Some(entry.psdu);
                             break;
                         }
@@ -499,7 +505,11 @@ impl ZigbeeHost {
                             if now_us.saturating_sub(front.enqueued_at_us)
                                 >= MAC_TRANSACTION_PERSISTENCE_TIME_US
                             {
-                                queue.pop_front();
+                                if let Some(dropped) = queue.pop_front() {
+                                    if let Some(cnt) = dropped.aps_counter {
+                                        expired_aps.push(cnt);
+                                    }
+                                }
                             } else {
                                 break;
                             }
@@ -534,6 +544,25 @@ impl ZigbeeHost {
                     }
                     None => None,
                 };
+                if let Some(dst_addr) = self.ieee_to_short(device_ieee) {
+                    for cnt in expired_aps {
+                        self.shaper.abort_in_flight(dst_addr, cnt);
+                        self.expired_indirect_tx_confirms.push((dst_addr, cnt));
+                    }
+                    if let Some(cnt) = popped_aps {
+                        if self.shaper.get_in_flight(dst_addr, cnt).is_none() {
+                            self.shaper.record_canceled_tx_confirm(
+                                crate::storm_shaper::CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: false,
+                                    dst_addr,
+                                    aps_counter: cnt,
+                                    is_superseded: true,
+                                },
+                            );
+                        }
+                    }
+                }
                 let frame_sent = if let Some(mut psdu) = next_psdu {
                     if psdu.len() >= 5 && matches!(psdu[0] & 0x07, 0x01 | 0x03) {
                         let desired_b0 = if more_pending {
@@ -1361,6 +1390,7 @@ impl ZigbeeHost {
     #[inline(never)]
     pub fn expire_indirect_tx(&mut self, now_us: u64) -> Vec<Vec<u8>> {
         let mut emptied_children = Vec::new();
+        let mut expired_aps: Vec<(u64, u8)> = Vec::new();
         let mut next_expiry = u64::MAX;
         self.indirect_tx_queue.retain(|&dst_ieee, queue| {
             let had_entries = !queue.is_empty();
@@ -1373,6 +1403,8 @@ impl ZigbeeHost {
                             .enqueued_at_us
                             .saturating_add(MAC_TRANSACTION_PERSISTENCE_TIME_US),
                     );
+                } else if let Some(aps_counter) = entry.aps_counter {
+                    expired_aps.push((dst_ieee, aps_counter));
                 }
                 keep
             });
@@ -1383,6 +1415,13 @@ impl ZigbeeHost {
                 !queue.is_empty()
             }
         });
+        for (dst_ieee, aps_counter) in expired_aps {
+            if let Some(dst_addr) = self.ieee_to_short(dst_ieee) {
+                self.shaper.abort_in_flight(dst_addr, aps_counter);
+                self.expired_indirect_tx_confirms
+                    .push((dst_addr, aps_counter));
+            }
+        }
         self.next_indirect_tx_expiry_us = next_expiry;
         insertion_sort_by_key(&mut emptied_children, |&x| x);
         let mut frames = Vec::new();

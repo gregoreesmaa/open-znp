@@ -333,9 +333,10 @@ fn symmetric_backup_export_overlays_for_aps_link_keys_and_addrmgr_user_byte() {
         host.import_backup_device(0xFFFE, dev_c_ieee, Some(dev_c_key));
     }
 
-    // 1. Check EX_ADDRMGR user byte: 0x01 (Assoc) for keyless A, 0x02 (Security) for keyed router B & security-only C.
+    // 1. Check EX_ADDRMGR user byte: keyless router A does NOT set Assoc (0x01) -> 0x02 fallback,
+    //    keyed router B -> 0x02, security-only C -> 0x02.
     for (sub_id, expected_user, expected_ieee) in [
-        (0u16, 0x01u8, dev_a_ieee),
+        (0u16, 0x02u8, dev_a_ieee),
         (1u16, 0x02u8, dev_b_ieee),
         (2u16, 0x02u8, dev_c_ieee),
     ] {

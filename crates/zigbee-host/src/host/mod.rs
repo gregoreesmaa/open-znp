@@ -191,6 +191,7 @@ pub struct LocalEndpointDesc {
 pub struct RxApsMeta {
     pub dst_endpoint: u8,
     pub group_id: u16,
+    pub profile_id: u16,
     pub was_groupcast: bool,
     pub was_broadcast: bool,
     pub aps_counter: u8,
@@ -553,7 +554,7 @@ const DEV_FLAG_SENT_EXT_NONCE: u8 = 1 << 2;
 /// Maximum concurrent APS fragmented RX reassembly transactions (`#![no_std]` fixed capacity).
 pub(in crate::host) const APS_FRAG_MAX_SLOTS: usize = 4;
 /// Maximum number of fragments per APS fragmented RX transaction.
-pub(in crate::host) const APS_FRAG_MAX_BLOCKS: u8 = 4;
+pub(in crate::host) const APS_FRAG_MAX_BLOCKS: u8 = 6;
 /// Maximum reassembled APS payload size in bytes (bounded by MT `AF_INCOMING_MSG` max ASDU).
 pub(in crate::host) const APS_FRAG_MAX_PAYLOAD: usize = 230;
 /// APS fragmentation reassembly TTL (8 s, matching `apscAckWaitDuration * (1 + apscMaxFrameRetries)`).
@@ -1260,6 +1261,8 @@ pub struct ZigbeeHost {
     pending_tclk_cmd_retries: Vec<PendingTclkCmdRetry>,
     pending_tunnel_retries: Vec<PendingTunnelRetry>,
     last_device_left_flags: (bool, bool),
+    last_route_record_accepted: bool,
+    expired_indirect_tx_confirms: Vec<(u16, u8)>,
 }
 
 impl Drop for ZigbeeHost {
@@ -1433,6 +1436,8 @@ impl ZigbeeHost {
             pending_tclk_cmd_retries: Vec::new(),
             pending_tunnel_retries: Vec::new(),
             last_device_left_flags: (false, false),
+            last_route_record_accepted: false,
+            expired_indirect_tx_confirms: Vec::new(),
         })
     }
 
@@ -1690,6 +1695,11 @@ impl ZigbeeHost {
         self.config.nwk_update_id
     }
 
+    /// Explicitly set the coordinator's `nwkUpdateId` (e.g. from `Mgmt_NWK_Update_req` `0xFE`/`0xFF`).
+    pub fn set_nwk_update_id(&mut self, id: u8) {
+        self.config.nwk_update_id = id;
+    }
+
     /// Push a frame onto `immediate_tx`, evicting the oldest entry if already at
     /// [`MAX_IMMEDIATE_TX`] (`64`) so NVS/Inter-PAN stalls cannot OOM.
     pub(crate) fn push_immediate_tx(&mut self, frame: Vec<u8>) {
@@ -1837,6 +1847,13 @@ impl ZigbeeHost {
     pub fn sync_clock(&mut self, now_us: u64) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.rebase_restored_children(now_us);
+        if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+            for slot in slots.iter_mut() {
+                if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
+                    slot.clear();
+                }
+            }
+        }
     }
 
     pub fn alloc_aps_counter(&mut self) -> u8 {
@@ -2323,6 +2340,13 @@ impl ZigbeeHost {
     ) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.rebase_restored_children(now_us);
+        if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+            for slot in slots.iter_mut() {
+                if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
+                    slot.clear();
+                }
+            }
+        }
         self.tick_tclk_timeouts(now_us);
         if !self.pending_tclk_cmd_retries.is_empty() {
             self.tick_pending_tclk_cmd_retries(now_us);
@@ -2469,7 +2493,11 @@ impl ZigbeeHost {
                             Err(
                                 HostError::Frame(FrameError::BufferTooSmall)
                                 | HostError::Nwk(
-                                    NwkError::BufferTooSmall | NwkError::FrameCounterExhausted,
+                                    NwkError::BufferTooSmall
+                                    | NwkError::FrameCounterExhausted
+                                    | NwkError::Crypto(
+                                        ieee802154_core::aes_ccm::CcmError::BufferTooSmall,
+                                    ),
                                 ),
                             ) => {
                                 self.shaper.abort_in_flight(dst_addr, aps_counter);
@@ -2506,15 +2534,17 @@ impl ZigbeeHost {
                                         if enqueued && was_empty {
                                             self.push_src_match_insert_immediate(dst_ieee);
                                         }
-                                        self.shaper.record_canceled_tx_confirm(
-                                            crate::storm_shaper::CanceledTxConfirm {
-                                                is_ack: false,
-                                                is_broadcast: false,
-                                                dst_addr,
-                                                aps_counter,
-                                                is_superseded: enqueued,
-                                            },
-                                        );
+                                        if !enqueued {
+                                            self.shaper.record_canceled_tx_confirm(
+                                                crate::storm_shaper::CanceledTxConfirm {
+                                                    is_ack: false,
+                                                    is_broadcast: false,
+                                                    dst_addr,
+                                                    aps_counter,
+                                                    is_superseded: false,
+                                                },
+                                            );
+                                        }
                                         continue;
                                     }
                                 }
@@ -2641,6 +2671,17 @@ impl ZigbeeHost {
         self.last_device_left_flags
     }
 
+    /// Return `true` if the most recent NWK `Route Record` (`0x05`) was validated and accepted.
+    pub const fn last_route_record_accepted(&self) -> bool {
+        self.last_route_record_accepted
+    }
+
+    /// Drain `(dst_addr, aps_counter)` pairs for indirect TX entries that expired after
+    /// `MAC_TRANSACTION_PERSISTENCE_TIME_US` without a child poll (`ZnpStatus::MacTransactionExpired`).
+    pub fn drain_expired_indirect_tx_confirms(&mut self) -> Vec<(u16, u8)> {
+        core::mem::take(&mut self.expired_indirect_tx_confirms)
+    }
+
     /// Advance the host state machine to `now_us` and return all Spinel `IID 1` frames
     /// ready to transmit to the RCP / bridge.
     pub fn tick(&mut self, now_us: u64) -> Vec<Vec<u8>> {
@@ -2723,11 +2764,16 @@ impl ZigbeeHost {
                 // the coordinator's own PAN. Handle them before normal NWK echo/decrypt paths.
                 if mac.prefix.dst_pan_id == Some(MAC_BROADCAST_ADDR)
                     || mac.prefix.dst_pan_id == Some(self.config.pan_id)
+                    || mac.prefix.dst_addr
+                        == ieee802154_core::frame::Addr::Extended(self.config.ext_addr)
                 {
                     if is_interpan_nwk_fcf(mac.payload) {
                         return self.handle_interpan_rx(&mac);
                     }
-                    if is_green_power_nwk_fcf(mac.payload) {
+                    if (mac.prefix.dst_pan_id == Some(MAC_BROADCAST_ADDR)
+                        || mac.prefix.dst_pan_id == Some(self.config.pan_id))
+                        && is_green_power_nwk_fcf(mac.payload)
+                    {
                         return self.handle_green_power_rx(&mac, now_us);
                     }
                 }
