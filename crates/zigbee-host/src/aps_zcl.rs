@@ -3903,6 +3903,8 @@ pub fn build_zcl_configure_reporting(tsn: u8, configs: &[ReportingConfig]) -> Ve
 /// Returns the fixed byte width of ZCL r8 Table 2-11 data types, if fixed-width.
 pub const fn zcl_type_width(data_type: u8) -> Option<usize> {
     match data_type {
+        // 0-byte: No data (ZCL r8 Table 2-11)
+        0x00 => Some(0),
         // 1-byte: data8, bool, map8, uint8, int8, enum8
         0x08 | 0x10 | 0x18 | 0x20 | 0x28 | 0x30 => Some(1),
         // 2-byte: data16, map16, uint16, int16, enum16, semi-float, clusterId, attribId
@@ -4485,9 +4487,9 @@ fn skip_zcl_value(data_type: u8, cur: &[u8]) -> Option<&[u8]> {
 }
 
 /// Skip a ZCL attribute value of `data_type` per ZCL r8 Table 2-10, bounding nested
-/// container recursion (`Array`/`Set`/`Bag`/`Struct`) to `MAX_DEPTH = 4`.
+/// container recursion (`Array`/`Set`/`Bag`/`Struct`) to `MAX_DEPTH = 15`.
 fn skip_zcl_value_depth(data_type: u8, cur: &[u8], depth: u8) -> Option<&[u8]> {
-    const MAX_DEPTH: u8 = 4;
+    const MAX_DEPTH: u8 = 15;
     if depth > MAX_DEPTH {
         return None;
     }

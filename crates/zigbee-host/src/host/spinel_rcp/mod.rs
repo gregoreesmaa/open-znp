@@ -271,7 +271,11 @@ impl ZigbeeHost {
         payload: &[u8],
         out: &mut [u8],
     ) -> Result<usize, SpinelError> {
-        let tid = self.alloc_spinel_tid();
+        let tid = if prop == SpinelProp::StreamRaw {
+            self.alloc_spinel_tid()
+        } else {
+            0
+        };
         let frame = SpinelFrame {
             header: SpinelHeader::new(Iid::Zigbee, tid),
             cmd,

@@ -576,7 +576,17 @@ impl<N: NvStore> ZnpServer<N> {
                         usize::from(u16::from_le_bytes([frame.payload[5], frame.payload[6]]));
                     let len = usize::from(frame.payload[7]);
                     if let Some(value) = frame.payload.get(8..8 + len) {
-                        let status = self.write_nv_slice(sys_id, item_id, sub_id, offset, value);
+                        let status = if offset.checked_add(value.len()).is_none() {
+                            ZnpStatus::InvalidParam.as_u8()
+                        } else if offset + value.len() > MAX_NV_ITEM_LEN {
+                            ZnpStatus::NvBadItemLen.as_u8()
+                        } else if matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(Some(_)))
+                            || self.nv_default_len_active(sys_id, item_id, sub_id).is_some()
+                        {
+                            self.write_nv_slice(sys_id, item_id, sub_id, offset, value)
+                        } else {
+                            ZnpStatus::NvItemUninit.as_u8()
+                        };
                         emit_status_srsp(MtSubsys::Sys, sys_cmd::NV_WRITE, status, on_response);
                     } else {
                         emit_status_srsp(

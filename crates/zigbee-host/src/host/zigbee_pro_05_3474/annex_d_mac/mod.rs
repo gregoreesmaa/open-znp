@@ -91,9 +91,14 @@ impl ZigbeeHost {
             self.push_immediate_tx(beacon_spinel);
             return Ok((HostEvent::BeaconRequestReplied { beacon }, None));
         }
+        let is_assoc_addressed = self.is_addressed_to_coord(mac)
+            || (mac.prefix.dst_pan_id.is_none()
+                && matches!(mac.prefix.dst_addr, Addr::None)
+                && mac.prefix.src_pan_id == Some(MAC_BROADCAST_ADDR)
+                && !mac.prefix.fcf.pan_id_compression);
         if mac.payload.first() == Some(&MAC_CMD_ASSOCIATION_REQUEST)
             && mac.payload.len() >= 2
-            && self.is_addressed_to_coord(mac)
+            && is_assoc_addressed
         {
             if let Addr::Extended(device_ieee) = mac.prefix.src_addr {
                 if device_ieee == self.config.ext_addr
@@ -136,6 +141,7 @@ impl ZigbeeHost {
                     self.open_assoc_window_count = self.open_assoc_window_count.saturating_add(1);
                     let capability = mac.payload[1];
                     let is_ffd = (capability & (1 << 1)) != 0;
+                    let allocate_address = (capability & (1 << 7)) != 0;
                     let existing_short = self
                         .ieee_to_short(device_ieee)
                         .filter(|&s| s != COORDINATOR_SHORT_ADDR && s < 0xFFF8);
@@ -222,6 +228,39 @@ impl ZigbeeHost {
                         )
                     {
                         (MAC_BROADCAST_ADDR, MAC_ASSOC_STATUS_PAN_AT_CAPACITY)
+                    } else if !allocate_address {
+                        // IEEE 802.15.4-2015 §7.5.2 / §6.4.1: Allocate Address = 0
+                        // assigns 0xFFFE (extended-address-only association).
+                        if let Some(evict_ieee) = evict_denied_ieee {
+                            self.remove_indirect_tx_and_sync_src_match(evict_ieee);
+                        }
+                        if !has_verified_tclk {
+                            if let Some(old_short) = existing_short {
+                                if is_ffd {
+                                    self.clear_aged_out_child(device_ieee);
+                                    let mut changed = self.remove_end_device_child(device_ieee);
+                                    changed |= self.sleepy_neighbors.remove(&old_short);
+                                    changed |= self.end_device_timeouts.remove(&old_short).is_some();
+                                    if self
+                                        .neighbors
+                                        .get(old_short)
+                                        .is_some_and(|n| n.device_type == DeviceType::EndDevice)
+                                    {
+                                        self.neighbors.remove(old_short);
+                                        self.neighbor_link_costs.remove(&old_short);
+                                    }
+                                    if changed {
+                                        self.addr_table_dirty = true;
+                                    }
+                                }
+                            } else if !is_ffd {
+                                if self.add_end_device_child(device_ieee) {
+                                    self.addr_table_dirty = true;
+                                }
+                                self.child_keepalive_received.insert(device_ieee);
+                            }
+                        }
+                        (0xFFFE, MAC_ASSOC_STATUS_SUCCESS)
                     } else if let Some(short_addr) =
                         existing_short.or_else(|| self.alloc_router_short_addr())
                     {

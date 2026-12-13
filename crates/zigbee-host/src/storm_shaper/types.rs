@@ -1013,6 +1013,22 @@ impl StormShaper {
         Some(GroupcastSemantics { group_id, kind })
     }
 
+    /// Return `true` iff `tx` is an APS Groupcast whose ZCL Frame Control has
+    /// `Disable Default Response` (`0x10`) set (`07-5123-08` §2.4.1.1.4).
+    /// Groupcasts with `DDR == 0` expect a Default Response and must not be coalesced.
+    #[inline]
+    pub(super) fn zcl_groupcast_ddr_set(tx: &BroadcastTx) -> bool {
+        if tx.is_nwk_command {
+            return false;
+        }
+        let Ok((_, aps_len)) = ApsHeader::parse(&tx.payload) else {
+            return false;
+        };
+        tx.payload
+            .get(aps_len)
+            .is_some_and(|&fcf| (fcf & 0x10) != 0)
+    }
+
 
     #[inline]
     pub(super) fn non_coalesceable_groupcast_id(tx: &BroadcastTx) -> Option<u16> {

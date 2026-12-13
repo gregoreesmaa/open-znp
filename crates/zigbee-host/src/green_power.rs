@@ -692,7 +692,10 @@ pub fn decrypt_gp_frame_into(
                 fc,
             )?;
             let aad = &raw_nwk[..frame.payload_offset + body_len];
-            ccm_star_decrypt(key, &nonce, aad, &mut [], &mic, SecurityLevel::Mic32)?;
+            if let Err(e) = ccm_star_decrypt(key, &nonce, aad, &mut [], &mic, SecurityLevel::Mic32) {
+                out[..body_len].zeroize();
+                return Err(GpError::Crypto(e));
+            }
 
             out[0] = frame.command_id;
             out[1..body_len].copy_from_slice(frame.command_payload);

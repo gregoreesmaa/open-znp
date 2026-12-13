@@ -386,10 +386,6 @@ impl ZigbeeHost {
                     }
                     let should_enqueue = if !use_denied_slot {
                         true
-                    } else if status == MAC_ASSOC_STATUS_PAN_ACCESS_DENIED
-                        && self.ieee_to_short(device_ieee).is_some()
-                    {
-                        false
                     } else {
                         self.indirect_tx_queue.get(&device_ieee).is_some_and(|q| {
                             (!is_denied || q.iter().all(|e| e.is_denied))

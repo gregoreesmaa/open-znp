@@ -19,7 +19,9 @@ impl<N: NvStore> ZnpServer<N> {
         match frame.cmd1 {
             af_cmd::REGISTER => match AfRegisterReq::decode(frame.payload) {
                 Ok(req) => {
-                    let status = if let alloc::collections::btree_map::Entry::Vacant(e) =
+                    let status = if req.endpoint == 0 || req.endpoint == 0xFF {
+                        ZnpStatus::InvalidParam.as_u8()
+                    } else if let alloc::collections::btree_map::Entry::Vacant(e) =
                         self.endpoints.entry(req.endpoint)
                     {
                         e.insert(AfEndpoint {
@@ -102,7 +104,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             },
             af_cmd::DATA_REQUEST_EXT => match AfDataRequestExtRef::decode(frame.payload) {
-                Ok(req) => {
+                Ok(req) if matches!(req.dst_addr_mode, 0x00 | 0x01 | 0x02 | 0x03 | 0x0F) => {
                     emit_status_srsp(
                         MtSubsys::Af,
                         af_cmd::DATA_REQUEST_EXT,
@@ -123,7 +125,7 @@ impl<N: NvStore> ZnpServer<N> {
                         data: req.data,
                     }));
                 }
-                Err(_) => {
+                Ok(_) | Err(_) => {
                     emit_status_srsp(
                         MtSubsys::Af,
                         af_cmd::DATA_REQUEST_EXT,
@@ -133,7 +135,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             },
             af_cmd::DATA_REQUEST_SRC_RTG => match AfDataRequestSrcRtgRef::decode(frame.payload) {
-                Ok(req) => {
+                Ok(req) if req.relays().len() <= 12 => {
                     let mut dst_addr = [0u8; 8];
                     dst_addr[0..2].copy_from_slice(&req.dst_addr.to_le_bytes());
                     emit_status_srsp(
@@ -156,7 +158,7 @@ impl<N: NvStore> ZnpServer<N> {
                         data: req.data,
                     }));
                 }
-                Err(_) => {
+                Ok(_) | Err(_) => {
                     emit_status_srsp(
                         MtSubsys::Af,
                         af_cmd::DATA_REQUEST_SRC_RTG,

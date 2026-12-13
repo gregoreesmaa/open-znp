@@ -262,10 +262,15 @@ pub(crate) fn handle_send_af_data(
             return (ZnpStatus::BufferFull.as_u8(), false, None, false);
         }
         let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
+        let (interpan_mode, interpan_addr) = if req.dst_addr_mode == 0x0F {
+            (0x02, [0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
+        } else {
+            (req.dst_addr_mode, req.dst_addr)
+        };
         let (status, confirm_deferred) = match host.build_interpan_spinel_into(
             dst_pan_id,
-            req.dst_addr_mode,
-            req.dst_addr,
+            interpan_mode,
+            interpan_addr,
             req.cluster_id,
             profile_id,
             req.data,

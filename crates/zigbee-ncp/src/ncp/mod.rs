@@ -97,13 +97,6 @@ impl FrameQueue {
         self.lens.clear();
     }
 
-    fn push_slice(&mut self, slice: &[u8]) {
-        if let Ok(len) = u16::try_from(slice.len()) {
-            self.buf.extend_from_slice(slice);
-            self.lens.push(len);
-        }
-    }
-
     fn push_with(&mut self, max_len: usize, f: impl FnOnce(&mut [u8]) -> Option<usize>) {
         struct TruncateGuard<'a> {
             buf: &'a mut Vec<u8>,

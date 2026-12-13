@@ -222,7 +222,8 @@ impl StormShaper {
             }
         }
 
-        let groupcast = Self::classify_groupcast_semantics(&tx);
+        let groupcast_all = Self::classify_groupcast_semantics(&tx);
+        let groupcast = groupcast_all.filter(|_| Self::zcl_groupcast_ddr_set(&tx));
         let aps_counter = if !tx.is_nwk_command {
             ApsHeader::parse(&tx.payload)
                 .ok()
@@ -240,7 +241,7 @@ impl StormShaper {
         } else {
             None
         };
-        let class = Self::classify_broadcast(&tx, groupcast);
+        let class = Self::classify_broadcast(&tx, groupcast_all);
 
         if let Some(sem) = groupcast {
             let barrier_start = self
@@ -718,11 +719,15 @@ impl StormShaper {
                 .iter()
                 .position(|q| q.class != BroadcastClass::Priority)
                 .unwrap_or(self.broadcast_queue.len());
-            if let Some(sem) = item.groupcast {
+            if let Some(gid) = item
+                .groupcast
+                .map(|sem| sem.group_id)
+                .or_else(|| item.group_barrier_id())
+            {
                 if let Some(last_barrier_idx) = self
                     .broadcast_queue
                     .iter()
-                    .rposition(|q| q.is_group_barrier_for(sem.group_id))
+                    .rposition(|q| q.is_group_barrier_for(gid))
                 {
                     insert_pos = insert_pos.max(last_barrier_idx + 1);
                 }

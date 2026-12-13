@@ -1113,8 +1113,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
             }
             DeferredServerAction::SetTxPower { dbm } => {
-                self.tx_power_dbm = Some(dbm);
-                self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
+                let clamped = dbm.clamp(-20, 20);
+                self.tx_power_dbm = Some(clamped);
+                self.push_spinel_set(SpinelProp::PhyTxPower, &[clamped as u8]);
             }
             DeferredServerAction::InterPanCtl { cmd, channel } => {
                 self.handle_interpan_ctl(cmd, channel);

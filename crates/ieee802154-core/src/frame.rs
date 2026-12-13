@@ -940,6 +940,9 @@ pub fn build_frame(frame: &FrameBuilder<'_>, out: &mut [u8]) -> Result<usize, Fr
                 .ok_or(FrameError::InvalidPanIdCompression)?,
         )
     } else {
+        if frame.dst_pan_id.is_some() {
+            return Err(FrameError::InvalidPanIdCompression);
+        }
         None
     };
     let src_pan = if src_pan_present {
@@ -949,6 +952,9 @@ pub fn build_frame(frame: &FrameBuilder<'_>, out: &mut [u8]) -> Result<usize, Fr
                 .ok_or(FrameError::InvalidPanIdCompression)?,
         )
     } else {
+        if frame.src_pan_id.is_some() {
+            return Err(FrameError::InvalidPanIdCompression);
+        }
         None
     };
 

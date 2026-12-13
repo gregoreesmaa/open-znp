@@ -613,14 +613,12 @@ pub(crate) fn push_spinel_tx_with_channel_into(
             }
         }
     }
-    if use_ot_stream_raw_meta && !frame.is_empty() {
+    if !frame.is_empty() {
         spinel_tx.push_with(frame.len(), |out| {
             out[0] = frame[0] & 0xF0;
             out[1..].copy_from_slice(&frame[1..]);
             Some(frame.len())
         });
-    } else {
-        spinel_tx.push_slice(frame);
     }
     None
 }

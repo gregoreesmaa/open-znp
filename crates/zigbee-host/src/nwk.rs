@@ -23,9 +23,10 @@ pub const NWK_PROTOCOL_VERSION_PRO: u8 = 2;
 pub const NWK_INTERPAN_FCF: [u8; 2] = [0x0B, 0x00];
 
 /// Return `true` if `bytes` begins with a Zigbee PRO Inter-PAN Stub NWK Frame Control
-/// (`frame_type = 3`, 4-bit `protocol_version = 2` -> `(bytes[0] & 0x3F) == 0x0B`).
+/// (`frame_type = 3`, `protocol_version = 2`, all other bits `0` -> `[0x0B, 0x00]` per
+/// `05-3474-23` §3.3.1 / `13-0402-13` §8).
 pub const fn is_interpan_nwk_fcf(bytes: &[u8]) -> bool {
-    bytes.len() >= 2 && (bytes[0] & 0x3F) == 0x0B
+    bytes.len() >= 2 && bytes[0] == 0x0B && bytes[1] == 0x00
 }
 
 /// Return `true` if `bytes` begins with a Zigbee Green Power Stub NWK Frame Control
@@ -1524,13 +1525,14 @@ impl SourceRouteCache {
     }
 
     /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
-    /// primary route (or as primary only if `dst_addr` currently has no cached route) (LL11-2).
+    /// primary route. If `dst_addr` has no cached primary route, the asymmetric route is dropped
+    /// so we never install a 1-way (`outgoing_cost == 0`) link as the sole/primary route
+    /// (`05-3474-23` §3.6.4.4, LL11-2).
     pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
         if relays.is_empty() {
             return;
         }
         if !self.routes.contains_key(&dst_addr) {
-            self.insert_slice(dst_addr, relays, now_us);
             return;
         }
         if relays.len() > MAX_SOURCE_ROUTE_HOPS {

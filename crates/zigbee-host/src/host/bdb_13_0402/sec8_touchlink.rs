@@ -133,13 +133,7 @@ impl ZigbeeHost {
                     Some(gid),
                 )
             }
-            _ => (
-                AddrMode::Short,
-                Addr::Short(MAC_BROADCAST_ADDR),
-                false,
-                ApsDeliveryMode::Broadcast,
-                None,
-            ),
+            _ => return Err(HostError::Frame(FrameError::InvalidAddrMode)),
         };
 
         let aps = ApsHeader::interpan(aps_delivery, group_id, cluster_id, profile_id);
