@@ -576,14 +576,34 @@ impl<N: NvStore> ZnpServer<N> {
                             ZnpStatus::InvalidParam.as_u8()
                         } else if offset + value.len() > MAX_NV_ITEM_LEN {
                             ZnpStatus::NvBadItemLen.as_u8()
-                        } else if matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(Some(_)))
-                            || self
-                                .nv_default_len_active(sys_id, item_id, sub_id)
-                                .is_some()
-                        {
-                            self.write_nv_slice(sys_id, item_id, sub_id, offset, value)
                         } else {
-                            ZnpStatus::NvItemUninit.as_u8()
+                            match self.nv.try_len(sys_id, item_id, sub_id) {
+                                Ok(Some(existing_len)) => self.write_nv_slice_with_len(
+                                    sys_id,
+                                    item_id,
+                                    sub_id,
+                                    offset,
+                                    value,
+                                    Some(existing_len),
+                                ),
+                                Ok(None)
+                                    if self
+                                        .nv_default_len_active(sys_id, item_id, sub_id)
+                                        .is_some() =>
+                                {
+                                    self.write_nv_slice_with_len(
+                                        sys_id, item_id, sub_id, offset, value, None,
+                                    )
+                                }
+                                Err(())
+                                    if self
+                                        .nv_default_len_active(sys_id, item_id, sub_id)
+                                        .is_some() =>
+                                {
+                                    ZnpStatus::NvOperFailed.as_u8()
+                                }
+                                Ok(None) | Err(()) => ZnpStatus::NvItemUninit.as_u8(),
+                            }
                         };
                         emit_status_srsp(MtSubsys::Sys, sys_cmd::NV_WRITE, status, on_response);
                     } else {

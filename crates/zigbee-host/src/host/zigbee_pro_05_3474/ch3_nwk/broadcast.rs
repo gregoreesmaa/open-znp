@@ -69,59 +69,66 @@ impl IncomingBtt {
         trusted: bool,
         now_us: u64,
     ) -> bool {
-        self.entries
-            .retain(|e| now_us.saturating_sub(e.inserted_at_us) < BTT_WINDOW_US);
-        if self
-            .entries
-            .iter()
-            .any(|e| e.src_addr == src_addr && e.seq_num == seq_num)
-        {
+        let mut write = 0usize;
+        let mut duplicate = false;
+        let mut src_count = 0usize;
+        let mut untrusted_count = 0usize;
+        let mut oldest_untrusted_src: Option<(usize, u64)> = None;
+        let mut oldest_untrusted_any: Option<(usize, u64)> = None;
+
+        // Single-pass expiry compaction + duplicate detection + per-src/untrusted accounting
+        // (NN4-1 `05-3474-23` §3.6.6 Table 3-81: cap per-originator `src_addr`, not 1-hop relayer).
+        for read in 0..self.entries.len() {
+            let e = self.entries[read];
+            if now_us.saturating_sub(e.inserted_at_us) >= BTT_WINDOW_US {
+                continue;
+            }
+            if write != read {
+                self.entries[write] = e;
+            }
+            let idx = write;
+            write += 1;
+
+            if e.src_addr == src_addr {
+                if e.seq_num == seq_num {
+                    duplicate = true;
+                }
+                src_count += 1;
+                if !e.trusted && oldest_untrusted_src.is_none_or(|(_, ts)| e.inserted_at_us < ts) {
+                    oldest_untrusted_src = Some((idx, e.inserted_at_us));
+                }
+            }
+            if !e.trusted {
+                untrusted_count += 1;
+                if oldest_untrusted_any.is_none_or(|(_, ts)| e.inserted_at_us < ts) {
+                    oldest_untrusted_any = Some((idx, e.inserted_at_us));
+                }
+            }
+        }
+        self.entries.truncate(write);
+        if duplicate {
             return false;
         }
-        // NN4-1 (`05-3474-23` §3.6.6 Table 3-81): Cap per-originator `src_addr` (NOT per
-        // 1-hop relayer `auth_src_ieee`, which caused a single mesh router relaying broadcasts
-        // from >6 distinct originators to drop legitimate multi-hop broadcasts).
-        let src_count = self
-            .entries
-            .iter()
-            .filter(|e| e.src_addr == src_addr)
-            .count();
         if src_count >= MAX_INCOMING_BTT_PER_SRC {
             if !trusted {
                 return false;
             }
-            let Some(idx) = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| !e.trusted && e.src_addr == src_addr)
-                .min_by_key(|(_, e)| e.inserted_at_us)
-                .map(|(idx, _)| idx)
-            else {
+            let Some((idx, _)) = oldest_untrusted_src else {
                 return false;
             };
             self.entries.remove(idx);
         }
         if !trusted {
-            let untrusted_count = self.entries.iter().filter(|e| !e.trusted).count();
             if untrusted_count >= MAX_INCOMING_BTT_UNTRUSTED
                 || self.entries.len() >= MAX_INCOMING_BTT_ENTRIES
             {
                 return false;
             }
         } else if self.entries.len() >= MAX_INCOMING_BTT_ENTRIES {
-            let evict_idx = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| !e.trusted)
-                .min_by_key(|(_, e)| e.inserted_at_us)
-                .map(|(idx, _)| idx);
-            if let Some(idx) = evict_idx {
-                self.entries.remove(idx);
-            } else {
+            let Some((idx, _)) = oldest_untrusted_any else {
                 return false;
-            }
+            };
+            self.entries.remove(idx);
         }
         self.entries.push(IncomingBttEntry {
             src_addr,
@@ -194,24 +201,21 @@ impl ZigbeeHost {
         if self.sleepy_neighbors.is_empty() {
             return;
         }
-        let mut targets = [0u16; MAX_INDIRECT_TX_DEVICES];
+        let mut targets = [(0u16, 0u64); MAX_INDIRECT_TX_DEVICES];
         let mut count = 0usize;
         for &short_addr in &self.sleepy_neighbors {
-            if short_addr != nwk_src
-                && self.is_sleepy_direct_neighbor(short_addr)
-                && self.short_to_ieee.contains_key(&short_addr)
-                && count < targets.len()
-            {
-                targets[count] = short_addr;
-                count += 1;
+            if short_addr != nwk_src && self.is_sleepy_direct_neighbor(short_addr) {
+                if let Some(&child_ieee) = self.short_to_ieee.get(&short_addr) {
+                    if count < targets.len() {
+                        targets[count] = (short_addr, child_ieee);
+                        count += 1;
+                    }
+                }
             }
         }
-        for &child_short in &targets[..count] {
-            if let Some(&child_ieee) = self.short_to_ieee.get(&child_short) {
-                if let Ok(frame) = self.wrap_mac_data_spinel(child_short, true, encrypted_nwk_bytes)
-                {
-                    self.enqueue_indirect_broadcast_spinel_for_ieee(child_ieee, frame, now_us);
-                }
+        for &(child_short, child_ieee) in &targets[..count] {
+            if let Ok(frame) = self.wrap_mac_data_spinel(child_short, true, encrypted_nwk_bytes) {
+                self.enqueue_indirect_broadcast_spinel_for_ieee(child_ieee, frame, now_us);
             }
         }
     }
@@ -219,6 +223,7 @@ impl ZigbeeHost {
     pub(in crate::host) fn collect_expected_passive_ack_relayers(
         &self,
         exclude_short: Option<u16>,
+        exclude_originator: Option<u16>,
     ) -> Vec<u16> {
         self.neighbors
             .iter()
@@ -228,6 +233,7 @@ impl ZigbeeHost {
                     && n.short_addr != COORDINATOR_SHORT_ADDR
                     && n.short_addr < 0xFFF8
                     && Some(n.short_addr) != exclude_short
+                    && Some(n.short_addr) != exclude_originator
             })
             .map(|n| n.short_addr)
             .collect()
@@ -320,12 +326,14 @@ impl ZigbeeHost {
                 Addr::None => None,
             };
             let passive_ack = relay_hdr.radius > 1;
-            let mut expected_relayers = if passive_ack && self.config.passive_ack_retries > 0 {
-                self.collect_expected_passive_ack_relayers(exclude_mac_src)
+            let expected_relayers = if passive_ack && self.config.passive_ack_retries > 0 {
+                self.collect_expected_passive_ack_relayers(
+                    exclude_mac_src,
+                    Some(nwk_header.src_addr),
+                )
             } else {
                 Vec::new()
             };
-            expected_relayers.retain(|&s| s != nwk_header.src_addr);
             if nwk_header.dst_addr == NWK_BROADCAST_ALL && !self.sleepy_neighbors.is_empty() {
                 let nwk_fc = self.alloc_nwk_frame_counter()?;
                 let relay_aux = NwkAuxSecHeader::network_key(
@@ -422,7 +430,7 @@ impl ZigbeeHost {
             && nwk_hdr.radius > 1
             && !is_dedicated_nwk_cmd
         {
-            let expected_relayers = self.collect_expected_passive_ack_relayers(None);
+            let expected_relayers = self.collect_expected_passive_ack_relayers(None, None);
             if !expected_relayers.is_empty() {
                 self.register_pending_passive_ack(
                     nwk_hdr,

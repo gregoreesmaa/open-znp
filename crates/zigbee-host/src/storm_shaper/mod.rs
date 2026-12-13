@@ -281,26 +281,39 @@ impl StormShaper {
     /// in-flight retry timeout, or verification probe/expiry), or `None` when completely idle.
     pub fn next_wakeup_us(&self, now_us: u64) -> Option<u64> {
         let mut earliest: Option<u64> = None;
-        let mut consider = |ts: u64| {
-            earliest = Some(match earliest {
+        #[inline]
+        fn consider(earliest: &mut Option<u64>, ts: u64) {
+            *earliest = Some(match *earliest {
                 Some(cur) => cur.min(ts),
                 None => ts,
             });
-        };
+        }
 
         if let Some(start) = self.coalesce_window_start_us {
-            consider(start.saturating_add(self.config.coalesce_window_us));
+            consider(
+                &mut earliest,
+                start.saturating_add(self.config.coalesce_window_us),
+            );
         }
         for item in &self.pending_groupcasts {
+            let eligible_at =
+                self.btt_eligible_at_us(item.class, Some(item.enqueued_at_us), now_us);
+            if earliest.is_some_and(|e| eligible_at >= e) {
+                continue;
+            }
             let blocked_by_barrier = self
                 .broadcast_queue
                 .iter()
                 .any(|q| q.is_group_barrier_for(item.group_id) && q.seq < item.seq);
             if !blocked_by_barrier {
-                consider(self.btt_eligible_at_us(item.class, Some(item.enqueued_at_us), now_us));
+                consider(&mut earliest, eligible_at);
             }
         }
         for (idx, item) in self.broadcast_queue.iter().enumerate() {
+            let eligible_at = self.broadcast_item_eligible_at_us(item, now_us);
+            if earliest.is_some_and(|e| eligible_at >= e) {
+                continue;
+            }
             let blocked_by_barrier = item.groupcast.is_some_and(|sem| {
                 self.broadcast_queue
                     .iter()
@@ -316,26 +329,26 @@ impl StormShaper {
                     })
             });
             if !blocked_by_barrier {
-                consider(self.broadcast_item_eligible_at_us(item, now_us));
+                consider(&mut earliest, eligible_at);
             }
         }
         if self.next_eligible_unicast_index().is_some() {
             let unicast_at = self.last_unicast_tx_us.map_or(now_us, |last| {
                 last.saturating_add(self.config.unicast_pacing_us)
             });
-            consider(unicast_at);
+            consider(&mut earliest, unicast_at);
         }
         if self.next_in_flight_timeout_us != u64::MAX {
-            consider(self.next_in_flight_timeout_us);
+            consider(&mut earliest, self.next_in_flight_timeout_us);
         }
         if self.unsent_verifications > 0 && self.next_verification_due_us != u64::MAX {
             let unicast_at = self
                 .last_unicast_tx_us
                 .map_or(0, |last| last.saturating_add(self.config.unicast_pacing_us));
-            consider(self.next_verification_due_us.max(unicast_at));
+            consider(&mut earliest, self.next_verification_due_us.max(unicast_at));
         }
         if self.next_verification_expiry_us != u64::MAX {
-            consider(self.next_verification_expiry_us);
+            consider(&mut earliest, self.next_verification_expiry_us);
         }
 
         earliest.map(|ts| ts.max(now_us))
@@ -466,16 +479,23 @@ impl StormShaper {
             }
 
             let pg_eligible = self.pending_groupcasts.iter().position(|item| {
-                let blocked_by_barrier = self
+                if self.btt_eligible_at_us(item.class, Some(item.enqueued_at_us), now_us) > now_us {
+                    return false;
+                }
+                !self
                     .broadcast_queue
                     .iter()
-                    .any(|q| q.is_group_barrier_for(item.group_id) && q.seq < item.seq);
-                !blocked_by_barrier
-                    && self.btt_eligible_at_us(item.class, Some(item.enqueued_at_us), now_us)
-                        <= now_us
+                    .any(|q| q.is_group_barrier_for(item.group_id) && q.seq < item.seq)
             });
             let mut bq_eligible: Option<(usize, u8)> = None;
             for (idx, item) in self.broadcast_queue.iter().enumerate() {
+                let rank = class_rank(item.class);
+                if bq_eligible.is_some_and(|(_, best_rank)| rank >= best_rank) {
+                    continue;
+                }
+                if self.broadcast_item_eligible_at_us(item, now_us) > now_us {
+                    continue;
+                }
                 let blocked_by_barrier = item.groupcast.is_some_and(|sem| {
                     self.broadcast_queue
                         .iter()
@@ -490,14 +510,10 @@ impl StormShaper {
                                 || q.is_group_barrier_for(gid)
                         })
                 });
-                if !blocked_by_barrier && self.broadcast_item_eligible_at_us(item, now_us) <= now_us
-                {
-                    let rank = class_rank(item.class);
-                    if bq_eligible.is_none_or(|(_, best_rank)| rank < best_rank) {
-                        bq_eligible = Some((idx, rank));
-                        if rank == 0 {
-                            break;
-                        }
+                if !blocked_by_barrier {
+                    bq_eligible = Some((idx, rank));
+                    if rank == 0 {
+                        break;
                     }
                 }
             }

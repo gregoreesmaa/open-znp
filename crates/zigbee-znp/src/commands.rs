@@ -1001,21 +1001,21 @@ impl AfRegisterReq {
         let app_dev_ver = r.read_u8()?;
         let latency_req = r.read_u8()?;
         let in_count = usize::from(r.read_u8()?);
-        if r.remaining() < in_count * 2 {
-            return Err(CodecError::Truncated);
-        }
-        let mut in_clusters = Vec::with_capacity(in_count);
-        for _ in 0..in_count {
-            in_clusters.push(r.read_u16()?);
-        }
+        let in_clusters = r
+            .read_bytes(in_count * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
         let out_count = usize::from(r.read_u8()?);
-        if r.remaining() < out_count * 2 {
-            return Err(CodecError::Truncated);
-        }
-        let mut out_clusters = Vec::with_capacity(out_count);
-        for _ in 0..out_count {
-            out_clusters.push(r.read_u16()?);
-        }
+        let out_clusters = r
+            .read_bytes(out_count * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
         Ok(Self {
             endpoint,
             app_prof_id,
@@ -1420,13 +1420,13 @@ impl AfDataRequestSrcRtg {
         let options = r.read_u8()?;
         let radius = r.read_u8()?;
         let relay_count = usize::from(r.read_u8()?);
-        if r.remaining() < relay_count * 2 {
-            return Err(CodecError::Truncated);
-        }
-        let mut relay_list = Vec::with_capacity(relay_count);
-        for _ in 0..relay_count {
-            relay_list.push(r.read_u16()?);
-        }
+        let relay_list = r
+            .read_bytes(relay_count * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
         let len = usize::from(r.read_u8()?);
         let data = r.read_bytes(len)?.to_vec();
         Ok(Self {
@@ -1651,17 +1651,9 @@ impl AfIncomingMsg {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let view = self.as_ref();
-        let total = view.payload_len();
-        if total <= MAX_PAYLOAD_LEN {
-            let mut out = vec![0u8; total];
-            if let Ok(n) = view.encode_payload_into(&mut out) {
-                out.truncate(n);
-                return MtFrame::areq(MtSubsys::Af, af_cmd::INCOMING_MSG, out);
-            }
-        }
         let data_len = self.data.len().min(255);
-        let mut out = Vec::with_capacity(17 + data_len + 3);
+        let has_trailer = self.mac_src_addr.is_some() && self.msg_result_radius.is_some();
+        let mut out = Vec::with_capacity(17 + data_len + if has_trailer { 3 } else { 0 });
         out.extend_from_slice(&self.group_id.to_le_bytes());
         out.extend_from_slice(&self.cluster_id.to_le_bytes());
         out.extend_from_slice(&self.src_addr.to_le_bytes());
@@ -1838,15 +1830,6 @@ impl AfIncomingMsgExt {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let view = self.as_ref();
-        let total = view.payload_len();
-        if total <= MAX_PAYLOAD_LEN {
-            let mut out = vec![0u8; total];
-            if let Ok(n) = view.encode_payload_into(&mut out) {
-                out.truncate(n);
-                return MtFrame::areq(MtSubsys::Af, af_cmd::INCOMING_MSG_EXT, out);
-            }
-        }
         let data_len = self.data.len().min(u16::MAX as usize);
         let mut out = Vec::with_capacity(27 + data_len);
         out.extend_from_slice(&self.group_id.to_le_bytes());
@@ -2198,16 +2181,7 @@ impl ZdoMsgCbIncoming {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let view = self.as_ref();
-        let total = view.payload_len();
-        if total <= MAX_PAYLOAD_LEN {
-            let mut out = vec![0u8; total];
-            if let Ok(n) = view.encode_payload_into(&mut out) {
-                out.truncate(n);
-                return MtFrame::areq(MtSubsys::Zdo, zdo_cmd::MSG_CB_INCOMING, out);
-            }
-        }
-        let mut out = Vec::with_capacity(total);
+        let mut out = Vec::with_capacity(9 + self.data.len());
         out.extend_from_slice(&self.src_addr.to_le_bytes());
         out.push(self.was_broadcast);
         out.extend_from_slice(&self.cluster_id.to_le_bytes());
@@ -2315,13 +2289,13 @@ impl ZdoSrcRtgInd {
         let mut r = Reader::new(payload);
         let dst_addr = r.read_u16()?;
         let count = usize::from(r.read_u8()?);
-        if r.remaining() < count * 2 {
-            return Err(CodecError::Truncated);
-        }
-        let mut relay_list = Vec::with_capacity(count);
-        for _ in 0..count {
-            relay_list.push(r.read_u16()?);
-        }
+        let relay_list = r
+            .read_bytes(count * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
         Ok(Self {
             dst_addr,
             relay_list,
@@ -2443,13 +2417,13 @@ impl UtilGetDeviceInfoRsp {
         let device_type = r.read_u8()?;
         let device_state = r.read_u8()?;
         let num_assoc = usize::from(r.read_u8()?);
-        if r.remaining() < num_assoc * 2 {
-            return Err(CodecError::Truncated);
-        }
-        let mut assoc_devices = Vec::with_capacity(num_assoc);
-        for _ in 0..num_assoc {
-            assoc_devices.push(r.read_u16()?);
-        }
+        let assoc_devices = r
+            .read_bytes(num_assoc * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
         Ok(Self {
             status,
             ieee_addr,
@@ -3109,14 +3083,6 @@ impl<'a> GpDataIndRef<'a> {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let total = self.payload_len();
-        if total <= MAX_PAYLOAD_LEN {
-            let mut out = vec![0u8; total];
-            if let Ok(n) = self.encode_payload_into(&mut out) {
-                out.truncate(n);
-                return MtFrame::areq(MtSubsys::Gp, gp_cmd::DATA_IND, out);
-            }
-        }
         let asdu_len = self.gpd_asdu.len().min(255);
         let mut out = Vec::with_capacity(Self::HEADER_LEN + asdu_len + Self::TRAILER_LEN);
         out.push(self.status);

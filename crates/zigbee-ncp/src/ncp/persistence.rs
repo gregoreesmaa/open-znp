@@ -343,17 +343,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
         true
     }
 
+    #[inline]
     fn fc_exceeds_safety_jump(&self) -> bool {
         match self.host.as_ref() {
             Some(host) => {
+                let nwk_fc = host.nwk_frame_counter();
                 self.fc_needs_reconcile
                     || self.persisted_nwk_fc == 0
                     || self.persisted_aps_fc == 0
-                    || host.nwk_frame_counter() < self.persisted_nwk_fc
-                    || host
-                        .nwk_frame_counter()
-                        .saturating_sub(self.persisted_nwk_fc)
-                        >= FC_PERSIST_HARD_LIMIT
+                    || nwk_fc < self.persisted_nwk_fc
+                    || nwk_fc.saturating_sub(self.persisted_nwk_fc) >= FC_PERSIST_HARD_LIMIT
                     || host
                         .aps_frame_counter()
                         .saturating_sub(self.persisted_aps_fc)
@@ -372,26 +371,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[inline]
     pub(super) fn maybe_persist_host_fc(&mut self, now_us: u64) {
-        let key_rotated = self
-            .host
-            .as_ref()
-            .is_some_and(|host| host.nwk_frame_counter() < self.persisted_nwk_fc);
-        let needs_persist = match self.host.as_ref() {
-            Some(host) => {
-                key_rotated
-                    || host
-                        .nwk_frame_counter()
-                        .saturating_sub(self.persisted_nwk_fc)
-                        >= FC_PERSIST_STEP
-                    || host
-                        .aps_frame_counter()
-                        .saturating_sub(self.persisted_aps_fc)
-                        >= FC_PERSIST_STEP
-            }
-            None => false,
+        let Some(host) = self.host.as_ref() else {
+            return;
         };
-        if needs_persist {
+        let nwk_fc = host.nwk_frame_counter();
+        let key_rotated = nwk_fc < self.persisted_nwk_fc;
+        if key_rotated
+            || nwk_fc.saturating_sub(self.persisted_nwk_fc) >= FC_PERSIST_STEP
+            || host
+                .aps_frame_counter()
+                .saturating_sub(self.persisted_aps_fc)
+                >= FC_PERSIST_STEP
+        {
             let _ = self.persist_host_fc_now(key_rotated, now_us);
         }
     }

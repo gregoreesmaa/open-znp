@@ -3,7 +3,6 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use ieee802154_core::frame::MAX_PSDU_LEN;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 use zigbee_host::security::ZIGBEE_ALLIANCE_09_KEY;
@@ -14,6 +13,8 @@ use zigbee_host::{
 use zigbee_znp::{NvStore, ZnpStatus};
 
 use super::{ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS};
+use crate::zstack_mt_swra198::mt_af::emit_af_incoming_into;
+use crate::zstack_mt_swra198::mt_zdo::emit_zdo_incoming_rsp_into;
 
 impl<N: NvStore> ZigbeeNcp<N> {
     /// Register a Zigbee group and its member short addresses for onboard
@@ -253,28 +254,26 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 cluster_id,
                 payload,
             } => {
-                let mut zcl_stack = [0u8; MAX_PSDU_LEN];
                 let payload_slice: &[u8] = if payload.is_empty() {
-                    if let Some(scratch) = self.host.as_deref().map(ZigbeeHost::last_rx_zcl_payload)
-                    {
-                        let n = scratch.len().min(zcl_stack.len());
-                        zcl_stack[..n].copy_from_slice(&scratch[..n]);
-                        &zcl_stack[..n]
-                    } else {
-                        payload.as_slice()
-                    }
+                    self.host
+                        .as_deref()
+                        .map_or(payload.as_slice(), ZigbeeHost::last_rx_zcl_payload)
                 } else {
                     payload.as_slice()
                 };
                 if *src_ep == 0 {
-                    self.emit_zdo_incoming_rsp(
+                    emit_zdo_incoming_rsp_into(
+                        &self.server,
+                        &mut self.znp_tx,
                         *src_addr,
                         *cluster_id,
                         payload_slice,
                         aps_meta.as_ref(),
                     );
                 } else {
-                    self.emit_af_incoming(
+                    emit_af_incoming_into(
+                        &self.server,
+                        &mut self.znp_tx,
                         *src_addr,
                         *src_ep,
                         *cluster_id,

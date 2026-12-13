@@ -1172,6 +1172,11 @@ impl NeighborTable {
         self.entries.get(&short_addr)
     }
 
+    #[inline]
+    pub(crate) fn get_mut(&mut self, short_addr: u16) -> Option<&mut NeighborEntry> {
+        self.entries.get_mut(&short_addr)
+    }
+
     pub fn remove(&mut self, short_addr: u16) -> Option<NeighborEntry> {
         self.entries.remove(&short_addr)
     }
@@ -1350,6 +1355,7 @@ impl NeighborTable {
             lqi: 0,
         }; LINK_STATUS_MAX_ENTRIES];
         let mut count = 0usize;
+        let mut worst_cached: Option<(usize, (u8, u8, core::cmp::Reverse<u8>, u16))> = None;
 
         for entry in self.entries.values() {
             if entry.device_type != DeviceType::Router {
@@ -1365,17 +1371,25 @@ impl NeighborTable {
                 selected[count] = cand;
                 count += 1;
             } else {
-                let mut worst_idx = 0usize;
-                let mut worst_rank = router_rank(&selected[0]);
-                for (i, s) in selected.iter().enumerate().skip(1) {
-                    let r = router_rank(s);
-                    if r > worst_rank {
-                        worst_rank = r;
-                        worst_idx = i;
+                let (worst_idx, worst_rank) = match worst_cached {
+                    Some(w) => w,
+                    None => {
+                        let mut wi = 0usize;
+                        let mut wr = router_rank(&selected[0]);
+                        for (i, s) in selected.iter().enumerate().skip(1) {
+                            let r = router_rank(s);
+                            if r > wr {
+                                wr = r;
+                                wi = i;
+                            }
+                        }
+                        worst_cached = Some((wi, wr));
+                        (wi, wr)
                     }
-                }
+                };
                 if router_rank(&cand) < worst_rank {
                     selected[worst_idx] = cand;
+                    worst_cached = None;
                 }
             }
         }
@@ -1503,7 +1517,7 @@ impl SourceRouteCache {
         if relays.len() > MAX_SOURCE_ROUTE_HOPS {
             return;
         }
-        if !self.routes.contains_key(&dst_addr) && self.routes.len() >= MAX_SOURCE_ROUTE_DESTS {
+        if self.routes.len() >= MAX_SOURCE_ROUTE_DESTS && !self.routes.contains_key(&dst_addr) {
             if let Some(oldest_dst) = self
                 .routes
                 .iter()
@@ -1524,10 +1538,14 @@ impl SourceRouteCache {
                 return;
             }
         }
-        let inline = InlineRelays::from_slice(relays);
         if let Some(pos) = list.iter().position(|e| e.relays.as_slice() == relays) {
-            list.remove(pos);
-        } else if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
+            list[..=pos].rotate_right(1);
+            list[0].updated_us = now_us;
+            list[0].failover_strikes = 0;
+            return;
+        }
+        let inline = InlineRelays::from_slice(relays);
+        if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
             list.truncate(MAX_SOURCE_ROUTES_PER_DEST - 1);
         }
         if list.len() == list.capacity() {
@@ -1549,33 +1567,28 @@ impl SourceRouteCache {
     /// so we never install a 1-way (`outgoing_cost == 0`) link as the sole/primary route
     /// (`05-3474-23` §3.6.4.4, LL11-2).
     pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
-        if relays.is_empty() {
+        if relays.is_empty() || relays.len() > MAX_SOURCE_ROUTE_HOPS {
             return;
         }
-        if !self.routes.contains_key(&dst_addr) {
+        let Some(list) = self.routes.get_mut(&dst_addr) else {
+            return;
+        };
+        if let Some(existing) = list.iter_mut().find(|e| e.relays.as_slice() == relays) {
+            existing.updated_us = now_us;
             return;
         }
-        if relays.len() > MAX_SOURCE_ROUTE_HOPS {
+        if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
             return;
         }
-        if let Some(list) = self.routes.get_mut(&dst_addr) {
-            if let Some(existing) = list.iter_mut().find(|e| e.relays.as_slice() == relays) {
-                existing.updated_us = now_us;
-                return;
-            }
-            if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
-                return;
-            }
-            if list.len() == list.capacity() {
-                list.reserve_exact(1);
-            }
-            list.push(SourceRouteEntry {
-                dst_addr,
-                relays: InlineRelays::from_slice(relays),
-                updated_us: now_us,
-                failover_strikes: 0,
-            });
+        if list.len() == list.capacity() {
+            list.reserve_exact(1);
         }
+        list.push(SourceRouteEntry {
+            dst_addr,
+            relays: InlineRelays::from_slice(relays),
+            updated_us: now_us,
+            failover_strikes: 0,
+        });
     }
 
     /// Insert or refresh a source route for `dst_addr`, promoting it to the primary slot (index 0)
@@ -1960,8 +1973,9 @@ pub struct RouteReplyCmd {
     pub responder_ieee: Option<u64>,
 }
 
-/// Build a Zigbee NWK `Route Reply` (`0x02`) command payload.
-pub fn build_route_reply_cmd(cmd: &RouteReplyCmd) -> Vec<u8> {
+/// Encode a Zigbee NWK `Route Reply` (`0x02`) command payload into a 24-byte stack buffer
+/// without heap allocation, returning the number of bytes written (`8..=24`).
+pub fn build_route_reply_cmd_into(cmd: &RouteReplyCmd, out: &mut [u8; 24]) -> usize {
     let mut opts = cmd.options & !((1 << 4) | (1 << 5));
     if cmd.originator_ieee.is_some() {
         opts |= 1 << 4;
@@ -1969,22 +1983,29 @@ pub fn build_route_reply_cmd(cmd: &RouteReplyCmd) -> Vec<u8> {
     if cmd.responder_ieee.is_some() {
         opts |= 1 << 5;
     }
-    let extra = (if cmd.originator_ieee.is_some() { 8 } else { 0 })
-        + (if cmd.responder_ieee.is_some() { 8 } else { 0 });
-    let mut out = Vec::with_capacity(8 + extra);
-    out.push(NWK_CMD_ROUTE_REPLY);
-    out.push(opts);
-    out.push(cmd.route_req_id);
-    out.extend_from_slice(&cmd.originator_addr.to_le_bytes());
-    out.extend_from_slice(&cmd.responder_addr.to_le_bytes());
-    out.push(cmd.path_cost);
+    out[0] = NWK_CMD_ROUTE_REPLY;
+    out[1] = opts;
+    out[2] = cmd.route_req_id;
+    out[3..5].copy_from_slice(&cmd.originator_addr.to_le_bytes());
+    out[5..7].copy_from_slice(&cmd.responder_addr.to_le_bytes());
+    out[7] = cmd.path_cost;
+    let mut pos = 8;
     if let Some(orig) = cmd.originator_ieee {
-        out.extend_from_slice(&orig.to_le_bytes());
+        out[pos..pos + 8].copy_from_slice(&orig.to_le_bytes());
+        pos += 8;
     }
     if let Some(resp) = cmd.responder_ieee {
-        out.extend_from_slice(&resp.to_le_bytes());
+        out[pos..pos + 8].copy_from_slice(&resp.to_le_bytes());
+        pos += 8;
     }
-    out
+    pos
+}
+
+/// Build a Zigbee NWK `Route Reply` (`0x02`) command payload.
+pub fn build_route_reply_cmd(cmd: &RouteReplyCmd) -> Vec<u8> {
+    let mut buf = [0u8; 24];
+    let len = build_route_reply_cmd_into(cmd, &mut buf);
+    buf[..len].to_vec()
 }
 
 /// Parse a Zigbee NWK `Route Reply` (`0x02`) command payload.

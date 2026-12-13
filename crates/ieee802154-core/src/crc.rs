@@ -98,7 +98,6 @@ pub const fn crc16_ccitt_update(crc: u16, byte: u8) -> u16 {
 /// Update a running reflected CRC-16-CCITT (poly `0x8408`) over a byte slice
 /// using slice-by-8 lookup tables (8 bytes per iteration + 4-byte & 1-byte tails).
 #[cfg(not(feature = "small-crc"))]
-#[inline]
 pub const fn crc16_ccitt_update_slice(mut crc: u16, mut data: &[u8]) -> u16 {
     while let [b0, b1, b2, b3, b4, b5, b6, b7, rest @ ..] = data {
         let hi = (CRC16_SLICE8[5][*b2 as usize] ^ CRC16_SLICE8[4][*b3 as usize])
@@ -153,12 +152,10 @@ pub const fn ieee802154_fcs_update(crc: u16, byte: u8) -> u16 {
 /// Verify an IEEE 802.15.4 frame that includes its trailing 2-byte little-endian FCS.
 #[inline]
 pub fn verify_ieee802154_fcs(frame_with_fcs: &[u8]) -> bool {
-    if frame_with_fcs.len() < 2 {
+    let Some((body, fcs_bytes)) = frame_with_fcs.split_last_chunk::<2>() else {
         return false;
-    }
-    let body_len = frame_with_fcs.len() - 2;
-    let expected = u16::from_le_bytes([frame_with_fcs[body_len], frame_with_fcs[body_len + 1]]);
-    ieee802154_fcs(&frame_with_fcs[..body_len]) == expected
+    };
+    ieee802154_fcs(body) == u16::from_le_bytes(*fcs_bytes)
 }
 
 /// Update a running HDLC-Lite PPP FCS-16 (poly `0x8408`) with a single byte.

@@ -81,6 +81,9 @@ impl StormShaper {
         cluster_id: u16,
         pred: impl Fn(&UnicastTx) -> bool,
     ) {
+        if unicast_queue.is_empty() && in_flight.is_empty() {
+            return;
+        }
         let barrier_start =
             Self::unicast_barrier_start_in(unicast_queue, short_addr, 1, cluster_id);
         if barrier_start == 0 {
@@ -138,6 +141,9 @@ impl StormShaper {
         short_addr: u16,
         pred: impl Fn(&UnicastTx) -> bool,
     ) {
+        if unicast_queue.is_empty() && in_flight.is_empty() {
+            return;
+        }
         let cluster_bit = |cluster_id: u16| -> u8 {
             match cluster_id {
                 CLUSTER_ON_OFF => 1 << 0,

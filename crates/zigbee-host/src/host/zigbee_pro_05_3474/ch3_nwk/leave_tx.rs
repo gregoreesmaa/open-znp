@@ -168,6 +168,9 @@ impl ZigbeeHost {
     /// source route because the device has an active direct-hop `pending_join_timeouts` or
     /// `pending_rejoin_sleepy` entry (S12-1).
     pub(in crate::host) fn should_skip_source_route(&self, nwk_dst: u16) -> bool {
+        if self.pending_join_timeouts.is_empty() && self.pending_rejoin_sleepy.is_empty() {
+            return false;
+        }
         self.short_to_ieee.get(&nwk_dst).is_some_and(|ieee| {
             let has_verified_tclk = self.devices.get(ieee).and_then(|r| r.link_key).is_some();
             (!has_verified_tclk

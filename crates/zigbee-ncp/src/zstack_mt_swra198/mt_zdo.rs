@@ -11,14 +11,14 @@ use zigbee_host::{
     ApsDeliveryMode, ApsHeader, DeviceAnnce, DeviceType, RxApsMeta, ZigbeeHost, PROFILE_ZDO,
 };
 use zigbee_znp::{
-    zdo_cmd, MtCmdType, MtFrameRef, MtSubsys, NvStore, ZdoLeaveInd, ZdoMsgCbIncomingRef, ZnpStatus,
-    MAX_PAYLOAD_LEN,
+    zdo_cmd, MtCmdType, MtFrameRef, MtSubsys, NvStore, ZdoLeaveInd, ZdoMsgCbIncomingRef, ZnpServer,
+    ZnpStatus, MAX_PAYLOAD_LEN,
 };
 
 use crate::ncp::{
-    first_channel_from_mask, flush_host_spinel_into, FrameQueue, PendingNonAckAfConfirm,
-    PendingSpinelTxConfirm, ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR,
-    NWK_BROADCAST_RX_ON_IDLE, ZDO_DEVICE_ANNCE_CLUSTER,
+    first_channel_from_mask, flush_host_spinel_into, push_znp_frame_with_into, FrameQueue,
+    PendingNonAckAfConfirm, PendingSpinelTxConfirm, ZigbeeNcp, COORD_SHORT_ADDR,
+    MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE, ZDO_DEVICE_ANNCE_CLUSTER,
 };
 
 impl<N: NvStore> ZigbeeNcp<N> {
@@ -178,11 +178,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
             mac_dst_addr,
             data,
         };
+        let payload_len = cb.payload_len();
+        if payload_len > MAX_PAYLOAD_LEN {
+            return;
+        }
         self.push_znp_frame_with(
             MtCmdType::Areq,
             MtSubsys::Zdo,
             zdo_cmd::MSG_CB_INCOMING,
-            MAX_PAYLOAD_LEN,
+            payload_len,
             |buf| cb.encode_payload_into(buf).ok(),
         );
     }
@@ -256,6 +260,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Emit typed MT `ZDO_*_RSP` (`0x4580..=0x45B8`) and optional `ZDO_MSG_CB_INCOMING`
     /// (`0x45FF`) AREQ frames for an incoming ZDO response on endpoint 0.
+    #[allow(dead_code)]
     pub(crate) fn emit_zdo_incoming_rsp(
         &mut self,
         src_addr: u16,
@@ -263,64 +268,92 @@ impl<N: NvStore> ZigbeeNcp<N> {
         payload: &[u8],
         aps_meta: Option<&RxApsMeta>,
     ) {
-        // 1. Emit typed MT ZDO response AREQ (0x4580..=0x45B8) for remote
-        //    0x80xx ZDO responses. `zigbee-herdsman`'s `zStackAdapter.sendZdo()`
-        //    waits on these typed AREQs rather than `ZDO_MSG_CB_INCOMING`.
-        if payload.len() >= 2 {
-            if let Some(cmd1) = zdo_rsp_cluster_to_mt_cmd1(cluster_id) {
-                let zdo_body = &payload[1..];
-                if matches!(cmd1, zdo_cmd::NWK_ADDR_RSP | zdo_cmd::IEEE_ADDR_RSP) {
-                    // TI Z-Stack MT omits leading SrcAddr for NWK/IEEE_ADDR_RSP,
-                    // mandates a 13-byte minimum payload (SWRA198 §3.12.2.1–3.12.2.2,
-                    // pp. 165–166), and places `startindex` before `numassocdev`
-                    // (bytes 11 & 12 swapped relative to OTA ZDO).
-                    let out_len = zdo_body.len().max(13);
-                    self.push_znp_frame_with(
-                        MtCmdType::Areq,
-                        MtSubsys::Zdo,
-                        cmd1,
-                        out_len,
-                        |buf| {
-                            if out_len > buf.len() {
-                                return None;
-                            }
-                            if zdo_body.len() < 12 {
-                                buf[..zdo_body.len()].copy_from_slice(zdo_body);
-                                buf[zdo_body.len()..13].fill(0);
-                            } else if zdo_body.len() == 12 {
-                                buf[..11].copy_from_slice(&zdo_body[..11]);
-                                buf[11] = 0; // StartIndex
-                                buf[12] = 0; // NumAssocDev (0 entries present in 12-byte body)
-                            } else {
-                                buf[..zdo_body.len()].copy_from_slice(zdo_body);
-                                buf.swap(11, 12);
-                                let max_entries =
-                                    ((out_len - 13) / 2).min(usize::from(u8::MAX)) as u8;
-                                buf[12] = buf[12].min(max_entries);
-                            }
-                            Some(out_len)
-                        },
-                    );
-                } else {
-                    let min_len: usize = match cmd1 {
-                        zdo_cmd::NODE_DESC_RSP => 18,
-                        zdo_cmd::POWER_DESC_RSP => 7,
-                        zdo_cmd::SIMPLE_DESC_RSP
-                        | zdo_cmd::ACTIVE_EP_RSP
-                        | zdo_cmd::MATCH_DESC_RSP
-                        | zdo_cmd::COMPLEX_DESC_RSP
-                        | zdo_cmd::USER_DESC_RSP
-                        | zdo_cmd::MGMT_NWK_DISC_RSP
-                        | zdo_cmd::MGMT_LQI_RSP
-                        | zdo_cmd::MGMT_RTG_RSP
-                        | zdo_cmd::MGMT_BIND_RSP => 6,
-                        zdo_cmd::MGMT_NWK_UPDATE_NOTIFY => 12,
-                        zdo_cmd::SERVER_DISC_RSP | zdo_cmd::USER_DESC_CONF => 5,
-                        _ => 3,
-                    };
-                    let body_end = 2 + zdo_body.len();
-                    let total = body_end.max(min_len);
-                    self.push_znp_frame_with(MtCmdType::Areq, MtSubsys::Zdo, cmd1, total, |buf| {
+        emit_zdo_incoming_rsp_into(
+            &self.server,
+            &mut self.znp_tx,
+            src_addr,
+            cluster_id,
+            payload,
+            aps_meta,
+        );
+    }
+}
+
+/// Split-borrow-friendly encoder for typed MT `ZDO_*_RSP` (`0x4580..=0x45B8`) and optional
+/// `ZDO_MSG_CB_INCOMING` (`0x45FF`) AREQ frames, allowing `handle_host_event` to borrow
+/// `ZigbeeHost::last_rx_zcl_payload()` directly with zero copy.
+pub(crate) fn emit_zdo_incoming_rsp_into<N: NvStore>(
+    server: &ZnpServer<N>,
+    znp_tx: &mut FrameQueue,
+    src_addr: u16,
+    cluster_id: u16,
+    payload: &[u8],
+    aps_meta: Option<&RxApsMeta>,
+) {
+    // 1. Emit typed MT ZDO response AREQ (0x4580..=0x45B8) for remote
+    //    0x80xx ZDO responses. `zigbee-herdsman`'s `zStackAdapter.sendZdo()`
+    //    waits on these typed AREQs rather than `ZDO_MSG_CB_INCOMING`.
+    if payload.len() >= 2 {
+        if let Some(cmd1) = zdo_rsp_cluster_to_mt_cmd1(cluster_id) {
+            let zdo_body = &payload[1..];
+            if matches!(cmd1, zdo_cmd::NWK_ADDR_RSP | zdo_cmd::IEEE_ADDR_RSP) {
+                // TI Z-Stack MT omits leading SrcAddr for NWK/IEEE_ADDR_RSP,
+                // mandates a 13-byte minimum payload (SWRA198 §3.12.2.1–3.12.2.2,
+                // pp. 165–166), and places `startindex` before `numassocdev`
+                // (bytes 11 & 12 swapped relative to OTA ZDO).
+                let out_len = zdo_body.len().max(13);
+                push_znp_frame_with_into(
+                    znp_tx,
+                    MtCmdType::Areq,
+                    MtSubsys::Zdo,
+                    cmd1,
+                    out_len,
+                    |buf| {
+                        if out_len > buf.len() {
+                            return None;
+                        }
+                        if zdo_body.len() < 12 {
+                            buf[..zdo_body.len()].copy_from_slice(zdo_body);
+                            buf[zdo_body.len()..13].fill(0);
+                        } else if zdo_body.len() == 12 {
+                            buf[..11].copy_from_slice(&zdo_body[..11]);
+                            buf[11] = 0; // StartIndex
+                            buf[12] = 0; // NumAssocDev (0 entries present in 12-byte body)
+                        } else {
+                            buf[..zdo_body.len()].copy_from_slice(zdo_body);
+                            buf.swap(11, 12);
+                            let max_entries = ((out_len - 13) / 2).min(usize::from(u8::MAX)) as u8;
+                            buf[12] = buf[12].min(max_entries);
+                        }
+                        Some(out_len)
+                    },
+                );
+            } else {
+                let min_len: usize = match cmd1 {
+                    zdo_cmd::NODE_DESC_RSP => 18,
+                    zdo_cmd::POWER_DESC_RSP => 7,
+                    zdo_cmd::SIMPLE_DESC_RSP
+                    | zdo_cmd::ACTIVE_EP_RSP
+                    | zdo_cmd::MATCH_DESC_RSP
+                    | zdo_cmd::COMPLEX_DESC_RSP
+                    | zdo_cmd::USER_DESC_RSP
+                    | zdo_cmd::MGMT_NWK_DISC_RSP
+                    | zdo_cmd::MGMT_LQI_RSP
+                    | zdo_cmd::MGMT_RTG_RSP
+                    | zdo_cmd::MGMT_BIND_RSP => 6,
+                    zdo_cmd::MGMT_NWK_UPDATE_NOTIFY => 12,
+                    zdo_cmd::SERVER_DISC_RSP | zdo_cmd::USER_DESC_CONF => 5,
+                    _ => 3,
+                };
+                let body_end = 2 + zdo_body.len();
+                let total = body_end.max(min_len);
+                push_znp_frame_with_into(
+                    znp_tx,
+                    MtCmdType::Areq,
+                    MtSubsys::Zdo,
+                    cmd1,
+                    total,
+                    |buf| {
                         if total > buf.len() {
                             return None;
                         }
@@ -330,42 +363,47 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             buf[body_end..total].fill(0);
                         }
                         Some(total)
-                    });
-                }
+                    },
+                );
             }
         }
+    }
 
-        // 2. Also emit ZDO_MSG_CB_INCOMING (0x45FF) when the host registered
-        //    a callback for this cluster (matching TI Z-Stack behavior).
-        if self.server.has_zdo_callback(cluster_id) {
-            let (seq_num, data): (u8, &[u8]) = if let Some((&seq, rest)) = payload.split_first() {
-                (seq, rest)
-            } else {
-                (0, &[])
-            };
-            let was_broadcast = aps_meta.map_or(0, |m| u8::from(m.was_broadcast));
-            let mac_dst_addr = if was_broadcast != 0 {
-                MAC_BROADCAST_ADDR
-            } else {
-                COORD_SHORT_ADDR
-            };
-            let cb = ZdoMsgCbIncomingRef {
-                src_addr,
-                was_broadcast,
-                cluster_id,
-                security_use: 1,
-                seq_num,
-                mac_dst_addr,
-                data,
-            };
-            self.push_znp_frame_with(
-                MtCmdType::Areq,
-                MtSubsys::Zdo,
-                zdo_cmd::MSG_CB_INCOMING,
-                MAX_PAYLOAD_LEN,
-                |buf| cb.encode_payload_into(buf).ok(),
-            );
+    // 2. Also emit ZDO_MSG_CB_INCOMING (0x45FF) when the host registered
+    //    a callback for this cluster (matching TI Z-Stack behavior).
+    if server.has_zdo_callback(cluster_id) {
+        let (seq_num, data): (u8, &[u8]) = if let Some((&seq, rest)) = payload.split_first() {
+            (seq, rest)
+        } else {
+            (0, &[])
+        };
+        let was_broadcast = aps_meta.map_or(0, |m| u8::from(m.was_broadcast));
+        let mac_dst_addr = if was_broadcast != 0 {
+            MAC_BROADCAST_ADDR
+        } else {
+            COORD_SHORT_ADDR
+        };
+        let cb = ZdoMsgCbIncomingRef {
+            src_addr,
+            was_broadcast,
+            cluster_id,
+            security_use: 1,
+            seq_num,
+            mac_dst_addr,
+            data,
+        };
+        let payload_len = cb.payload_len();
+        if payload_len > MAX_PAYLOAD_LEN {
+            return;
         }
+        push_znp_frame_with_into(
+            znp_tx,
+            MtCmdType::Areq,
+            MtSubsys::Zdo,
+            zdo_cmd::MSG_CB_INCOMING,
+            payload_len,
+            |buf| cb.encode_payload_into(buf).ok(),
+        );
     }
 }
 

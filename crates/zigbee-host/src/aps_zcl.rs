@@ -883,27 +883,14 @@ pub const APS_DUP_CAP: usize = 64;
 /// Maximum number of active [`ApsDupTable`] slots a single `src_addr` may occupy (LL7-3).
 pub const MAX_APS_DUP_PER_SRC: usize = 8;
 
-const APS_DUP_FLAG_OCCUPIED: u8 = 0x01;
-const APS_DUP_FLAG_SECURITY: u8 = 0x02;
+const _: () = assert!(APS_DUP_CAP == 64);
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ApsDupSlot {
     src_addr: u16,
     aps_counter: u8,
-    flags: u8,
+    security: bool,
     ts_us: u64,
-}
-
-impl ApsDupSlot {
-    #[inline]
-    const fn occupied(&self) -> bool {
-        (self.flags & APS_DUP_FLAG_OCCUPIED) != 0
-    }
-
-    #[inline]
-    const fn security(&self) -> bool {
-        (self.flags & APS_DUP_FLAG_SECURITY) != 0
-    }
 }
 
 /// Fixed-capacity bounded APS duplicate rejection table keyed by `(src16, aps_counter, security)`
@@ -911,8 +898,8 @@ impl ApsDupSlot {
 #[derive(Clone, Debug)]
 pub struct ApsDupTable {
     ttl_us: u64,
+    occupied_mask: u64,
     slots: [ApsDupSlot; APS_DUP_CAP],
-    count: usize,
 }
 
 impl Default for ApsDupTable {
@@ -926,8 +913,8 @@ impl ApsDupTable {
     pub fn new(ttl_us: u64) -> Self {
         Self {
             ttl_us,
+            occupied_mask: 0,
             slots: [ApsDupSlot::default(); APS_DUP_CAP],
-            count: 0,
         }
     }
 
@@ -950,61 +937,62 @@ impl ApsDupTable {
         security: bool,
         now_us: u64,
     ) -> bool {
-        let mut first_free: Option<usize> = None;
+        if self.occupied_mask == 0 {
+            self.slots[0] = ApsDupSlot {
+                src_addr,
+                aps_counter,
+                security,
+                ts_us: now_us,
+            };
+            self.occupied_mask = 1;
+            return false;
+        }
+
         let mut oldest_idx = 0usize;
         let mut oldest_ts = u64::MAX;
         let mut src_count = 0usize;
         let mut src_oldest_idx = 0usize;
         let mut src_oldest_ts = u64::MAX;
-        let mut is_dup = false;
 
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.occupied() {
-                if now_us.saturating_sub(slot.ts_us) >= self.ttl_us {
-                    slot.flags = 0;
-                    self.count -= 1;
-                    if first_free.is_none() {
-                        first_free = Some(i);
-                    }
-                    continue;
-                }
-                if slot.src_addr == src_addr {
-                    src_count += 1;
-                    if slot.ts_us < src_oldest_ts {
-                        src_oldest_ts = slot.ts_us;
-                        src_oldest_idx = i;
-                    }
-                    if slot.aps_counter == aps_counter && slot.security() == security {
-                        is_dup = true;
-                    }
-                }
-                if slot.ts_us < oldest_ts {
-                    oldest_ts = slot.ts_us;
-                    oldest_idx = i;
-                }
-            } else if first_free.is_none() {
-                first_free = Some(i);
+        let mut mask = self.occupied_mask;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let slot = self.slots[i];
+            if now_us.saturating_sub(slot.ts_us) >= self.ttl_us {
+                self.occupied_mask &= !(1u64 << i);
+                continue;
             }
-        }
-
-        if is_dup {
-            return true;
+            if slot.src_addr == src_addr {
+                if slot.aps_counter == aps_counter && slot.security == security {
+                    return true;
+                }
+                src_count += 1;
+                if slot.ts_us < src_oldest_ts {
+                    src_oldest_ts = slot.ts_us;
+                    src_oldest_idx = i;
+                }
+            }
+            if slot.ts_us < oldest_ts {
+                oldest_ts = slot.ts_us;
+                oldest_idx = i;
+            }
         }
 
         let target = if src_count >= MAX_APS_DUP_PER_SRC {
             src_oldest_idx
+        } else if self.occupied_mask != u64::MAX {
+            (!self.occupied_mask).trailing_zeros() as usize
         } else {
-            first_free.unwrap_or(oldest_idx)
+            oldest_idx
         };
-        if !self.slots[target].occupied() {
-            self.count += 1;
-        }
         self.slots[target] = ApsDupSlot {
             src_addr,
             aps_counter,
-            flags: APS_DUP_FLAG_OCCUPIED | if security { APS_DUP_FLAG_SECURITY } else { 0 },
+            security,
             ts_us: now_us,
         };
+        self.occupied_mask |= 1u64 << target;
         false
     }
 
@@ -1023,39 +1011,44 @@ impl ApsDupTable {
         security: bool,
         now_us: u64,
     ) -> bool {
-        if self.count == 0 {
-            return false;
-        }
-        self.slots.iter().any(|slot| {
-            slot.occupied()
-                && slot.src_addr == src_addr
+        let mut mask = self.occupied_mask;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let slot = self.slots[i];
+            if slot.src_addr == src_addr
                 && slot.aps_counter == aps_counter
-                && slot.security() == security
+                && slot.security == security
                 && now_us.saturating_sub(slot.ts_us) < self.ttl_us
-        })
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Remove all tracked entries for `src_addr` (e.g., when a device leaves or rejoins).
     pub fn remove_src(&mut self, src_addr: u16) {
-        if self.count == 0 {
-            return;
-        }
-        for slot in &mut self.slots {
-            if slot.occupied() && slot.src_addr == src_addr {
-                slot.flags = 0;
-                self.count -= 1;
+        let mut mask = self.occupied_mask;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if self.slots[i].src_addr == src_addr {
+                self.occupied_mask &= !(1u64 << i);
             }
         }
     }
 
     /// Return the number of active (non-expired) entries in the table.
+    #[inline]
     pub fn len(&self) -> usize {
-        self.count
+        self.occupied_mask.count_ones() as usize
     }
 
     /// Return `true` if the table has no active entries.
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.occupied_mask == 0
     }
 }
 
@@ -1368,9 +1361,6 @@ fn encrypt_aps_command_with_cipher(
         return Err(ApsZclError::Nwk(NwkError::FrameCounterExhausted));
     }
     let aps_hdr = ApsHeader::command(aps_counter, true, ack_request);
-    let mut aps_hdr_buf = [0u8; 9];
-    let aps_hdr_len = aps_hdr.try_encode_into(&mut aps_hdr_buf)?;
-
     let aux = NwkAuxSecHeader {
         key_type,
         extended_nonce: true,
@@ -1379,13 +1369,10 @@ fn encrypt_aps_command_with_cipher(
         source_ieee: Some(src_ieee),
         key_seq_num: None,
     };
-    let mut aux_crypto_buf = [0u8; 14];
-    let aux_len = aux.try_encode_into(aux.sec_ctrl_crypto(), &mut aux_crypto_buf)?;
-
-    let aad_len = aps_hdr_len + aux_len;
     let mut aad = [0u8; 23];
-    aad[..aps_hdr_len].copy_from_slice(&aps_hdr_buf[..aps_hdr_len]);
-    aad[aps_hdr_len..aad_len].copy_from_slice(&aux_crypto_buf[..aux_len]);
+    let aps_hdr_len = aps_hdr.try_encode_into(&mut aad)?;
+    let aux_len = aux.try_encode_into(aux.sec_ctrl_crypto(), &mut aad[aps_hdr_len..])?;
+    let aad_len = aps_hdr_len + aux_len;
 
     let nonce = build_zigbee_nonce(src_ieee, aps_frame_counter, aux.sec_ctrl_crypto());
 
@@ -1404,9 +1391,9 @@ fn encrypt_aps_command_with_cipher(
     }
 
     let mut out = Vec::with_capacity(aad_len + payload.len() + 4);
-    out.extend_from_slice(&aps_hdr_buf[..aps_hdr_len]);
+    out.extend_from_slice(&aad[..aps_hdr_len]);
     out.push(aux.sec_ctrl_wire());
-    out.extend_from_slice(&aux_crypto_buf[1..aux_len]);
+    out.extend_from_slice(&aad[aps_hdr_len + 1..aad_len]);
     out.extend_from_slice(payload);
     out.extend_from_slice(&mic);
     payload.zeroize();
@@ -1462,16 +1449,18 @@ pub fn parse_transport_key_aps(
     if !aps_hdr.security {
         return Err(ApsZclError::SecurityNotEnabled);
     }
-    let (aux, _) = NwkAuxSecHeader::parse(&bytes[hdr_len..])?;
+    let (aux, aux_len) = NwkAuxSecHeader::parse(&bytes[hdr_len..])?;
     if aux.key_type != ZigbeeKeyType::KeyTransportKey {
         return Err(ApsZclError::Nwk(NwkError::InvalidKeyType(
             aux.key_type as u8,
         )));
     }
     let mut plaintext = zeroize::Zeroizing::new([0u8; 40]);
-    let (frame_counter, pt_len) = decrypt_aps_command_payload_into(
+    let (frame_counter, pt_len) = decrypt_aps_command_payload_with_parsed_aux_key_into(
         bytes,
         hdr_len,
+        &aux,
+        aux_len,
         tc_link_key,
         fallback_tc_ieee,
         plaintext.as_mut_slice(),
@@ -1599,16 +1588,18 @@ pub fn parse_transport_link_key_aps(
     if !aps_hdr.security {
         return Err(ApsZclError::SecurityNotEnabled);
     }
-    let (aux, _) = NwkAuxSecHeader::parse(&bytes[hdr_len..])?;
+    let (aux, aux_len) = NwkAuxSecHeader::parse(&bytes[hdr_len..])?;
     if aux.key_type != ZigbeeKeyType::KeyLoadKey {
         return Err(ApsZclError::Nwk(NwkError::InvalidKeyType(
             aux.key_type as u8,
         )));
     }
     let mut plaintext = zeroize::Zeroizing::new([0u8; 40]);
-    let (frame_counter, pt_len) = decrypt_aps_command_payload_into(
+    let (frame_counter, pt_len) = decrypt_aps_command_payload_with_parsed_aux_key_into(
         bytes,
         hdr_len,
+        &aux,
+        aux_len,
         current_tc_link_key,
         fallback_tc_ieee,
         plaintext.as_mut_slice(),
@@ -1617,21 +1608,16 @@ pub fn parse_transport_link_key_aps(
     Ok((aps_hdr, frame_counter, cmd))
 }
 
-/// Decrypt an APS-encrypted command or data payload (when `aps_hdr.security == true`) into
-/// `out_plaintext` using a pre-expanded [`Aes128`] cipher (zero heap allocations), returning
-/// `(aps_frame_counter, plaintext_len)`.
-pub fn decrypt_aps_command_payload_with_cipher_into(
+fn decrypt_aps_command_payload_with_parsed_aux_cipher_into(
     full_aps_frame: &[u8],
     aps_hdr_len: usize,
+    aux: &NwkAuxSecHeader,
+    aux_len: usize,
     cipher: &Aes128,
     expected_key_type: ZigbeeKeyType,
     fallback_src_ieee: Option<u64>,
     out_plaintext: &mut [u8],
 ) -> Result<(u32, usize), ApsZclError> {
-    if aps_hdr_len > full_aps_frame.len() {
-        return Err(ApsZclError::TooShort);
-    }
-    let (aux, aux_len) = NwkAuxSecHeader::parse(&full_aps_frame[aps_hdr_len..])?;
     if aux.frame_counter == u32::MAX {
         return Err(ApsZclError::Nwk(NwkError::FrameCounterExhausted));
     }
@@ -1689,6 +1675,66 @@ pub fn decrypt_aps_command_payload_with_cipher_into(
     Ok((aux.frame_counter, ct_len))
 }
 
+fn decrypt_aps_command_payload_with_parsed_aux_key_into(
+    full_aps_frame: &[u8],
+    aps_hdr_len: usize,
+    aux: &NwkAuxSecHeader,
+    aux_len: usize,
+    tc_link_key: &[u8; 16],
+    fallback_src_ieee: Option<u64>,
+    out_plaintext: &mut [u8],
+) -> Result<(u32, usize), ApsZclError> {
+    let mut key = match aux.key_type {
+        ZigbeeKeyType::DataKey => *tc_link_key,
+        ZigbeeKeyType::KeyTransportKey => resolve_key_transport_key(tc_link_key),
+        ZigbeeKeyType::KeyLoadKey => resolve_key_load_key(tc_link_key),
+        ZigbeeKeyType::NetworkKey => {
+            return Err(ApsZclError::Nwk(NwkError::InvalidKeyType(
+                ZigbeeKeyType::NetworkKey as u8,
+            )));
+        }
+    };
+    let cipher = Aes128::new(&key);
+    key.zeroize();
+    decrypt_aps_command_payload_with_parsed_aux_cipher_into(
+        full_aps_frame,
+        aps_hdr_len,
+        aux,
+        aux_len,
+        &cipher,
+        aux.key_type,
+        fallback_src_ieee,
+        out_plaintext,
+    )
+}
+
+/// Decrypt an APS-encrypted command or data payload (when `aps_hdr.security == true`) into
+/// `out_plaintext` using a pre-expanded [`Aes128`] cipher (zero heap allocations), returning
+/// `(aps_frame_counter, plaintext_len)`.
+pub fn decrypt_aps_command_payload_with_cipher_into(
+    full_aps_frame: &[u8],
+    aps_hdr_len: usize,
+    cipher: &Aes128,
+    expected_key_type: ZigbeeKeyType,
+    fallback_src_ieee: Option<u64>,
+    out_plaintext: &mut [u8],
+) -> Result<(u32, usize), ApsZclError> {
+    if aps_hdr_len > full_aps_frame.len() {
+        return Err(ApsZclError::TooShort);
+    }
+    let (aux, aux_len) = NwkAuxSecHeader::parse(&full_aps_frame[aps_hdr_len..])?;
+    decrypt_aps_command_payload_with_parsed_aux_cipher_into(
+        full_aps_frame,
+        aps_hdr_len,
+        &aux,
+        aux_len,
+        cipher,
+        expected_key_type,
+        fallback_src_ieee,
+        out_plaintext,
+    )
+}
+
 /// Decrypt an APS-encrypted command or data payload (when `aps_hdr.security == true`) into
 /// `out_plaintext` with zero heap allocations, returning `(aps_frame_counter, plaintext_len)`.
 ///
@@ -1705,24 +1751,13 @@ pub fn decrypt_aps_command_payload_into(
     if aps_hdr_len > full_aps_frame.len() {
         return Err(ApsZclError::TooShort);
     }
-    let (aux, _) = NwkAuxSecHeader::parse(&full_aps_frame[aps_hdr_len..])?;
-    let mut key = match aux.key_type {
-        ZigbeeKeyType::DataKey => *tc_link_key,
-        ZigbeeKeyType::KeyTransportKey => resolve_key_transport_key(tc_link_key),
-        ZigbeeKeyType::KeyLoadKey => resolve_key_load_key(tc_link_key),
-        ZigbeeKeyType::NetworkKey => {
-            return Err(ApsZclError::Nwk(NwkError::InvalidKeyType(
-                ZigbeeKeyType::NetworkKey as u8,
-            )));
-        }
-    };
-    let cipher = Aes128::new(&key);
-    key.zeroize();
-    decrypt_aps_command_payload_with_cipher_into(
+    let (aux, aux_len) = NwkAuxSecHeader::parse(&full_aps_frame[aps_hdr_len..])?;
+    decrypt_aps_command_payload_with_parsed_aux_key_into(
         full_aps_frame,
         aps_hdr_len,
-        &cipher,
-        aux.key_type,
+        &aux,
+        aux_len,
+        tc_link_key,
         fallback_src_ieee,
         out_plaintext,
     )
@@ -1738,7 +1773,11 @@ pub fn decrypt_aps_command_payload(
     tc_link_key: &[u8; 16],
     fallback_src_ieee: Option<u64>,
 ) -> Result<(u32, Vec<u8>), ApsZclError> {
-    let mut out = vec![0u8; full_aps_frame.len()];
+    // Minimum APS security overhead is 5-byte aux header + 4-byte MIC = 9 bytes.
+    let max_pt_len = full_aps_frame
+        .len()
+        .saturating_sub(aps_hdr_len.saturating_add(9));
+    let mut out = vec![0u8; max_pt_len];
     match decrypt_aps_command_payload_into(
         full_aps_frame,
         aps_hdr_len,
@@ -2059,16 +2098,18 @@ pub fn parse_remove_device_aps(
     if !aps_hdr.security {
         return Err(ApsZclError::SecurityNotEnabled);
     }
-    let (aux, _) = NwkAuxSecHeader::parse(&bytes[hdr_len..])?;
+    let (aux, aux_len) = NwkAuxSecHeader::parse(&bytes[hdr_len..])?;
     if aux.key_type != ZigbeeKeyType::DataKey {
         return Err(ApsZclError::Nwk(NwkError::InvalidKeyType(
             aux.key_type as u8,
         )));
     }
     let mut plaintext = zeroize::Zeroizing::new([0u8; 16]);
-    let (fc, plaintext_len) = decrypt_aps_command_payload_into(
+    let (fc, plaintext_len) = decrypt_aps_command_payload_with_parsed_aux_key_into(
         bytes,
         hdr_len,
+        &aux,
+        aux_len,
         tc_link_key,
         fallback_tc_ieee,
         plaintext.as_mut_slice(),
@@ -2111,9 +2152,10 @@ pub fn build_switch_key_aps(cmd: &SwitchKeyCommand, aps_counter: u8, broadcast: 
     if broadcast {
         hdr.delivery_mode = ApsDeliveryMode::Broadcast;
     }
-    let mut out = hdr.encode();
-    out.extend_from_slice(&cmd.encode());
-    out
+    let mut buf = [0u8; 4];
+    let hdr_len = hdr.encode_into(&mut buf);
+    buf[hdr_len..hdr_len + 2].copy_from_slice(&cmd.encode());
+    buf[..hdr_len + 2].to_vec()
 }
 
 /// Payload of a Zigbee APS `Tunnel-Data` (`0x0E`) command (Zigbee PRO r22 §4.4.9.6),
@@ -3910,22 +3952,16 @@ pub const fn zcl_type_width(data_type: u8) -> Option<usize> {
     match data_type {
         // 0-byte: No data (ZCL r8 Table 2-11)
         0x00 => Some(0),
-        // 1-byte: data8, bool, map8, uint8, int8, enum8
-        0x08 | 0x10 | 0x18 | 0x20 | 0x28 | 0x30 => Some(1),
-        // 2-byte: data16, map16, uint16, int16, enum16, semi-float, clusterId, attribId
-        0x09 | 0x19 | 0x21 | 0x29 | 0x31 | 0x38 | 0xE8 | 0xE9 => Some(2),
-        // 3-byte: data24, map24, uint24, int24
-        0x0A | 0x1A | 0x22 | 0x2A => Some(3),
-        // 4-byte: data32, map32, uint32, int32, single-float, ToD, date, UTCTime, bacOID
-        0x0B | 0x1B | 0x23 | 0x2B | 0x39 | 0xE0 | 0xE1 | 0xE2 | 0xEA => Some(4),
-        // 5-byte: data40, map40, uint40, int40
-        0x0C | 0x1C | 0x24 | 0x2C => Some(5),
-        // 6-byte: data48, map48, uint48, int48
-        0x0D | 0x1D | 0x25 | 0x2D => Some(6),
-        // 7-byte: data56, map56, uint56, int56
-        0x0E | 0x1E | 0x26 | 0x2E => Some(7),
-        // 8-byte: data64, map64, uint64, int64, double-float, EUI64
-        0x0F | 0x1F | 0x27 | 0x2F | 0x3A | 0xF0 => Some(8),
+        // 1..=8-byte regular families: data8..64, map8..64, uint8..64, int8..64
+        0x08..=0x0F | 0x18..=0x1F | 0x20..=0x2F => Some(((data_type & 0x07) + 1) as usize),
+        // 1-byte: bool, enum8
+        0x10 | 0x30 => Some(1),
+        // 2-byte: enum16, semi-float, clusterId, attribId
+        0x31 | 0x38 | 0xE8 | 0xE9 => Some(2),
+        // 4-byte: single-float, ToD, date, UTCTime, bacOID
+        0x39 | 0xE0..=0xE2 | 0xEA => Some(4),
+        // 8-byte: double-float, EUI64
+        0x3A | 0xF0 => Some(8),
         // 16-byte: key128
         0xF1 => Some(16),
         _ => None,
@@ -3949,7 +3985,7 @@ pub fn parse_zcl_configure_reporting(
     if hdr.cmd_id != ZCL_CMD_CONFIGURE_REPORTING {
         return Err(ApsZclError::InvalidCommand(hdr.cmd_id));
     }
-    let mut configs = Vec::new();
+    let mut configs = Vec::with_capacity(((bytes.len() - pos) / 5).min(8));
     while pos < bytes.len() {
         let dir = bytes[pos];
         if dir == 0x01 {
@@ -4236,7 +4272,7 @@ pub fn parse_zcl_read_attributes_response(
     if hdr.cmd_id != ZCL_CMD_READ_ATTRIBUTES_RESPONSE {
         return Err(ApsZclError::InvalidCommand(hdr.cmd_id));
     }
-    let mut records = Vec::new();
+    let mut records = Vec::with_capacity(((bytes.len() - pos) / 3).min(8));
     while pos < bytes.len() {
         if bytes.len() < pos + 3 {
             return Err(ApsZclError::TooShort);
@@ -4472,7 +4508,7 @@ pub fn parse_zcl_report_attributes(
     if hdr.cmd_id != ZCL_CMD_REPORT_ATTRIBUTES {
         return Err(ApsZclError::InvalidCommand(hdr.cmd_id));
     }
-    let mut reports = Vec::new();
+    let mut reports = Vec::with_capacity(((bytes.len() - pos) / 4).min(8));
     while pos < bytes.len() {
         if bytes.len() < pos + 3 {
             return Err(ApsZclError::TooShort);
@@ -4498,27 +4534,12 @@ fn skip_zcl_value_depth(data_type: u8, cur: &[u8], depth: u8) -> Option<&[u8]> {
     if depth > MAX_DEPTH {
         return None;
     }
+    if let Some(width) = zcl_type_width(data_type) {
+        return cur.get(width..);
+    }
     match data_type {
-        // NoData / Unknown (0 bytes)
-        0x00 | 0xFF => Some(cur),
-        // General Data (data8..data64: 1..=8 bytes)
-        0x08..=0x0F => cur.get(usize::from(data_type - 0x08) + 1..),
-        // Boolean (0x10), Enum8 (0x30) (1 byte)
-        0x10 | 0x30 => cur.get(1..),
-        // Bitmap (map8..map64: 1..=8 bytes)
-        0x18..=0x1F => cur.get(usize::from(data_type - 0x18) + 1..),
-        // Unsigned integer (uint8..uint64: 1..=8 bytes)
-        0x20..=0x27 => cur.get(usize::from(data_type - 0x20) + 1..),
-        // Signed integer (int8..int64: 1..=8 bytes)
-        0x28..=0x2F => cur.get(usize::from(data_type - 0x28) + 1..),
-        // Enum16 (0x31), Semi-float (0x38), ClusterId (0xE8), AttrId (0xE9) (2 bytes)
-        0x31 | 0x38 | 0xE8 | 0xE9 => cur.get(2..),
-        // Single-float (0x39), ToD (0xE0), Date (0xE1), UTCTime (0xE2), BACnet OID (0xEA) (4 bytes)
-        0x39 | 0xE0..=0xE2 | 0xEA => cur.get(4..),
-        // Double-float (0x3A), IEEE address (0xF0) (8 bytes)
-        0x3A | 0xF0 => cur.get(8..),
-        // 128-bit security key (0xF1) (16 bytes)
-        0xF1 => cur.get(16..),
+        // Unknown (0 bytes)
+        0xFF => Some(cur),
         // OctetString (0x41) / CharString (0x42): 1-byte length (0xFF => invalid/0 bytes)
         0x41 | 0x42 => {
             let (&len_byte, rest) = cur.split_first()?;
@@ -4545,8 +4566,18 @@ fn skip_zcl_value_depth(data_type: u8, cur: &[u8], depth: u8) -> Option<&[u8]> {
             if count == 0xFFFF {
                 return Some(rest);
             }
-            if matches!(elem_type, 0x00 | 0xFF) {
-                return if depth < MAX_DEPTH { Some(rest) } else { None };
+            if count == 0 {
+                return Some(rest);
+            }
+            if depth >= MAX_DEPTH {
+                return None;
+            }
+            if elem_type == 0xFF {
+                return Some(rest);
+            }
+            if let Some(elem_width) = zcl_type_width(elem_type) {
+                let total = usize::from(count).checked_mul(elem_width)?;
+                return rest.get(total..);
             }
             for _ in 0..count {
                 rest = skip_zcl_value_depth(elem_type, rest, depth + 1)?;

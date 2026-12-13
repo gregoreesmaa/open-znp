@@ -116,40 +116,30 @@ impl ZigbeeHost {
             return;
         }
         self.sorted_export_ieees.clear();
-        self.sorted_export_ieees.extend(
-            self.devices
-                .iter()
-                .filter(|(_, rec)| rec.short_opt().is_some() || rec.link_key.is_some())
-                .map(|(&ieee, _)| ieee),
-        );
-        debug_assert!(self.sorted_export_ieees.windows(2).all(|w| w[0] < w[1]));
         self.sorted_link_key_ieees.clear();
-        self.sorted_link_key_ieees
-            .extend(self.sorted_export_ieees.iter().copied().filter(|ieee| {
-                self.devices
-                    .get(ieee)
-                    .and_then(|rec| rec.link_key.as_ref())
-                    .is_some()
-            }));
         self.sorted_direct_ed_entries.clear();
-        if !self.end_device_children.is_empty() {
-            self.sorted_direct_ed_entries.extend(
-                self.sorted_export_ieees
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ami_idx, &ieee)| {
-                        if !self.end_device_children.contains(&ieee) {
-                            return None;
-                        }
-                        let short_addr = self.devices.get(&ieee)?.short_addr;
-                        if short_addr != COORDINATOR_SHORT_ADDR && short_addr < 0xFFF8 {
-                            Some((short_addr, ami_idx as u16))
-                        } else {
-                            None
-                        }
-                    }),
-            );
+        let has_ed_children = !self.end_device_children.is_empty();
+        for (&ieee, rec) in &self.devices {
+            let has_short = rec.short_opt().is_some();
+            let has_key = rec.link_key.is_some();
+            if !has_short && !has_key {
+                continue;
+            }
+            let ami_idx = self.sorted_export_ieees.len();
+            self.sorted_export_ieees.push(ieee);
+            if has_key {
+                self.sorted_link_key_ieees.push(ieee);
+            }
+            if has_ed_children
+                && rec.short_addr != COORDINATOR_SHORT_ADDR
+                && rec.short_addr < 0xFFF8
+                && self.end_device_children.contains(&ieee)
+            {
+                self.sorted_direct_ed_entries
+                    .push((rec.short_addr, ami_idx as u16));
+            }
         }
+        debug_assert!(self.sorted_export_ieees.windows(2).all(|w| w[0] < w[1]));
         self.export_order_dirty = false;
     }
 
@@ -214,13 +204,17 @@ impl ZigbeeHost {
         let cap_le = (cap_clamped as u16).to_le_bytes();
         let mut cached_slot = usize::MAX;
         let mut cached_rec = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
-        for (i, dst) in out[..take].iter_mut().enumerate() {
-            let pos = offset + i;
-            if pos < 2 {
-                *dst = cap_le[pos];
-            } else {
-                let slot = (pos - 2) / 5;
-                let field = (pos - 2) % 5;
+        let mut pos = offset;
+        let mut out_idx = 0;
+        while pos < 2 && out_idx < take {
+            out[out_idx] = cap_le[pos];
+            pos += 1;
+            out_idx += 1;
+        }
+        if out_idx < take {
+            let mut slot = (pos - 2) / 5;
+            let mut field = (pos - 2) % 5;
+            for dst in &mut out[out_idx..take] {
                 if slot != cached_slot {
                     cached_slot = slot;
                     cached_rec = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
@@ -235,6 +229,11 @@ impl ZigbeeHost {
                     }
                 }
                 *dst = cached_rec[field];
+                field += 1;
+                if field == 5 {
+                    field = 0;
+                    slot += 1;
+                }
             }
         }
         Some(take)
@@ -433,7 +432,6 @@ impl ZigbeeHost {
                         old.zeroize();
                     }
                     rec.link_key = Some(key);
-                    self.invalidate_tclk_cipher_cache(dev.ieee_addr);
                 }
             }
             if dev.is_end_device && has_valid_short {

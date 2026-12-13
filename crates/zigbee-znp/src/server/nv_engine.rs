@@ -14,8 +14,10 @@ use super::{first_channel_from_mask, ZnpServer, MAX_NV_ITEM_LEN};
 impl<N: NvStore> ZnpServer<N> {
     #[inline]
     fn is_virtual_nv_deleted(&self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
-        let key = pack_key(sys_id, item_id, sub_id);
-        self.deleted_virtual_nv.contains(&key)
+        !self.deleted_virtual_nv.is_empty()
+            && self
+                .deleted_virtual_nv
+                .contains(&pack_key(sys_id, item_id, sub_id))
     }
 
     #[inline]
@@ -48,10 +50,11 @@ impl<N: NvStore> ZnpServer<N> {
         item_id: u16,
         sub_id: u16,
     ) -> Option<usize> {
+        let len = nv_default_len(sys_id, item_id, sub_id)?;
         if self.is_virtual_nv_deleted(sys_id, item_id, sub_id) {
             None
         } else {
-            nv_default_len(sys_id, item_id, sub_id)
+            Some(len)
         }
     }
 
@@ -92,7 +95,7 @@ impl<N: NvStore> ZnpServer<N> {
         on_response(MtFrameRef::srsp(MtSubsys::Sys, cmd1, &buf[..total]));
     }
 
-    /// Slow heap-backed path for [`Self::read_nv_slice_into`] when `offset + take` exceeds
+    /// Slow path for [`Self::read_nv_slice_into`] when `offset + take` exceeds
     /// the inline stack buffer.
     #[inline(never)]
     fn read_nv_slice_slow_into(
@@ -104,37 +107,39 @@ impl<N: NvStore> ZnpServer<N> {
         max_len: Option<usize>,
         buf: &mut [u8; 2 + 257],
     ) -> usize {
-        let data_opt = self.nv.get(sys_id, item_id, sub_id).or_else(|| {
-            if !matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
-                return None;
+        if let Some(mut data) = self.nv.get(sys_id, item_id, sub_id) {
+            if offset > data.len() {
+                data.as_mut_slice().zeroize();
+                buf[0] = ZnpStatus::InvalidParam.as_u8();
+                buf[1] = 0;
+                return 2;
             }
-            let def_len = self.nv_default_len_active(sys_id, item_id, sub_id)?;
-            let mut d = vec![0u8; def_len];
-            fill_nv_default(sys_id, item_id, sub_id, &mut d)?;
-            Some(d)
-        });
-        match data_opt {
-            Some(mut data) => {
-                if offset > data.len() {
-                    data.as_mut_slice().zeroize();
+            let avail = &data[offset..];
+            let take = max_len.map_or(avail.len(), |m| m.min(avail.len())).min(248);
+            buf[0] = ZnpStatus::Success.as_u8();
+            buf[1] = take as u8;
+            buf[2..2 + take].copy_from_slice(&avail[..take]);
+            data.as_mut_slice().zeroize();
+            return 2 + take;
+        }
+        if matches!(self.nv.try_len(sys_id, item_id, sub_id), Ok(None)) {
+            if let Some(def_len) = self.nv_default_len_active(sys_id, item_id, sub_id) {
+                if offset > def_len {
                     buf[0] = ZnpStatus::InvalidParam.as_u8();
                     buf[1] = 0;
                     return 2;
                 }
-                let avail = &data[offset..];
-                let take = max_len.map_or(avail.len(), |m| m.min(avail.len())).min(248);
+                let avail_len = def_len - offset;
+                let take = max_len.map_or(avail_len, |m| m.min(avail_len)).min(248);
                 buf[0] = ZnpStatus::Success.as_u8();
                 buf[1] = take as u8;
-                buf[2..2 + take].copy_from_slice(&avail[..take]);
-                data.as_mut_slice().zeroize();
-                2 + take
-            }
-            None => {
-                buf[0] = ZnpStatus::NvOperFailed.as_u8();
-                buf[1] = 0;
-                2
+                fill_nv_default_slice(sys_id, item_id, sub_id, offset, &mut buf[2..2 + take]);
+                return 2 + take;
             }
         }
+        buf[0] = ZnpStatus::NvOperFailed.as_u8();
+        buf[1] = 0;
+        2
     }
 
     /// Read an NV item slice into `buf[2..]` and write the `[status, len]` header
@@ -202,7 +207,10 @@ impl<N: NvStore> ZnpServer<N> {
     ) -> bool {
         if value.len() <= 256 {
             let mut buf = Zeroizing::new([0u8; 257]);
-            if let Some(existing_len) = self.nv.get_into(sys_id, item_id, sub_id, &mut buf[..]) {
+            if let Some(existing_len) =
+                self.nv
+                    .get_into(sys_id, item_id, sub_id, &mut buf[..value.len() + 1])
+            {
                 if existing_len == value.len() && &buf[..existing_len] == value {
                     self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
                     return true;
@@ -229,7 +237,7 @@ impl<N: NvStore> ZnpServer<N> {
         self.set_nv_if_changed(NV_SYS_ID_OSAL, item_id, NV_OSAL_SUB_ID, value)
     }
 
-    #[inline(never)]
+    #[inline]
     pub(super) fn write_nv_slice(
         &mut self,
         sys_id: u8,
@@ -249,6 +257,26 @@ impl<N: NvStore> ZnpServer<N> {
             Ok(len) => len,
             Err(()) => return ZnpStatus::NvOperFailed.as_u8(),
         };
+        self.write_nv_slice_with_len(sys_id, item_id, sub_id, offset, chunk, existing_len)
+    }
+
+    #[inline(never)]
+    pub(super) fn write_nv_slice_with_len(
+        &mut self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        offset: usize,
+        chunk: &[u8],
+        existing_len: Option<usize>,
+    ) -> u8 {
+        let end = match offset.checked_add(chunk.len()) {
+            Some(e) => e,
+            None => return ZnpStatus::InvalidParam.as_u8(),
+        };
+        if end > MAX_NV_ITEM_LEN {
+            return ZnpStatus::NvBadItemLen.as_u8();
+        }
         if end <= 256 {
             let default_len = if existing_len.is_none() {
                 self.nv_default_len_active(sys_id, item_id, sub_id)
@@ -447,6 +475,44 @@ const fn nv_default_len(sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> 
     }
 }
 
+/// Populate `out` with bytes `[offset..offset + out.len()]` of the virtual empty-table
+/// default for `(sys_id, item_id, sub_id)`. Caller guarantees `offset + out.len() <= def_len`.
+fn fill_nv_default_slice(sys_id: u8, item_id: u16, sub_id: u16, offset: usize, out: &mut [u8]) {
+    if out.is_empty() {
+        return;
+    }
+    if sys_id == NV_SYS_ID_OSAL && item_id == NV_APS_LINK_KEY_TABLE && sub_id == NV_OSAL_SUB_ID {
+        const EMPTY_APS_LINK_KEY_ENTRY: [u8; 5] = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
+        let mut cur_off = offset;
+        let mut dst = out;
+        if cur_off == 0 {
+            dst[0] = 64; // 64 entries (u16 LE low byte)
+            dst = &mut dst[1..];
+            cur_off = 1;
+        }
+        if cur_off == 1 && !dst.is_empty() {
+            dst[0] = 0; // u16 LE high byte
+            dst = &mut dst[1..];
+            cur_off = 2;
+        }
+        if !dst.is_empty() {
+            let phase = (cur_off - 2) % 5;
+            if phase != 0 {
+                let lead = (5 - phase).min(dst.len());
+                dst[..lead].copy_from_slice(&EMPTY_APS_LINK_KEY_ENTRY[phase..phase + lead]);
+                dst = &mut dst[lead..];
+            }
+            let (chunks, rem) = dst.as_chunks_mut::<5>();
+            for chunk in chunks {
+                *chunk = EMPTY_APS_LINK_KEY_ENTRY;
+            }
+            rem.copy_from_slice(&EMPTY_APS_LINK_KEY_ENTRY[..rem.len()]);
+        }
+    } else {
+        out.fill(0);
+    }
+}
+
 /// Populate `out` with the virtual empty-table default for `(sys_id, item_id, sub_id)`,
 /// returning the full default byte length if a virtual default exists.
 pub(super) fn fill_nv_default(
@@ -457,21 +523,6 @@ pub(super) fn fill_nv_default(
 ) -> Option<usize> {
     let len = nv_default_len(sys_id, item_id, sub_id)?;
     let n = len.min(out.len());
-    if sys_id == NV_SYS_ID_OSAL && item_id == NV_APS_LINK_KEY_TABLE && sub_id == NV_OSAL_SUB_ID {
-        const EMPTY_APS_LINK_KEY_ENTRY: [u8; 5] = [0xFE, 0xFF, 0xFF, 0xFF, 0x00];
-        if n >= 1 {
-            out[0] = 64; // 64 entries (u16 LE low byte)
-        }
-        if n >= 2 {
-            out[1] = 0; // u16 LE high byte
-        }
-        if n > 2 {
-            for (i, slot) in out[2..n].iter_mut().enumerate() {
-                *slot = EMPTY_APS_LINK_KEY_ENTRY[i % 5];
-            }
-        }
-    } else {
-        out[..n].fill(0);
-    }
+    fill_nv_default_slice(sys_id, item_id, sub_id, 0, &mut out[..n]);
     Some(len)
 }

@@ -474,7 +474,6 @@ pub fn encode_stream_raw_rx_compact(
     encode_stream_raw_rx_inner(psdu, meta, include_ack_sec, out)
 }
 
-#[inline]
 fn encode_stream_raw_rx_inner(
     psdu: &[u8],
     meta: &StreamRawRxMeta,
@@ -484,8 +483,11 @@ fn encode_stream_raw_rx_inner(
     if psdu.len() > u16::MAX as usize {
         return Err(SpinelError::FrameTooLong);
     }
-    let mut err_buf = [0u8; 3];
-    let err_len = encode_uint21(u32::from(meta.rx_error), &mut err_buf)?;
+    let (err_buf, err_len): ([u8; 2], usize) = if meta.rx_error < 0x80 {
+        ([meta.rx_error, 0], 1)
+    } else {
+        ([(meta.rx_error & 0x7F) | 0x80, meta.rx_error >> 7], 2)
+    };
     let ack_sec_len = if include_ack_sec { 7 } else { 0 };
     let overhead = 2 + 1 + 1 + 2 + 2 + STREAM_RAW_RX_STRUCT_LEN + 2 + err_len + ack_sec_len;
     let total = overhead
@@ -502,7 +504,8 @@ fn encode_stream_raw_rx_inner(
     let slen = (STREAM_RAW_RX_STRUCT_LEN as u16).to_le_bytes();
     let ts = meta.timestamp_us.to_le_bytes();
     let vlen = (err_len as u16).to_le_bytes();
-    tail[..18].copy_from_slice(&[
+    let (fixed, after_fixed) = tail.split_at_mut(18);
+    fixed.copy_from_slice(&[
         meta.rssi as u8,
         meta.noise_floor as u8,
         flags[0],
@@ -522,11 +525,12 @@ fn encode_stream_raw_rx_inner(
         vlen[0],
         vlen[1],
     ]);
-    tail[18..18 + err_len].copy_from_slice(&err_buf[..err_len]);
+    let (err_dst, ack_dst) = after_fixed.split_at_mut(err_len);
+    err_dst.copy_from_slice(&err_buf[..err_len]);
     if include_ack_sec {
         let ack_fc = meta.ack_frame_counter.to_le_bytes();
         // OpenThread 1.4 `t(C L)` trailing struct (ack_key_id: u8, ack_frame_counter: u32 LE).
-        tail[18 + err_len..18 + err_len + 7].copy_from_slice(&[
+        ack_dst.copy_from_slice(&[
             5,
             0,
             meta.ack_key_id,
@@ -556,15 +560,17 @@ pub fn decode_stream_raw_rx(data: &[u8]) -> Result<(&[u8], StreamRawRxMeta), Spi
     let noise_floor = m[1] as i8;
     let flags = u16::from_le_bytes([m[2], m[3]]);
     let struct_len = u16::from_le_bytes([m[4], m[5]]) as usize;
-    if struct_len < STREAM_RAW_RX_STRUCT_LEN || after_m.len() < struct_len {
-        return Err(SpinelError::TooShort);
-    }
     let Some((s, after_s)) = after_m.split_at_checked(struct_len) else {
         return Err(SpinelError::TooShort);
     };
-    let channel = s[0];
-    let lqi = s[1];
-    let timestamp_us = u64::from_le_bytes([s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9]]);
+    let Some((s10, _)) = s.split_first_chunk::<STREAM_RAW_RX_STRUCT_LEN>() else {
+        return Err(SpinelError::TooShort);
+    };
+    let channel = s10[0];
+    let lqi = s10[1];
+    let timestamp_us = u64::from_le_bytes([
+        s10[2], s10[3], s10[4], s10[5], s10[6], s10[7], s10[8], s10[9],
+    ]);
     let (rx_error, ack_key_id, ack_frame_counter) =
         if let Some((vlen_bytes, after_vlen)) = after_s.split_first_chunk::<2>() {
             let vlen = u16::from_le_bytes(*vlen_bytes) as usize;
@@ -574,21 +580,16 @@ pub fn decode_stream_raw_rx(data: &[u8]) -> Result<(&[u8], StreamRawRxMeta), Spi
             let (ack_key_id, ack_frame_counter) =
                 if let Some((ack_len_bytes, after_ack_len)) = after_v.split_first_chunk::<2>() {
                     let ack_len = u16::from_le_bytes(*ack_len_bytes) as usize;
-                    if after_ack_len.len() < ack_len {
+                    let Some((ack_slice, _)) = after_ack_len.split_at_checked(ack_len) else {
                         return Err(SpinelError::TooShort);
-                    }
+                    };
                     if ack_len > 0 {
-                        if ack_len < 5 {
+                        let Some((ack5, _)) = ack_slice.split_first_chunk::<5>() else {
                             return Err(SpinelError::TooShort);
-                        }
+                        };
                         (
-                            after_ack_len[0],
-                            u32::from_le_bytes([
-                                after_ack_len[1],
-                                after_ack_len[2],
-                                after_ack_len[3],
-                                after_ack_len[4],
-                            ]),
+                            ack5[0],
+                            u32::from_le_bytes([ack5[1], ack5[2], ack5[3], ack5[4]]),
                         )
                     } else {
                         (0, 0)
@@ -760,18 +761,19 @@ pub fn decode_uint21(data: &[u8]) -> Result<(u32, usize), SpinelError> {
     if b0 < 0x80 {
         return Ok((b0 as u32, 1));
     }
-    let mut val: u32 = (b0 & 0x7F) as u32;
-    for i in 1..3 {
-        let &b = data.get(i).ok_or(SpinelError::TooShort)?;
-        if b == 0 {
-            return Err(SpinelError::InvalidUint21);
-        }
-        val |= ((b & 0x7F) as u32) << (7 * i);
-        if (b & 0x80) == 0 {
-            return Ok((val, i + 1));
-        }
+    let &b1 = data.get(1).ok_or(SpinelError::TooShort)?;
+    if b1 == 0 {
+        return Err(SpinelError::InvalidUint21);
     }
-    Err(SpinelError::InvalidUint21)
+    let val = ((b0 & 0x7F) as u32) | (((b1 & 0x7F) as u32) << 7);
+    if b1 < 0x80 {
+        return Ok((val, 2));
+    }
+    let &b2 = data.get(2).ok_or(SpinelError::TooShort)?;
+    if b2 == 0 || b2 >= 0x80 {
+        return Err(SpinelError::InvalidUint21);
+    }
+    Ok((val | ((b2 as u32) << 14), 3))
 }
 
 /// Decoded Spinel frame (header + command + optional property + payload).
@@ -847,71 +849,139 @@ pub const fn needs_escape(b: u8) -> bool {
     (b.wrapping_sub(HDLC_ESCAPE) < 2) | ((b & 0xFD) == HDLC_XON) | (b == HDLC_VENDOR)
 }
 
+/// Return the index of the first `HDLC_ESCAPE` (`0x7D`) or `HDLC_FLAG` (`0x7E`)
+/// byte in `data`, or `data.len()` if none is present.
+///
+/// Uses 4-byte SWAR probing (`u32::from_le_bytes`) for high throughput on both
+/// 32-bit embedded (ESP32-S3) and 64-bit hosts without `unsafe`.
 #[inline]
-fn write_escaped(b: u8, out: &mut [u8], pos: &mut usize) -> Result<(), SpinelError> {
-    if needs_escape(b) {
-        if out.len() < *pos + 2 {
-            return Err(SpinelError::BufferTooSmall);
+fn find_flag_or_escape(data: &[u8]) -> usize {
+    const LO: u32 = 0x0101_0101;
+    const HI: u32 = 0x8080_8080;
+    const ESC_MASK: u32 = u32::from_le_bytes([HDLC_ESCAPE; 4]);
+    const FLAG_MASK: u32 = u32::from_le_bytes([HDLC_FLAG; 4]);
+
+    let (chunks, rem) = data.as_chunks::<4>();
+    let mut offset = 0;
+    for chunk in chunks {
+        let w = u32::from_le_bytes(*chunk);
+        let d = w ^ ESC_MASK;
+        let f = w ^ FLAG_MASK;
+        let hit = ((d.wrapping_sub(LO) & !d) | (f.wrapping_sub(LO) & !f)) & HI;
+        if hit != 0 {
+            return offset + (hit.trailing_zeros() >> 3) as usize;
         }
-        out[*pos] = HDLC_ESCAPE;
-        out[*pos + 1] = b ^ HDLC_ESCAPE_XOR;
-        *pos += 2;
-    } else {
-        if out.len() < *pos + 1 {
-            return Err(SpinelError::BufferTooSmall);
-        }
-        out[*pos] = b;
-        *pos += 1;
+        offset += 4;
     }
-    Ok(())
+    for (i, &b) in rem.iter().enumerate() {
+        if b.wrapping_sub(HDLC_ESCAPE) < 2 {
+            return offset + i;
+        }
+    }
+    data.len()
+}
+
+/// Return the index of the first byte in `data` requiring HDLC-Lite escaping
+/// (`0x7D`, `0x7E`, `0x11`, `0x13`, `0xF8`), or `data.len()` if none is present.
+#[inline]
+fn find_escape_byte(data: &[u8]) -> usize {
+    const LO: u32 = 0x0101_0101;
+    const HI: u32 = 0x8080_8080;
+    const ESC_MASK: u32 = u32::from_le_bytes([HDLC_ESCAPE; 4]);
+    const FLAG_MASK: u32 = u32::from_le_bytes([HDLC_FLAG; 4]);
+    const XON_AND_MASK: u32 = 0xFDFD_FDFD;
+    const XON_MASK: u32 = u32::from_le_bytes([HDLC_XON; 4]);
+    const VENDOR_MASK: u32 = u32::from_le_bytes([HDLC_VENDOR; 4]);
+
+    let (chunks, rem) = data.as_chunks::<4>();
+    let mut offset = 0;
+    for chunk in chunks {
+        let w = u32::from_le_bytes(*chunk);
+        let d = w ^ ESC_MASK;
+        let f = w ^ FLAG_MASK;
+        let x = (w & XON_AND_MASK) ^ XON_MASK;
+        let v = w ^ VENDOR_MASK;
+        let hit = ((d.wrapping_sub(LO) & !d)
+            | (f.wrapping_sub(LO) & !f)
+            | (x.wrapping_sub(LO) & !x)
+            | (v.wrapping_sub(LO) & !v))
+            & HI;
+        if hit != 0 {
+            return offset + (hit.trailing_zeros() >> 3) as usize;
+        }
+        offset += 4;
+    }
+    for (i, &b) in rem.iter().enumerate() {
+        if needs_escape(b) {
+            return offset + i;
+        }
+    }
+    data.len()
+}
+
+#[inline]
+fn write_escaped(b: u8, out: &mut [u8]) -> Result<&mut [u8], SpinelError> {
+    if needs_escape(b) {
+        let Some((dst, rest)) = out.split_first_chunk_mut::<2>() else {
+            return Err(SpinelError::BufferTooSmall);
+        };
+        dst[0] = HDLC_ESCAPE;
+        dst[1] = b ^ HDLC_ESCAPE_XOR;
+        Ok(rest)
+    } else {
+        let Some((dst, rest)) = out.split_first_mut() else {
+            return Err(SpinelError::BufferTooSmall);
+        };
+        *dst = b;
+        Ok(rest)
+    }
 }
 
 /// Encode `payload` as an HDLC-Lite frame (`0x7E | escaped(payload) | escaped(FCS-16 LE) | 0x7E`).
 pub fn encode_hdlc(payload: &[u8], out: &mut [u8]) -> Result<usize, SpinelError> {
-    if out.len() < 4 {
+    let out_len = out.len();
+    if out_len < 4 {
         return Err(SpinelError::BufferTooSmall);
     }
     let fcs = hdlc_fcs(payload);
 
-    let mut pos = 0;
-    out[pos] = HDLC_FLAG;
-    pos += 1;
+    let Some((flag, mut out_rem)) = out.split_first_mut() else {
+        return Err(SpinelError::BufferTooSmall);
+    };
+    *flag = HDLC_FLAG;
 
     let mut rem = payload;
     while !rem.is_empty() {
-        let run_len = rem
-            .iter()
-            .position(|&b| needs_escape(b))
-            .unwrap_or(rem.len());
+        let run_len = find_escape_byte(rem);
         if run_len > 0 {
-            if out.len() - pos < run_len {
+            let Some((dst, next_out)) = out_rem.split_at_mut_checked(run_len) else {
                 return Err(SpinelError::BufferTooSmall);
-            }
-            out[pos..pos + run_len].copy_from_slice(&rem[..run_len]);
-            pos += run_len;
-            rem = &rem[run_len..];
+            };
+            let (run, after_run) = rem.split_at(run_len);
+            dst.copy_from_slice(run);
+            out_rem = next_out;
+            rem = after_run;
         }
         if let Some((&esc, next)) = rem.split_first() {
-            if out.len() - pos < 2 {
+            let Some((dst, next_out)) = out_rem.split_first_chunk_mut::<2>() else {
                 return Err(SpinelError::BufferTooSmall);
-            }
-            out[pos] = HDLC_ESCAPE;
-            out[pos + 1] = esc ^ HDLC_ESCAPE_XOR;
-            pos += 2;
+            };
+            dst[0] = HDLC_ESCAPE;
+            dst[1] = esc ^ HDLC_ESCAPE_XOR;
+            out_rem = next_out;
             rem = next;
         }
     }
 
     let fcs_bytes = fcs.to_le_bytes();
-    write_escaped(fcs_bytes[0], out, &mut pos)?;
-    write_escaped(fcs_bytes[1], out, &mut pos)?;
+    out_rem = write_escaped(fcs_bytes[0], out_rem)?;
+    out_rem = write_escaped(fcs_bytes[1], out_rem)?;
 
-    if out.len() < pos + 1 {
+    let Some((end_flag, out_rem)) = out_rem.split_first_mut() else {
         return Err(SpinelError::BufferTooSmall);
-    }
-    out[pos] = HDLC_FLAG;
-    pos += 1;
-    Ok(pos)
+    };
+    *end_flag = HDLC_FLAG;
+    Ok(out_len - out_rem.len())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -956,60 +1026,15 @@ impl<const N: usize> HdlcDecoder<N> {
     ///   2-byte FCS) is ready. The returned slice borrows the internal buffer until the
     ///   next `push_byte` call.
     /// - `Some(Err(err))` when a malformed or corrupted frame terminates.
+    #[inline]
     pub fn push_byte(&mut self, b: u8) -> Option<Result<&[u8], SpinelError>> {
-        if b == HDLC_FLAG {
-            let result = match self.state {
-                DecoderState::Idle => None,
-                DecoderState::Overflow => Some(Err(SpinelError::FrameTooLong)),
-                DecoderState::Escape => Some(Err(SpinelError::InvalidEscape)),
-                DecoderState::InFrame => {
-                    if self.len == 0 {
-                        // Back-to-back flag bytes (empty delimiter)
-                        None
-                    } else if self.len < 2 {
-                        Some(Err(SpinelError::TooShort))
-                    } else if self.fcs != HDLC_FCS_GOOD {
-                        Some(Err(SpinelError::InvalidFcs))
-                    } else {
-                        let payload_len = self.len - 2;
-                        Some(Ok(&self.buf[..payload_len]))
-                    }
-                }
-            };
-            // Prepare for next frame (a flag can act as opening flag of the next frame)
-            self.len = 0;
-            self.fcs = HDLC_FCS_INIT;
-            self.state = DecoderState::InFrame;
-            return result;
-        }
-
-        match self.state {
-            DecoderState::Idle => {
-                // Wait for opening flag; also accept implicit start if framing already active
-                if b == HDLC_ESCAPE {
-                    self.state = DecoderState::Escape;
-                } else {
-                    self.state = DecoderState::InFrame;
-                    self.push_data_byte(b);
-                }
-                None
-            }
-            DecoderState::Overflow => None,
-            DecoderState::Escape => {
-                let unescaped = b ^ HDLC_ESCAPE_XOR;
-                self.state = DecoderState::InFrame;
-                self.push_data_byte(unescaped);
-                None
-            }
-            DecoderState::InFrame => {
-                if b == HDLC_ESCAPE {
-                    self.state = DecoderState::Escape;
-                } else {
-                    self.push_data_byte(b);
-                }
-                None
-            }
-        }
+        hdlc_push_byte_inner(
+            &mut self.buf,
+            &mut self.len,
+            &mut self.fcs,
+            &mut self.state,
+            b,
+        )
     }
 
     /// Feed a slice of bytes into the streaming HDLC-Lite decoder using bulk unescaped-run
@@ -1020,84 +1045,167 @@ impl<const N: usize> HdlcDecoder<N> {
     ///   `(consumed, Some(res))` so the caller can process the frame and continue with
     ///   `&data[consumed..]`.
     /// - Returns `(data.len(), None)` when all bytes were consumed without completing a frame.
-    pub fn push_slice(&mut self, data: &[u8]) -> (usize, Option<Result<&[u8], SpinelError>>) {
-        let mut i = 0;
-        let len = data.len();
-
-        while i < len {
-            let b = data[i];
-            if b == HDLC_FLAG {
-                if self.state == DecoderState::Idle
-                    || (self.state == DecoderState::InFrame && self.len == 0)
-                {
-                    self.len = 0;
-                    self.fcs = HDLC_FCS_INIT;
-                    self.state = DecoderState::InFrame;
-                    i += 1;
-                    continue;
-                }
-                return (i + 1, self.push_byte(HDLC_FLAG));
-            }
-
-            match self.state {
-                DecoderState::Overflow => {
-                    let skip = data[i..]
-                        .iter()
-                        .position(|&c| c == HDLC_FLAG)
-                        .unwrap_or(len - i);
-                    i += skip;
-                }
-                DecoderState::Escape => {
-                    let unescaped = b ^ HDLC_ESCAPE_XOR;
-                    self.state = DecoderState::InFrame;
-                    self.push_data_byte(unescaped);
-                    i += 1;
-                }
-                DecoderState::Idle => {
-                    if b == HDLC_ESCAPE {
-                        self.state = DecoderState::Escape;
-                        i += 1;
-                    } else {
-                        self.state = DecoderState::InFrame;
-                    }
-                }
-                DecoderState::InFrame => {
-                    if b == HDLC_ESCAPE {
-                        self.state = DecoderState::Escape;
-                        i += 1;
-                    } else {
-                        let tail = &data[i..];
-                        let run_len = tail
-                            .iter()
-                            .position(|&c| c.wrapping_sub(HDLC_ESCAPE) < 2)
-                            .unwrap_or(tail.len());
-                        let run = &tail[..run_len];
-                        i += run_len;
-                        if run.len() <= N - self.len {
-                            self.buf[self.len..self.len + run.len()].copy_from_slice(run);
-                            self.fcs = crc16_ccitt_update_slice(self.fcs, run);
-                            self.len += run.len();
-                        } else {
-                            self.state = DecoderState::Overflow;
-                        }
-                    }
-                }
-            }
-        }
-
-        (len, None)
-    }
-
     #[inline]
-    fn push_data_byte(&mut self, b: u8) {
-        if self.len < N {
-            self.buf[self.len] = b;
-            self.len += 1;
-            self.fcs = hdlc_fcs_update(self.fcs, b);
-        } else {
-            self.state = DecoderState::Overflow;
+    pub fn push_slice(&mut self, data: &[u8]) -> (usize, Option<Result<&[u8], SpinelError>>) {
+        hdlc_push_slice_inner(
+            &mut self.buf,
+            &mut self.len,
+            &mut self.fcs,
+            &mut self.state,
+            data,
+        )
+    }
+}
+
+#[inline]
+fn hdlc_push_data_byte(
+    buf: &mut [u8],
+    len: &mut usize,
+    fcs: &mut u16,
+    state: &mut DecoderState,
+    b: u8,
+) {
+    if let Some(slot) = buf.get_mut(*len) {
+        *slot = b;
+        *len += 1;
+        *fcs = hdlc_fcs_update(*fcs, b);
+    } else {
+        *state = DecoderState::Overflow;
+    }
+}
+
+fn hdlc_push_byte_inner<'a>(
+    buf: &'a mut [u8],
+    len: &mut usize,
+    fcs: &mut u16,
+    state: &mut DecoderState,
+    b: u8,
+) -> Option<Result<&'a [u8], SpinelError>> {
+    if b == HDLC_FLAG {
+        let result = match *state {
+            DecoderState::Idle => None,
+            DecoderState::Overflow => Some(Err(SpinelError::FrameTooLong)),
+            DecoderState::Escape => Some(Err(SpinelError::InvalidEscape)),
+            DecoderState::InFrame => {
+                if *len == 0 {
+                    // Back-to-back flag bytes (empty delimiter)
+                    None
+                } else if *len < 2 {
+                    Some(Err(SpinelError::TooShort))
+                } else if *fcs != HDLC_FCS_GOOD {
+                    Some(Err(SpinelError::InvalidFcs))
+                } else {
+                    let payload_len = *len - 2;
+                    Some(Ok(&buf[..payload_len]))
+                }
+            }
+        };
+        // Prepare for next frame (a flag can act as opening flag of the next frame)
+        *len = 0;
+        *fcs = HDLC_FCS_INIT;
+        *state = DecoderState::InFrame;
+        return result;
+    }
+
+    match *state {
+        DecoderState::Idle => {
+            // Wait for opening flag; also accept implicit start if framing already active
+            if b == HDLC_ESCAPE {
+                *state = DecoderState::Escape;
+            } else {
+                *state = DecoderState::InFrame;
+                hdlc_push_data_byte(buf, len, fcs, state, b);
+            }
+            None
+        }
+        DecoderState::Overflow => None,
+        DecoderState::Escape => {
+            let unescaped = b ^ HDLC_ESCAPE_XOR;
+            *state = DecoderState::InFrame;
+            hdlc_push_data_byte(buf, len, fcs, state, unescaped);
+            None
+        }
+        DecoderState::InFrame => {
+            if b == HDLC_ESCAPE {
+                *state = DecoderState::Escape;
+            } else {
+                hdlc_push_data_byte(buf, len, fcs, state, b);
+            }
+            None
         }
     }
+}
+
+fn hdlc_push_slice_inner<'a>(
+    buf: &'a mut [u8],
+    len: &mut usize,
+    fcs: &mut u16,
+    state: &mut DecoderState,
+    data: &[u8],
+) -> (usize, Option<Result<&'a [u8], SpinelError>>) {
+    let mut i = 0;
+    let data_len = data.len();
+
+    while i < data_len {
+        let b = data[i];
+        if b == HDLC_FLAG {
+            if *state == DecoderState::Idle || (*state == DecoderState::InFrame && *len == 0) {
+                *len = 0;
+                *fcs = HDLC_FCS_INIT;
+                *state = DecoderState::InFrame;
+                i += 1;
+                continue;
+            }
+            return (i + 1, hdlc_push_byte_inner(buf, len, fcs, state, HDLC_FLAG));
+        }
+
+        match *state {
+            DecoderState::Overflow => {
+                let skip = data[i..]
+                    .iter()
+                    .position(|&c| c == HDLC_FLAG)
+                    .unwrap_or(data_len - i);
+                i += skip;
+            }
+            DecoderState::Escape => {
+                let unescaped = b ^ HDLC_ESCAPE_XOR;
+                *state = DecoderState::InFrame;
+                hdlc_push_data_byte(buf, len, fcs, state, unescaped);
+                i += 1;
+            }
+            DecoderState::Idle => {
+                if b == HDLC_ESCAPE {
+                    *state = DecoderState::Escape;
+                    i += 1;
+                } else {
+                    *state = DecoderState::InFrame;
+                }
+            }
+            DecoderState::InFrame => {
+                if b == HDLC_ESCAPE {
+                    *state = DecoderState::Escape;
+                    i += 1;
+                } else {
+                    let tail = &data[i..];
+                    let run_len = find_flag_or_escape(tail);
+                    let run = &tail[..run_len];
+                    i += run_len;
+                    if let Some(dst) = len
+                        .checked_add(run.len())
+                        .and_then(|end| buf.get_mut(*len..end))
+                    {
+                        dst.copy_from_slice(run);
+                        *fcs = crc16_ccitt_update_slice(*fcs, run);
+                        *len += run.len();
+                    } else {
+                        *state = DecoderState::Overflow;
+                    }
+                }
+            }
+        }
+    }
+
+    (data_len, None)
 }
 
 impl<const N: usize> Default for HdlcDecoder<N> {
@@ -2019,5 +2127,59 @@ mod tests {
             decode_stream_raw_rx(&bad_v[..base_end + 5]),
             Err(SpinelError::InvalidUint21)
         );
+    }
+
+    #[test]
+    fn swar_scanners_match_scalar_reference_exhaustively() {
+        // Every byte value 0..=255 at every position in buffers of length 1..=11.
+        for len in 0..=11 {
+            let mut buf = [0xAAu8; 11];
+            let s = &buf[..len];
+            assert_eq!(find_flag_or_escape(s), len);
+            assert_eq!(find_escape_byte(s), len);
+
+            for pos in 0..len {
+                for b in 0u8..=255 {
+                    buf[..len].fill(0x55);
+                    buf[pos] = b;
+                    let slice = &buf[..len];
+                    let expected_fe = slice
+                        .iter()
+                        .position(|&c| c == HDLC_ESCAPE || c == HDLC_FLAG)
+                        .unwrap_or(len);
+                    let expected_esc = slice.iter().position(|&c| needs_escape(c)).unwrap_or(len);
+                    assert_eq!(
+                        find_flag_or_escape(slice),
+                        expected_fe,
+                        "find_flag_or_escape mismatch len={len} pos={pos} b={b:#x}"
+                    );
+                    assert_eq!(
+                        find_escape_byte(slice),
+                        expected_esc,
+                        "find_escape_byte mismatch len={len} pos={pos} b={b:#x}"
+                    );
+                }
+            }
+        }
+
+        // Borrow-inducing neighbor pairs across 4-byte word boundaries.
+        let tricky = [
+            0x00, 0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7C, 0x7D, 0x7E, 0x7F, 0x80, 0xF7, 0xF8,
+            0xF9, 0xFF,
+        ];
+        for &a in &tricky {
+            for &b in &tricky {
+                for &c in &tricky {
+                    let word = [a, b, c, 0x00];
+                    let expected_fe = word
+                        .iter()
+                        .position(|&x| x == HDLC_ESCAPE || x == HDLC_FLAG)
+                        .unwrap_or(4);
+                    let expected_esc = word.iter().position(|&x| needs_escape(x)).unwrap_or(4);
+                    assert_eq!(find_flag_or_escape(&word), expected_fe);
+                    assert_eq!(find_escape_byte(&word), expected_esc);
+                }
+            }
+        }
     }
 }

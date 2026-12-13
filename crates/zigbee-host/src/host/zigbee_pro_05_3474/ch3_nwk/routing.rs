@@ -6,7 +6,7 @@ use ieee802154_core::frame::Addr;
 
 use crate::host::{HostError, ZigbeeHost, COORDINATOR_SHORT_ADDR, MAC_ASSOC_STATUS_SUCCESS};
 use crate::nwk::{
-    build_link_status_cmd, build_mtorr_cmd, build_rejoin_response_cmd, build_route_reply_cmd,
+    build_link_status_cmd, build_mtorr_cmd, build_rejoin_response_cmd, build_route_reply_cmd_into,
     build_route_request_cmd, find_link_status_entry_for_addr, parse_network_status_cmd,
     parse_route_record_cmd_into, parse_route_reply_cmd, parse_route_request_cmd, DeviceType,
     LinkStatusEntry, NeighborEntry, NwkHeader, RejoinResponseCmd, RouteReplyCmd, RouteRequestCmd,
@@ -312,23 +312,26 @@ impl ZigbeeHost {
         for short_addr in evicted {
             self.neighbor_link_costs.remove(&short_addr);
             self.source_routes.invalidate_addr(short_addr);
-            for pending in &mut self.pending_passive_acks {
-                pending.expected_relayers.retain(|&a| a != short_addr);
+            if !self.pending_passive_acks.is_empty() {
+                self.pending_passive_acks.retain_mut(|pending| {
+                    pending.expected_relayers.retain(|&a| a != short_addr);
+                    !pending.expected_relayers.is_empty()
+                });
             }
-            self.pending_passive_acks
-                .retain(|p| !p.expected_relayers.is_empty());
             for relay in &mut self.delayed_broadcast_relays {
                 relay.expected_relayers.retain(|&a| a != short_addr);
             }
         }
-        for nb in self.neighbors.iter() {
-            if nb.device_type == DeviceType::Router
-                && nb.age > LINK_STATUS_MAX_MISSED
-                && nb.outgoing_cost == 0
-            {
-                if let Some(costs) = self.neighbor_link_costs.get_mut(&nb.short_addr) {
-                    costs.0 = 0;
-                    costs.1 = 0;
+        if !self.neighbor_link_costs.is_empty() {
+            for nb in self.neighbors.iter() {
+                if nb.device_type == DeviceType::Router
+                    && nb.age > LINK_STATUS_MAX_MISSED
+                    && nb.outgoing_cost == 0
+                {
+                    if let Some(costs) = self.neighbor_link_costs.get_mut(&nb.short_addr) {
+                        costs.0 = 0;
+                        costs.1 = 0;
+                    }
                 }
             }
         }
@@ -753,7 +756,8 @@ impl ZigbeeHost {
                     originator_ieee,
                     responder_ieee: Some(responder_ieee_val),
                 };
-                let reply_bytes = build_route_reply_cmd(&reply);
+                let mut reply_buf = [0u8; 24];
+                let reply_len = build_route_reply_cmd_into(&reply, &mut reply_buf);
                 let dst_ieee = self
                     .short_to_ieee
                     .get(&mac_dst)
@@ -765,7 +769,7 @@ impl ZigbeeHost {
                     dst_ieee,
                     Some(self.config.ext_addr),
                     30,
-                    &reply_bytes,
+                    &reply_buf[..reply_len],
                 ) {
                     self.route_reply_window_count = self.route_reply_window_count.saturating_add(1);
                     self.enqueue_reply_spinel(mac_dst, frame, now_us);

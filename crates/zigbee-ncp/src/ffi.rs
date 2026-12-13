@@ -95,7 +95,41 @@ impl FfiNvCache {
     }
 
     fn insert(&mut self, key: u64, entry: CacheEntry) {
-        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CACHE_ENTRIES {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = entry;
+            return;
+        }
+        self.evict_if_full();
+        self.entries.insert(key, entry);
+    }
+
+    fn insert_slice(&mut self, key: u64, value: &[u8]) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            match slot {
+                CacheEntry::Present(existing) => {
+                    if existing.len() == value.len() {
+                        existing.copy_from_slice(value);
+                    } else {
+                        existing.as_mut_slice().zeroize();
+                        existing.clear();
+                        existing.extend_from_slice(value);
+                    }
+                }
+                CacheEntry::Missing => {
+                    *slot = CacheEntry::Present(value.to_vec());
+                }
+            }
+            return;
+        }
+        self.evict_if_full();
+        self.entries
+            .insert(key, CacheEntry::Present(value.to_vec()));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn evict_if_full(&mut self) {
+        if self.entries.len() >= MAX_CACHE_ENTRIES {
             let evict_key = self
                 .entries
                 .iter()
@@ -105,7 +139,6 @@ impl FfiNvCache {
                 self.entries.remove(&k);
             }
         }
-        self.entries.insert(key, entry);
     }
 }
 
@@ -289,9 +322,7 @@ impl NvStore for FfiNvStore {
         let n_usize = n as usize;
         if n_usize < out.len() {
             if n_usize <= MAX_CACHED_ITEM_BYTES {
-                self.cache
-                    .borrow_mut()
-                    .insert(key, CacheEntry::Present(out[..n_usize].to_vec()));
+                self.cache.borrow_mut().insert_slice(key, &out[..n_usize]);
             }
             return Some(n_usize);
         }
@@ -302,9 +333,7 @@ impl NvStore for FfiNvStore {
                 let full_usize = full as usize;
                 if full_usize == n_usize && n_usize <= out.len() && n_usize <= MAX_CACHED_ITEM_BYTES
                 {
-                    self.cache
-                        .borrow_mut()
-                        .insert(key, CacheEntry::Present(out[..n_usize].to_vec()));
+                    self.cache.borrow_mut().insert_slice(key, &out[..n_usize]);
                 }
                 return Some(full_usize.max(n_usize));
             }
@@ -325,7 +354,8 @@ impl NvStore for FfiNvStore {
             return false;
         };
         let key = pack_key(sys_id, item_id, sub_id);
-        if let Some(CacheEntry::Present(cached)) = self.cache.borrow().entries.get(&key) {
+        let cache = self.cache.get_mut();
+        if let Some(CacheEntry::Present(cached)) = cache.entries.get(&key) {
             if cached.as_slice() == value {
                 return true;
             }
@@ -343,15 +373,13 @@ impl NvStore for FfiNvStore {
         };
         if rc == 0 {
             if value.len() <= MAX_CACHED_ITEM_BYTES {
-                self.cache
-                    .borrow_mut()
-                    .insert(key, CacheEntry::Present(value.to_vec()));
+                cache.insert_slice(key, value);
             } else {
-                self.cache.borrow_mut().entries.remove(&key);
+                cache.entries.remove(&key);
             }
             true
         } else {
-            self.cache.borrow_mut().entries.remove(&key);
+            cache.entries.remove(&key);
             false
         }
     }
@@ -362,19 +390,17 @@ impl NvStore for FfiNvStore {
             return mem.delete(sys_id, item_id, sub_id);
         }
         let key = pack_key(sys_id, item_id, sub_id);
-        if matches!(
-            self.cache.borrow().entries.get(&key),
-            Some(CacheEntry::Missing)
-        ) {
+        let cache = self.cache.get_mut();
+        if matches!(cache.entries.get(&key), Some(CacheEntry::Missing)) {
             return false;
         }
         if let Some(del_fn) = self.vtable.del {
             // SAFETY: Caller guarantees `vtable.del` and `vtable.ctx` are valid.
             let rc = unsafe { del_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
             if rc >= 0 {
-                self.cache.borrow_mut().insert(key, CacheEntry::Missing);
+                cache.insert(key, CacheEntry::Missing);
             } else {
-                self.cache.borrow_mut().entries.remove(&key);
+                cache.entries.remove(&key);
             }
             rc > 0
         } else {
@@ -435,14 +461,9 @@ impl NvStore for FfiNvStore {
                 let n_usize = n as usize;
                 let written = n_usize.min(buf.len());
                 if n_usize < buf.len() && written <= MAX_CACHED_ITEM_BYTES {
-                    let exact = buf[..written].to_vec();
-                    buf.zeroize();
-                    self.cache
-                        .borrow_mut()
-                        .insert(key, CacheEntry::Present(exact));
-                } else {
-                    buf.zeroize();
+                    self.cache.borrow_mut().insert_slice(key, &buf[..written]);
                 }
+                buf.zeroize();
                 Ok(Some(written))
             } else {
                 buf.zeroize();
@@ -463,23 +484,25 @@ pub struct ZigbeeNcpHandle {
 
 impl ZigbeeNcpHandle {
     fn flush_outputs(&mut self) {
-        let znp_cb = self.znp_tx_cb;
-        let znp_ctx = self.znp_tx_ctx;
-        self.ncp.drain_znp_tx_with(|frame| {
-            if let Some(cb) = znp_cb {
+        if let Some(cb) = self.znp_tx_cb {
+            let ctx = self.znp_tx_ctx;
+            self.ncp.drain_znp_tx_with(|frame| {
                 // SAFETY: `frame` is valid for `frame.len()` bytes during callback.
-                unsafe { cb(frame.as_ptr(), frame.len(), znp_ctx) };
-            }
-        });
+                unsafe { cb(frame.as_ptr(), frame.len(), ctx) };
+            });
+        } else {
+            self.ncp.drain_znp_tx_with(|_| {});
+        }
 
-        let spinel_cb = self.spinel_tx_cb;
-        let spinel_ctx = self.spinel_tx_ctx;
-        self.ncp.drain_spinel_tx_with(|frame| {
-            if let Some(cb) = spinel_cb {
+        if let Some(cb) = self.spinel_tx_cb {
+            let ctx = self.spinel_tx_ctx;
+            self.ncp.drain_spinel_tx_with(|frame| {
                 // SAFETY: `frame` is valid for `frame.len()` bytes during callback.
-                unsafe { cb(frame.as_ptr(), frame.len(), spinel_ctx) };
-            }
-        });
+                unsafe { cb(frame.as_ptr(), frame.len(), ctx) };
+            });
+        } else {
+            self.ncp.drain_spinel_tx_with(|_| {});
+        }
     }
 }
 

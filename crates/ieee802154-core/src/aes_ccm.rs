@@ -389,7 +389,7 @@ fn cbc_absorb_two_aad<C: Aes128BlockCipher>(
     let mut pos = 2usize;
 
     for mut data in [aad1, aad2] {
-        while !data.is_empty() {
+        if pos > 0 && !data.is_empty() {
             let take = (16 - pos).min(data.len());
             xor_into(cbc, pos, &data[..take]);
             pos += take;
@@ -397,6 +397,17 @@ fn cbc_absorb_two_aad<C: Aes128BlockCipher>(
             if pos == 16 {
                 cipher.encrypt_block(cbc);
                 pos = 0;
+            }
+        }
+        if pos == 0 {
+            let (chunks, rem) = data.as_chunks::<16>();
+            for chunk in chunks {
+                xor_block_u32(cbc, chunk);
+                cipher.encrypt_block(cbc);
+            }
+            if !rem.is_empty() {
+                xor_into(cbc, 0, rem);
+                pos = rem.len();
             }
         }
     }
@@ -564,10 +575,10 @@ pub fn ccm_star_encrypt_with_backend<C: Aes128BlockCipher>(
             cipher.encrypt_two_blocks(&mut cbc, &mut ks);
             counter = counter.wrapping_add(1);
         }
-        for (i, b) in rem.iter_mut().enumerate() {
+        for ((b, c), &k) in rem.iter_mut().zip(cbc.iter_mut()).zip(ks.iter()) {
             let pt = *b;
-            cbc[i] ^= pt;
-            *b = pt ^ ks[i];
+            *c ^= pt;
+            *b = pt ^ k;
         }
         cipher.encrypt_block(&mut cbc);
         write_mic(&cbc, &s0, mic_len, mic_out);
@@ -694,9 +705,9 @@ pub fn ccm_star_decrypt_with_backend<C: Aes128BlockCipher>(
             cipher.encrypt_two_blocks(&mut cbc, &mut ks);
             counter = counter.wrapping_add(1);
         }
-        for (i, b) in rem.iter_mut().enumerate() {
-            let pt = *b ^ ks[i];
-            cbc[i] ^= pt;
+        for ((b, c), &k) in rem.iter_mut().zip(cbc.iter_mut()).zip(ks.iter()) {
+            let pt = *b ^ k;
+            *c ^= pt;
             *b = pt;
         }
         cipher.encrypt_block(&mut cbc);

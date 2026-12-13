@@ -293,9 +293,7 @@ impl MtFrame {
         if payload_len > MAX_PAYLOAD_LEN {
             return Err(FrameError::PayloadTooLong(payload_len));
         }
-        let mut buf = alloc::vec![0u8; payload_len + MIN_FRAME_LEN];
-        self.encode_into(&mut buf)?;
-        Ok(buf)
+        Ok(encode_frame_vec(self.cmd0(), self.cmd1, &self.payload))
     }
 
     /// Infallible wire encoding into a freshly allocated `Vec<u8>`.
@@ -304,17 +302,21 @@ impl MtFrame {
     /// [`MAX_PAYLOAD_LEN`] bytes so this method never panics.
     pub fn encode(&self) -> Vec<u8> {
         let payload_len = self.payload.len().min(MAX_PAYLOAD_LEN);
-        let payload = &self.payload[..payload_len];
-        let len_u8 = payload_len as u8;
-        let cmd0 = self.cmd0();
-        let fcs = xor_bytes(len_u8 ^ cmd0 ^ self.cmd1, payload);
-
-        let mut buf = Vec::with_capacity(payload_len + MIN_FRAME_LEN);
-        buf.extend_from_slice(&[SOF, len_u8, cmd0, self.cmd1]);
-        buf.extend_from_slice(payload);
-        buf.push(fcs);
-        buf
+        encode_frame_vec(self.cmd0(), self.cmd1, &self.payload[..payload_len])
     }
+}
+
+/// Allocate and wire-encode a frame whose `payload.len() <= MAX_PAYLOAD_LEN`
+/// in a single pass without redundant zero-initialization.
+fn encode_frame_vec(cmd0: u8, cmd1: u8, payload: &[u8]) -> Vec<u8> {
+    let len_u8 = payload.len() as u8;
+    let fcs = xor_bytes(len_u8 ^ cmd0 ^ cmd1, payload);
+
+    let mut buf = Vec::with_capacity(payload.len() + MIN_FRAME_LEN);
+    buf.extend_from_slice(&[SOF, len_u8, cmd0, cmd1]);
+    buf.extend_from_slice(payload);
+    buf.push(fcs);
+    buf
 }
 
 /// Word-wide XOR fold over `bytes`, starting from `acc`.
@@ -415,6 +417,7 @@ impl MtFrameDecoder {
     ///
     /// Preserves the internal payload buffer capacity across frames so steady-state
     /// decoding performs zero heap allocations.
+    #[inline]
     pub fn feed_with<F: FnMut(MtFrameRef<'_>)>(&mut self, bytes: &[u8], mut on_frame: F) {
         self.feed_slice_with(bytes, &mut on_frame);
     }
@@ -437,7 +440,7 @@ impl MtFrameDecoder {
         frames
     }
 
-    fn feed_slice_with<F: FnMut(MtFrameRef<'_>)>(&mut self, mut rem: &[u8], on_frame: &mut F) {
+    fn feed_slice_with(&mut self, mut rem: &[u8], on_frame: &mut dyn FnMut(MtFrameRef<'_>)) {
         while !rem.is_empty() {
             match self.state {
                 DecoderState::WaitSof => {
@@ -472,7 +475,7 @@ impl MtFrameDecoder {
 
     #[cold]
     #[inline(never)]
-    fn resync_and_replay<F: FnMut(MtFrameRef<'_>)>(&mut self, trigger_byte: u8, on_frame: &mut F) {
+    fn resync_and_replay(&mut self, trigger_byte: u8, on_frame: &mut dyn FnMut(MtFrameRef<'_>)) {
         let mut replay_buf = [0u8; MAX_FRAME_LEN];
         let len = self.fill_resync_buffer(trigger_byte, &mut replay_buf);
         self.reset();
@@ -525,10 +528,10 @@ impl MtFrameDecoder {
 
     /// Process a single non-bulk byte. Returns `Some(reconstructed_len)` when a
     /// resynchronization replay is required from the buffered bytes since `SOF`.
-    fn feed_byte_step<F: FnMut(MtFrameRef<'_>)>(
+    fn feed_byte_step(
         &mut self,
         byte: u8,
-        on_frame: &mut F,
+        on_frame: &mut dyn FnMut(MtFrameRef<'_>),
     ) -> Option<usize> {
         match self.state {
             DecoderState::WaitSof | DecoderState::ReadPayload => None,

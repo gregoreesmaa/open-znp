@@ -53,15 +53,31 @@ pub const MAX_SNAPSHOT_GP_KEYS: usize = 32;
 /// Maximum number of Green Power replay counter entries decoded from a [`CoordinatorSnapshot`].
 pub const MAX_SNAPSHOT_GP_REPLAY: usize = 32;
 
+/// 16-entry nibble lookup table for IEEE 802.3 CRC-32 (`0xEDB88320`, 64 B flash, 0 B SRAM).
+const CRC32_NIBBLE_TABLE: [u32; 16] = {
+    let mut table = [0u32; 16];
+    let mut i = 0;
+    while i < 16 {
+        let mut crc = i as u32;
+        let mut j = 0;
+        while j < 4 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            j += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
 /// Compute IEEE 802.3 CRC-32 (`0xEDB88320` reflected polynomial).
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+        crc = (crc >> 4) ^ CRC32_NIBBLE_TABLE[(crc & 0x0F) as usize];
+        crc = (crc >> 4) ^ CRC32_NIBBLE_TABLE[(crc & 0x0F) as usize];
     }
     !crc
 }
@@ -464,6 +480,14 @@ fn write_tlv(out: &mut [u8], pos: &mut usize, tag: u8, value: &[u8]) {
 /// [`NvError::BufferTooSmall`] without partial writes if `out.len() < needed`.
 pub fn encode_snapshot_into(snap: &CoordinatorSnapshot, out: &mut [u8]) -> Result<usize, NvError> {
     let needed = snapshot_encoded_len(snap);
+    encode_snapshot_into_precomputed(snap, needed, out)
+}
+
+fn encode_snapshot_into_precomputed(
+    snap: &CoordinatorSnapshot,
+    needed: usize,
+    out: &mut [u8],
+) -> Result<usize, NvError> {
     if out.len() < needed {
         return Err(NvError::BufferTooSmall {
             needed,
@@ -606,9 +630,7 @@ pub fn encode_snapshot_into(snap: &CoordinatorSnapshot, out: &mut [u8]) -> Resul
 pub fn encode_snapshot(snap: &CoordinatorSnapshot) -> Vec<u8> {
     let needed = snapshot_encoded_len(snap);
     let mut out = vec![0u8; needed];
-    let Ok(written) = encode_snapshot_into(snap, &mut out) else {
-        panic!("exact pre-computed snapshot buffer");
-    };
+    let written = encode_snapshot_into_precomputed(snap, needed, &mut out).unwrap_or(0);
     out.truncate(written);
     out
 }
@@ -646,18 +668,24 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
     let mut outgoing_nwk_fc: Option<u32> = None;
     let mut tc_link_key: Option<Zeroizing<[u8; 16]>> = None;
     let mut outgoing_aps_fc: Option<u32> = None;
-    // Pre-scan TLV headers to count device & GP key entries so neither Vec reallocates
+    // Pre-scan TLV headers to validate framing + trailing CRC-32 and count device & GP entries
+    // before allocating so corrupt blobs allocate 0 bytes and neither Vec reallocates
     // (which would copy unzeroized keys into freed heap buffers).
     let mut est_devs = 0usize;
     let mut est_gp_keys = 0usize;
     let mut est_gp_replay = 0usize;
+    let mut saw_crc32 = false;
     let mut scan = SNAPSHOT_HEADER_LEN;
-    while scan + TLV_HEADER_LEN <= end {
+    while scan < end {
+        let tlv_start = scan;
+        if end - scan < TLV_HEADER_LEN {
+            return Err(NvError::BackendError);
+        }
         let tag = bytes[scan];
         let len = u16::from_le_bytes([bytes[scan + 1], bytes[scan + 2]]) as usize;
         scan += TLV_HEADER_LEN;
         if end - scan < len {
-            break;
+            return Err(NvError::BackendError);
         }
         if tag == TAG_DEVICE_ENTRY && len >= 19 && est_devs < MAX_SNAPSHOT_DEVICES {
             est_devs += 1;
@@ -665,17 +693,29 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
             est_gp_keys += 1;
         } else if tag == TAG_GP_REPLAY && est_gp_replay < MAX_SNAPSHOT_GP_REPLAY {
             est_gp_replay += 1;
+        } else if tag == TAG_CRC32 {
+            if len != 4 || saw_crc32 || scan + len != end {
+                return Err(NvError::BackendError);
+            }
+            let val = &bytes[scan..scan + 4];
+            let stored_crc = u32::from_le_bytes([val[0], val[1], val[2], val[3]]);
+            let computed_crc = crc32_ieee(&bytes[..tlv_start]);
+            if stored_crc != computed_crc {
+                return Err(NvError::BackendError);
+            }
+            saw_crc32 = true;
         }
         scan += len;
+    }
+    if version >= 2 && !saw_crc32 {
+        return Err(NvError::BackendError);
     }
     let mut devices = Vec::with_capacity(est_devs);
     let mut gp_keys = Vec::with_capacity(est_gp_keys);
     let mut gp_replay = Vec::with_capacity(est_gp_replay);
 
     let mut pos = SNAPSHOT_HEADER_LEN;
-    let mut saw_crc32 = false;
     while pos < end {
-        let tlv_start = pos;
         if end - pos < TLV_HEADER_LEN {
             return Err(NvError::BackendError);
         }
@@ -839,15 +879,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
                 }
             }
             TAG_CRC32 if len == 4 => {
-                if saw_crc32 || pos != end {
-                    return Err(NvError::BackendError);
-                }
-                let stored_crc = u32::from_le_bytes([val[0], val[1], val[2], val[3]]);
-                let computed_crc = crc32_ieee(&bytes[..tlv_start]);
-                if stored_crc != computed_crc {
-                    return Err(NvError::BackendError);
-                }
-                saw_crc32 = true;
+                // Already validated in pre-scan before allocation.
             }
             // Reject known scalar/fixed-size tags with wrong lengths; skip unknown future tags.
             TAG_PAN_ID | TAG_EXTENDED_PAN_ID | TAG_EXT_ADDR | TAG_CHANNEL | TAG_NWK_UPDATE_ID
@@ -857,9 +889,6 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
             }
             _ => {}
         }
-    }
-    if version >= 2 && !saw_crc32 {
-        return Err(NvError::BackendError);
     }
 
     let pan_id = pan_id.ok_or(NvError::BackendError)?;

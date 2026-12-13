@@ -100,25 +100,7 @@ impl<N: NvStore> ZnpServer<N> {
                 Ok(req) => {
                     let idx = usize::from(req.number);
                     let rsp = if let Some(&short_addr) = self.assoc_devices.get(idx) {
-                        let tel = lookup_assoc(short_addr).unwrap_or_default();
-                        UtilAssocFindDeviceRsp {
-                            short_addr,
-                            addr_idx: idx as u16,
-                            node_relation: self
-                                .assoc_relations
-                                .get(&short_addr)
-                                .copied()
-                                .unwrap_or(0x02),
-                            age: tel.age,
-                            tx_cost: tel.tx_cost,
-                            rx_lqi: tel.rx_lqi,
-                            in_key_seq_num: tel.in_key_seq_num,
-                            in_frm_cntr: tel.in_frm_cntr,
-                            device_timeout: tel.device_timeout,
-                            timeout_counter: tel.timeout_counter,
-                            keepalive_rcv: tel.keepalive_rcv,
-                            ..UtilAssocFindDeviceRsp::not_found()
-                        }
+                        self.build_assoc_device_rsp(short_addr, idx as u16, lookup_assoc)
                     } else {
                         UtilAssocFindDeviceRsp::not_found()
                     };
@@ -160,25 +142,11 @@ impl<N: NvStore> ZnpServer<N> {
                     };
                     if let Some(s) = short {
                         if let Some(idx) = self.assoc_devices.iter().position(|&a| a == s) {
-                            let tel = lookup_assoc(s).unwrap_or_default();
-                            UtilAssocFindDeviceRsp {
-                                short_addr: s,
-                                addr_idx: u16::try_from(idx).unwrap_or(u16::MAX),
-                                node_relation: self
-                                    .assoc_relations
-                                    .get(&s)
-                                    .copied()
-                                    .unwrap_or(0x02),
-                                age: tel.age,
-                                tx_cost: tel.tx_cost,
-                                rx_lqi: tel.rx_lqi,
-                                in_key_seq_num: tel.in_key_seq_num,
-                                in_frm_cntr: tel.in_frm_cntr,
-                                device_timeout: tel.device_timeout,
-                                timeout_counter: tel.timeout_counter,
-                                keepalive_rcv: tel.keepalive_rcv,
-                                ..UtilAssocFindDeviceRsp::not_found()
-                            }
+                            self.build_assoc_device_rsp(
+                                s,
+                                u16::try_from(idx).unwrap_or(u16::MAX),
+                                lookup_assoc,
+                            )
                         } else {
                             UtilAssocFindDeviceRsp::not_found()
                         }
@@ -231,6 +199,29 @@ impl<N: NvStore> ZnpServer<N> {
                     emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response);
                 }
             }
+        }
+    }
+
+    fn build_assoc_device_rsp(
+        &self,
+        short_addr: u16,
+        addr_idx: u16,
+        lookup_assoc: &dyn Fn(u16) -> Option<AssocDeviceTelemetry>,
+    ) -> UtilAssocFindDeviceRsp {
+        let tel = lookup_assoc(short_addr).unwrap_or_default();
+        UtilAssocFindDeviceRsp {
+            short_addr,
+            addr_idx,
+            node_relation: self.assoc_relation_get(short_addr).unwrap_or(0x02),
+            age: tel.age,
+            tx_cost: tel.tx_cost,
+            rx_lqi: tel.rx_lqi,
+            in_key_seq_num: tel.in_key_seq_num,
+            in_frm_cntr: tel.in_frm_cntr,
+            device_timeout: tel.device_timeout,
+            timeout_counter: tel.timeout_counter,
+            keepalive_rcv: tel.keepalive_rcv,
+            ..UtilAssocFindDeviceRsp::not_found()
         }
     }
 

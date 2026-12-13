@@ -105,37 +105,36 @@ impl<N: NvStore> ZigbeeNcp<N> {
             return Err(HostError::WrongIid(sp.header.iid));
         }
 
-        // Unsolicited MG24 reset notification (SPINEL_STATUS_RESET_* = 112..=120) or
-        // Spinel TX completion status (`LL9-1` / `LL10-3` / `LL11-5`).
-        if sp.cmd == SpinelCmd::PropValueIs && sp.prop == Some(SpinelProp::LastStatus) {
-            if let Ok((status, _)) = decode_uint21(sp.payload) {
-                if (SPINEL_STATUS_RESET_MIN..=SPINEL_STATUS_RESET_MAX).contains(&status) {
-                    self.emit_radio_recovery_frames();
-                    return Ok(Some(HostEvent::SpinelControl {
-                        cmd: sp.cmd,
-                        prop: sp.prop,
-                    }));
-                }
-                if sp.header.tid != 0
-                    && (!self.use_ot_stream_raw_meta
-                        || sp.payload.len() >= 3
-                        || status != SPINEL_STATUS_OK)
-                {
-                    self.handle_spinel_tx_status(sp.header.tid, status, now_us);
-                }
-            }
-        }
-
-        // LL9-4: Update ZnpServer's cached TX power when MG24 reports its clamped dBm value.
-        if sp.cmd == SpinelCmd::PropValueIs && sp.prop == Some(SpinelProp::PhyTxPower) {
-            if let Some(&raw_dbm) = sp.payload.first() {
-                let dbm = raw_dbm as i8;
-                self.tx_power_dbm = Some(dbm);
-                self.server.set_tx_power(dbm);
-            }
-        }
-
+        // Fast-path StreamRaw RX (majority of radio traffic); handle control properties
+        // (unsolicited MG24 reset, Spinel TX completion status, clamped TX power) out-of-line.
         if sp.prop != Some(SpinelProp::StreamRaw) {
+            if sp.cmd == SpinelCmd::PropValueIs {
+                if sp.prop == Some(SpinelProp::LastStatus) {
+                    if let Ok((status, _)) = decode_uint21(sp.payload) {
+                        if (SPINEL_STATUS_RESET_MIN..=SPINEL_STATUS_RESET_MAX).contains(&status) {
+                            self.emit_radio_recovery_frames();
+                            return Ok(Some(HostEvent::SpinelControl {
+                                cmd: sp.cmd,
+                                prop: sp.prop,
+                            }));
+                        }
+                        if sp.header.tid != 0
+                            && (!self.use_ot_stream_raw_meta
+                                || sp.payload.len() >= 3
+                                || status != SPINEL_STATUS_OK)
+                        {
+                            self.handle_spinel_tx_status(sp.header.tid, status, now_us);
+                        }
+                    }
+                } else if sp.prop == Some(SpinelProp::PhyTxPower) {
+                    // LL9-4: Update ZnpServer's cached TX power when MG24 reports its clamped dBm value.
+                    if let Some(&raw_dbm) = sp.payload.first() {
+                        let dbm = raw_dbm as i8;
+                        self.tx_power_dbm = Some(dbm);
+                        self.server.set_tx_power(dbm);
+                    }
+                }
+            }
             return Ok(Some(HostEvent::SpinelControl {
                 cmd: sp.cmd,
                 prop: sp.prop,
@@ -180,31 +179,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // ZDO auto-replies, TCLK Transport-Key/Confirm-Key).
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
-                self.pending_channel_switch = None;
-                if let Some(host) = self.host.as_mut() {
-                    host.set_channel(new_ch);
-                }
-                self.server.set_channel(new_ch);
-                self.snapshot_dirty = true;
-                if self.host.is_some() {
-                    self.save_snapshot_now(now_us);
-                }
-                if self.server.interpan_channel().is_none() {
-                    self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
-                }
+                self.apply_pending_channel_switch(new_ch, now_us);
             }
         }
 
         if !self.check_or_retry_fc_persist_blocked(now_us) {
             if let Some(due_us) = self.boot_mtorr_due_us {
                 if now_us >= due_us {
-                    if let Some(host) = self.host.as_mut() {
-                        if host.enqueue_mtorr(true) {
-                            self.boot_mtorr_due_us = None;
-                        }
-                    } else {
-                        self.boot_mtorr_due_us = None;
-                    }
+                    self.try_enqueue_boot_mtorr();
                 }
             }
             self.flush_host_spinel(now_us);
@@ -280,12 +262,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     pub(super) fn push_spinel_tx(&mut self, frame: &[u8]) {
         let ch = self.host.as_ref().map_or(15, |h| h.config().channel);
-        let occupied = occupied_tid_mask(&self.pending_spinel_tx);
         push_spinel_tx_with_channel_into(
             &mut self.spinel_tx,
             self.use_ot_stream_raw_meta,
             ch,
-            occupied,
+            0,
             false,
             frame,
         );
@@ -454,7 +435,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             prop: Some(prop),
             payload,
         };
-        self.spinel_tx.push_with(payload.len() + 16, |out| {
+        self.spinel_tx.push_with(payload.len() + 6, |out| {
             encode_spinel_frame(&frame, out).ok()
         });
     }
@@ -467,7 +448,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             payload: &[],
         };
         self.spinel_tx
-            .push_with(16, |out| encode_spinel_frame(&frame, out).ok());
+            .push_with(4, |out| encode_spinel_frame(&frame, out).ok());
     }
 }
 
@@ -486,9 +467,9 @@ pub(crate) fn record_pending_spinel_tx_into(
     evicted_confirms: &mut Vec<(u8, u8, u8)>,
     tid: u8,
     entry: PendingSpinelTxConfirm,
-) {
+) -> Option<u8> {
     if !(1..=15).contains(&tid) {
-        return;
+        return None;
     }
     if let Some(pos) = pending_spinel_tx.iter().position(|&(t, _)| t == tid) {
         let (_, prev) = pending_spinel_tx[pos];
@@ -496,14 +477,19 @@ pub(crate) fn record_pending_spinel_tx_into(
         if let Some((ep, trans_id)) = prev.af_confirm {
             evicted_confirms.push((ZnpStatus::MacChannelAccessFailure.as_u8(), ep, trans_id));
         }
+        None
     } else {
-        if pending_spinel_tx.len() >= 15 {
-            let (_, prev) = pending_spinel_tx.remove(0);
+        let evicted_tid = if pending_spinel_tx.len() >= 15 {
+            let (old_tid, prev) = pending_spinel_tx.remove(0);
             if let Some((ep, trans_id)) = prev.af_confirm {
                 evicted_confirms.push((ZnpStatus::MacChannelAccessFailure.as_u8(), ep, trans_id));
             }
-        }
+            Some(old_tid)
+        } else {
+            None
+        };
         pending_spinel_tx.push((tid, entry));
+        evicted_tid
     }
 }
 
@@ -572,15 +558,16 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                         // MM1-4: Avoid assigning a TID currently occupied in `pending_spinel_tx`.
                         let mut t = sp.header.tid;
                         if t == 0 || (occupied_tids & (1u16 << t)) != 0 {
-                            let start = if (1..=15).contains(&t) { t } else { 1 };
-                            for offset in 0u8..15 {
-                                let cand = ((start - 1 + offset) % 15) + 1;
-                                if (occupied_tids & (1u16 << cand)) == 0 {
-                                    t = cand;
-                                    break;
-                                }
-                            }
-                            if t == 0 {
+                            let free = !occupied_tids & 0xFFFEu16;
+                            if free != 0 {
+                                let start = if (1..=15).contains(&t) { t } else { 1 };
+                                let above = free & !((1u16 << start) - 1);
+                                t = if above != 0 {
+                                    above.trailing_zeros() as u8
+                                } else {
+                                    free.trailing_zeros() as u8
+                                };
+                            } else if t == 0 {
                                 t = 1;
                             }
                         }
@@ -649,6 +636,11 @@ pub(crate) fn flush_host_spinel_into(
     // unicast) always has >= 2 free TIDs instead of wrapping/evicting, while still draining
     // fire-and-forget (`TID = 0`) immediate replies.
     let allow_shaper = !use_ot_stream_raw_meta || pending_spinel_tx.len() <= 13;
+    let mut occupied = if use_ot_stream_raw_meta {
+        occupied_tid_mask(pending_spinel_tx)
+    } else {
+        0
+    };
     host.tick_with_burst_cap_and_shaper_meta(now_us, burst_cap, allow_shaper, |frame, meta| {
         let (track_tid, non_ack_confirm) = if use_ot_stream_raw_meta {
             match meta {
@@ -676,7 +668,6 @@ pub(crate) fn flush_host_spinel_into(
         } else {
             (false, None)
         };
-        let occupied = occupied_tid_mask(pending_spinel_tx);
         let emitted_tid = push_spinel_tx_with_channel_into(
             spinel_tx,
             use_ot_stream_raw_meta,
@@ -687,49 +678,41 @@ pub(crate) fn flush_host_spinel_into(
         );
         if use_ot_stream_raw_meta {
             if let Some(tid) = emitted_tid {
-                match meta {
+                let pending_entry = match meta {
                     SpinelTxMeta::InFlightUnicast {
                         dst_addr,
                         aps_counter,
-                    } => {
-                        record_pending_spinel_tx_into(
-                            pending_spinel_tx,
-                            evicted_confirms,
-                            tid,
-                            PendingSpinelTxConfirm {
-                                af_confirm: None,
-                                unicast_dst: Some((dst_addr, Some(aps_counter))),
-                                enqueued_at_us: now_us,
-                            },
-                        );
+                    } => Some(PendingSpinelTxConfirm {
+                        af_confirm: None,
+                        unicast_dst: Some((dst_addr, Some(aps_counter))),
+                        enqueued_at_us: now_us,
+                    }),
+                    SpinelTxMeta::UnicastNoAck { dst_addr, .. } => Some(PendingSpinelTxConfirm {
+                        af_confirm: non_ack_confirm,
+                        unicast_dst: Some((dst_addr, None)),
+                        enqueued_at_us: now_us,
+                    }),
+                    SpinelTxMeta::Broadcast { .. } if non_ack_confirm.is_some() => {
+                        Some(PendingSpinelTxConfirm {
+                            af_confirm: non_ack_confirm,
+                            unicast_dst: None,
+                            enqueued_at_us: now_us,
+                        })
                     }
-                    SpinelTxMeta::UnicastNoAck { dst_addr, .. } => {
-                        record_pending_spinel_tx_into(
-                            pending_spinel_tx,
-                            evicted_confirms,
-                            tid,
-                            PendingSpinelTxConfirm {
-                                af_confirm: non_ack_confirm,
-                                unicast_dst: Some((dst_addr, None)),
-                                enqueued_at_us: now_us,
-                            },
-                        );
-                    }
-                    SpinelTxMeta::Broadcast { .. } => {
-                        if non_ack_confirm.is_some() {
-                            record_pending_spinel_tx_into(
-                                pending_spinel_tx,
-                                evicted_confirms,
-                                tid,
-                                PendingSpinelTxConfirm {
-                                    af_confirm: non_ack_confirm,
-                                    unicast_dst: None,
-                                    enqueued_at_us: now_us,
-                                },
-                            );
+                    SpinelTxMeta::Broadcast { .. } | SpinelTxMeta::Other => None,
+                };
+                if let Some(entry) = pending_entry {
+                    if let Some(evicted_tid) = record_pending_spinel_tx_into(
+                        pending_spinel_tx,
+                        evicted_confirms,
+                        tid,
+                        entry,
+                    ) {
+                        if (1..=15).contains(&evicted_tid) {
+                            occupied &= !(1u16 << evicted_tid);
                         }
                     }
-                    SpinelTxMeta::Other => {}
+                    occupied |= 1u16 << tid;
                 }
             }
         }

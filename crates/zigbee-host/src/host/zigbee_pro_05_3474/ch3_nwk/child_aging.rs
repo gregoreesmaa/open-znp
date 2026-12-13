@@ -225,10 +225,12 @@ impl ZigbeeHost {
     /// `rx_on_when_idle == false` (no multi-hop source route), eligible for automatic indirect TX
     /// buffering.
     pub fn is_sleepy_direct_neighbor(&self, short_addr: u16) -> bool {
+        if self.sleepy_neighbors.is_empty() || !self.sleepy_neighbors.contains(&short_addr) {
+            return false;
+        }
         self.neighbors
             .get(short_addr)
             .is_some_and(|n| n.device_type == DeviceType::EndDevice)
-            && self.sleepy_neighbors.contains(&short_addr)
             && self.source_routes.get_relays(short_addr).is_none()
     }
 
@@ -238,6 +240,9 @@ impl ZigbeeHost {
     pub fn is_sleepy_reply_target(&self, dst_short: u16, now_us: u64) -> bool {
         if self.is_sleepy_direct_neighbor(dst_short) {
             return true;
+        }
+        if self.pending_rejoin_sleepy.is_empty() {
+            return false;
         }
         if self
             .neighbors

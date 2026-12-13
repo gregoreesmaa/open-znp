@@ -356,6 +356,8 @@ pub(crate) fn new_boxed_gp_replay() -> Box<GpReplayTable> {
 impl<N: NvStore> ZigbeeNcp<N> {
     /// Capture a Green Power device key from `GP_SEC_RSP` (`SWRA198` §3.14.1.2,
     /// `subsys = Gp (0x15)`, `cmd1 = 0x02`).
+    #[cold]
+    #[inline(never)]
     pub(crate) fn handle_mt_gp_sec_rsp(&mut self, payload: &[u8], now_us: u64) {
         // [status(1), handle(1), app_id(1), src_id(4), ieee(8), ep(1), sec_lvl(1), key_type(1), key(16), ...]
         if payload.len() < 34 || payload[0] != 0x00 {
@@ -413,6 +415,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// Translate an incoming `HostEvent::GreenPowerFrame` into a ZGP `GP Notification` (`0x00`)
     /// or `GP Commissioning Notification` (`0x04`) ZCL frame delivered via `AF_INCOMING_MSG` on
     /// EP 242 / cluster `0x0021` (`14-0563-19` §A.3.3.4.1 / §A.3.3.4.3).
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_green_power_rx_event(
         &mut self,

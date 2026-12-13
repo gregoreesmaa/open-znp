@@ -10,7 +10,7 @@ use crate::aps_zcl::{
 use crate::fxhash::insertion_sort_by_key;
 
 use super::types::{
-    record_canceled_tx_confirm, remove_sorted_in_place, BroadcastClass, CanceledTxConfirm,
+    record_superseded_bcast_confirm, remove_sorted_in_place, BroadcastClass,
     CoalescedGroupcastPayload, CoalescedZclCmd, ColorSubKind, GroupcastKind, GroupcastSemantics,
     PendingVerification, QueuedGroupcast, DEFAULT_VERIFICATION_TIMEOUT_US, MAX_KNOWN_LIGHT_STATES,
 };
@@ -409,7 +409,7 @@ impl StormShaper {
         let in_flight = &mut self.in_flight;
         let next_timeout = &mut self.next_in_flight_timeout_us;
         self.pending_verifications.retain(|v| {
-            let remove = members.contains(&v.dst_addr) && pred(v);
+            let remove = pred(v) && members.binary_search(&v.dst_addr).is_ok();
             if remove {
                 if let Some(cnt) = v.probe_aps_counter {
                     if matches!(
@@ -876,20 +876,22 @@ impl StormShaper {
                         .retain(|(addr, _, _)| members.binary_search(addr).is_err());
                     deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
                 }
-                for &member in members {
-                    Self::cancel_actuator_unicasts_multi_in(
-                        &mut self.unicast_queue,
-                        &mut self.in_flight,
-                        &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_tx_confirms,
-                        member,
-                        |tx| {
-                            matches!(
-                                tx.cluster_id,
-                                CLUSTER_ON_OFF | CLUSTER_LEVEL_CONTROL | CLUSTER_COLOR_CONTROL
-                            )
-                        },
-                    );
+                if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                    for &member in members {
+                        Self::cancel_actuator_unicasts_multi_in(
+                            &mut self.unicast_queue,
+                            &mut self.in_flight,
+                            &mut self.next_in_flight_timeout_us,
+                            &mut self.canceled_tx_confirms,
+                            member,
+                            |tx| {
+                                matches!(
+                                    tx.cluster_id,
+                                    CLUSTER_ON_OFF | CLUSTER_LEVEL_CONTROL | CLUSTER_COLOR_CONTROL
+                                )
+                            },
+                        );
+                    }
                 }
                 self.cancel_group_verifications_if(sem.group_id, |v| v.expected_on);
             }
@@ -912,20 +914,22 @@ impl StormShaper {
                     });
                     deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
                 }
-                for &member in members {
-                    Self::cancel_actuator_unicasts_multi_in(
-                        &mut self.unicast_queue,
-                        &mut self.in_flight,
-                        &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_tx_confirms,
-                        member,
-                        |tx| {
-                            tx.cluster_id == CLUSTER_ON_OFF
-                                || (tx.cluster_id == CLUSTER_LEVEL_CONTROL
-                                    && tx.payload[2] == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
-                                    && tx.payload.get(3) == Some(&0))
-                        },
-                    );
+                if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                    for &member in members {
+                        Self::cancel_actuator_unicasts_multi_in(
+                            &mut self.unicast_queue,
+                            &mut self.in_flight,
+                            &mut self.next_in_flight_timeout_us,
+                            &mut self.canceled_tx_confirms,
+                            member,
+                            |tx| {
+                                tx.cluster_id == CLUSTER_ON_OFF
+                                    || (tx.cluster_id == CLUSTER_LEVEL_CONTROL
+                                        && tx.payload[2] == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
+                                        && tx.payload.get(3) == Some(&0))
+                            },
+                        );
+                    }
                 }
                 self.cancel_group_verifications_if(sem.group_id, |v| !v.expected_on);
             }
@@ -945,19 +949,21 @@ impl StormShaper {
                     });
                     deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
                 }
-                for &member in members {
-                    Self::cancel_actuator_unicasts_multi_in(
-                        &mut self.unicast_queue,
-                        &mut self.in_flight,
-                        &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_tx_confirms,
-                        member,
-                        |tx| {
-                            (tx.cluster_id == CLUSTER_ON_OFF
-                                && matches!(tx.payload[2], 0x00 | 0x40))
-                                || tx.cluster_id == CLUSTER_LEVEL_CONTROL
-                        },
-                    );
+                if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                    for &member in members {
+                        Self::cancel_actuator_unicasts_multi_in(
+                            &mut self.unicast_queue,
+                            &mut self.in_flight,
+                            &mut self.next_in_flight_timeout_us,
+                            &mut self.canceled_tx_confirms,
+                            member,
+                            |tx| {
+                                (tx.cluster_id == CLUSTER_ON_OFF
+                                    && matches!(tx.payload[2], 0x00 | 0x40))
+                                    || tx.cluster_id == CLUSTER_LEVEL_CONTROL
+                            },
+                        );
+                    }
                 }
                 self.cancel_group_verifications_if(sem.group_id, |v| !v.expected_on);
             }
@@ -971,16 +977,18 @@ impl StormShaper {
                     });
                     deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
                 }
-                for &member in members {
-                    Self::cancel_actuator_unicasts_in(
-                        &mut self.unicast_queue,
-                        &mut self.in_flight,
-                        &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_tx_confirms,
-                        member,
-                        CLUSTER_LEVEL_CONTROL,
-                        |tx| tx.payload[2] == 0x00,
-                    );
+                if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                    for &member in members {
+                        Self::cancel_actuator_unicasts_in(
+                            &mut self.unicast_queue,
+                            &mut self.in_flight,
+                            &mut self.next_in_flight_timeout_us,
+                            &mut self.canceled_tx_confirms,
+                            member,
+                            CLUSTER_LEVEL_CONTROL,
+                            |tx| tx.payload[2] == 0x00,
+                        );
+                    }
                 }
             }
             GroupcastKind::Color(sub) => {
@@ -994,19 +1002,21 @@ impl StormShaper {
                     });
                     deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
                 }
-                for &member in members {
-                    Self::cancel_actuator_unicasts_in(
-                        &mut self.unicast_queue,
-                        &mut self.in_flight,
-                        &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_tx_confirms,
-                        member,
-                        CLUSTER_COLOR_CONTROL,
-                        |tx| {
-                            ColorSubKind::from_cmd_id(tx.payload[2])
-                                .is_some_and(|ext| sub.supersedes(ext))
-                        },
-                    );
+                if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                    for &member in members {
+                        Self::cancel_actuator_unicasts_in(
+                            &mut self.unicast_queue,
+                            &mut self.in_flight,
+                            &mut self.next_in_flight_timeout_us,
+                            &mut self.canceled_tx_confirms,
+                            member,
+                            CLUSTER_COLOR_CONTROL,
+                            |tx| {
+                                ColorSubKind::from_cmd_id(tx.payload[2])
+                                    .is_some_and(|ext| sub.supersedes(ext))
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -1044,20 +1054,22 @@ impl StormShaper {
                 });
                 deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
             }
-            for &member in members {
-                Self::cancel_actuator_unicasts_multi_in(
-                    &mut self.unicast_queue,
-                    &mut self.in_flight,
-                    &mut self.next_in_flight_timeout_us,
-                    &mut self.canceled_tx_confirms,
-                    member,
-                    |tx| {
-                        tx.cluster_id == CLUSTER_ON_OFF
-                            || (tx.cluster_id == CLUSTER_LEVEL_CONTROL
-                                && tx.payload[2] == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
-                                && tx.payload.get(3) == Some(&0))
-                    },
-                );
+            if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                for &member in members {
+                    Self::cancel_actuator_unicasts_multi_in(
+                        &mut self.unicast_queue,
+                        &mut self.in_flight,
+                        &mut self.next_in_flight_timeout_us,
+                        &mut self.canceled_tx_confirms,
+                        member,
+                        |tx| {
+                            tx.cluster_id == CLUSTER_ON_OFF
+                                || (tx.cluster_id == CLUSTER_LEVEL_CONTROL
+                                    && tx.payload[2] == ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF
+                                    && tx.payload.get(3) == Some(&0))
+                        },
+                    );
+                }
             }
         }
         if let Some(exp) = expected_on {
@@ -1167,16 +1179,7 @@ impl StormShaper {
                         if let Some(cnt) =
                             self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_tx_confirm(
-                                &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: cnt,
-                                    is_superseded: true,
-                                },
-                            );
+                            record_superseded_bcast_confirm(&mut self.canceled_tx_confirms, cnt);
                         }
                         self.stats.deduped_commands += 1;
                     } else {
@@ -1221,16 +1224,7 @@ impl StormShaper {
                         if let Some(cnt) =
                             self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_tx_confirm(
-                                &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: cnt,
-                                    is_superseded: true,
-                                },
-                            );
+                            record_superseded_bcast_confirm(&mut self.canceled_tx_confirms, cnt);
                         }
                         self.stats.deduped_commands += 1;
                     } else {
@@ -1265,16 +1259,7 @@ impl StormShaper {
                         if let Some(cnt) =
                             self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_tx_confirm(
-                                &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: cnt,
-                                    is_superseded: true,
-                                },
-                            );
+                            record_superseded_bcast_confirm(&mut self.canceled_tx_confirms, cnt);
                         }
                         self.stats.deduped_commands += 1;
                     } else {
@@ -1329,16 +1314,7 @@ impl StormShaper {
                         if let Some(cnt) =
                             self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_tx_confirm(
-                                &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: cnt,
-                                    is_superseded: true,
-                                },
-                            );
+                            record_superseded_bcast_confirm(&mut self.canceled_tx_confirms, cnt);
                         }
                         self.stats.deduped_commands += 1;
                     } else {
@@ -1372,16 +1348,7 @@ impl StormShaper {
                         if let Some(cnt) =
                             self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_tx_confirm(
-                                &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: cnt,
-                                    is_superseded: true,
-                                },
-                            );
+                            record_superseded_bcast_confirm(&mut self.canceled_tx_confirms, cnt);
                         }
                         self.stats.deduped_commands += 1;
                     } else {

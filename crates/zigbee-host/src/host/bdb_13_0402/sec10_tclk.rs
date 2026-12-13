@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aps_zcl::{
-    aes_mmo_hash, build_confirm_key_aps, build_transport_link_key_aps,
+    aes_mmo_hash_slices, build_confirm_key_aps, build_transport_link_key_aps,
     build_transport_link_key_aps_with_cipher, decrypt_aps_command_payload_with_cipher_into,
     derive_install_code_link_key, derive_key_verify_hash, ApsDeliveryMode, ApsHeader, ApsZclError,
     ConfirmKeyCommand, RequestKeyCommand, TransportLinkKeyCommand, VerifyKeyCommand,
@@ -266,13 +266,12 @@ impl ZigbeeHost {
         if self.pending_join_timeouts.is_empty() {
             return;
         }
-        let expired: Vec<(u64, PendingJoinTimeout)> = self
+        while let Some((device_ieee, entry)) = self
             .pending_join_timeouts
             .iter()
-            .filter(|(_, e)| e.deadline_us <= now_us)
+            .find(|(_, e)| e.deadline_us <= now_us)
             .map(|(&ieee, &e)| (ieee, e))
-            .collect();
-        for (device_ieee, entry) in expired {
+        {
             self.pending_join_timeouts.remove(&device_ieee);
             if !self.config.tc_require_key_exchange {
                 continue;
@@ -429,18 +428,17 @@ impl ZigbeeHost {
 
     pub(in crate::host) fn generate_tclk(&mut self, device_ieee: u64) -> Option<[u8; 16]> {
         const DOMAIN: &[u8; 14] = b"ZIGBEE_TCLK_V1";
-        let seed = Zeroizing::new(*self.tclk_rng_seed.as_ref()?);
+        if self.tclk_rng_seed.is_none() {
+            return None;
+        }
         let current_key = Zeroizing::new(*self.device_link_key_ref(device_ieee));
+        let seed = self.tclk_rng_seed.as_ref()?;
+        let ieee_le = device_ieee.to_le_bytes();
+        let aps_fc_le = self.aps_frame_counter.to_le_bytes();
         for _ in 0..16 {
             self.tclk_rng_counter = self.tclk_rng_counter.wrapping_add(1);
-            let mut material = [0u8; 14 + 52];
-            material[0..14].copy_from_slice(DOMAIN);
-            material[14..46].copy_from_slice(&*seed);
-            material[46..54].copy_from_slice(&device_ieee.to_le_bytes());
-            material[54..62].copy_from_slice(&self.tclk_rng_counter.to_le_bytes());
-            material[62..66].copy_from_slice(&self.aps_frame_counter.to_le_bytes());
-            let key = aes_mmo_hash(&material);
-            material.zeroize();
+            let cnt_le = self.tclk_rng_counter.to_le_bytes();
+            let key = aes_mmo_hash_slices(&[DOMAIN, seed, &ieee_le, &cnt_le, &aps_fc_le]);
             let is_zero = bool::from(key.ct_eq(&[0u8; 16]));
             let is_wk = bool::from(key.ct_eq(&ZIGBEE_ALLIANCE_09_KEY));
             let is_same = bool::from(key.ct_eq(&*current_key));
@@ -779,40 +777,28 @@ impl ZigbeeHost {
                     && src_short != COORDINATOR_SHORT_ADDR
                     && src_short < 0xFFF8
                 {
-                    let blocked_by_tclk_collision = self
-                        .short_to_ieee
-                        .get(&src_short)
-                        .copied()
-                        .is_some_and(|existing_ieee| {
-                            existing_ieee != cmd.src_ieee
-                                && self
-                                    .devices
-                                    .get(&existing_ieee)
-                                    .and_then(|r| r.link_key)
-                                    .is_some()
+                    let existing_ieee = self.short_to_ieee.get(&src_short).copied();
+                    let displaced_other = existing_ieee.is_some_and(|e| e != cmd.src_ieee);
+                    let blocked_by_tclk_collision = displaced_other
+                        && existing_ieee.is_some_and(|ieee| {
+                            self.devices.get(&ieee).and_then(|r| r.link_key).is_some()
                         });
                     if !blocked_by_tclk_collision {
-                        let displaced_other = self
-                            .short_to_ieee
-                            .get(&src_short)
-                            .is_some_and(|&e| e != cmd.src_ieee);
-                        let route_matches_parent =
-                            self.source_routes.get_relays(src_short).is_some_and(|r| {
-                                if displaced_other {
-                                    r.first() == Some(&pjt.parent_short)
-                                } else {
-                                    r.contains(&pjt.parent_short)
-                                }
-                            });
-                        let preserved_route = (pjt.parent_short != COORDINATOR_SHORT_ADDR
-                            && was_relayed
-                            && route_matches_parent)
-                            .then(|| {
+                        let preserved_route =
+                            if pjt.parent_short != COORDINATOR_SHORT_ADDR && was_relayed {
                                 self.source_routes
                                     .get_relays(src_short)
+                                    .filter(|r| {
+                                        if displaced_other {
+                                            r.first() == Some(&pjt.parent_short)
+                                        } else {
+                                            r.contains(&pjt.parent_short)
+                                        }
+                                    })
                                     .map(<[u16]>::to_vec)
-                            })
-                            .flatten();
+                            } else {
+                                None
+                            };
                         self.handle_direct_child_roamed(pjt.parent_short, src_short, cmd.src_ieee);
                         self.bind_short_to_ieee(src_short, cmd.src_ieee);
                         if pjt.parent_short == COORDINATOR_SHORT_ADDR {
@@ -949,7 +935,7 @@ impl ZigbeeHost {
         let has_key_entry = self.device_custom_link_key_ref(cmd.src_ieee).is_some()
             || self.has_active_pending_tclk(cmd.src_ieee, now_us);
         let encrypt_confirm = cmd.key_type == REQUEST_KEY_TYPE_TC_LINK_KEY && has_key_entry;
-        let aps_bytes = if encrypt_confirm {
+        let (aps_bytes, frame) = if encrypt_confirm {
             if verified {
                 let prev_ts = self
                     .last_confirm_keys
@@ -970,15 +956,22 @@ impl ZigbeeHost {
             }
             let tclk = Zeroizing::new(*self.device_link_key_ref(cmd.src_ieee));
             let aps_fc = self.alloc_aps_frame_counter()?;
-            build_confirm_key_aps(&confirm, aps_cnt, aps_fc, self.config.ext_addr, &tclk)?
+            let aps_bytes =
+                build_confirm_key_aps(&confirm, aps_cnt, aps_fc, self.config.ext_addr, &tclk)?;
+            let frame = self.build_encrypted_nwk_data_spinel(src_short, true, &aps_bytes)?;
+            (aps_bytes, frame)
         } else {
             let mut aps_buf = [0u8; 16];
             let hdr_len = ApsHeader::command(aps_cnt, false, true).try_encode_into(&mut aps_buf)?;
             let confirm_bytes = confirm.encode();
             aps_buf[hdr_len..hdr_len + confirm_bytes.len()].copy_from_slice(&confirm_bytes);
-            aps_buf[..hdr_len + confirm_bytes.len()].to_vec()
+            let frame = self.build_encrypted_nwk_data_spinel(
+                src_short,
+                true,
+                &aps_buf[..hdr_len + confirm_bytes.len()],
+            )?;
+            (Vec::new(), frame)
         };
-        let frame = self.build_encrypted_nwk_data_spinel(src_short, true, &aps_bytes)?;
         Ok((verified, aps_cnt, aps_bytes, Some(frame)))
     }
 
@@ -1020,32 +1013,26 @@ impl ZigbeeHost {
         }
         self.clear_pending_tunnel_retry(aps_originator_ieee);
         if req.key_type == REQUEST_KEY_TYPE_TC_LINK_KEY {
+            let pjt = self
+                .pending_join_timeouts
+                .get(&aps_originator_ieee)
+                .copied();
+            let has_pending_join_timeout = pjt.is_some_and(|p| now_us < p.deadline_us);
+            let has_custom = self
+                .device_custom_link_key_ref(aps_originator_ieee)
+                .is_some();
             if use_initial_join_key && !self.install_code_keys.contains_key(&aps_originator_ieee) {
                 if self.join_uses_install_code_key
-                    || (!self.is_permit_join_open(now_us)
-                        && !self
-                            .pending_join_timeouts
-                            .get(&aps_originator_ieee)
-                            .is_some_and(|p| now_us < p.deadline_us))
+                    || (!self.is_permit_join_open(now_us) && !has_pending_join_timeout)
                 {
                     return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
                 }
             }
-            if self
-                .device_custom_link_key_ref(aps_originator_ieee)
-                .is_none()
+            if !has_custom
+                && (self.join_uses_install_code_key
+                    || (!self.is_permit_join_open(now_us) && !has_pending_join_timeout))
             {
-                if self.join_uses_install_code_key {
-                    return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
-                }
-                if !self.is_permit_join_open(now_us)
-                    && !self
-                        .pending_join_timeouts
-                        .get(&aps_originator_ieee)
-                        .is_some_and(|p| now_us < p.deadline_us)
-                {
-                    return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
-                }
+                return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
             }
             const REQ_KEY_PER_IEEE_COOLDOWN_US: u64 = 500_000;
             const MAX_REQ_KEY_TRACKED: usize = 32;
@@ -1061,39 +1048,26 @@ impl ZigbeeHost {
                     || self
                         .pending_rejoin_sleepy
                         .contains_key(&aps_originator_ieee)
-                    || self
-                        .pending_join_timeouts
-                        .get(&aps_originator_ieee)
-                        .is_some_and(|pjt| {
-                            pjt.device_short == src_addr
-                                && pjt.parent_short == COORDINATOR_SHORT_ADDR
-                                && pjt.is_direct_end_device
-                                && !pjt.rx_on_when_idle
-                                && now_us < pjt.deadline_us
-                        }));
+                    || pjt.is_some_and(|pjt| {
+                        pjt.device_short == src_addr
+                            && pjt.parent_short == COORDINATOR_SHORT_ADDR
+                            && pjt.is_direct_end_device
+                            && !pjt.rx_on_when_idle
+                            && now_us < pjt.deadline_us
+                    }));
             if !will_reply_sleepy
                 && self.immediate_tx.len() >= crate::host::MAX_IMMEDIATE_TX.saturating_sub(8)
             {
                 return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
             }
-            if self
-                .pending_tclk_keys
-                .get(&aps_originator_ieee)
-                .is_some_and(|&(_, exp, _)| exp != 0 && now_us >= exp)
-            {
-                self.pending_tclk_keys.remove(&aps_originator_ieee);
+            let mut was_staged = false;
+            if let Some(&(_, exp, _)) = self.pending_tclk_keys.get(&aps_originator_ieee) {
+                if exp != 0 && now_us >= exp {
+                    self.pending_tclk_keys.remove(&aps_originator_ieee);
+                } else {
+                    was_staged = true;
+                }
             }
-            let was_staged = self
-                .pending_tclk_keys
-                .get(&aps_originator_ieee)
-                .is_some_and(|&(_, exp, _)| exp == 0 || now_us < exp);
-            let has_custom = self
-                .device_custom_link_key_ref(aps_originator_ieee)
-                .is_some();
-            let has_pending_join_timeout = self
-                .pending_join_timeouts
-                .get(&aps_originator_ieee)
-                .is_some_and(|p| now_us < p.deadline_us);
             let is_unassoc = !has_custom && !has_pending_join_timeout;
             if is_unassoc {
                 if !was_staged {
@@ -1146,11 +1120,7 @@ impl ZigbeeHost {
                 {
                     self.bind_short_to_ieee(src_addr, aps_originator_ieee);
                 }
-                if let Some(pjt) = self
-                    .pending_join_timeouts
-                    .get(&aps_originator_ieee)
-                    .copied()
-                {
+                if let Some(pjt) = pjt {
                     if pjt.device_short == src_addr {
                         if pjt.parent_short == COORDINATOR_SHORT_ADDR {
                             if !was_relayed {

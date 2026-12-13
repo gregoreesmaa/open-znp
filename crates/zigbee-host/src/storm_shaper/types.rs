@@ -823,6 +823,23 @@ pub(super) fn record_canceled_tx_confirm(
     canceled.push(entry);
 }
 
+#[inline]
+pub(super) fn record_superseded_bcast_confirm(
+    canceled: &mut Vec<CanceledTxConfirm>,
+    aps_counter: u8,
+) {
+    record_canceled_tx_confirm(
+        canceled,
+        CanceledTxConfirm {
+            is_ack: false,
+            is_broadcast: true,
+            dst_addr: 0,
+            aps_counter,
+            is_superseded: true,
+        },
+    );
+}
+
 /// O(log N) removal of all `in_flight` entries for `addr` matching `pred` (zero heap allocs).
 pub(super) fn remove_in_flight_for_addr(
     in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
@@ -873,6 +890,16 @@ pub(super) fn remove_in_flight_for_addr(
     if in_flight.is_empty() {
         *next_in_flight_timeout_us = u64::MAX;
     }
+}
+
+/// Single-pass classification metadata derived from one `ApsHeader::parse` on an outbound
+/// [`BroadcastTx`].
+pub(super) struct ParsedBroadcastMeta {
+    pub(super) class: BroadcastClass,
+    pub(super) groupcast: Option<GroupcastSemantics>,
+    pub(super) group_state_mutation: Option<(u16, Option<bool>)>,
+    pub(super) non_coalesceable_group_id: Option<u16>,
+    pub(super) aps_counter: Option<u8>,
 }
 
 impl StormShaper {
@@ -1003,123 +1030,125 @@ impl StormShaper {
             && tx.payload.first().copied() == Some(NWK_CMD_LINK_STATUS)
     }
 
-    #[inline]
-    pub(super) fn classify_groupcast_semantics(tx: &BroadcastTx) -> Option<GroupcastSemantics> {
+    /// Classify an outbound [`BroadcastTx`] in a single `ApsHeader::parse` pass, computing
+    /// `BroadcastClass`, coalesceable `GroupcastSemantics` (only when ZCL DDR == 1),
+    /// non-coalesceable group state mutation / group barrier ID, and cached `aps_counter`.
+    pub(super) fn classify_aps_broadcast(tx: &BroadcastTx) -> ParsedBroadcastMeta {
         if tx.is_nwk_command {
-            return None;
+            let class = if Self::is_link_status_1hop(tx) {
+                BroadcastClass::LinkStatus1Hop
+            } else {
+                BroadcastClass::General
+            };
+            return ParsedBroadcastMeta {
+                class,
+                groupcast: None,
+                group_state_mutation: None,
+                non_coalesceable_group_id: None,
+                aps_counter: None,
+            };
         }
-        let (aps, aps_len) = ApsHeader::parse(&tx.payload).ok()?;
-        if aps.frame_type != ApsFrameType::Data
-            || aps.delivery_mode != ApsDeliveryMode::Group
-            || aps.security
-        {
-            return None;
-        }
-        let group_id = aps.group_id?;
-        let cluster_id = aps.cluster_id?;
-        let zcl = tx.payload.get(aps_len..)?;
-        // Non-manufacturer-specific, client-to-server, cluster-specific ZCL frame:
-        // bit 0..1 = 01 (cluster-specific), bit 2 = 0 (non-mfr), bit 3 = 0 (client->server).
-        if zcl.len() < 3 || (zcl[0] & 0x0F) != 0x01 {
-            return None;
-        }
-        let cmd_id = zcl[2];
-        let kind = match cluster_id {
-            CLUSTER_ON_OFF => match cmd_id {
-                0x00 | 0x40 => GroupcastKind::Off,
-                0x01 => GroupcastKind::On,
-                _ => return None,
-            },
-            CLUSTER_LEVEL_CONTROL => match cmd_id {
-                0x00 => GroupcastKind::Level { with_on_off: false },
-                0x04 => {
-                    if zcl.get(3).copied() == Some(0) {
-                        GroupcastKind::Off
-                    } else {
-                        GroupcastKind::Level { with_on_off: true }
-                    }
-                }
-                _ => return None,
-            },
-            CLUSTER_COLOR_CONTROL => GroupcastKind::Color(ColorSubKind::from_cmd_id(cmd_id)?),
-            _ => return None,
+        let Ok((aps, aps_len)) = ApsHeader::parse(&tx.payload) else {
+            return ParsedBroadcastMeta {
+                class: BroadcastClass::General,
+                groupcast: None,
+                group_state_mutation: None,
+                non_coalesceable_group_id: None,
+                aps_counter: None,
+            };
         };
-        Some(GroupcastSemantics { group_id, kind })
-    }
-
-    /// Return `true` iff `tx` is an APS Groupcast whose ZCL Frame Control has
-    /// `Disable Default Response` (`0x10`) set (`07-5123-08` §2.4.1.1.4).
-    /// Groupcasts with `DDR == 0` expect a Default Response and must not be coalesced.
-    #[inline]
-    pub(super) fn zcl_groupcast_ddr_set(tx: &BroadcastTx) -> bool {
-        if tx.is_nwk_command {
-            return false;
-        }
-        let Ok((_, aps_len)) = ApsHeader::parse(&tx.payload) else {
-            return false;
-        };
-        tx.payload
-            .get(aps_len)
-            .is_some_and(|&fcf| (fcf & 0x10) != 0)
-    }
-
-    #[inline]
-    pub(super) fn non_coalesceable_groupcast_id(tx: &BroadcastTx) -> Option<u16> {
-        if tx.is_nwk_command {
-            return None;
-        }
-        let (aps, _) = ApsHeader::parse(&tx.payload).ok()?;
-        if aps.frame_type == ApsFrameType::Data
+        let aps_counter = Some(aps.aps_counter);
+        let is_unsecured_group = aps.frame_type == ApsFrameType::Data
             && aps.delivery_mode == ApsDeliveryMode::Group
-            && !aps.security
-        {
-            aps.group_id
+            && !aps.security;
+        if !is_unsecured_group {
+            return ParsedBroadcastMeta {
+                class: BroadcastClass::General,
+                groupcast: None,
+                group_state_mutation: None,
+                non_coalesceable_group_id: None,
+                aps_counter,
+            };
+        }
+        let Some(group_id) = aps.group_id else {
+            return ParsedBroadcastMeta {
+                class: BroadcastClass::General,
+                groupcast: None,
+                group_state_mutation: None,
+                non_coalesceable_group_id: None,
+                aps_counter,
+            };
+        };
+        let mut groupcast_all: Option<GroupcastSemantics> = None;
+        let mut ddr_set = false;
+        let mut group_state_mutation: Option<(u16, Option<bool>)> = None;
+        if let (Some(cluster_id), Some(zcl)) = (aps.cluster_id, tx.payload.get(aps_len..)) {
+            if zcl.len() >= 3 && (zcl[0] & 0x0F) == 0x01 {
+                ddr_set = (zcl[0] & 0x10) != 0;
+                let cmd_id = zcl[2];
+                let kind = match cluster_id {
+                    CLUSTER_ON_OFF => match cmd_id {
+                        0x00 | 0x40 => Some(GroupcastKind::Off),
+                        0x01 => Some(GroupcastKind::On),
+                        0x02 => {
+                            group_state_mutation = Some((group_id, None));
+                            None
+                        }
+                        0x41 | 0x42 => {
+                            group_state_mutation = Some((group_id, Some(true)));
+                            None
+                        }
+                        _ => None,
+                    },
+                    CLUSTER_LEVEL_CONTROL => match cmd_id {
+                        0x00 => Some(GroupcastKind::Level { with_on_off: false }),
+                        0x04 => {
+                            if zcl.get(3).copied() == Some(0) {
+                                Some(GroupcastKind::Off)
+                            } else {
+                                Some(GroupcastKind::Level { with_on_off: true })
+                            }
+                        }
+                        0x05 | 0x06 => {
+                            group_state_mutation = Some((group_id, None));
+                            None
+                        }
+                        _ => None,
+                    },
+                    CLUSTER_COLOR_CONTROL => {
+                        ColorSubKind::from_cmd_id(cmd_id).map(GroupcastKind::Color)
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    groupcast_all = Some(GroupcastSemantics { group_id, kind });
+                }
+            }
+        }
+        // Per ZCL `07-5123-08` §2.4.1.1.4, groupcasts with DDR == 0 expect a Default Response
+        // and MUST NOT be coalesced (still classified for BTT priority/interactive pacing).
+        let groupcast = if ddr_set { groupcast_all } else { None };
+        let non_coalesceable_group_id = if groupcast.is_none() {
+            Some(group_id)
         } else {
             None
-        }
-    }
-
-    #[inline]
-    pub(super) fn classify_non_coalesceable_group_state_mutation(
-        tx: &BroadcastTx,
-    ) -> Option<(u16, Option<bool>)> {
-        if tx.is_nwk_command {
-            return None;
-        }
-        let (aps, aps_len) = ApsHeader::parse(&tx.payload).ok()?;
-        if aps.frame_type != ApsFrameType::Data
-            || aps.delivery_mode != ApsDeliveryMode::Group
-            || aps.security
-        {
-            return None;
-        }
-        let group_id = aps.group_id?;
-        let cluster_id = aps.cluster_id?;
-        let zcl = tx.payload.get(aps_len..)?;
-        if zcl.len() < 3 || (zcl[0] & 0x0F) != 0x01 {
-            return None;
-        }
-        let cmd_id = zcl[2];
-        match (cluster_id, cmd_id) {
-            (CLUSTER_ON_OFF, 0x02) => Some((group_id, None)),
-            (CLUSTER_ON_OFF, 0x41 | 0x42) => Some((group_id, Some(true))),
-            (CLUSTER_LEVEL_CONTROL, 0x05 | 0x06) => Some((group_id, None)),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(super) fn classify_broadcast(
-        tx: &BroadcastTx,
-        groupcast: Option<GroupcastSemantics>,
-    ) -> BroadcastClass {
-        if Self::is_link_status_1hop(tx) {
-            return BroadcastClass::LinkStatus1Hop;
-        }
-        match groupcast {
+        };
+        let group_state_mutation = if groupcast.is_none() {
+            group_state_mutation
+        } else {
+            None
+        };
+        let class = match groupcast_all {
             Some(g) if g.is_priority() => BroadcastClass::Priority,
             Some(_) => BroadcastClass::Interactive,
             None => BroadcastClass::General,
+        };
+        ParsedBroadcastMeta {
+            class,
+            groupcast,
+            group_state_mutation,
+            non_coalesceable_group_id,
+            aps_counter,
         }
     }
 }

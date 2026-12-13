@@ -1066,6 +1066,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 }
 
 /// Extract the lowest IEEE 802.15.4 channel (11..=26) set in `mask`.
+#[inline]
 pub(crate) fn first_channel_from_mask(mask: u32) -> Option<u8> {
-    (11u8..=26u8).find(|&ch| (mask & (1u32 << ch)) != 0)
+    let valid = mask & 0x07FF_F800;
+    (valid != 0).then(|| valid.trailing_zeros() as u8)
 }

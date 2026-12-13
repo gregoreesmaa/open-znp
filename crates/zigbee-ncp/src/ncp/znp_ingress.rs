@@ -76,13 +76,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 && frame.subsys == MtSubsys::Sys
                 && frame.cmd1 == 0xFE
             {
-                let mut diag_buf = [0u8; 200];
-                let len = if let Some(host) = self.host.as_ref() {
-                    host.encode_tclk_diag(&mut diag_buf)
-                } else {
-                    4
-                };
-                self.push_znp_frame_ref(MtFrameRef::srsp(MtSubsys::Sys, 0xFE, &diag_buf[..len]));
+                self.handle_tclk_diag_sreq();
                 return;
             }
 
@@ -622,21 +616,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
 
             if let Some(new_update_id) = bumped_nwk_update_id {
-                let mut nib = [0u8; 110];
-                if self
-                    .server
-                    .nv()
-                    .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib)
-                    == Some(110)
-                    && nib[109] != new_update_id
-                {
-                    nib[109] = new_update_id;
-                    let _ =
-                        self.server
-                            .nv_mut()
-                            .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib);
-                }
-                self.snapshot_dirty = true;
+                self.persist_bumped_nwk_update_id(new_update_id);
             }
 
             if let Some(new_ch) = scheduled_channel_switch {
@@ -677,7 +657,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
             if flush_after_async_register {
                 self.flush_host_spinel(now_us);
-                self.drain_canceled_aps_confirms_to_af_confirms();
             }
 
             for (status, endpoint, trans_id) in evicted_confirms {
@@ -692,7 +671,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.push_znp_frame_ref(MtFrameRef::areq(MtSubsys::Zdo, cmd1, &rsp_payload));
             }
 
-            self.drain_aps_tx_failures_to_af_confirms();
+            if !flush_after_async_register {
+                self.drain_aps_tx_failures_to_af_confirms();
+            }
 
             if sent_spinel {
                 self.maybe_persist_host_fc(now_us);
@@ -705,6 +686,38 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
         });
         self.decoder = decoder;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_tclk_diag_sreq(&mut self) {
+        let mut diag_buf = [0u8; 200];
+        let len = if let Some(host) = self.host.as_ref() {
+            host.encode_tclk_diag(&mut diag_buf)
+        } else {
+            4
+        };
+        self.push_znp_frame_ref(MtFrameRef::srsp(MtSubsys::Sys, 0xFE, &diag_buf[..len]));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn persist_bumped_nwk_update_id(&mut self, new_update_id: u8) {
+        let mut nib = [0u8; 110];
+        if self
+            .server
+            .nv()
+            .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib)
+            == Some(110)
+            && nib[109] != new_update_id
+        {
+            nib[109] = new_update_id;
+            let _ = self
+                .server
+                .nv_mut()
+                .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib);
+        }
+        self.snapshot_dirty = true;
     }
 
     /// Cold non-inlined handler for live `SYS_NV_*` / `SYS_OSAL_NV_*` overlays when

@@ -1,10 +1,8 @@
 //! Two-Gear 9-second BTT sliding-window NWK broadcast governor.
 
-use crate::aps_zcl::ApsHeader;
-
 use super::types::{
-    record_canceled_tx_confirm, BroadcastClass, BroadcastTx, CanceledTxConfirm, ColorSubKind,
-    GroupcastKind, GroupcastSemantics, QueuedBroadcast, BTT_MAX_ACTIVE, BTT_WINDOW_US,
+    record_superseded_bcast_confirm, BroadcastClass, BroadcastTx, ColorSubKind, GroupcastKind,
+    GroupcastSemantics, ParsedBroadcastMeta, QueuedBroadcast, BTT_MAX_ACTIVE, BTT_WINDOW_US,
     GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US, INTERACTIVE_GEAR1_SPACING_US,
     INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US,
     PRIORITY_BCAST_SPACING_US,
@@ -215,26 +213,13 @@ impl StormShaper {
             }
         }
 
-        let groupcast_all = Self::classify_groupcast_semantics(&tx);
-        let groupcast = groupcast_all.filter(|_| Self::zcl_groupcast_ddr_set(&tx));
-        let aps_counter = if !tx.is_nwk_command {
-            ApsHeader::parse(&tx.payload)
-                .ok()
-                .map(|(h, _)| h.aps_counter)
-        } else {
-            None
-        };
-        let group_state_mutation = if groupcast.is_none() {
-            Self::classify_non_coalesceable_group_state_mutation(&tx)
-        } else {
-            None
-        };
-        let non_coalesceable_group_id = if groupcast.is_none() {
-            Self::non_coalesceable_groupcast_id(&tx)
-        } else {
-            None
-        };
-        let class = Self::classify_broadcast(&tx, groupcast_all);
+        let ParsedBroadcastMeta {
+            class,
+            groupcast,
+            group_state_mutation,
+            non_coalesceable_group_id,
+            aps_counter,
+        } = Self::classify_aps_broadcast(&tx);
 
         if let Some(sem) = groupcast {
             let barrier_start = self
@@ -337,15 +322,9 @@ impl StormShaper {
                             if let Some(cnt) =
                                 self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                             {
-                                record_canceled_tx_confirm(
+                                record_superseded_bcast_confirm(
                                     &mut self.canceled_tx_confirms,
-                                    CanceledTxConfirm {
-                                        is_ack: false,
-                                        is_broadcast: true,
-                                        dst_addr: 0,
-                                        aps_counter: cnt,
-                                        is_superseded: true,
-                                    },
+                                    cnt,
                                 );
                             }
                             self.stats.deduped_commands += 1;
@@ -370,15 +349,9 @@ impl StormShaper {
                         })
                     {
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_tx_confirm(
+                            record_superseded_bcast_confirm(
                                 &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: old_cnt,
-                                    is_superseded: true,
-                                },
+                                old_cnt,
                             );
                         }
                         existing.tx = tx;
@@ -420,15 +393,9 @@ impl StormShaper {
                         })
                     {
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_tx_confirm(
+                            record_superseded_bcast_confirm(
                                 &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: old_cnt,
-                                    is_superseded: true,
-                                },
+                                old_cnt,
                             );
                         }
                         existing.tx = tx;
@@ -470,15 +437,9 @@ impl StormShaper {
                             if let Some(cnt) =
                                 self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                             {
-                                record_canceled_tx_confirm(
+                                record_superseded_bcast_confirm(
                                     &mut self.canceled_tx_confirms,
-                                    CanceledTxConfirm {
-                                        is_ack: false,
-                                        is_broadcast: true,
-                                        dst_addr: 0,
-                                        aps_counter: cnt,
-                                        is_superseded: true,
-                                    },
+                                    cnt,
                                 );
                             }
                             self.stats.deduped_commands += 1;
@@ -506,15 +467,9 @@ impl StormShaper {
                         let idx = barrier_start + rel;
                         let existing = &mut self.broadcast_queue[idx];
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_tx_confirm(
+                            record_superseded_bcast_confirm(
                                 &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: old_cnt,
-                                    is_superseded: true,
-                                },
+                                old_cnt,
                             );
                         }
                         existing.tx = tx;
@@ -536,15 +491,9 @@ impl StormShaper {
                                 if let Some(cnt) =
                                     self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                                 {
-                                    record_canceled_tx_confirm(
+                                    record_superseded_bcast_confirm(
                                         &mut self.canceled_tx_confirms,
-                                        CanceledTxConfirm {
-                                            is_ack: false,
-                                            is_broadcast: true,
-                                            dst_addr: 0,
-                                            aps_counter: cnt,
-                                            is_superseded: true,
-                                        },
+                                        cnt,
                                     );
                                 }
                                 self.stats.deduped_commands += 1;
@@ -581,15 +530,9 @@ impl StormShaper {
                         })
                     {
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_tx_confirm(
+                            record_superseded_bcast_confirm(
                                 &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: old_cnt,
-                                    is_superseded: true,
-                                },
+                                old_cnt,
                             );
                         }
                         existing.tx = tx;
@@ -629,15 +572,9 @@ impl StormShaper {
                     {
                         let idx = barrier_start + rel;
                         if let Some(old_cnt) = self.broadcast_queue[idx].aps_counter {
-                            record_canceled_tx_confirm(
+                            record_superseded_bcast_confirm(
                                 &mut self.canceled_tx_confirms,
-                                CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: true,
-                                    dst_addr: 0,
-                                    aps_counter: old_cnt,
-                                    is_superseded: true,
-                                },
+                                old_cnt,
                             );
                         }
                         self.broadcast_queue[idx].tx = tx;
@@ -660,15 +597,9 @@ impl StormShaper {
                                     if let Some(cnt) =
                                         self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                                     {
-                                        record_canceled_tx_confirm(
+                                        record_superseded_bcast_confirm(
                                             &mut self.canceled_tx_confirms,
-                                            CanceledTxConfirm {
-                                                is_ack: false,
-                                                is_broadcast: true,
-                                                dst_addr: 0,
-                                                aps_counter: cnt,
-                                                is_superseded: true,
-                                            },
+                                            cnt,
                                         );
                                     }
                                     self.stats.deduped_commands += 1;

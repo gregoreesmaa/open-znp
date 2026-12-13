@@ -20,14 +20,14 @@ use crate::host::{
     PENDING_TC_REJOIN_FC_RESET_TTL_US,
 };
 use crate::nwk::{
-    build_network_status_cmd, decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into,
-    parse_network_report_cmd, DeviceType, NetworkStatusCmd, NwkAuxSecHeader, NwkDiscoverRoute,
-    NwkError, NwkFrameType, NwkHeader, ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS,
-    NWK_CMD_END_DEVICE_TIMEOUT_REQ, NWK_CMD_END_DEVICE_TIMEOUT_RSP, NWK_CMD_LEAVE,
-    NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_REPORT, NWK_CMD_NETWORK_STATUS, NWK_CMD_NETWORK_UPDATE,
-    NWK_CMD_REJOIN_REQUEST, NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY,
-    NWK_CMD_ROUTE_REQUEST, NWK_REPORT_TYPE_PAN_ID_CONFLICT, NWK_STATUS_LINK_FAILURE,
-    NWK_STATUS_SOURCE_ROUTE_FAILURE, NWK_STATUS_UNKNOWN_COMMAND,
+    decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into, parse_network_report_cmd,
+    DeviceType, NwkAuxSecHeader, NwkDiscoverRoute, NwkError, NwkFrameType, NwkHeader,
+    ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ,
+    NWK_CMD_END_DEVICE_TIMEOUT_RSP, NWK_CMD_LEAVE, NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_REPORT,
+    NWK_CMD_NETWORK_STATUS, NWK_CMD_NETWORK_UPDATE, NWK_CMD_REJOIN_REQUEST,
+    NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
+    NWK_REPORT_TYPE_PAN_ID_CONFLICT, NWK_STATUS_LINK_FAILURE, NWK_STATUS_SOURCE_ROUTE_FAILURE,
+    NWK_STATUS_UNKNOWN_COMMAND,
 };
 
 impl ZigbeeHost {
@@ -197,26 +197,25 @@ impl ZigbeeHost {
         }
         let permit_join_open = self.is_permit_join_open(now_us);
         let auth_src_was_known = self.is_known_joined_device(auth_src_ieee);
-        let auth_src_was_bound =
-            self.short_to_ieee.get(&nwk_header.src_addr) == Some(&auth_src_ieee);
+        let mut bound_nwk_src_ieee = self.short_to_ieee.get(&nwk_header.src_addr).copied();
+        let auth_src_was_bound = bound_nwk_src_ieee == Some(auth_src_ieee);
         let nwk_src_was_known = nwk_header.src_ieee.is_some_and(|ieee| {
-            self.devices
-                .get(&ieee)
-                .is_some_and(|rec| rec.short_opt().is_some() || rec.link_key.is_some())
-                || self.short_to_ieee.get(&nwk_header.src_addr) == Some(&ieee)
+            bound_nwk_src_ieee == Some(ieee)
+                || self
+                    .devices
+                    .get(&ieee)
+                    .is_some_and(|rec| rec.short_opt().is_some() || rec.link_key.is_some())
         });
-        let is_pending_join_short = self
-            .pending_join_timeouts
-            .get(&auth_src_ieee)
-            .is_some_and(|p| now_us < p.deadline_us && p.device_short == nwk_header.src_addr);
+        let is_pending_join_short = !self.pending_join_timeouts.is_empty()
+            && self
+                .pending_join_timeouts
+                .get(&auth_src_ieee)
+                .is_some_and(|p| now_us < p.deadline_us && p.device_short == nwk_header.src_addr);
         let is_direct_from_auth_src = ((mac.prefix.src_addr == Addr::Short(nwk_header.src_addr)
             && nwk_header.src_addr != COORDINATOR_SHORT_ADDR
             && nwk_header.src_addr < 0xFFF8)
             || mac.prefix.src_addr == Addr::Extended(auth_src_ieee))
-            && self
-                .short_to_ieee
-                .get(&nwk_header.src_addr)
-                .is_none_or(|&e| e == auth_src_ieee)
+            && bound_nwk_src_ieee.is_none_or(|e| e == auth_src_ieee)
             && (is_pending_join_short
                 || self
                     .ieee_to_short(auth_src_ieee)
@@ -239,11 +238,14 @@ impl ZigbeeHost {
             self.prev_nwk_incoming_fc
                 .insert(auth_src_ieee, aux.frame_counter);
         } else {
-            let pending_reset_entry = self
-                .pending_tc_rejoin_fc_reset
-                .get(&auth_src_ieee)
-                .copied()
-                .filter(|e| now_us.saturating_sub(e.ts_us) <= PENDING_TC_REJOIN_FC_RESET_TTL_US);
+            let pending_reset_entry = if self.pending_tc_rejoin_fc_reset.is_empty() {
+                None
+            } else {
+                self.pending_tc_rejoin_fc_reset
+                    .get(&auth_src_ieee)
+                    .copied()
+                    .filter(|e| now_us.saturating_sub(e.ts_us) <= PENDING_TC_REJOIN_FC_RESET_TTL_US)
+            };
             let pending_reset_valid = pending_reset_entry.is_some();
             let pending_reset_allows_fc = pending_reset_entry.is_some_and(|e| e.allow_fc_reset);
             let Some(rec) =
@@ -259,26 +261,21 @@ impl ZigbeeHost {
                 // originated by `auth_src_ieee` and addressed to the coordinator so key possession
                 // can be proven via APS security (with strictly increasing APS FC) or a verified
                 // `Verify-Key` handshake.
-                let is_candidate_aps_cmd = pending_reset_allows_fc
+                let parsed_aps_to_coord = if pending_reset_allows_fc
                     && is_direct_from_auth_src
                     && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
                     && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
-                    && ApsHeader::parse(nwk_payload).is_ok_and(|(aps, _)| {
-                        aps.frame_type == ApsFrameType::Command
-                            && (aps.security || self.has_active_pending_tclk(auth_src_ieee, now_us))
-                    });
-                is_read_only_node_desc_req = pending_reset_allows_fc
-                    && is_direct_from_auth_src
-                    && (permit_join_open
-                        || self
-                            .pending_join_timeouts
-                            .get(&auth_src_ieee)
-                            .is_some_and(|p| {
-                                now_us < p.deadline_us && p.device_short == nwk_header.src_addr
-                            }))
-                    && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
-                    && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
-                    && ApsHeader::parse(nwk_payload).is_ok_and(|(aps, _)| {
+                {
+                    ApsHeader::parse(nwk_payload).ok().map(|(aps, _)| aps)
+                } else {
+                    None
+                };
+                let is_candidate_aps_cmd = parsed_aps_to_coord.as_ref().is_some_and(|aps| {
+                    aps.frame_type == ApsFrameType::Command
+                        && (aps.security || self.has_active_pending_tclk(auth_src_ieee, now_us))
+                });
+                is_read_only_node_desc_req = (permit_join_open || is_pending_join_short)
+                    && parsed_aps_to_coord.as_ref().is_some_and(|aps| {
                         aps.frame_type == ApsFrameType::Data
                             && aps.dst_endpoint == Some(0)
                             && aps.profile_id == Some(PROFILE_ZDO)
@@ -286,6 +283,7 @@ impl ZigbeeHost {
                     });
                 is_read_only_ed_timeout_req = pending_reset_allows_fc
                     && is_direct_from_auth_src
+                    && !self.pending_join_timeouts.is_empty()
                     && self
                         .pending_join_timeouts
                         .get(&auth_src_ieee)
@@ -350,18 +348,21 @@ impl ZigbeeHost {
                     {
                         self.record_pending_rejoin_sleepy(auth_src_ieee, now_us);
                     }
-                    let is_aps_cmd_to_coord = nwk_header.frame_ctrl.frame_type
-                        == NwkFrameType::Data
-                        && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
-                        && ApsHeader::parse(nwk_payload)
-                            .is_ok_and(|(aps, _)| aps.frame_type == ApsFrameType::Command);
+                    let parsed_aps = if nwk_header.frame_ctrl.frame_type == NwkFrameType::Data {
+                        ApsHeader::parse(nwk_payload).ok().map(|(aps, _)| aps)
+                    } else {
+                        None
+                    };
+                    let is_aps_cmd_to_coord = nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
+                        && parsed_aps
+                            .as_ref()
+                            .is_some_and(|aps| aps.frame_type == ApsFrameType::Command);
                     let is_ed_timeout_req = nwk_header.frame_ctrl.frame_type
                         == NwkFrameType::Command
                         && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
                         && nwk_payload.first() == Some(&NWK_CMD_END_DEVICE_TIMEOUT_REQ);
-                    let is_node_desc_req = nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
-                        && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
-                        && ApsHeader::parse(nwk_payload).is_ok_and(|(aps, _)| {
+                    let is_node_desc_req = nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
+                        && parsed_aps.as_ref().is_some_and(|aps| {
                             aps.frame_type == ApsFrameType::Data
                                 && aps.dst_endpoint == Some(0)
                                 && aps.profile_id == Some(PROFILE_ZDO)
@@ -369,8 +370,7 @@ impl ZigbeeHost {
                         });
                     let is_device_annce_with_tc_rejoin_rebind = pending_reset_entry
                         .is_some_and(|e| e.tc_rejoin_new_short.is_some())
-                        && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
-                        && ApsHeader::parse(nwk_payload).is_ok_and(|(aps, _)| {
+                        && parsed_aps.as_ref().is_some_and(|aps| {
                             aps.frame_type == ApsFrameType::Data
                                 && aps.dst_endpoint == Some(0)
                                 && aps.profile_id == Some(PROFILE_ZDO)
@@ -396,7 +396,7 @@ impl ZigbeeHost {
             if let Some(nwk_ieee) = nwk_header.src_ieee {
                 self.clear_pending_tunnel_retry(nwk_ieee);
             }
-            if let Some(&bound_ieee) = self.short_to_ieee.get(&nwk_header.src_addr) {
+            if let Some(bound_ieee) = bound_nwk_src_ieee {
                 self.clear_pending_tunnel_retry(bound_ieee);
             }
         }
@@ -431,23 +431,22 @@ impl ZigbeeHost {
         }
 
         let src_addr = nwk_header.src_addr;
+        // Refresh cached `bound_nwk_src_ieee` if `ensure_device_entry_mut_with_policy` could have
+        // triggered a Tier-2 LRU eviction that purged `src_addr` from `short_to_ieee`.
+        if !used_prev_nwk_key && permit_join_open && !auth_src_was_known {
+            bound_nwk_src_ieee = self.short_to_ieee.get(&src_addr).copied();
+        }
 
         // S11-1: If an authenticated multi-hop NWK-secured frame (strict FC check passed) arrives
         // addressed to the coordinator, clear any stale `pending_rejoin_sleepy` marker so an
         // active multi-hop device self-heals immediately.
         if deferred_nwk_fc.is_none()
+            && !self.pending_rejoin_sleepy.is_empty()
             && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
             && !is_direct_from_auth_src
         {
-            if let Some(orig_ieee) = nwk_header
-                .src_ieee
-                .or_else(|| self.short_to_ieee.get(&src_addr).copied())
-            {
-                if self
-                    .short_to_ieee
-                    .get(&src_addr)
-                    .is_none_or(|&bound| bound == orig_ieee)
-                {
+            if let Some(orig_ieee) = nwk_header.src_ieee.or(bound_nwk_src_ieee) {
+                if bound_nwk_src_ieee.is_none_or(|bound| bound == orig_ieee) {
                     self.pending_rejoin_sleepy.remove(&orig_ieee);
                 }
             }
@@ -495,10 +494,8 @@ impl ZigbeeHost {
                     });
             if !is_exempt_cmd && !has_pending_rejoin && !is_rejoin_device_annce {
                 let is_known_child = self.end_device_children.contains(&auth_src_ieee)
-                    || self
-                        .short_to_ieee
-                        .get(&src_addr)
-                        .is_some_and(|ieee| self.end_device_children.contains(ieee));
+                    || bound_nwk_src_ieee
+                        .is_some_and(|ieee| self.end_device_children.contains(&ieee));
                 if !is_known_child {
                     let is_known_router = self
                         .neighbors
@@ -524,7 +521,11 @@ impl ZigbeeHost {
         let rx_ctx = crate::host::RxContext {
             mac_src_ok: !matches!(
                 mac.prefix.src_addr,
-                Addr::Short(s) if self.short_to_ieee.get(&s).is_some_and(|&e| e != auth_src_ieee)
+                Addr::Short(s) if if s == src_addr {
+                    bound_nwk_src_ieee.is_some_and(|e| e != auth_src_ieee)
+                } else {
+                    self.short_to_ieee.get(&s).is_some_and(|&e| e != auth_src_ieee)
+                }
             ),
             auth_known_or_bound: auth_src_was_known || auth_src_was_bound,
         };
@@ -534,23 +535,20 @@ impl ZigbeeHost {
             && src_addr != COORDINATOR_SHORT_ADDR
             && src_addr < 0xFFF8
             && mac.prefix.src_addr == Addr::Short(src_addr)
-            && self.neighbors.get(src_addr).is_some()
         {
-            if self
-                .neighbors
-                .get(src_addr)
-                .is_some_and(|n| n.device_type == DeviceType::EndDevice)
-                && self.end_device_children.contains(&auth_src_ieee)
-            {
-                self.child_keepalive_received.insert(auth_src_ieee);
+            if let Some(nb) = self.neighbors.get_mut(src_addr) {
+                let is_end_device = nb.device_type == DeviceType::EndDevice;
+                // Per 05-3474-23 §3.6.4.4.2, neighbor `age` resets ONLY on Link Status (0x08),
+                // not arbitrary data/command frames.
+                nb.last_seen_us = now_us;
+                if let Some(l) = rx_lqi {
+                    nb.incoming_cost = lqi_to_link_cost(l);
+                    nb.lqi = l;
+                }
+                if is_end_device && self.end_device_children.contains(&auth_src_ieee) {
+                    self.child_keepalive_received.insert(auth_src_ieee);
+                }
             }
-            // Per 05-3474-23 §3.6.4.4.2, neighbor `age` resets ONLY on Link Status (0x08),
-            // not arbitrary data/command frames.
-            self.neighbors.touch_activity_with_lqi(
-                src_addr,
-                now_us,
-                rx_lqi.map(|l| (lqi_to_link_cost(l), l)),
-            );
         }
 
         if !nwk_header.frame_ctrl.multicast
@@ -1077,10 +1075,8 @@ impl ZigbeeHost {
             } else {
                 NWK_STATUS_LINK_FAILURE
             };
-            let status_bytes = build_network_status_cmd(&NetworkStatusCmd {
-                status_code,
-                target_addr: Some(nwk_header.dst_addr),
-            });
+            let dst_le = nwk_header.dst_addr.to_le_bytes();
+            let status_bytes = [NWK_CMD_NETWORK_STATUS, status_code, dst_le[0], dst_le[1]];
             let mac_dst = match mac_src {
                 Addr::Short(s) => {
                     if self

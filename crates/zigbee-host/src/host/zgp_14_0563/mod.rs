@@ -11,6 +11,19 @@ use crate::green_power::{
 };
 use crate::nwk::NwkError;
 
+#[inline]
+fn encode_mac_addr(addr: Addr) -> (u8, [u8; 8]) {
+    match addr {
+        Addr::None => (0x00, [0u8; 8]),
+        Addr::Short(s) => {
+            let mut a = [0u8; 8];
+            a[..2].copy_from_slice(&s.to_le_bytes());
+            (0x02, a)
+        }
+        Addr::Extended(e) => (0x03, e.to_le_bytes()),
+    }
+}
+
 impl ZigbeeHost {
     /// Process an incoming Zigbee Green Power frame (`14-0563-19` §A.1.4–A.1.5, §A.3.6.1.2).
     pub(in crate::host) fn handle_green_power_rx(
@@ -77,24 +90,8 @@ impl ZigbeeHost {
         {
             return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
         }
-        let (src_addr_mode, src_addr) = match mac.prefix.src_addr {
-            Addr::None => (0x00, [0u8; 8]),
-            Addr::Short(s) => {
-                let mut a = [0u8; 8];
-                a[..2].copy_from_slice(&s.to_le_bytes());
-                (0x02, a)
-            }
-            Addr::Extended(e) => (0x03, e.to_le_bytes()),
-        };
-        let (dst_addr_mode, dst_addr) = match mac.prefix.dst_addr {
-            Addr::None => (0x00, [0u8; 8]),
-            Addr::Short(s) => {
-                let mut a = [0u8; 8];
-                a[..2].copy_from_slice(&s.to_le_bytes());
-                (0x02, a)
-            }
-            Addr::Extended(e) => (0x03, e.to_le_bytes()),
-        };
+        let (src_addr_mode, src_addr) = encode_mac_addr(mac.prefix.src_addr);
+        let (dst_addr_mode, dst_addr) = encode_mac_addr(mac.prefix.dst_addr);
         let dst_pan_id = mac.prefix.dst_pan_id.unwrap_or(MAC_BROADCAST_ADDR);
         let src_pan_id = mac.prefix.src_pan_id.unwrap_or(dst_pan_id);
         Ok((

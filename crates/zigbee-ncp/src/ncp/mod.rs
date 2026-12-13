@@ -92,8 +92,10 @@ impl FrameQueue {
     }
 
     fn clear(&mut self) {
-        self.buf.as_mut_slice().zeroize();
-        self.buf.clear();
+        if !self.buf.is_empty() {
+            self.buf.as_mut_slice().zeroize();
+            self.buf.clear();
+        }
         self.lens.clear();
     }
 
@@ -127,6 +129,9 @@ impl FrameQueue {
     }
 
     fn drain_with(&mut self, mut f: impl FnMut(&[u8])) {
+        if self.lens.is_empty() {
+            return;
+        }
         struct ClearGuard<'a>(&'a mut FrameQueue);
         impl Drop for ClearGuard<'_> {
             fn drop(&mut self) {
@@ -153,7 +158,9 @@ impl FrameQueue {
 
 impl Drop for FrameQueue {
     fn drop(&mut self) {
-        self.buf.as_mut_slice().zeroize();
+        if !self.buf.is_empty() {
+            self.buf.as_mut_slice().zeroize();
+        }
     }
 }
 
@@ -175,7 +182,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) host: Option<Box<ZigbeeHost>>,
     coordinator_ieee: u64,
     tclk_seed: Option<Zeroizing<[u8; 32]>>,
-    znp_tx: FrameQueue,
+    pub(crate) znp_tx: FrameQueue,
     spinel_tx: FrameQueue,
     permit_join_was_open: bool,
     pending_install_codes: Vec<(u8, u64, ZeroizedBytes)>,
@@ -365,6 +372,35 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.host.as_ref()?.ieee_to_short(ieee)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(super) fn apply_pending_channel_switch(&mut self, new_ch: u8, now_us: u64) {
+        self.pending_channel_switch = None;
+        if let Some(host) = self.host.as_mut() {
+            host.set_channel(new_ch);
+        }
+        self.server.set_channel(new_ch);
+        self.snapshot_dirty = true;
+        if self.host.is_some() {
+            self.save_snapshot_now(now_us);
+        }
+        if self.server.interpan_channel().is_none() {
+            self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn try_enqueue_boot_mtorr(&mut self) {
+        if let Some(host) = self.host.as_mut() {
+            if host.enqueue_mtorr(true) {
+                self.boot_mtorr_due_us = None;
+            }
+        } else {
+            self.boot_mtorr_due_us = None;
+        }
+    }
+
     /// Advance periodic timers to `now_us`:
     /// - Detects Permit-Join expiry and emits `ZDO_PERMIT_JOIN_IND(0)`
     /// - Ticks `ZigbeeHost::tick(now_us)` (15 s Link Status, StormShaper
@@ -373,13 +409,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// - Periodically flushes dirty [`CoordinatorSnapshot`] state to NV storage.
     pub fn tick(&mut self, now_us: u64) {
         self.last_tick_us = self.last_tick_us.max(now_us);
-        let expired_permit_join = if let Some(host) = self.host.as_ref() {
-            self.permit_join_was_open && !host.is_permit_join_open(now_us)
-        } else {
-            false
-        };
-
-        if expired_permit_join {
+        if self.permit_join_was_open
+            && self
+                .host
+                .as_ref()
+                .is_some_and(|host| !host.is_permit_join_open(now_us))
+        {
             self.permit_join_was_open = false;
             self.push_zdo_permit_join_ind(0);
         }
@@ -397,31 +432,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
-                self.pending_channel_switch = None;
-                if let Some(host) = self.host.as_mut() {
-                    host.set_channel(new_ch);
-                }
-                self.server.set_channel(new_ch);
-                self.snapshot_dirty = true;
-                if self.host.is_some() {
-                    self.save_snapshot_now(now_us);
-                }
-                if self.server.interpan_channel().is_none() {
-                    self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
-                }
+                self.apply_pending_channel_switch(new_ch, now_us);
             }
         }
 
         if !self.check_or_retry_fc_persist_blocked(now_us) {
             if let Some(due_us) = self.boot_mtorr_due_us {
                 if now_us >= due_us {
-                    if let Some(host) = self.host.as_mut() {
-                        if host.enqueue_mtorr(true) {
-                            self.boot_mtorr_due_us = None;
-                        }
-                    } else {
-                        self.boot_mtorr_due_us = None;
-                    }
+                    self.try_enqueue_boot_mtorr();
                 }
             }
             self.flush_host_spinel(now_us);
@@ -439,7 +457,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.expire_pending_spinel_tx(now_us);
         self.maybe_persist_host_fc(now_us);
 
-        if self.host.is_some() {
+        if (self.snapshot_dirty || self.rx_fc_snapshot_dirty) && self.host.is_some() {
             let elapsed = now_us.saturating_sub(self.last_snapshot_save_us);
             if (self.snapshot_dirty && elapsed >= SNAPSHOT_FLUSH_INTERVAL_US)
                 || (self.rx_fc_snapshot_dirty && elapsed >= RX_FC_SNAPSHOT_FLUSH_INTERVAL_US)
@@ -505,24 +523,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
         max_payload_len: usize,
         encode: impl FnOnce(&mut [u8]) -> Option<usize>,
     ) {
-        let max_p = max_payload_len.min(MAX_PAYLOAD_LEN);
-        let cmd0 = MtFrameRef::new(cmd_type, subsys, cmd1, &[]).cmd0();
-        self.znp_tx.push_with(max_p + 5, |buf| {
-            let payload_len = encode(&mut buf[4..4 + max_p])?;
-            if payload_len > max_p {
-                return None;
-            }
-            buf[0] = zigbee_znp::frame::SOF;
-            buf[1] = payload_len as u8;
-            buf[2] = cmd0;
-            buf[3] = cmd1;
-            let mut fcs = buf[1] ^ buf[2] ^ buf[3];
-            for &b in &buf[4..4 + payload_len] {
-                fcs ^= b;
-            }
-            buf[4 + payload_len] = fcs;
-            Some(5 + payload_len)
-        });
+        push_znp_frame_with_into(
+            &mut self.znp_tx,
+            cmd_type,
+            subsys,
+            cmd1,
+            max_payload_len,
+            encode,
+        );
     }
 }
 
@@ -535,4 +543,32 @@ pub(crate) fn push_znp_frame_ref_into(znp_tx: &mut FrameQueue, frame: MtFrameRef
         return;
     }
     znp_tx.push_with(frame.encoded_len(), |buf| frame.encode_into(buf).ok());
+}
+
+pub(crate) fn push_znp_frame_with_into(
+    znp_tx: &mut FrameQueue,
+    cmd_type: MtCmdType,
+    subsys: MtSubsys,
+    cmd1: u8,
+    max_payload_len: usize,
+    encode: impl FnOnce(&mut [u8]) -> Option<usize>,
+) {
+    let max_p = max_payload_len.min(MAX_PAYLOAD_LEN);
+    let cmd0 = MtFrameRef::new(cmd_type, subsys, cmd1, &[]).cmd0();
+    znp_tx.push_with(max_p + 5, |buf| {
+        let payload_len = encode(&mut buf[4..4 + max_p])?;
+        if payload_len > max_p {
+            return None;
+        }
+        buf[0] = zigbee_znp::frame::SOF;
+        buf[1] = payload_len as u8;
+        buf[2] = cmd0;
+        buf[3] = cmd1;
+        let mut fcs = buf[1] ^ buf[2] ^ buf[3];
+        for &b in &buf[4..4 + payload_len] {
+            fcs ^= b;
+        }
+        buf[4 + payload_len] = fcs;
+        Some(5 + payload_len)
+    });
 }
