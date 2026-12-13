@@ -165,7 +165,6 @@ impl ZigbeeHost {
     /// Per Zigbee 3.0 / BDB `13-0402` §8.3, `duration_secs` is clamped to `254` (`0xFE`).
     pub fn enqueue_permit_join_broadcast(&mut self, duration_secs: u8, now_us: u64) -> bool {
         let clamped = duration_secs.min(254);
-        self.permit_join(clamped, now_us);
         let tsn = self.shaper.alloc_zcl_tsn();
         let aps_cnt = self.shaper.alloc_aps_counter();
         let mut zdo_aps = ApsHeader::zdo(
@@ -176,7 +175,11 @@ impl ZigbeeHost {
         )
         .encode();
         zdo_aps.extend_from_slice(&build_zdo_mgmt_permit_joining_req(tsn, clamped, true));
-        self.enqueue_aps_broadcast(NWK_BROADCAST_ROUTERS, 30, zdo_aps)
+        let enqueued = self.enqueue_aps_broadcast(NWK_BROADCAST_ROUTERS, 30, zdo_aps);
+        if enqueued {
+            self.permit_join(clamped, now_us);
+        }
+        enqueued
     }
 
     /// Buffer an encrypted `NWK_BROADCAST_ALL (0xFFFF)` frame into `indirect_tx_queue` as a MAC

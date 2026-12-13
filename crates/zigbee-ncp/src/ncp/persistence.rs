@@ -1,8 +1,10 @@
 //! Coordinator snapshot persistence and hot NWK/APS frame counter persistence guards.
 
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 use zigbee_host::{
-    encode_snapshot, GpAppId, GpKeySnapshotEntry, GpReplaySnapshotEntry, SNAPSHOT_FC_SAFETY_JUMP,
+    decode_snapshot, encode_snapshot, GpAppId, GpKeySnapshotEntry, GpReplaySnapshotEntry,
+    SNAPSHOT_FC_SAFETY_JUMP,
 };
 use zigbee_znp::nv::{
     EX_NWK_SEC_MATERIAL_TABLE, NV_NWKKEY, NV_OSAL_SUB_ID, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
@@ -232,19 +234,65 @@ impl<N: NvStore> ZigbeeNcp<N> {
             } else {
                 0
             };
+            let (snap_nwk_fc, snap_aps_fc) = if self.snapshot_fc_needs_reconcile {
+                match self.server.nv().try_len(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    NV_SUB_HOST_SNAPSHOT,
+                ) {
+                    Err(()) => {
+                        self.fc_fail_until_us = Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                        return false;
+                    }
+                    Ok(None) => (0u32, 0u32),
+                    Ok(Some(_)) => match self.server.nv().get(
+                        NV_SYS_ID_INTERNAL,
+                        NV_ITEM_HOST_SNAPSHOT,
+                        NV_SUB_HOST_SNAPSHOT,
+                    ) {
+                        None => {
+                            self.fc_fail_until_us =
+                                Some(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                            return false;
+                        }
+                        Some(mut raw) => {
+                            let decoded = decode_snapshot(&raw).ok();
+                            raw.zeroize();
+                            if let (Some(snap), Some(host)) = (decoded, self.host.as_ref()) {
+                                let cfg = host.config();
+                                if snap.ext_addr == cfg.ext_addr
+                                    && snap.pan_id == cfg.pan_id
+                                    && snap.extended_pan_id == cfg.extended_pan_id
+                                    && bool::from(snap.network_key.ct_eq(&cfg.network_key))
+                                {
+                                    (snap.outgoing_nwk_fc, snap.outgoing_aps_fc)
+                                } else {
+                                    (0, 0)
+                                }
+                            } else {
+                                (0, 0)
+                            }
+                        }
+                    },
+                }
+            } else {
+                (0u32, 0u32)
+            };
             if let Some(host) = self.host.as_mut() {
-                if stored_nwk_fc > 0 {
+                let max_nwk_fc = stored_nwk_fc.max(snap_nwk_fc);
+                if max_nwk_fc > 0 {
                     host.raise_nwk_frame_counter(
-                        stored_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                        max_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
                     );
                 }
-                let max_aps_fc = stored_aps_fc.max(backup_aps_fc);
+                let max_aps_fc = stored_aps_fc.max(backup_aps_fc).max(snap_aps_fc);
                 if max_aps_fc > 0 {
                     host.raise_aps_frame_counter(
                         max_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
                     );
                 }
             }
+            self.snapshot_fc_needs_reconcile = false;
             self.aps_backup_fc_needs_reconcile = false;
             self.fc_needs_reconcile = false;
         }

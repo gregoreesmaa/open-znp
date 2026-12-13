@@ -77,10 +77,7 @@ impl ZigbeeHost {
         prev_rx_fc_dirty_before_entry: bool,
         aps_fc_rollback: Option<(u32, bool, bool)>,
     ) {
-        if !was_in_devices {
-            self.devices.remove(&aps_originator_ieee);
-            self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
-        } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) = aps_fc_rollback {
+        if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) = aps_fc_rollback {
             if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
                 rec.incoming_aps_fc = prev_aps_fc;
                 if prev_has_aps_fc {
@@ -90,6 +87,19 @@ impl ZigbeeHost {
                 }
             }
             self.rx_fc_dirty = prev_rx_fc_dirty;
+        }
+        if !was_in_devices {
+            if self
+                .devices
+                .get(&aps_originator_ieee)
+                .is_some_and(crate::host::DeviceRecord::is_empty)
+            {
+                self.devices.remove(&aps_originator_ieee);
+                self.invalidate_export_order();
+            }
+            if aps_fc_rollback.is_none() {
+                self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
+            }
         }
     }
     #[inline(never)]
@@ -579,7 +589,7 @@ impl ZigbeeHost {
                     self.prev_nwk_incoming_fc.remove(&aps_originator_ieee);
                 }
             }
-            if has_custom_link_key {
+            if has_custom_link_key && !used_initial_join_key && !used_pending_key {
                 self.promote_pending_tc_rejoin_new_short(aps_originator_ieee, src_addr, now_us);
             }
             self.aps_dup_table.check_and_insert_with_security(

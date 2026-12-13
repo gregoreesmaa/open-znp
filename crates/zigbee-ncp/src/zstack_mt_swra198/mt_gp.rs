@@ -425,7 +425,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         src_addr: [u8; 8],
         gp_mpdu: &[u8],
         link_quality: u8,
-        rx_rssi: i8,
+        rx_rssi: Option<i8>,
         now_us: u64,
     ) {
         let mac_src_ieee = if src_addr_mode == 0x03 {
@@ -738,12 +738,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 | (1u16 << 12) // gpTxQueueFull
                 | (1u16 << 14) // ProxyInfoPresent
         };
-        let gpp_distance = if rx_rssi == 0 {
-            0xFF
-        } else {
-            let rssi_6bit = (((i16::from(rx_rssi)).clamp(-109, 8) + 110) / 2) as u8 & 0x3F;
-            let lqi_2bit = (link_quality >> 6) & 0x03;
-            (lqi_2bit << 6) | rssi_6bit
+        let gpp_distance = match rx_rssi {
+            None => 0xFF,
+            Some(rssi) => {
+                let rssi_6bit = (((i16::from(rssi)).clamp(-109, 8) + 110) / 2) as u8 & 0x3F;
+                let lqi_2bit = (link_quality >> 6) & 0x03;
+                (lqi_2bit << 6) | rssi_6bit
+            }
         };
 
         let mut zcl_buf = [0u8; 144];
@@ -1013,9 +1014,8 @@ pub(crate) fn sniff_zcl_gp_commissioning_mode(
         *gp_commissioning_until_us = None;
         *gp_commissioning_exit_on_pairing = false;
     } else {
-        let clamped_secs = window_secs.min(GP_DEFAULT_COMMISSIONING_WINDOW_SECS);
         *gp_commissioning_until_us =
-            Some(now_us.saturating_add(u64::from(clamped_secs).saturating_mul(1_000_000)));
+            Some(now_us.saturating_add(u64::from(window_secs).saturating_mul(1_000_000)));
         *gp_commissioning_exit_on_pairing = (options & 0x04) != 0;
     }
 }

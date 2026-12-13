@@ -298,6 +298,33 @@ impl ZigbeeHost {
                         last_seen_us: now_us,
                     });
                 }
+            } else if !annce.is_ffd()
+                && tc_rejoin_parent.is_none()
+                && (self.end_device_children.contains(&annce.ieee_addr)
+                    || self
+                        .neighbors
+                        .get(annce.nwk_addr)
+                        .is_some_and(|n| n.device_type == DeviceType::EndDevice))
+            {
+                if let Addr::Short(mac_hop) = mac_src {
+                    if mac_hop != COORDINATOR_SHORT_ADDR
+                        && mac_hop < 0xFFF8
+                        && mac_hop != annce.nwk_addr
+                        && self.short_to_ieee.get(&mac_hop) == Some(&auth_src_ieee)
+                    {
+                        self.handle_direct_child_roamed(
+                            mac_hop,
+                            annce.nwk_addr,
+                            annce.ieee_addr,
+                        );
+                        self.seed_fallback_source_route_from_parent(
+                            mac_hop,
+                            annce.nwk_addr,
+                            now_us,
+                        );
+                        child_state_changed = true;
+                    }
+                }
             }
             if cleared_sleepy {
                 self.remove_indirect_tx_and_sync_src_match(annce.ieee_addr);

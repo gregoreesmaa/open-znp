@@ -406,6 +406,7 @@ impl<N: NvStore> ZnpServer<N> {
                     zdo_cmd::IEEE_ADDR_REQ => frame.payload.len() >= 4,
                     zdo_cmd::BIND_REQ | zdo_cmd::UNBIND_REQ => {
                         frame.payload.len() >= 16
+                            && matches!(frame.payload[13], 0x01 | 0x03)
                             && (frame.payload[13] != 0x03 || frame.payload.len() >= 23)
                     }
                     zdo_cmd::MGMT_LQI_REQ | zdo_cmd::MGMT_RTG_REQ | zdo_cmd::MGMT_BIND_REQ => {

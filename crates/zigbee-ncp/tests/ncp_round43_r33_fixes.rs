@@ -161,7 +161,9 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
     assert_eq!(cfm.trans_id, 11);
     assert_eq!(cfm.status, ZnpStatus::MacNoAck.as_u8());
 
-    // 2. APS-ACK-requested direct 1-hop non-sleepy unicast fast-fails on SPINEL_STATUS_NO_ACK (17).
+    // 2. OO10-1 / UU2-2 (`05-3474-23` §2.2.8.4.4): APS-ACK-requested unicast must NOT fast-fail
+    // on the first SPINEL_STATUS_NO_ACK (17); StormShaper completes `apscMaxFrameRetries` retries
+    // before resolving with `ApsNoAck`.
     let req2 = AfDataRequestExt {
         dst_addr_mode: 0x02,
         dst_addr,
@@ -186,13 +188,12 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
     ncp.feed_spinel_frame(&encode_last_status(sp2.header.tid, 17), 110_000)
         .unwrap();
     let znp3 = decode_znp_frames(&ncp.drain_znp_tx());
-    let cfm2 = znp3
-        .iter()
-        .find(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
-        .expect("LL11-5: direct 1-hop non-sleepy unicast must fast-fail on MAC NO_ACK");
-    let cfm2 = AfDataConfirm::decode(&cfm2.payload).unwrap();
-    assert_eq!(cfm2.trans_id, 12);
-    assert_eq!(cfm2.status, ZnpStatus::MacNoAck.as_u8());
+    assert!(
+        !znp3
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "OO10-1/UU2-2: AF_ACK_REQUEST unicast must not fast-fail on first MAC NO_ACK"
+    );
 
     // 3. Lost PROP_LAST_STATUS times out after 2 s -> MacChannelAccessFailure (0xE1).
     let req3 = AfDataRequestExt {

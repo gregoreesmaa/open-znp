@@ -248,19 +248,24 @@ impl<N: NvStore> ZnpServer<N> {
         match frame.cmd1 {
             app_cnf_cmd::BDB_SET_CHANNEL => match AppCnfBdbSetChannelReq::decode(frame.payload) {
                 Ok(req) => {
-                    if req.is_primary {
-                        self.primary_channel_mask = req.channel_mask;
-                        if let Some(ch) = first_channel_from_mask(req.channel_mask) {
-                            self.channel = ch;
+                    let status = if req.is_primary {
+                        if self.set_osal_if_changed(NV_CHANLIST, &req.channel_mask.to_le_bytes()) {
+                            self.primary_channel_mask = req.channel_mask;
+                            if let Some(ch) = first_channel_from_mask(req.channel_mask) {
+                                self.channel = ch;
+                            }
+                            ZnpStatus::Success
+                        } else {
+                            ZnpStatus::NvOperFailed
                         }
-                        self.set_osal_if_changed(NV_CHANLIST, &req.channel_mask.to_le_bytes());
                     } else {
                         self.secondary_channel_mask = req.channel_mask;
-                    }
+                        ZnpStatus::Success
+                    };
                     emit_status_srsp(
                         MtSubsys::AppCnf,
                         app_cnf_cmd::BDB_SET_CHANNEL,
-                        ZnpStatus::Success.as_u8(),
+                        status.as_u8(),
                         on_response,
                     );
                 }

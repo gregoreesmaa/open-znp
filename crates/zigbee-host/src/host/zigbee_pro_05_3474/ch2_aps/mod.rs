@@ -199,15 +199,6 @@ impl ZigbeeHost {
         } else {
             None
         };
-        if !is_unencrypted_device_annce && pending_cmd_joiner_ieee.is_none() {
-            if let (Some(&bound_ieee), Some(hdr_ieee)) =
-                (self.short_to_ieee.get(&src_addr), nwk_header.src_ieee)
-            {
-                if hdr_ieee != bound_ieee {
-                    return Err(HostError::ApsZcl(ApsZclError::Crypto(CcmError::AuthFailed)));
-                }
-            }
-        }
         let pending_tc_rejoin_ieee = {
             let short_has_verified_tclk = self.short_to_ieee.get(&src_addr).is_some_and(|ieee| {
                 self.devices
@@ -216,20 +207,46 @@ impl ZigbeeHost {
                     .is_some()
             });
             if !short_has_verified_tclk {
-                self.pending_tc_rejoin_fc_reset
-                    .iter()
-                    .find(|(_, entry)| {
-                        entry
-                            .tc_rejoin_new_short
-                            .is_some_and(|(new_short, _)| new_short == src_addr)
-                            && now_us.saturating_sub(entry.ts_us)
-                                <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
-                    })
-                    .map(|(&ieee, _)| ieee)
+                let explicit_ieee = nwk_header
+                    .src_ieee
+                    .or(aps_aux_source_ieee)
+                    .or(verify_key_cmd_ieee);
+                if let Some(ieee) = explicit_ieee {
+                    self.pending_tc_rejoin_fc_reset
+                        .get(&ieee)
+                        .is_some_and(|entry| {
+                            entry
+                                .tc_rejoin_new_short
+                                .is_some_and(|(new_short, _)| new_short == src_addr)
+                                && now_us.saturating_sub(entry.ts_us)
+                                    <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                        })
+                        .then_some(ieee)
+                } else {
+                    self.pending_tc_rejoin_fc_reset
+                        .iter()
+                        .find(|(_, entry)| {
+                            entry
+                                .tc_rejoin_new_short
+                                .is_some_and(|(new_short, _)| new_short == src_addr)
+                                && now_us.saturating_sub(entry.ts_us)
+                                    <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                        })
+                        .map(|(&ieee, _)| ieee)
+                }
             } else {
                 None
             }
         };
+        if !is_unencrypted_device_annce && pending_cmd_joiner_ieee.is_none() {
+            if let (Some(&bound_ieee), Some(hdr_ieee)) =
+                (self.short_to_ieee.get(&src_addr), nwk_header.src_ieee)
+            {
+                if hdr_ieee != bound_ieee && pending_tc_rejoin_ieee != Some(hdr_ieee) {
+                    return Err(HostError::ApsZcl(ApsZclError::Crypto(CcmError::AuthFailed)));
+                }
+            }
+        }
         let aps_originator_ieee = pending_cmd_joiner_ieee
             .or(nwk_header.src_ieee)
             .or(pending_tc_rejoin_ieee)

@@ -56,6 +56,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.persisted_nwk_fc = 0;
         self.persisted_aps_fc = 0;
         self.fc_fail_until_us = None;
+        self.snapshot_fc_needs_reconcile = false;
         self.snapshot_fail_until_us = None;
         self.last_saved_snapshot_hash = None;
         self.snapshot_dirty = false;
@@ -114,7 +115,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Load any persisted hot NWK/APS frame counters from NV_ITEM_HOST_FC,
         // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
         let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
-        self.fc_needs_reconcile = fc_io_err;
+        self.snapshot_fc_needs_reconcile = snapshot_io_err;
+        self.fc_needs_reconcile = fc_io_err || snapshot_io_err;
         self.aps_backup_fc_needs_reconcile = false;
 
         // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
@@ -170,39 +172,64 @@ impl<N: NvStore> ZigbeeNcp<N> {
             };
         let has_precfg_key = probed_precfg_key.is_some();
         let has_active_key = probed_active_key.is_some();
-        self.snapshot_write_blocked =
-            snapshot_io_err || extaddr_io_err || nwk_cfg_io_err || precfg_io_err || active_io_err;
 
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
-        // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109].
-        let network_key_seq_num = if let Some(seq) = probed_active_key_seq {
-            seq
+        // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109], probing
+        // fail-closed with `try_len` before `get_into` (OO6-2).
+        let (network_key_seq_num, nwk_key_seq_io_err) = if let Some(seq) = probed_active_key_seq {
+            (seq, false)
         } else {
-            let mut nwkkey = Zeroizing::new([0u8; 21]);
-            if self
+            match self
                 .server
                 .nv()
-                .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey[..])
-                .is_some_and(|n| n >= 1)
+                .try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID)
             {
-                nwkkey[0]
-            } else {
-                0
+                Err(()) => (0, true),
+                Ok(None) => (0, false),
+                Ok(Some(_)) => {
+                    let mut nwkkey = Zeroizing::new([0u8; 21]);
+                    match self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWKKEY,
+                        NV_OSAL_SUB_ID,
+                        &mut nwkkey[..],
+                    ) {
+                        Some(n) if n >= 1 => (nwkkey[0], false),
+                        Some(_) => (0, false),
+                        None => (0, true),
+                    }
+                }
             }
         };
-        let nwk_update_id = {
-            let mut nib_buf = [0u8; 110];
-            if self
-                .server
-                .nv()
-                .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib_buf)
-                == Some(110)
-            {
-                nib_buf[109]
-            } else {
-                0
+        let (nwk_update_id, nib_io_err) = match self
+            .server
+            .nv()
+            .try_len(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID)
+        {
+            Err(()) => (0, true),
+            Ok(None) => (0, false),
+            Ok(Some(_)) => {
+                let mut nib_buf = [0u8; 110];
+                match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_NIB,
+                    NV_OSAL_SUB_ID,
+                    &mut nib_buf,
+                ) {
+                    Some(110) => (nib_buf[109], false),
+                    Some(_) => (0, false),
+                    None => (0, true),
+                }
             }
         };
+        self.snapshot_write_blocked = snapshot_io_err
+            || extaddr_io_err
+            || nwk_cfg_io_err
+            || precfg_io_err
+            || active_io_err
+            || nib_io_err
+            || nwk_key_seq_io_err
+            || fc_io_err;
 
         let key: Zeroizing<[u8; 16]> = network_key
             .filter(|k| **k != [0u8; 16])
@@ -820,6 +847,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
         self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
 
+        host.sync_clock(now_us);
         self.host = Some(host);
         self.prune_stale_assoc_and_groups();
         self.boot_mtorr_due_us = Some(now_us.saturating_add(BOOT_MTORR_DELAY_US));
@@ -839,9 +867,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .as_ref()
                 .map_or(network_key_seq_num, |h| h.config().network_key_seq_num);
             active_key_info[1..17].copy_from_slice(&*key);
-            self.server
-                .nv_mut()
-                .set_osal(NV_NWK_ACTIVE_KEY_INFO, &active_key_info[..]);
+            let _ = self.server.nv_mut().try_set(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &active_key_info[..],
+            );
         }
 
         // Notify ZnpServer -> emits ZDO_STATE_CHANGE_IND(0x09) +

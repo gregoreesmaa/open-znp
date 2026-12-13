@@ -373,6 +373,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
 pub(crate) enum SendZdoOutcome {
     /// Answered locally with a typed MT `ZDO_*_RSP` AREQ `(cmd1, payload)` (no RF TX).
     LocalRsp(u8, Vec<u8>),
+    /// Local coordinator `ZDO_MGMT_LEAVE_REQ(dst_addr == 0x0000, !rejoin)` purged device state
+    /// and enqueued an OTA `NWK Leave(request=1, rejoin=0)` frame (`UU2-3`).
+    LocalLeavePurged {
+        rsp_payload: Vec<u8>,
+        short_addr: u16,
+        device_ieee: u64,
+    },
     /// Enqueued an OTA ZDO frame over RF (with optional newly-bumped `nwkUpdateId` and
     /// optional deferred 9 s channel switch target from `ZDO_MGMT_NWK_UPDATE_REQ` `0xFE`).
     SentRf {
@@ -547,6 +554,7 @@ pub(crate) fn handle_send_zdo(
                             if fc_persist_blocked {
                                 ZnpStatus::Failure.as_u8()
                             } else {
+                                let was_sleepy = host.is_sleepy_reply_target(child_short, now_us);
                                 match host.build_encrypted_nwk_leave_request_spinel(
                                     child_short,
                                     device_ieee,
@@ -554,6 +562,52 @@ pub(crate) fn handle_send_zdo(
                                     rejoin,
                                 ) {
                                     Ok(frame) => {
+                                        if !rejoin {
+                                            // UU2-3 (`05-3474-23` §3.6.1.10.2): Purge coordinator
+                                            // state for local `Mgmt_Leave_req(!rejoin)` and keep
+                                            // the indirect `NWK Leave` pollable via alias if sleepy.
+                                            host.purge_device_state(child_short, device_ieee);
+                                            if was_sleepy {
+                                                host.enqueue_indirect_spinel_for_ieee(
+                                                    device_ieee,
+                                                    frame,
+                                                    now_us,
+                                                );
+                                                if host.indirect_tx_len(device_ieee) > 0 {
+                                                    host.register_rejoin_poll_alias(
+                                                        child_short,
+                                                        device_ieee,
+                                                    );
+                                                }
+                                            } else {
+                                                host.enqueue_indirect_or_immediate_for_ieee(
+                                                    device_ieee,
+                                                    child_short,
+                                                    frame,
+                                                    now_us,
+                                                );
+                                            }
+                                            if !interpan_active {
+                                                flush_host_spinel_into(
+                                                    Some(host),
+                                                    spinel_tx,
+                                                    evicted_confirms,
+                                                    pending_spinel_tx,
+                                                    pending_non_ack_af_confirms,
+                                                    use_ot_stream_raw_meta,
+                                                    now_us,
+                                                );
+                                            }
+                                            return SendZdoOutcome::LocalLeavePurged {
+                                                rsp_payload: alloc::vec![
+                                                    0x00,
+                                                    0x00,
+                                                    ZnpStatus::Success.as_u8(),
+                                                ],
+                                                short_addr: child_short,
+                                                device_ieee,
+                                            };
+                                        }
                                         host.enqueue_indirect_or_immediate_for_ieee(
                                             device_ieee,
                                             child_short,
@@ -649,7 +703,8 @@ pub(crate) fn handle_send_zdo(
     let mut leave_body = [0u8; 9];
     let mut nwk_upd_body = [0u8; 8];
     let mut bumped_nwk_update_id: Option<u8> = None;
-    let mut scheduled_channel_switch: Option<u8> = None;
+    let mut pending_nwk_update_bump = false;
+    let mut candidate_channel_switch: Option<u8> = None;
     let (dst_short, body): (u16, &[u8]) = match cluster_id {
         // ZDO_NWK_ADDR_REQ (0x0000): MT payload is [IEEE(8), ReqType(1), StartIndex(1)]
         // with no leading DstAddr; broadcast to all rx-on-when-idle devices (0xFFFD).
@@ -737,17 +792,17 @@ pub(crate) fn handle_send_zdo(
                         return SendZdoOutcome::None;
                     }
                     if dst >= 0xFFF8 {
-                        scheduled_channel_switch = first_channel_from_mask(channel_mask);
+                        candidate_channel_switch = first_channel_from_mask(channel_mask);
                     }
-                    let new_id = host.bump_nwk_update_id();
-                    bumped_nwk_update_id = Some(new_id);
-                    nwk_upd_body[5] = new_id;
+                    let candidate_id = host.config().nwk_update_id.wrapping_add(1);
+                    pending_nwk_update_bump = true;
+                    nwk_upd_body[5] = candidate_id;
                     6
                 }
                 0xFF => {
-                    let new_id = host.bump_nwk_update_id();
-                    bumped_nwk_update_id = Some(new_id);
-                    nwk_upd_body[5] = new_id;
+                    let candidate_id = host.config().nwk_update_id.wrapping_add(1);
+                    pending_nwk_update_bump = true;
+                    nwk_upd_body[5] = candidate_id;
                     nwk_upd_body[6..8].copy_from_slice(&payload[9..11]); // NwkManagerAddr
                     8
                 }
@@ -765,7 +820,7 @@ pub(crate) fn handle_send_zdo(
     let tsn = *zdo_tsn;
     *zdo_tsn = zdo_tsn.wrapping_add(1);
 
-    if dst_short >= 0xFFF8 {
+    let enqueued = if dst_short >= 0xFFF8 {
         let aps_counter = host.alloc_aps_counter();
         let aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, cluster_id, aps_counter, false);
         let mut aps_buf = [0u8; MAX_PSDU_LEN];
@@ -774,14 +829,23 @@ pub(crate) fn handle_send_zdo(
         if total <= MAX_PSDU_LEN {
             aps_buf[hdr_len] = tsn;
             aps_buf[hdr_len + 1..total].copy_from_slice(body);
-            let _ = host.enqueue_aps_broadcast(dst_short, 30, aps_buf[..total].to_vec());
+            host.enqueue_aps_broadcast(dst_short, 30, aps_buf[..total].to_vec())
+        } else {
+            false
         }
     } else {
         let mut ota_zdo = Vec::with_capacity(1 + body.len());
         ota_zdo.push(tsn);
         ota_zdo.extend_from_slice(body);
-        let _ = host.enqueue_unicast(dst_short, 0, 0, cluster_id, PROFILE_ZDO, ota_zdo);
+        host.enqueue_unicast(dst_short, 0, 0, cluster_id, PROFILE_ZDO, ota_zdo)
+    };
+    if !enqueued {
+        return SendZdoOutcome::None;
     }
+    if pending_nwk_update_bump {
+        bumped_nwk_update_id = Some(host.bump_nwk_update_id());
+    }
+    let scheduled_channel_switch = candidate_channel_switch;
     if !interpan_active {
         flush_host_spinel_into(
             Some(host),

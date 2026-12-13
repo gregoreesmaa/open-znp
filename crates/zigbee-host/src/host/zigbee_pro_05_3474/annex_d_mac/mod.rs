@@ -912,7 +912,7 @@ impl ZigbeeHost {
         true
     }
 
-    pub(in crate::host) fn enqueue_indirect_spinel_for_ieee(
+    pub fn enqueue_indirect_spinel_for_ieee(
         &mut self,
         device_ieee: u64,
         spinel_frame: Vec<u8>,
@@ -1337,7 +1337,7 @@ impl ZigbeeHost {
         frames
     }
 
-    pub(in crate::host) fn register_rejoin_poll_alias(&mut self, old_short: u16, device_ieee: u64) {
+    pub fn register_rejoin_poll_alias(&mut self, old_short: u16, device_ieee: u64) {
         if old_short == COORDINATOR_SHORT_ADDR
             || old_short >= 0xFFF8
             || self.short_to_ieee.contains_key(&old_short)

@@ -731,10 +731,14 @@ fn r6_f7_1_and_f7_2_child_roamed_guard_and_addr_conflict_cleanup() {
     host.import_backup_device(sed_short, sed_ieee, None);
     assert!(host.mark_backup_end_device(sed_short, false));
 
-    // F7-1: A broadcast frame from `sed_short` relayed by `router_short` must NOT evict `sed_short`
-    // from `neighbors` (only unicast to coordinator proves the child roamed).
-    let mut bcast_aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, 0x0013, 1, false).encode();
-    bcast_aps.extend_from_slice(&build_device_annce_body(1, sed_short, sed_ieee, 0x80));
+    // F7-1: A non-Device_annce broadcast frame from `sed_short` relayed by `router_short` must NOT
+    // evict `sed_short` from `neighbors` (only unicast to coordinator or relayed `Device_annce`
+    // proves the child roamed).
+    let mut bcast_aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, 0x0000, 1, false).encode();
+    bcast_aps.push(1); // ZDO TSN
+    bcast_aps.extend_from_slice(&router_ieee.to_le_bytes());
+    bcast_aps.push(0x00); // Single device response
+    bcast_aps.push(0x00); // Start index
     let bcast_rx = build_nwk_rx(
         router_short,
         0xFFFF,

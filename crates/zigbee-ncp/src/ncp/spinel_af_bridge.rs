@@ -140,7 +140,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         // Auto-detect OpenThread StreamRaw RX framing (`u16 LE len || psdu || meta`)
         // vs bare PSDU without copying or re-encoding.
-        let (psdu, rx_lqi_opt, rx_rssi): (&[u8], Option<u8>, i8) =
+        let (psdu, rx_lqi_opt, rx_rssi): (&[u8], Option<u8>, Option<i8>) =
             if sp.cmd == SpinelCmd::PropValueIs {
                 match decode_stream_raw_rx(sp.payload) {
                     Ok((p, meta)) if p.len() >= 3 && p.len() <= MAX_PSDU_LEN => {
@@ -150,12 +150,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             return Ok(None);
                         }
                         let derived_lqi = rssi_to_zigbee_lqi(meta.rssi, meta.lqi);
-                        (p, Some(derived_lqi), meta.rssi)
+                        let rssi_opt = (!matches!(meta.rssi, i8::MIN | 127)).then_some(meta.rssi);
+                        (p, Some(derived_lqi), rssi_opt)
                     }
-                    _ => (sp.payload, None, 0),
+                    _ => (sp.payload, None, None),
                 }
             } else {
-                (sp.payload, None, 0)
+                (sp.payload, None, None)
             };
 
         // LL5-1: Reconcile/gate FC persistence BEFORE feeding RX to `ZigbeeHost` so no
@@ -329,24 +330,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.push_af_data_confirm(znp_status.as_u8(), ep, trans_id);
         }
         if status == SPINEL_STATUS_NO_ACK {
-            if let Some((dst_addr, aps_cnt_opt)) = entry.unicast_dst {
-                let mut fast_fail_aps_cnt = None;
+            if let Some((dst_addr, _aps_cnt_opt)) = entry.unicast_dst {
                 if let Some(host) = self.host.as_deref_mut() {
-                    let had_source_route = host.source_routes().get_relays(dst_addr).is_some();
                     host.handle_mac_no_ack_for_dst(dst_addr, now_us);
-                    if let Some(aps_cnt) = aps_cnt_opt {
-                        if !had_source_route && !host.is_sleepy_reply_target(dst_addr, now_us) {
-                            host.cancel_in_flight_unicast(dst_addr, aps_cnt);
-                            fast_fail_aps_cnt = Some(aps_cnt);
-                        }
-                    }
-                }
-                if let Some(aps_cnt) = fast_fail_aps_cnt {
-                    self.resolve_pending_af_confirms(
-                        dst_addr,
-                        aps_cnt,
-                        ZnpStatus::MacNoAck.as_u8(),
-                    );
                 }
             }
         }

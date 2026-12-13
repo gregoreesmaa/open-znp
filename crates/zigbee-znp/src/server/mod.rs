@@ -434,7 +434,7 @@ impl<N: NvStore> ZnpServer<N> {
             secondary_channel_mask: 0,
             device_state: ZdoDeviceState::Hold,
             tx_power: DEFAULT_TX_POWER_DBM,
-            tc_require_key_exchange: true,
+            tc_require_key_exchange: false,
             join_uses_install_code_key: false,
             version: SysVersionRsp::zstack_3x0_default(),
             capabilities: mt_cap::DEFAULT,
@@ -970,33 +970,32 @@ impl<N: NvStore> ZnpServer<N> {
         };
 
         let key_seq_num = active_info_seq.or(nwk_key_seq).unwrap_or(0x00);
-        let active_key = precfg_key
-            .or(active_info_key)
-            .unwrap_or_else(|| Zeroizing::new([0u8; 16]));
         let key_material_io_err = precfg_io_err || active_info_io_err;
-        let active_info_write_ok =
-            !key_material_io_err && (active_info_seq.is_some() || !nwk_key_io_err);
-        let mut active_key_info = Zeroizing::new([0u8; 17]);
-        active_key_info[0] = key_seq_num;
-        active_key_info[1..17].copy_from_slice(&active_key[..]);
-        if active_info_write_ok {
-            self.set_osal_if_changed(NV_NWK_ACTIVE_KEY_INFO, &active_key_info[..]);
-            if matches!(
-                self.nv
-                    .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
-                Ok(None)
-            ) {
-                self.set_osal_if_changed(NV_NWK_ALTERN_KEY_INFO, &active_key_info[..]);
-            }
-        }
-
         let existing_fc = sec_mat_fc.max(nwk_key_fc);
-        if !key_material_io_err && !nwk_key_io_err && !sec_mat_io_err {
-            let mut nwk_key = Zeroizing::new([0u8; 21]);
-            nwk_key[0] = key_seq_num;
-            nwk_key[1..17].copy_from_slice(&active_key[..]);
-            nwk_key[17..21].copy_from_slice(&existing_fc.to_le_bytes());
-            self.set_osal_if_changed(NV_NWKKEY, &nwk_key[..]);
+        if let Some(active_key) = precfg_key.or(active_info_key) {
+            let active_info_write_ok =
+                !key_material_io_err && (active_info_seq.is_some() || !nwk_key_io_err);
+            let mut active_key_info = Zeroizing::new([0u8; 17]);
+            active_key_info[0] = key_seq_num;
+            active_key_info[1..17].copy_from_slice(&active_key[..]);
+            if active_info_write_ok {
+                self.set_osal_if_changed(NV_NWK_ACTIVE_KEY_INFO, &active_key_info[..]);
+                if matches!(
+                    self.nv
+                        .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
+                    Ok(None)
+                ) {
+                    self.set_osal_if_changed(NV_NWK_ALTERN_KEY_INFO, &active_key_info[..]);
+                }
+            }
+
+            if !key_material_io_err && !nwk_key_io_err && !sec_mat_io_err {
+                let mut nwk_key = Zeroizing::new([0u8; 21]);
+                nwk_key[0] = key_seq_num;
+                nwk_key[1..17].copy_from_slice(&active_key[..]);
+                nwk_key[17..21].copy_from_slice(&existing_fc.to_le_bytes());
+                self.set_osal_if_changed(NV_NWKKEY, &nwk_key[..]);
+            }
         }
 
         // Populate EX_NWK_SEC_MATERIAL_TABLE (sys_id=1, item_id=7, sub_id=0, 12 B):

@@ -322,19 +322,39 @@ fn ncp_r7_s11_4_gp_commissioning_requires_ep242_and_clamps_window_to_180s() {
         .unwrap();
     assert!(has_gp_comm_notif(&mut ncp));
 
-    // At +181 s -> expired (clamped to 180 s, not 60000 s!), dropped.
+    // At +181 s -> still active (OO7-1: 14-0563-19 §A.3.3.5.3 honors sink-supplied window_secs
+    // directly without clamping to 180 s).
     ncp.feed_spinel_frame(&make_comm_gpdf(0x1122_3346, 3), 3_000_000 + 181_000_000)
         .unwrap();
     assert!(
+        has_gp_comm_notif(&mut ncp),
+        "OO7-1: sink-supplied GP commissioning window must not be clamped to 180 s"
+    );
+
+    // Past the sink-supplied 60000 s window -> expired, dropped.
+    ncp.feed_spinel_frame(&make_comm_gpdf(0x1122_3347, 4), 3_000_000 + 60_001_000_000)
+        .unwrap();
+    assert!(
         !has_gp_comm_notif(&mut ncp),
-        "S11-4: GP commissioning window must be clamped to 180 s"
+        "OO7-1: GP commissioning window must expire after sink-supplied window_secs"
     );
 }
 
 #[test]
 fn ncp_r7_s12_3_allow_rejoins_with_wk_key_tracks_tc_require_key_exchange() {
     let mut ncp = new_formed_ncp(1_000_000);
-    // Default tc_require_key_exchange on ZnpServer is true -> allow_rejoins_with_well_known_key == false.
+    // UU2-1: Default tc_require_key_exchange on ZnpServer is false -> allow_rejoins_with_well_known_key == true.
+    assert!(!ncp.host().unwrap().tc_require_key_exchange());
+    assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+    // Enabling tc_require_key_exchange(true) disables well-known-key rejoins.
+    let enable_req = MtFrame::new(
+        MtCmdType::Sreq,
+        MtSubsys::AppCnf,
+        app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE,
+        vec![0x01],
+    );
+    ncp.feed_znp_bytes(&enable_req.encode(), 2_000_000);
     assert!(ncp.host().unwrap().tc_require_key_exchange());
     assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
 
@@ -345,18 +365,18 @@ fn ncp_r7_s12_3_allow_rejoins_with_wk_key_tracks_tc_require_key_exchange() {
         app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE,
         vec![0x00],
     );
-    ncp.feed_znp_bytes(&disable_req.encode(), 2_000_000);
+    ncp.feed_znp_bytes(&disable_req.encode(), 3_000_000);
     assert!(!ncp.host().unwrap().tc_require_key_exchange());
     assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
 
     // Re-enabling tc_require_key_exchange(true) disables well-known-key rejoins again.
-    let enable_req = MtFrame::new(
+    let enable_req2 = MtFrame::new(
         MtCmdType::Sreq,
         MtSubsys::AppCnf,
         app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE,
         vec![0x01],
     );
-    ncp.feed_znp_bytes(&enable_req.encode(), 3_000_000);
+    ncp.feed_znp_bytes(&enable_req2.encode(), 4_000_000);
     assert!(ncp.host().unwrap().tc_require_key_exchange());
     assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
 }

@@ -352,8 +352,20 @@ impl ZigbeeHost {
     }
 
     /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
-    /// §3.4.1, `ZDO_EXT_ROUTE_DISC` LL10-2).
-    pub fn enqueue_route_request(&mut self, dst_addr: u16, _options: u8, radius: u8) -> bool {
+    /// §3.4.1, `ZDO_EXT_ROUTE_DISC` LL10-2) stamped with `last_tick_us`.
+    pub fn enqueue_route_request(&mut self, dst_addr: u16, options: u8, radius: u8) -> bool {
+        self.enqueue_route_request_at(dst_addr, options, radius, self.last_tick_us)
+    }
+
+    /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
+    /// §3.4.1, `ZDO_EXT_ROUTE_DISC` LL10-2) stamped with `now_us`.
+    pub fn enqueue_route_request_at(
+        &mut self,
+        dst_addr: u16,
+        _options: u8,
+        radius: u8,
+        now_us: u64,
+    ) -> bool {
         let req_id = self.route_req_id;
         self.route_req_id = self.route_req_id.wrapping_add(1);
         let payload = build_route_request_cmd(&RouteRequestCmd {
@@ -372,7 +384,7 @@ impl ZigbeeHost {
         });
         if enqueued {
             self.route_discovery
-                .record_originated(req_id, dst_addr, self.last_tick_us);
+                .record_originated(req_id, dst_addr, now_us);
         }
         enqueued
     }
@@ -732,7 +744,7 @@ impl ZigbeeHost {
         mac_src: Addr,
         _auth_src_ieee: u64,
         nwk_payload: &[u8],
-        incoming_cost: u8,
+        _incoming_cost: u8,
         rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
@@ -747,22 +759,13 @@ impl ZigbeeHost {
             && reply.responder_addr != COORDINATOR_SHORT_ADDR
             && reply.responder_addr < 0xFFF8
         {
-            // NN4-3 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching coordinator-originated
-            // Route Discovery entry and strictly lower cumulative return path cost.
-            let hop_link_cost = self
-                .neighbors
-                .get(mac_hop)
-                .map_or(incoming_cost.max(1), |n| {
-                    n.incoming_cost
-                        .max(n.outgoing_cost)
-                        .max(incoming_cost)
-                        .max(1)
-                });
-            let total_return_cost = u16::from(reply.path_cost) + u16::from(hop_link_cost);
+            // NN4-3 / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
+            // coordinator-originated Route Discovery entry and strictly lower cumulative
+            // return path cost (`reply.path_cost` already includes the final hop cost).
             if !self.route_discovery.accept_reply(
                 reply.route_req_id,
                 reply.responder_addr,
-                total_return_cost,
+                u16::from(reply.path_cost),
                 now_us,
             ) {
                 return Ok(());
@@ -859,7 +862,15 @@ impl ZigbeeHost {
             | NWK_STATUS_SOURCE_ROUTE_FAILURE
             | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE => {
                 if let Some(target_addr) = status.target_addr {
-                    let has_backup = self.source_routes.failover(target_addr);
+                    let is_sym_neighbor = self
+                        .neighbors
+                        .get(target_addr)
+                        .is_some_and(|n| n.outgoing_cost > 0);
+                    let has_backup = if is_sym_neighbor {
+                        self.source_routes.failover(target_addr)
+                    } else {
+                        self.source_routes.failover_non_empty(target_addr)
+                    };
                     if status.status_code == NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE || !has_backup {
                         self.maybe_enqueue_failover_mtorr(now_us);
                     }

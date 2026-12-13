@@ -1517,6 +1517,13 @@ impl ZigbeeHost {
 
     /// Allocate the next monotonic 8-bit APS counter from the single unified coordinator APS counter
     /// (shared across unicast, broadcast, groupcast, and command frames per Zigbee PRO §2.2.8.4.2).
+    /// Advance the host's internal clock to at least `now_us` and rebase any
+    /// snapshot-restored direct end-device children onto `now_us`.
+    pub fn sync_clock(&mut self, now_us: u64) {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        self.rebase_restored_children(now_us);
+    }
+
     pub fn alloc_aps_counter(&mut self) -> u8 {
         self.shaper.alloc_aps_counter()
     }
@@ -2021,13 +2028,13 @@ impl ZigbeeHost {
                             if let Some(dst_ieee) = sleepy_ieee {
                                 if len > 3 {
                                     let was_empty = self.indirect_tx_len(dst_ieee) == 0;
-                                    if self.enqueue_indirect_tx_inner(
+                                    let enqueued = self.enqueue_indirect_tx_inner(
                                         dst_ieee,
                                         spinel_buf[3..len].to_vec(),
                                         now_us,
                                         Some(aps_counter),
-                                    ) && was_empty
-                                    {
+                                    );
+                                    if enqueued && was_empty {
                                         self.push_src_match_insert_immediate(dst_ieee);
                                     }
                                     self.shaper.record_canceled_tx_confirm(
@@ -2036,7 +2043,7 @@ impl ZigbeeHost {
                                             is_broadcast: false,
                                             dst_addr,
                                             aps_counter,
-                                            is_superseded: true,
+                                            is_superseded: enqueued,
                                         },
                                     );
                                     continue;
@@ -2310,7 +2317,7 @@ impl ZigbeeHost {
     }
 
     #[inline(never)]
-    fn purge_device_state(&mut self, short_addr: u16, device_ieee: u64) {
+    pub fn purge_device_state(&mut self, short_addr: u16, device_ieee: u64) {
         self.clear_indirect_tx_and_aliases(device_ieee);
         self.pending_rejoin_sleepy.remove(&device_ieee);
         self.pending_tc_rejoin_fc_reset.remove(&device_ieee);

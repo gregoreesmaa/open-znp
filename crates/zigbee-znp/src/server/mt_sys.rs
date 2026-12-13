@@ -107,7 +107,7 @@ impl<N: NvStore> ZnpServer<N> {
                 self.zdo_callbacks.clear();
                 self.interpan_channel = None;
                 self.interpan_endpoint = None;
-                self.tc_require_key_exchange = true;
+                self.tc_require_key_exchange = false;
                 self.join_uses_install_code_key = false;
 
                 on_action(ZnpActionRef::SoftReset {

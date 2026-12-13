@@ -623,13 +623,13 @@ impl ZigbeeHost {
             let klk_cipher = Aes128::new(&crate::aps_zcl::ZIGBEE_ALLIANCE_09_KEY_LOAD_KEY);
             build_transport_link_key_aps_with_cipher(&cmd, aps_cnt, aps_fc, &klk_cipher)?
         };
-        self.stage_pending_tclk(device_ieee, new_tclk, now_us);
         let frame = self.build_encrypted_nwk_data_spinel_with_relays(
             src_short,
             true,
             relay_override,
             &aps_bytes,
         )?;
+        self.stage_pending_tclk(device_ieee, new_tclk, now_us);
         Ok((aps_cnt, aps_bytes, frame))
     }
 

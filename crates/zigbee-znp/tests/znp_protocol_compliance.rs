@@ -1371,8 +1371,18 @@ fn app_cnf_bdb_channel_commissioning_installcode_and_tc_key_exchange_roundtrip()
     );
     assert!(out.actions.is_empty());
 
-    // APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE
+    // APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE (UU2-1: default false for stock Z2M/Herdsman)
+    assert!(!server.tc_require_key_exchange());
+    let out = wire_dispatch(
+        &mut server,
+        AppCnfBdbSetTcRequireKeyExchangeReq {
+            require_key_exchange: true,
+        }
+        .to_frame(),
+    );
+    assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     assert!(server.tc_require_key_exchange());
+
     let out = wire_dispatch(
         &mut server,
         AppCnfBdbSetTcRequireKeyExchangeReq {
@@ -4032,11 +4042,11 @@ fn r1_s11_a8_assoc_relation_guard_leave_cleanup_and_sys_reset_flags() {
     assert_eq!(rsp2.short_addr, 0x4444);
     assert_eq!(rsp2.node_relation, 0x02);
 
-    // A8 #5: SYS_RESET_REQ resets tc_require_key_exchange = true and join_uses_install_code_key = false.
+    // A8 #5 / UU2-1: SYS_RESET_REQ resets tc_require_key_exchange = false and join_uses_install_code_key = false.
     let _ = wire_dispatch(
         &mut server,
         AppCnfBdbSetTcRequireKeyExchangeReq {
-            require_key_exchange: false,
+            require_key_exchange: true,
         }
         .to_frame(),
     );
@@ -4047,11 +4057,11 @@ fn r1_s11_a8_assoc_relation_guard_leave_cleanup_and_sys_reset_flags() {
         }
         .to_frame(),
     );
-    assert!(!server.tc_require_key_exchange());
+    assert!(server.tc_require_key_exchange());
     assert!(server.join_uses_install_code_key());
 
     let _ = wire_dispatch(&mut server, SysResetReq { reset_type: 0x01 }.to_frame());
-    assert!(server.tc_require_key_exchange());
+    assert!(!server.tc_require_key_exchange());
     assert!(!server.join_uses_install_code_key());
 }
 

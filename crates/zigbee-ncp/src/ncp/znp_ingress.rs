@@ -198,6 +198,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let mut evicted_confirms: Vec<(u8, u8, u8)> = Vec::new();
             let mut async_af_confirm: Option<PendingAfConfirm> = None;
             let mut local_zdo_rsp: Option<(u8, Vec<u8>)> = None;
+            let mut local_leave_purged: Option<(u16, u64)> = None;
             let mut bumped_nwk_update_id: Option<u8> = None;
             let mut scheduled_channel_switch: Option<u8> = None;
             let mut sent_spinel = false;
@@ -245,7 +246,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             let enqueued = if dst_addr == COORD_SHORT_ADDR || dst_addr >= 0xFFF8 {
                                 h.enqueue_mtorr(true)
                             } else {
-                                h.enqueue_route_request(dst_addr, options, radius)
+                                h.enqueue_route_request_at(dst_addr, options, radius, now_us)
                             };
                             if enqueued {
                                 if !interpan_active {
@@ -530,6 +531,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                         }
                                         local_zdo_rsp = Some((cmd1, rsp_payload));
                                     }
+                                    SendZdoOutcome::LocalLeavePurged {
+                                        rsp_payload,
+                                        short_addr,
+                                        device_ieee,
+                                    } => {
+                                        sent_spinel = true;
+                                        local_leave_purged = Some((short_addr, device_ieee));
+                                        local_zdo_rsp =
+                                            Some((zdo_cmd::MGMT_LEAVE_RSP, rsp_payload));
+                                    }
                                     SendZdoOutcome::SentRf {
                                         bumped_nwk_update_id: bumped,
                                         scheduled_channel_switch: sched_ch,
@@ -600,6 +611,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         host.unregister_local_endpoint(ep_id);
                     }
                 }
+            }
+
+            if let Some((short_addr, device_ieee)) = local_leave_purged {
+                self.remove_device_on_leave(short_addr, device_ieee);
+                self.snapshot_dirty = true;
             }
 
             if let Some(new_update_id) = bumped_nwk_update_id {
@@ -956,10 +972,23 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     return;
                 }
                 const STEERING_DURATION_SECS: u8 = 180;
-                if let Some(host) = self.host.as_mut() {
-                    let _ = host.enqueue_permit_join_broadcast(STEERING_DURATION_SECS, now_us);
-                    self.permit_join_was_open = true;
+                let Some(host) = self.host.as_mut() else {
+                    self.push_bdb_commissioning_notification(
+                        ZnpStatus::Failure.as_u8(),
+                        bdb_mode::NETWORK_STEERING,
+                        0,
+                    );
+                    return;
+                };
+                if !host.enqueue_permit_join_broadcast(STEERING_DURATION_SECS, now_us) {
+                    self.push_bdb_commissioning_notification(
+                        ZnpStatus::BufferFull.as_u8(),
+                        bdb_mode::NETWORK_STEERING,
+                        0,
+                    );
+                    return;
                 }
+                self.permit_join_was_open = true;
                 self.flush_host_spinel(now_us);
                 self.push_zdo_permit_join_ind(STEERING_DURATION_SECS);
                 self.push_bdb_commissioning_notification(
@@ -984,36 +1013,53 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 // defense-in-depth so `0xFF` is never transmitted OTA or treated as infinite.
                 let duration = duration.min(254);
                 if dst_addr >= 0xFFF8 {
-                    if let Some(host) = self.host.as_mut() {
-                        if tc_significance != 0 {
-                            let _ = host.enqueue_permit_join_broadcast(duration, now_us);
-                        } else {
-                            host.permit_join(duration, now_us);
-                            let tsn = self.zdo_tsn;
-                            self.zdo_tsn = self.zdo_tsn.wrapping_add(1);
-                            let aps_counter = host.alloc_aps_counter();
-                            let aps = ApsHeader::zdo(
-                                ApsDeliveryMode::Broadcast,
-                                0x0036,
-                                aps_counter,
-                                false,
+                    let Some(host) = self.host.as_mut() else {
+                        self.push_zdo_mgmt_permit_join_rsp(
+                            COORD_SHORT_ADDR,
+                            ZnpStatus::Failure.as_u8(),
+                        );
+                        return;
+                    };
+                    let enqueued = if tc_significance != 0 {
+                        host.enqueue_permit_join_broadcast(duration, now_us)
+                    } else {
+                        let tsn = self.zdo_tsn;
+                        self.zdo_tsn = self.zdo_tsn.wrapping_add(1);
+                        let aps_counter = host.alloc_aps_counter();
+                        let aps = ApsHeader::zdo(
+                            ApsDeliveryMode::Broadcast,
+                            0x0036,
+                            aps_counter,
+                            false,
+                        );
+                        let mut aps_buf = [0u8; MAX_PSDU_LEN];
+                        let hdr_len = aps.encode_into(&mut aps_buf);
+                        let total = hdr_len + 3;
+                        if total <= MAX_PSDU_LEN {
+                            aps_buf[hdr_len] = tsn;
+                            aps_buf[hdr_len + 1] = duration;
+                            aps_buf[hdr_len + 2] = tc_significance;
+                            let ok = host.enqueue_aps_broadcast(
+                                dst_addr,
+                                30,
+                                aps_buf[..total].to_vec(),
                             );
-                            let mut aps_buf = [0u8; MAX_PSDU_LEN];
-                            let hdr_len = aps.encode_into(&mut aps_buf);
-                            let total = hdr_len + 3;
-                            if total <= MAX_PSDU_LEN {
-                                aps_buf[hdr_len] = tsn;
-                                aps_buf[hdr_len + 1] = duration;
-                                aps_buf[hdr_len + 2] = tc_significance;
-                                let _ = host.enqueue_aps_broadcast(
-                                    dst_addr,
-                                    30,
-                                    aps_buf[..total].to_vec(),
-                                );
+                            if ok {
+                                host.permit_join(duration, now_us);
                             }
+                            ok
+                        } else {
+                            false
                         }
-                        self.permit_join_was_open = duration > 0;
+                    };
+                    if !enqueued {
+                        self.push_zdo_mgmt_permit_join_rsp(
+                            COORD_SHORT_ADDR,
+                            ZnpStatus::BufferFull.as_u8(),
+                        );
+                        return;
                     }
+                    self.permit_join_was_open = duration > 0;
                     self.flush_host_spinel(now_us);
                     self.push_zdo_permit_join_ind(duration);
                     self.push_zdo_mgmt_permit_join_rsp(
@@ -1021,31 +1067,44 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         ZnpStatus::Success.as_u8(),
                     );
                 } else if dst_addr == COORD_SHORT_ADDR {
-                    if let Some(host) = self.host.as_mut() {
-                        host.permit_join(duration, now_us);
-                        self.permit_join_was_open = duration > 0;
-                    }
+                    let Some(host) = self.host.as_mut() else {
+                        self.push_zdo_mgmt_permit_join_rsp(
+                            COORD_SHORT_ADDR,
+                            ZnpStatus::Failure.as_u8(),
+                        );
+                        return;
+                    };
+                    host.permit_join(duration, now_us);
+                    self.permit_join_was_open = duration > 0;
                     self.push_zdo_permit_join_ind(duration);
                     self.push_zdo_mgmt_permit_join_rsp(
                         COORD_SHORT_ADDR,
                         ZnpStatus::Success.as_u8(),
                     );
                 } else {
+                    let Some(host) = self.host.as_mut() else {
+                        self.push_zdo_mgmt_permit_join_rsp(dst_addr, ZnpStatus::Failure.as_u8());
+                        return;
+                    };
                     let tsn = self.zdo_tsn;
                     self.zdo_tsn = self.zdo_tsn.wrapping_add(1);
-                    if let Some(host) = self.host.as_mut() {
-                        let _ = host.enqueue_unicast(
+                    if !host.enqueue_unicast(
+                        dst_addr,
+                        0,
+                        0,
+                        0x0036,
+                        PROFILE_ZDO,
+                        alloc::vec![tsn, duration, tc_significance],
+                    ) {
+                        self.push_zdo_mgmt_permit_join_rsp(
                             dst_addr,
-                            0,
-                            0,
-                            0x0036,
-                            PROFILE_ZDO,
-                            alloc::vec![tsn, duration, tc_significance],
+                            ZnpStatus::BufferFull.as_u8(),
                         );
-                        if tc_significance != 0 {
-                            host.permit_join(duration, now_us);
-                            self.permit_join_was_open = duration > 0;
-                        }
+                        return;
+                    }
+                    if tc_significance != 0 {
+                        host.permit_join(duration, now_us);
+                        self.permit_join_was_open = duration > 0;
                     }
                     self.flush_host_spinel(now_us);
                     if tc_significance != 0 {
@@ -1109,6 +1168,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.snapshot_write_blocked = false;
                 self.fc_fail_until_us = None;
                 self.fc_needs_reconcile = false;
+                self.snapshot_fc_needs_reconcile = false;
                 self.aps_backup_fc_needs_reconcile = false;
                 self.permit_join_was_open = false;
                 self.pending_install_codes.clear();

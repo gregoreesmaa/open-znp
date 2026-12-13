@@ -57,7 +57,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         event: &HostEvent,
         now_us: u64,
         link_quality: u8,
-        rx_rssi: i8,
+        rx_rssi: Option<i8>,
         aps_meta: Option<RxApsMeta>,
     ) {
         match event {

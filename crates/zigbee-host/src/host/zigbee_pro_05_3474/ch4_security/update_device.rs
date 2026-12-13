@@ -437,8 +437,7 @@ impl ZigbeeHost {
                     // to immediately reset a verified-TCLK device's incoming NWK FC, rebind
                     // `short_to_ieee`, or evict a direct child; always defer via
                     // `pending_tc_rejoin_fc_reset` until the device proves possession of its TCLK.
-                    let tc_rejoin_new_short = if originator_has_unique_key
-                        && upd.device_short != COORDINATOR_SHORT_ADDR
+                    let tc_rejoin_new_short = if upd.device_short != COORDINATOR_SHORT_ADDR
                         && upd.device_short < 0xFFF8
                         && (parent_short != COORDINATOR_SHORT_ADDR
                             || self
@@ -466,13 +465,15 @@ impl ZigbeeHost {
                         tc_rejoin_new_short,
                         parent_short == COORDINATOR_SHORT_ADDR,
                     );
-                    if let Some((new_short, route_parent)) = tc_rejoin_new_short {
-                        if !self.short_to_ieee.contains_key(&new_short) {
-                            self.seed_fallback_source_route_from_parent(
-                                route_parent,
-                                new_short,
-                                now_us,
-                            );
+                    if originator_has_unique_key {
+                        if let Some((new_short, route_parent)) = tc_rejoin_new_short {
+                            if !self.short_to_ieee.contains_key(&new_short) {
+                                self.seed_fallback_source_route_from_parent(
+                                    route_parent,
+                                    new_short,
+                                    now_us,
+                                );
+                            }
                         }
                     }
                 } else {

@@ -1611,6 +1611,25 @@ impl SourceRouteCache {
         }
     }
 
+    /// Remove the failed primary route for `dst_addr`, strip any empty (`relays.is_empty()`)
+    /// backup entries (for non-symmetric-neighbor destinations), and promote the next non-empty
+    /// backup route if one exists. Returns `true` iff a non-empty backup route remains.
+    pub fn failover_non_empty(&mut self, dst_addr: u16) -> bool {
+        let Some(list) = self.routes.get_mut(&dst_addr) else {
+            return false;
+        };
+        if !list.is_empty() {
+            list.remove(0);
+        }
+        list.retain(|e| !e.relays.is_empty());
+        if list.is_empty() {
+            self.routes.remove(&dst_addr);
+            false
+        } else {
+            true
+        }
+    }
+
     /// Remove the failed primary route for `dst_addr` and promote the next backup route ONLY
     /// when a backup route exists (`list.len() > 1`). If `dst_addr` has only a single route
     /// (e.g., a parent-seeded fallback route for a multi-hop child), leaves it intact and

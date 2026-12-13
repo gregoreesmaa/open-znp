@@ -978,6 +978,8 @@ fn r24_cc12_2_tick_prunes_stale_assoc_and_groups_on_host_internal_purge() {
     let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some([0xC2; 32]));
     form_network(&mut ncp, 1_000);
     ncp.host_mut().unwrap().set_periodic_link_status(false);
+    // UU2-1: Explicitly enable strict Z3.0 TCLK eviction to test pending-join timeout purge.
+    ncp.host_mut().unwrap().set_tc_require_key_exchange(true);
     ncp.host_mut().unwrap().permit_join(120, 2_000);
 
     // Join an unverified device directly via MAC Association Request (arms pending_join_timeouts).
