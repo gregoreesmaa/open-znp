@@ -3511,34 +3511,27 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     fn drain_canceled_aps_confirms_to_af_confirms(&mut self) {
-        let (canceled, canceled_non_ack) = match self.host.as_mut() {
-            Some(host) => (
-                host.take_canceled_aps_confirms(),
-                host.take_canceled_non_ack_confirms(),
-            ),
+        let canceled = match self.host.as_mut() {
+            Some(host) => host.take_canceled_tx_confirms(),
             None => return,
         };
-        for (dst_addr, aps_counter, is_superseded) in canceled {
-            let status = if is_superseded {
+        for confirm in canceled {
+            let status = if confirm.is_superseded {
                 ZnpStatus::Success.as_u8()
             } else {
                 ZnpStatus::Failure.as_u8()
             };
-            self.resolve_pending_af_confirms(dst_addr, aps_counter, status);
-        }
-        for (is_broadcast, dst_addr, aps_counter, is_superseded) in canceled_non_ack {
-            let status = if is_superseded {
-                ZnpStatus::Success.as_u8()
+            if confirm.is_ack {
+                self.resolve_pending_af_confirms(confirm.dst_addr, confirm.aps_counter, status);
             } else {
-                ZnpStatus::Failure.as_u8()
-            };
-            while let Some((ep, trans_id)) = take_non_ack_af_confirm(
-                &mut self.pending_non_ack_af_confirms,
-                is_broadcast,
-                dst_addr,
-                aps_counter,
-            ) {
-                self.push_af_data_confirm(status, ep, trans_id);
+                while let Some((ep, trans_id)) = take_non_ack_af_confirm(
+                    &mut self.pending_non_ack_af_confirms,
+                    confirm.is_broadcast,
+                    confirm.dst_addr,
+                    confirm.aps_counter,
+                ) {
+                    self.push_af_data_confirm(status, ep, trans_id);
+                }
             }
         }
     }

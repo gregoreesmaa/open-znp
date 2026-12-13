@@ -689,12 +689,17 @@ impl ZigbeeHost {
         cmd: &VerifyKeyCommand,
     ) -> Result<(bool, Vec<u8>), HostError> {
         let now_us = self.last_tick_us;
+        let rx_ctx = crate::host::RxContext {
+            mac_src_ok: true,
+            auth_known_or_bound: false,
+        };
         let (verified, _, _, frame) =
-            self.handle_tclk_verify_key_inner(src_short, cmd, true, false, false, now_us)?;
+            self.handle_tclk_verify_key_inner(src_short, cmd, true, false, false, rx_ctx, now_us)?;
         Ok((verified, frame.unwrap_or_default()))
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn handle_tclk_verify_key_inner(
         &mut self,
         src_short: u16,
@@ -702,6 +707,7 @@ impl ZigbeeHost {
         aps_secured: bool,
         was_relayed: bool,
         gate_failure_tx: bool,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(bool, u8, Vec<u8>, Option<Vec<u8>>), HostError> {
         // 05-3474-23 §4.4.7.2.3 steps 2–3 (p. 448) & Table 4-9 (p. 431):
@@ -918,7 +924,7 @@ impl ZigbeeHost {
         if !verified && gate_failure_tx {
             let has_headroom = self.is_sleepy_reply_target(src_short, now_us)
                 || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8);
-            if !has_headroom || !self.allow_verify_key_fail_reply(cmd.src_ieee, now_us) {
+            if !has_headroom || !self.allow_verify_key_fail_reply(cmd.src_ieee, rx_ctx, now_us) {
                 return Ok((false, 0, Vec::new(), None));
             }
         }
@@ -979,6 +985,7 @@ impl ZigbeeHost {
         aps_originator_ieee: u64,
         use_initial_join_key: bool,
         was_relayed: bool,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         let src_addr = nwk_header.src_addr;
@@ -1201,13 +1208,19 @@ impl ZigbeeHost {
                 now_us,
             );
             if let Some(relays) = relay_override {
-                self.maybe_enqueue_aps_ack_with_relays(src_addr, aps, relays, aps.security);
+                self.maybe_enqueue_aps_ack_with_relays(
+                    src_addr,
+                    aps,
+                    relays,
+                    aps.security,
+                    rx_ctx,
+                );
                 self.push_immediate_tx(tk_frame);
             } else {
                 if aps.security {
-                    self.maybe_enqueue_aps_ack_critical(src_addr, aps, now_us);
+                    self.maybe_enqueue_aps_ack_critical(src_addr, aps, rx_ctx, now_us);
                 } else {
-                    self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                    self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
                 }
                 self.enqueue_reply_spinel_with_aps_counter(
                     src_addr,
@@ -1227,8 +1240,13 @@ impl ZigbeeHost {
         Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None))
     }
 
-    fn allow_verify_key_fail_reply(&mut self, ieee: u64, now_us: u64) -> bool {
-        if !self.current_rx_mac_src_ok {
+    fn allow_verify_key_fail_reply(
+        &mut self,
+        ieee: u64,
+        rx_ctx: crate::host::RxContext,
+        now_us: u64,
+    ) -> bool {
+        if !rx_ctx.mac_src_ok {
             return false;
         }
         if self.verify_key_fail_last_us.get(&ieee).is_some_and(|&last| {
@@ -1302,6 +1320,7 @@ impl ZigbeeHost {
         verified_pending_aps_fc: Option<u32>,
         deferred_nwk_fc: Option<(u64, u32)>,
         was_relayed: bool,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         let src_addr = nwk_header.src_addr;
@@ -1343,10 +1362,10 @@ impl ZigbeeHost {
                 u16::from(aps.aps_counter),
                 now_us,
             );
-            self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+            self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
             if (self.is_sleepy_reply_target(src_addr, now_us)
                 || self.immediate_tx.len() < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8))
-                && self.allow_verify_key_fail_reply(aps_originator_ieee, now_us)
+                && self.allow_verify_key_fail_reply(aps_originator_ieee, rx_ctx, now_us)
             {
                 let confirm = ConfirmKeyCommand {
                     status: APS_STATUS_SECURITY_FAIL,
@@ -1379,6 +1398,7 @@ impl ZigbeeHost {
             aps.security,
             was_relayed,
             true,
+            rx_ctx,
             now_us,
         )?;
         if verified {
@@ -1447,9 +1467,9 @@ impl ZigbeeHost {
             );
         }
         if verified {
-            self.maybe_enqueue_aps_ack_critical(src_addr, aps, now_us);
+            self.maybe_enqueue_aps_ack_critical(src_addr, aps, rx_ctx, now_us);
         } else {
-            self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+            self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
         }
         if verified {
             if had_pending

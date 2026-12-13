@@ -45,6 +45,7 @@ impl ZigbeeHost {
         nwk_payload: &[u8],
         deferred_nwk_fc: Option<(u64, u32)>,
         had_pending_tc_rejoin: bool,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
         incoming_cost: u8,
         lqi: u8,
@@ -270,6 +271,7 @@ impl ZigbeeHost {
                 nwk_src_was_known,
                 aps_originator_ieee,
                 deferred_nwk_fc,
+                rx_ctx,
                 now_us,
             );
         }
@@ -283,6 +285,7 @@ impl ZigbeeHost {
                 aps_len,
                 nwk_payload,
                 aps_originator_ieee,
+                rx_ctx,
                 now_us,
                 incoming_cost,
                 lqi,
@@ -300,6 +303,7 @@ impl ZigbeeHost {
                         &aps,
                         aps_originator_ieee,
                         &nwk_payload[aps_len..],
+                        rx_ctx,
                         now_us,
                         incoming_cost,
                         lqi,
@@ -328,7 +332,7 @@ impl ZigbeeHost {
         } else {
             None
         };
-        let allow_dup_insert = self.current_rx_mac_src_ok
+        let allow_dup_insert = rx_ctx.mac_src_ok
             && (self.is_permit_join_open(now_us)
                 || self.short_to_ieee.contains_key(&src_addr)
                 || (mac_src == Addr::Short(src_addr)
@@ -347,6 +351,7 @@ impl ZigbeeHost {
                     &aps,
                     direct_pjt_ack,
                     false,
+                    rx_ctx,
                     now_us,
                 );
             }
@@ -364,6 +369,7 @@ impl ZigbeeHost {
                 &aps,
                 direct_pjt_ack,
                 false,
+                rx_ctx,
                 now_us,
             );
         }
@@ -375,6 +381,7 @@ impl ZigbeeHost {
             &aps,
             &nwk_payload[aps_len..],
             had_pending_tc_rejoin,
+            rx_ctx,
             now_us,
             incoming_cost,
             lqi,
@@ -475,6 +482,7 @@ impl ZigbeeHost {
         aps_len: usize,
         nwk_payload: &[u8],
         aps_originator_ieee: u64,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
         incoming_cost: u8,
         lqi: u8,
@@ -515,7 +523,9 @@ impl ZigbeeHost {
                                 true,
                                 now_us,
                             ) {
-                                self.enqueue_aps_frag_ack(src_addr, aps, ack_blk, 0xFF, now_us);
+                                self.enqueue_aps_frag_ack(
+                                    src_addr, aps, ack_blk, 0xFF, rx_ctx, now_us,
+                                );
                                 return Ok((
                                     HostEvent::DuplicateApsFrame {
                                         src_addr,
@@ -543,7 +553,9 @@ impl ZigbeeHost {
                                 }
                             }
                             if active_frag_dup {
-                                self.enqueue_aps_frag_ack(src_addr, aps, ack_blk, 0xFF, now_us);
+                                self.enqueue_aps_frag_ack(
+                                    src_addr, aps, ack_blk, 0xFF, rx_ctx, now_us,
+                                );
                                 return Ok((
                                     HostEvent::DuplicateApsFrame {
                                         src_addr,
@@ -563,7 +575,7 @@ impl ZigbeeHost {
                     now_us,
                 ) {
                     if nwk_header.dst_addr < 0xFFF8 {
-                        self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                        self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
                     }
                     return Ok((
                         HostEvent::DuplicateApsFrame {
@@ -593,6 +605,7 @@ impl ZigbeeHost {
                 aps,
                 aps_originator_ieee,
                 &aps_dec_buf[..dec_len],
+                rx_ctx,
                 now_us,
                 incoming_cost,
                 lqi,
@@ -611,7 +624,7 @@ impl ZigbeeHost {
         // (APS retries preserve identical `aps_fc` per 05-3474-23 §2.2.8.4.2).
         if !strictly_increased_aps_fc && is_aps_dup {
             if nwk_header.dst_addr < 0xFFF8 {
-                self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
             }
             return Ok((
                 HostEvent::DuplicateApsFrame {
@@ -622,7 +635,7 @@ impl ZigbeeHost {
             ));
         }
         if nwk_header.dst_addr < 0xFFF8 {
-            self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+            self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
         }
         self.dispatch_aps_data_payload(
             nwk_header,
@@ -631,6 +644,7 @@ impl ZigbeeHost {
             aps,
             &aps_dec_buf[..dec_len],
             false,
+            rx_ctx,
             now_us,
             incoming_cost,
             lqi,
@@ -675,6 +689,7 @@ impl ZigbeeHost {
         aps: &ApsHeader,
         aps_payload: &[u8],
         had_pending_tc_rejoin: bool,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
         incoming_cost: u8,
         lqi: u8,
@@ -691,6 +706,7 @@ impl ZigbeeHost {
                 aps,
                 aps_payload,
                 had_pending_tc_rejoin,
+                rx_ctx,
                 now_us,
                 incoming_cost,
                 lqi,
@@ -877,18 +893,20 @@ impl ZigbeeHost {
         &mut self,
         src_addr: u16,
         aps: &ApsHeader,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) {
-        self.maybe_enqueue_aps_ack_with_direct_pjt(src_addr, aps, None, false, now_us);
+        self.maybe_enqueue_aps_ack_with_direct_pjt(src_addr, aps, None, false, rx_ctx, now_us);
     }
 
     pub(in crate::host) fn maybe_enqueue_aps_ack_critical(
         &mut self,
         src_addr: u16,
         aps: &ApsHeader,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) {
-        self.maybe_enqueue_aps_ack_with_direct_pjt(src_addr, aps, None, true, now_us);
+        self.maybe_enqueue_aps_ack_with_direct_pjt(src_addr, aps, None, true, rx_ctx, now_us);
     }
 
     pub(in crate::host) fn maybe_enqueue_aps_ack_with_relays(
@@ -897,8 +915,9 @@ impl ZigbeeHost {
         aps: &ApsHeader,
         relay_override: &[u16],
         exempt_headroom: bool,
+        rx_ctx: crate::host::RxContext,
     ) {
-        if !self.current_rx_mac_src_ok {
+        if !rx_ctx.mac_src_ok {
             return;
         }
         if aps.ack_request
@@ -930,9 +949,10 @@ impl ZigbeeHost {
         aps: &ApsHeader,
         direct_pjt: Option<(u64, crate::host::PendingJoinTimeout)>,
         exempt_headroom: bool,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) {
-        if !self.current_rx_mac_src_ok {
+        if !rx_ctx.mac_src_ok {
             return;
         }
         if aps.ack_request
@@ -983,9 +1003,10 @@ impl ZigbeeHost {
         aps: &ApsHeader,
         block_number: u8,
         ack_bitfield: u8,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) {
-        if !self.current_rx_mac_src_ok {
+        if !rx_ctx.mac_src_ok {
             return;
         }
         if aps.delivery_mode == ApsDeliveryMode::Unicast
@@ -1025,6 +1046,7 @@ impl ZigbeeHost {
         aps: &ApsHeader,
         aps_originator_ieee: u64,
         frag_payload: &[u8],
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
         incoming_cost: u8,
         lqi: u8,
@@ -1070,7 +1092,7 @@ impl ZigbeeHost {
             } else {
                 blk_field
             };
-            self.enqueue_aps_frag_ack(src_addr, aps, ack_blk, 0xFF, now_us);
+            self.enqueue_aps_frag_ack(src_addr, aps, ack_blk, 0xFF, rx_ctx, now_us);
             return Ok((
                 HostEvent::DuplicateApsFrame {
                     src_addr,
@@ -1080,7 +1102,7 @@ impl ZigbeeHost {
             ));
         }
 
-        let allow_dup_insert = self.current_rx_mac_src_ok
+        let allow_dup_insert = rx_ctx.mac_src_ok
             && (self.is_permit_join_open(now_us)
                 || self.short_to_ieee.contains_key(&src_addr)
                 || (mac_src == Addr::Short(src_addr)
@@ -1097,7 +1119,7 @@ impl ZigbeeHost {
             }
             if total_blocks == 1 {
                 // Fast path: single-block fragmented payload needs no reassembly slot or copy.
-                self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, now_us);
+                self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
                 if aps.security || allow_dup_insert {
                     self.aps_dup_table.check_and_insert_with_security(
                         src_addr,
@@ -1113,6 +1135,7 @@ impl ZigbeeHost {
                     aps,
                     frag_payload,
                     false,
+                    rx_ctx,
                     now_us,
                     incoming_cost,
                     lqi,
@@ -1134,7 +1157,7 @@ impl ZigbeeHost {
                     && s.profile_id == aps.profile_id
             }) {
                 if self.aps_frag_slots[existing_idx].next_expected_block == 1 {
-                    self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, now_us);
+                    self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
                 }
                 return Ok((
                     HostEvent::DuplicateApsFrame {
@@ -1188,7 +1211,7 @@ impl ZigbeeHost {
             slot.last_rx_us = now_us;
 
             // Window size 1: ACK block 0 with ack_bitfield = 0xFF (§2.2.8.4.5.4 p. 105).
-            self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, now_us);
+            self.enqueue_aps_frag_ack(src_addr, aps, 0, 0xFF, rx_ctx, now_us);
 
             return Ok((
                 HostEvent::ApsFragmentReceived {
@@ -1229,7 +1252,7 @@ impl ZigbeeHost {
         if block_idx < expected {
             // Duplicate retransmit of the most recently received block: re-ACK so sender advances.
             if block_idx + 1 == expected {
-                self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, now_us);
+                self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, rx_ctx, now_us);
             }
             return Ok((
                 HostEvent::DuplicateApsFrame {
@@ -1258,7 +1281,7 @@ impl ZigbeeHost {
         self.aps_frag_slots[slot_idx].next_expected_block = expected + 1;
         self.aps_frag_slots[slot_idx].last_rx_us = now_us;
 
-        self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, now_us);
+        self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0xFF, rx_ctx, now_us);
 
         if self.aps_frag_slots[slot_idx].next_expected_block == total_blocks {
             let mut reassembled = Zeroizing::new([0u8; APS_FRAG_MAX_PAYLOAD]);
@@ -1281,6 +1304,7 @@ impl ZigbeeHost {
                 aps,
                 &reassembled[..total_len],
                 false,
+                rx_ctx,
                 now_us,
                 incoming_cost,
                 lqi,

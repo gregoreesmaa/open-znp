@@ -844,7 +844,7 @@ fn r22_aa4_1_retained_blocked_mutating_onoff_level_enforces_full_barrier() {
     // 4. Trigger cancel_actuator_unicasts_multi_in via enqueue_light_on_off(Off).
     shaper.enqueue_light_on_off(dst, false, 1_030_000);
 
-    let canceled = shaper.take_canceled_aps_confirms();
+    let canceled = shaper.take_canceled_tx_confirms();
     assert!(
         canceled.is_empty(),
         "AA4-1: retained blocked mutating_onoff_level must enforce full barrier and NOT cancel older in-flight OnOff, got {canceled:?}"

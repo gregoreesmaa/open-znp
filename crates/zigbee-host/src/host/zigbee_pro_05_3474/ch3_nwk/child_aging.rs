@@ -283,17 +283,7 @@ impl ZigbeeHost {
             let mut child_state_changed = self.remove_end_device_child(child_ieee);
             self.record_aged_out_child(child_ieee);
             self.pending_rejoin_sleepy.remove(&child_ieee);
-            if self.indirect_tx_queue.remove(&child_ieee).is_some() {
-                if self.indirect_tx_queue.is_empty() {
-                    self.next_indirect_tx_expiry_us = u64::MAX;
-                }
-                for frame in self.build_src_match_remove_frames(child_ieee) {
-                    self.push_immediate_tx(frame);
-                }
-            }
-            for frame in self.remove_rejoin_poll_aliases_for_ieee(child_ieee) {
-                self.push_immediate_tx(frame);
-            }
+            self.clear_indirect_tx_and_aliases(child_ieee);
             if let Some(short_addr) = short_opt {
                 self.neighbors.remove(short_addr);
                 child_state_changed |= self.sleepy_neighbors.remove(&short_addr);
@@ -323,13 +313,7 @@ impl ZigbeeHost {
         self.clear_aged_out_child(device_ieee);
         self.pending_rejoin_sleepy.remove(&device_ieee);
         let mut child_state_changed = was_direct_child;
-        if self.indirect_tx_queue.remove(&device_ieee).is_some() {
-            if self.indirect_tx_queue.is_empty() {
-                self.next_indirect_tx_expiry_us = u64::MAX;
-            }
-            self.push_src_match_remove_immediate(device_ieee);
-        }
-        self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
+        self.clear_indirect_tx_and_aliases(device_ieee);
         for short in old_short
             .into_iter()
             .chain((old_short != Some(device_short)).then_some(device_short))

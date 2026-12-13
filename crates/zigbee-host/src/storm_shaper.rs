@@ -774,39 +774,31 @@ fn remove_sorted_in_place(targets: &mut Vec<u16>, to_remove: &[u16]) {
     targets.truncate(write);
 }
 
-#[inline]
-fn record_canceled_aps_confirm(
-    canceled: &mut Vec<(u16, u8, bool)>,
-    dst_addr: u16,
-    aps_counter: u8,
-    is_superseded: bool,
-) {
-    const MAX_CANCELED_APS_CONFIRMS: usize = 256;
-    if canceled.len() >= MAX_CANCELED_APS_CONFIRMS {
-        canceled.remove(0);
-    }
-    canceled.push((dst_addr, aps_counter, is_superseded));
+/// Unified confirm notification for a canceled, superseded, buffered, or failed TX
+/// inside [`StormShaper`] (or host-side sleepy-child indirect diversion).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanceledTxConfirm {
+    pub is_ack: bool,
+    pub is_broadcast: bool,
+    pub dst_addr: u16,
+    pub aps_counter: u8,
+    pub is_superseded: bool,
 }
 
-fn record_canceled_non_ack_confirm(
-    canceled: &mut Vec<(bool, u16, u8, bool)>,
-    is_broadcast: bool,
-    dst_addr: u16,
-    aps_counter: u8,
-    is_superseded: bool,
-) {
-    const MAX_CANCELED_NON_ACK_CONFIRMS: usize = 256;
-    if canceled.len() >= MAX_CANCELED_NON_ACK_CONFIRMS {
+#[inline]
+fn record_canceled_tx_confirm(canceled: &mut Vec<CanceledTxConfirm>, entry: CanceledTxConfirm) {
+    const MAX_CANCELED_TX_CONFIRMS: usize = 256;
+    if canceled.len() >= MAX_CANCELED_TX_CONFIRMS {
         canceled.remove(0);
     }
-    canceled.push((is_broadcast, dst_addr, aps_counter, is_superseded));
+    canceled.push(entry);
 }
 
 /// O(log N) removal of all `in_flight` entries for `addr` matching `pred` (zero heap allocs).
 fn remove_in_flight_for_addr(
     in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
     next_in_flight_timeout_us: &mut u64,
-    canceled_aps_confirms: &mut Vec<(u16, u8, bool)>,
+    canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
     is_superseded: bool,
     addr: u16,
     pred: impl Fn(&UnicastTx) -> bool,
@@ -832,11 +824,15 @@ fn remove_in_flight_for_addr(
         for &cnt in &counters[..n] {
             if let Some(removed) = in_flight.remove(&(addr, cnt)) {
                 if removed.ack_request {
-                    record_canceled_aps_confirm(
-                        canceled_aps_confirms,
-                        removed.dst_addr,
-                        removed.aps_counter,
-                        is_superseded,
+                    record_canceled_tx_confirm(
+                        canceled_tx_confirms,
+                        CanceledTxConfirm {
+                            is_ack: true,
+                            is_broadcast: false,
+                            dst_addr: removed.dst_addr,
+                            aps_counter: removed.aps_counter,
+                            is_superseded,
+                        },
                     );
                 }
             }
@@ -904,13 +900,10 @@ pub struct StormShaper {
     targets_on_scratch: Vec<u16>,
     /// Reusable sorted scratch buffer for `(group_id, matched_count)` during `flush_coalescer`.
     cand_scratch: Vec<(u16, usize)>,
-    /// Superseded or purged `ack_request == true` unicasts `(dst_addr, aps_counter, is_superseded)`
-    /// awaiting host-side `AF_DATA_CONFIRM` resolution.
-    canceled_aps_confirms: Vec<(u16, u8, bool)>,
-    /// Superseded, purged, buffered, or failed non-ACK unicasts & APS broadcasts
-    /// `(is_broadcast, dst_addr, aps_counter, is_superseded)` awaiting host-side
-    /// `pending_non_ack_af_confirms` resolution (`NN1-2` / `NN5-1` / `NN11-2` / `NN12-1`).
-    canceled_non_ack_confirms: Vec<(bool, u16, u8, bool)>,
+    /// Unified queue of superseded, purged, buffered, or failed TX confirms (both
+    /// `ack_request == true` unicasts and non-ACK unicasts / APS broadcasts) awaiting
+    /// host-side `AF_DATA_CONFIRM` resolution.
+    canceled_tx_confirms: Vec<CanceledTxConfirm>,
 }
 
 impl StormShaper {
@@ -945,40 +938,19 @@ impl StormShaper {
             targets_off_scratch: Vec::new(),
             targets_on_scratch: Vec::new(),
             cand_scratch: Vec::new(),
-            canceled_aps_confirms: Vec::new(),
-            canceled_non_ack_confirms: Vec::new(),
+            canceled_tx_confirms: Vec::new(),
         }
     }
 
-    /// Drain superseded or purged `ack_request == true` unicasts
-    /// `(dst_addr, aps_counter, is_superseded)` so callers (e.g. ZNP `PendingAfConfirm`) can
-    /// resolve them immediately instead of waiting for timeout.
-    pub fn take_canceled_aps_confirms(&mut self) -> Vec<(u16, u8, bool)> {
-        core::mem::take(&mut self.canceled_aps_confirms)
+    /// Record a canceled, superseded, buffered, or failed TX confirm.
+    pub fn record_canceled_tx_confirm(&mut self, entry: CanceledTxConfirm) {
+        record_canceled_tx_confirm(&mut self.canceled_tx_confirms, entry);
     }
 
-    /// Record a superseded/buffered (`is_superseded = true`) or failed/purged
-    /// (`is_superseded = false`) non-ACK unicast or APS broadcast confirm.
-    pub fn record_canceled_non_ack_confirm(
-        &mut self,
-        is_broadcast: bool,
-        dst_addr: u16,
-        aps_counter: u8,
-        is_superseded: bool,
-    ) {
-        record_canceled_non_ack_confirm(
-            &mut self.canceled_non_ack_confirms,
-            is_broadcast,
-            dst_addr,
-            aps_counter,
-            is_superseded,
-        );
-    }
-
-    /// Drain canceled non-ACK unicast and APS broadcast confirms
-    /// `(is_broadcast, dst_addr, aps_counter, is_superseded)`.
-    pub fn take_canceled_non_ack_confirms(&mut self) -> Vec<(bool, u16, u8, bool)> {
-        core::mem::take(&mut self.canceled_non_ack_confirms)
+    /// Drain all pending [`CanceledTxConfirm`] notifications so callers (e.g. ZNP
+    /// `PendingAfConfirm` / `PendingNonAckAfConfirm`) can resolve them immediately.
+    pub fn take_canceled_tx_confirms(&mut self) -> Vec<CanceledTxConfirm> {
+        core::mem::take(&mut self.canceled_tx_confirms)
     }
 
     pub fn config(&self) -> &StormShaperConfig {
@@ -1410,8 +1382,7 @@ impl StormShaper {
         unicast_queue: &mut VecDeque<UnicastTx>,
         in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
         next_in_flight_timeout_us: &mut u64,
-        canceled_aps_confirms: &mut Vec<(u16, u8, bool)>,
-        canceled_non_ack_confirms: &mut Vec<(bool, u16, u8, bool)>,
+        canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
         short_addr: u16,
         cluster_id: u16,
         pred: impl Fn(&UnicastTx) -> bool,
@@ -1422,7 +1393,7 @@ impl StormShaper {
             remove_in_flight_for_addr(
                 in_flight,
                 next_in_flight_timeout_us,
-                canceled_aps_confirms,
+                canceled_tx_confirms,
                 true,
                 short_addr,
                 |tx| {
@@ -1446,22 +1417,16 @@ impl StormShaper {
                 };
                 if remove {
                     if let Some(removed) = unicast_queue.remove(i) {
-                        if removed.ack_request {
-                            record_canceled_aps_confirm(
-                                canceled_aps_confirms,
-                                removed.dst_addr,
-                                removed.aps_counter,
-                                true,
-                            );
-                        } else {
-                            record_canceled_non_ack_confirm(
-                                canceled_non_ack_confirms,
-                                false,
-                                removed.dst_addr,
-                                removed.aps_counter,
-                                true,
-                            );
-                        }
+                        record_canceled_tx_confirm(
+                            canceled_tx_confirms,
+                            CanceledTxConfirm {
+                                is_ack: removed.ack_request,
+                                is_broadcast: false,
+                                dst_addr: removed.dst_addr,
+                                aps_counter: removed.aps_counter,
+                                is_superseded: true,
+                            },
+                        );
                     }
                 } else {
                     i += 1;
@@ -1475,8 +1440,7 @@ impl StormShaper {
         unicast_queue: &mut VecDeque<UnicastTx>,
         in_flight: &mut FxHashMap<(u16, u8), UnicastTx>,
         next_in_flight_timeout_us: &mut u64,
-        canceled_aps_confirms: &mut Vec<(u16, u8, bool)>,
-        canceled_non_ack_confirms: &mut Vec<(bool, u16, u8, bool)>,
+        canceled_tx_confirms: &mut Vec<CanceledTxConfirm>,
         short_addr: u16,
         pred: impl Fn(&UnicastTx) -> bool,
     ) {
@@ -1518,22 +1482,16 @@ impl StormShaper {
                 || ((blocked_clusters & (1 << 0)) != 0 && is_mutating_onoff_level);
             if matches_pred && !blocked {
                 if let Some(removed) = unicast_queue.remove(idx) {
-                    if removed.ack_request {
-                        record_canceled_aps_confirm(
-                            canceled_aps_confirms,
-                            removed.dst_addr,
-                            removed.aps_counter,
-                            true,
-                        );
-                    } else {
-                        record_canceled_non_ack_confirm(
-                            canceled_non_ack_confirms,
-                            false,
-                            removed.dst_addr,
-                            removed.aps_counter,
-                            true,
-                        );
-                    }
+                    record_canceled_tx_confirm(
+                        canceled_tx_confirms,
+                        CanceledTxConfirm {
+                            is_ack: removed.ack_request,
+                            is_broadcast: false,
+                            dst_addr: removed.dst_addr,
+                            aps_counter: removed.aps_counter,
+                            is_superseded: true,
+                        },
+                    );
                 }
             } else if is_mutating_onoff_level {
                 all_blocked = true;
@@ -1560,7 +1518,7 @@ impl StormShaper {
             remove_in_flight_for_addr(
                 in_flight,
                 next_in_flight_timeout_us,
-                canceled_aps_confirms,
+                canceled_tx_confirms,
                 true,
                 short_addr,
                 |tx| {
@@ -1590,8 +1548,7 @@ impl StormShaper {
             &mut self.unicast_queue,
             &mut self.in_flight,
             &mut self.next_in_flight_timeout_us,
-            &mut self.canceled_aps_confirms,
-            &mut self.canceled_non_ack_confirms,
+            &mut self.canceled_tx_confirms,
             short_addr,
             cluster_id,
             pred,
@@ -1603,8 +1560,7 @@ impl StormShaper {
             &mut self.unicast_queue,
             &mut self.in_flight,
             &mut self.next_in_flight_timeout_us,
-            &mut self.canceled_aps_confirms,
-            &mut self.canceled_non_ack_confirms,
+            &mut self.canceled_tx_confirms,
             short_addr,
             |tx| {
                 matches!(
@@ -1620,8 +1576,7 @@ impl StormShaper {
             &mut self.unicast_queue,
             &mut self.in_flight,
             &mut self.next_in_flight_timeout_us,
-            &mut self.canceled_aps_confirms,
-            &mut self.canceled_non_ack_confirms,
+            &mut self.canceled_tx_confirms,
             short_addr,
             |tx| {
                 tx.cluster_id == CLUSTER_ON_OFF
@@ -1976,8 +1931,7 @@ impl StormShaper {
                     &mut self.unicast_queue,
                     &mut self.in_flight,
                     &mut self.next_in_flight_timeout_us,
-                    &mut self.canceled_aps_confirms,
-                    &mut self.canceled_non_ack_confirms,
+                    &mut self.canceled_tx_confirms,
                     short_addr,
                     |tx| {
                         (tx.cluster_id == CLUSTER_ON_OFF
@@ -2015,8 +1969,7 @@ impl StormShaper {
                 &mut self.unicast_queue,
                 &mut self.in_flight,
                 &mut self.next_in_flight_timeout_us,
-                &mut self.canceled_aps_confirms,
-                &mut self.canceled_non_ack_confirms,
+                &mut self.canceled_tx_confirms,
                 short_addr,
                 |tx| {
                     (tx.cluster_id == CLUSTER_ON_OFF
@@ -2097,22 +2050,20 @@ impl StormShaper {
             self.coalesce_window_start_us = None;
         }
         if !self.unicast_queue.is_empty() {
-            let canceled = &mut self.canceled_aps_confirms;
-            let canceled_non_ack = &mut self.canceled_non_ack_confirms;
+            let canceled = &mut self.canceled_tx_confirms;
             self.unicast_queue.retain(|tx| {
                 let remove = tx.dst_addr == short_addr;
                 if remove {
-                    if tx.ack_request {
-                        record_canceled_aps_confirm(canceled, tx.dst_addr, tx.aps_counter, false);
-                    } else {
-                        record_canceled_non_ack_confirm(
-                            canceled_non_ack,
-                            false,
-                            tx.dst_addr,
-                            tx.aps_counter,
-                            false,
-                        );
-                    }
+                    record_canceled_tx_confirm(
+                        canceled,
+                        CanceledTxConfirm {
+                            is_ack: tx.ack_request,
+                            is_broadcast: false,
+                            dst_addr: tx.dst_addr,
+                            aps_counter: tx.aps_counter,
+                            is_superseded: false,
+                        },
+                    );
                 }
                 !remove
             });
@@ -2120,7 +2071,7 @@ impl StormShaper {
         remove_in_flight_for_addr(
             &mut self.in_flight,
             &mut self.next_in_flight_timeout_us,
-            &mut self.canceled_aps_confirms,
+            &mut self.canceled_tx_confirms,
             false,
             short_addr,
             |_| true,
@@ -2337,8 +2288,7 @@ impl StormShaper {
                         &mut self.unicast_queue,
                         &mut self.in_flight,
                         &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_aps_confirms,
-                        &mut self.canceled_non_ack_confirms,
+                        &mut self.canceled_tx_confirms,
                         member,
                         |tx| {
                             matches!(
@@ -2374,8 +2324,7 @@ impl StormShaper {
                         &mut self.unicast_queue,
                         &mut self.in_flight,
                         &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_aps_confirms,
-                        &mut self.canceled_non_ack_confirms,
+                        &mut self.canceled_tx_confirms,
                         member,
                         |tx| {
                             tx.cluster_id == CLUSTER_ON_OFF
@@ -2408,8 +2357,7 @@ impl StormShaper {
                         &mut self.unicast_queue,
                         &mut self.in_flight,
                         &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_aps_confirms,
-                        &mut self.canceled_non_ack_confirms,
+                        &mut self.canceled_tx_confirms,
                         member,
                         |tx| {
                             (tx.cluster_id == CLUSTER_ON_OFF
@@ -2435,8 +2383,7 @@ impl StormShaper {
                         &mut self.unicast_queue,
                         &mut self.in_flight,
                         &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_aps_confirms,
-                        &mut self.canceled_non_ack_confirms,
+                        &mut self.canceled_tx_confirms,
                         member,
                         CLUSTER_LEVEL_CONTROL,
                         |tx| tx.payload[2] == 0x00,
@@ -2459,8 +2406,7 @@ impl StormShaper {
                         &mut self.unicast_queue,
                         &mut self.in_flight,
                         &mut self.next_in_flight_timeout_us,
-                        &mut self.canceled_aps_confirms,
-                        &mut self.canceled_non_ack_confirms,
+                        &mut self.canceled_tx_confirms,
                         member,
                         CLUSTER_COLOR_CONTROL,
                         |tx| {
@@ -2506,8 +2452,7 @@ impl StormShaper {
                     &mut self.unicast_queue,
                     &mut self.in_flight,
                     &mut self.next_in_flight_timeout_us,
-                    &mut self.canceled_aps_confirms,
-                    &mut self.canceled_non_ack_confirms,
+                    &mut self.canceled_tx_confirms,
                     member,
                     |tx| {
                         tx.cluster_id == CLUSTER_ON_OFF
@@ -2602,7 +2547,7 @@ impl StormShaper {
                 remove_in_flight_for_addr(
                     &mut self.in_flight,
                     &mut self.next_in_flight_timeout_us,
-                    &mut self.canceled_aps_confirms,
+                    &mut self.canceled_tx_confirms,
                     true,
                     dst_addr,
                     |tx| {
@@ -2628,22 +2573,17 @@ impl StormShaper {
             // Deduplicate against queued (untransmitted) actuator unicast to the same tuple & axis.
             if let Some(idx) = existing_idx {
                 let old_counter = self.unicast_queue[idx].aps_counter;
-                if self.unicast_queue[idx].ack_request {
-                    record_canceled_aps_confirm(
-                        &mut self.canceled_aps_confirms,
+                let old_ack = self.unicast_queue[idx].ack_request;
+                record_canceled_tx_confirm(
+                    &mut self.canceled_tx_confirms,
+                    CanceledTxConfirm {
+                        is_ack: old_ack,
+                        is_broadcast: false,
                         dst_addr,
-                        old_counter,
-                        true,
-                    );
-                } else {
-                    record_canceled_non_ack_confirm(
-                        &mut self.canceled_non_ack_confirms,
-                        false,
-                        dst_addr,
-                        old_counter,
-                        true,
-                    );
-                }
+                        aps_counter: old_counter,
+                        is_superseded: true,
+                    },
+                );
                 self.unicast_queue[idx].aps_counter = self.alloc_aps_counter_for(dst_addr);
                 self.unicast_queue[idx].payload = payload;
                 self.unicast_queue[idx].ack_request = ack_request;
@@ -2670,22 +2610,16 @@ impl StormShaper {
                             && Self::zcl_cmd_supersedes(cluster_id, incoming_cmd_id, u.payload[2])
                         {
                             if let Some(removed) = self.unicast_queue.remove(i) {
-                                if removed.ack_request {
-                                    record_canceled_aps_confirm(
-                                        &mut self.canceled_aps_confirms,
-                                        removed.dst_addr,
-                                        removed.aps_counter,
-                                        true,
-                                    );
-                                } else {
-                                    record_canceled_non_ack_confirm(
-                                        &mut self.canceled_non_ack_confirms,
-                                        false,
-                                        removed.dst_addr,
-                                        removed.aps_counter,
-                                        true,
-                                    );
-                                }
+                                record_canceled_tx_confirm(
+                                    &mut self.canceled_tx_confirms,
+                                    CanceledTxConfirm {
+                                        is_ack: removed.ack_request,
+                                        is_broadcast: false,
+                                        dst_addr: removed.dst_addr,
+                                        aps_counter: removed.aps_counter,
+                                        is_superseded: true,
+                                    },
+                                );
                             }
                             self.stats.deduped_commands += 1;
                         } else {
@@ -3113,12 +3047,15 @@ impl StormShaper {
                     ) {
                         if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         self.stats.deduped_commands += 1;
@@ -3163,12 +3100,15 @@ impl StormShaper {
                     ) {
                         if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         self.stats.deduped_commands += 1;
@@ -3203,12 +3143,15 @@ impl StormShaper {
                     ) {
                         if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         self.stats.deduped_commands += 1;
@@ -3263,12 +3206,15 @@ impl StormShaper {
                     ) {
                         if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         self.stats.deduped_commands += 1;
@@ -3302,12 +3248,15 @@ impl StormShaper {
                     ) {
                         if let Some(cnt) = self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                         {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         self.stats.deduped_commands += 1;
@@ -3599,12 +3548,15 @@ impl StormShaper {
                             if let Some(cnt) =
                                 self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                             {
-                                record_canceled_non_ack_confirm(
-                                    &mut self.canceled_non_ack_confirms,
-                                    true,
-                                    0,
-                                    cnt,
-                                    true,
+                                record_canceled_tx_confirm(
+                                    &mut self.canceled_tx_confirms,
+                                    CanceledTxConfirm {
+                                        is_ack: false,
+                                        is_broadcast: true,
+                                        dst_addr: 0,
+                                        aps_counter: cnt,
+                                        is_superseded: true,
+                                    },
                                 );
                             }
                             self.stats.deduped_commands += 1;
@@ -3629,12 +3581,15 @@ impl StormShaper {
                         })
                     {
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                old_cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: old_cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         existing.tx = tx;
@@ -3676,12 +3631,15 @@ impl StormShaper {
                         })
                     {
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                old_cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: old_cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         existing.tx = tx;
@@ -3723,12 +3681,15 @@ impl StormShaper {
                             if let Some(cnt) =
                                 self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                             {
-                                record_canceled_non_ack_confirm(
-                                    &mut self.canceled_non_ack_confirms,
-                                    true,
-                                    0,
-                                    cnt,
-                                    true,
+                                record_canceled_tx_confirm(
+                                    &mut self.canceled_tx_confirms,
+                                    CanceledTxConfirm {
+                                        is_ack: false,
+                                        is_broadcast: true,
+                                        dst_addr: 0,
+                                        aps_counter: cnt,
+                                        is_superseded: true,
+                                    },
                                 );
                             }
                             self.stats.deduped_commands += 1;
@@ -3756,12 +3717,15 @@ impl StormShaper {
                         let idx = barrier_start + rel;
                         let existing = &mut self.broadcast_queue[idx];
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                old_cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: old_cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         existing.tx = tx;
@@ -3783,12 +3747,15 @@ impl StormShaper {
                                 if let Some(cnt) =
                                     self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                                 {
-                                    record_canceled_non_ack_confirm(
-                                        &mut self.canceled_non_ack_confirms,
-                                        true,
-                                        0,
-                                        cnt,
-                                        true,
+                                    record_canceled_tx_confirm(
+                                        &mut self.canceled_tx_confirms,
+                                        CanceledTxConfirm {
+                                            is_ack: false,
+                                            is_broadcast: true,
+                                            dst_addr: 0,
+                                            aps_counter: cnt,
+                                            is_superseded: true,
+                                        },
                                     );
                                 }
                                 self.stats.deduped_commands += 1;
@@ -3825,12 +3792,15 @@ impl StormShaper {
                         })
                     {
                         if let Some(old_cnt) = existing.aps_counter {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                old_cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: old_cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         existing.tx = tx;
@@ -3870,12 +3840,15 @@ impl StormShaper {
                     {
                         let idx = barrier_start + rel;
                         if let Some(old_cnt) = self.broadcast_queue[idx].aps_counter {
-                            record_canceled_non_ack_confirm(
-                                &mut self.canceled_non_ack_confirms,
-                                true,
-                                0,
-                                old_cnt,
-                                true,
+                            record_canceled_tx_confirm(
+                                &mut self.canceled_tx_confirms,
+                                CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: true,
+                                    dst_addr: 0,
+                                    aps_counter: old_cnt,
+                                    is_superseded: true,
+                                },
                             );
                         }
                         self.broadcast_queue[idx].tx = tx;
@@ -3898,12 +3871,15 @@ impl StormShaper {
                                     if let Some(cnt) =
                                         self.broadcast_queue.remove(i).and_then(|q| q.aps_counter)
                                     {
-                                        record_canceled_non_ack_confirm(
-                                            &mut self.canceled_non_ack_confirms,
-                                            true,
-                                            0,
-                                            cnt,
-                                            true,
+                                        record_canceled_tx_confirm(
+                                            &mut self.canceled_tx_confirms,
+                                            CanceledTxConfirm {
+                                                is_ack: false,
+                                                is_broadcast: true,
+                                                dst_addr: 0,
+                                                aps_counter: cnt,
+                                                is_superseded: true,
+                                            },
                                         );
                                     }
                                     self.stats.deduped_commands += 1;
@@ -4778,8 +4754,7 @@ impl StormShaper {
                                 &mut self.unicast_queue,
                                 &mut self.in_flight,
                                 &mut self.next_in_flight_timeout_us,
-                                &mut self.canceled_aps_confirms,
-                                &mut self.canceled_non_ack_confirms,
+                                &mut self.canceled_tx_confirms,
                                 addr,
                                 CLUSTER_ON_OFF,
                                 |_| true,

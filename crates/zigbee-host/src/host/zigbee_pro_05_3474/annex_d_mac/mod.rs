@@ -155,19 +155,10 @@ impl ZigbeeHost {
                         );
                     if has_indirect_slot && will_preserve_verified_existing {
                         if self.indirect_tx_queue.contains_key(&device_ieee) {
-                            if let Some(q) = self.indirect_tx_queue.get_mut(&device_ieee) {
-                                q.retain(|e| {
-                                    now_us.saturating_sub(e.enqueued_at_us)
-                                        < MAC_TRANSACTION_PERSISTENCE_TIME_US
-                                });
-                                if q.is_empty() {
-                                    self.indirect_tx_queue.remove(&device_ieee);
-                                    if self.indirect_tx_queue.is_empty() {
-                                        self.next_indirect_tx_expiry_us = u64::MAX;
-                                    }
-                                    self.push_src_match_remove_immediate(device_ieee);
-                                }
-                            }
+                            self.retain_indirect_tx_for_ieee(device_ieee, true, |e| {
+                                now_us.saturating_sub(e.enqueued_at_us)
+                                    < MAC_TRANSACTION_PERSISTENCE_TIME_US
+                            });
                             if let Some(q) = self.indirect_tx_queue.get(&device_ieee) {
                                 // LL1-2: Stale `is_denied` entries are evicted on accepted retry,
                                 // so only non-denied entries count against queue capacity.
@@ -241,12 +232,7 @@ impl ZigbeeHost {
                             (MAC_BROADCAST_ADDR, MAC_ASSOC_STATUS_PAN_AT_CAPACITY)
                         } else {
                             if let Some(evict_ieee) = evict_denied_ieee {
-                                if self.indirect_tx_queue.remove(&evict_ieee).is_some() {
-                                    if self.indirect_tx_queue.is_empty() {
-                                        self.next_indirect_tx_expiry_us = u64::MAX;
-                                    }
-                                    self.push_src_match_remove_immediate(evict_ieee);
-                                }
+                                self.remove_indirect_tx_and_sync_src_match(evict_ieee);
                             }
                             let mut preserve_awake = false;
                             let mut is_known_router_existing = false;
@@ -379,26 +365,13 @@ impl ZigbeeHost {
                     if !is_denied && !preserve_verified_existing {
                         self.mark_sent_ext_nonce_ieee(device_ieee);
                         self.pending_rejoin_sleepy.remove(&device_ieee);
-                        if self.indirect_tx_queue.remove(&device_ieee).is_some() {
-                            removed_indirect = true;
-                            if self.indirect_tx_queue.is_empty() {
-                                self.next_indirect_tx_expiry_us = u64::MAX;
-                            }
-                        }
+                        removed_indirect = self.remove_indirect_tx_entry(device_ieee);
                         self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
                     } else if !is_denied && preserve_verified_existing {
                         // LL1-2: Evict stale `is_denied` entries on accepted retry while
                         // preserving all `!is_denied` entries so retries don't fail or reorder.
-                        if let Some(q) = self.indirect_tx_queue.get_mut(&device_ieee) {
-                            q.retain(|e| !e.is_denied);
-                            if q.is_empty() {
-                                self.indirect_tx_queue.remove(&device_ieee);
-                                removed_indirect = true;
-                                if self.indirect_tx_queue.is_empty() {
-                                    self.next_indirect_tx_expiry_us = u64::MAX;
-                                }
-                            }
-                        }
+                        removed_indirect =
+                            self.retain_indirect_tx_for_ieee(device_ieee, false, |e| !e.is_denied);
                     }
                     let was_empty = self.indirect_tx_len(device_ieee) == 0;
                     let enqueue_ok = self.enqueue_indirect_tx_with_denied(
@@ -509,10 +482,7 @@ impl ZigbeeHost {
                             }
                         }
                         if queue.is_empty() {
-                            self.indirect_tx_queue.remove(&device_ieee);
-                            if self.indirect_tx_queue.is_empty() {
-                                self.next_indirect_tx_expiry_us = u64::MAX;
-                            }
+                            self.remove_indirect_tx_entry(device_ieee);
                             queue_emptied = true;
                         } else {
                             more_pending = true;
@@ -687,13 +657,7 @@ impl ZigbeeHost {
                     let mut child_state_changed = self.remove_end_device_child(device_ieee);
                     self.clear_aged_out_child(device_ieee);
                     self.pending_rejoin_sleepy.remove(&device_ieee);
-                    if self.indirect_tx_queue.remove(&device_ieee).is_some() {
-                        if self.indirect_tx_queue.is_empty() {
-                            self.next_indirect_tx_expiry_us = u64::MAX;
-                        }
-                        self.push_src_match_remove_immediate(device_ieee);
-                    }
-                    self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
+                    self.clear_indirect_tx_and_aliases(device_ieee);
                     if let Some(s) = short_addr {
                         self.neighbors.remove(s);
                         self.neighbor_link_costs.remove(&s);
@@ -878,8 +842,7 @@ impl ZigbeeHost {
                                 .map(|(&ieee, _)| ieee)
                         });
                     if let Some(evict_ieee) = evict_ieee {
-                        self.indirect_tx_queue.remove(&evict_ieee);
-                        self.push_src_match_remove_immediate(evict_ieee);
+                        self.remove_indirect_tx_and_sync_src_match(evict_ieee);
                     } else {
                         return false;
                     }
@@ -990,20 +953,9 @@ impl ZigbeeHost {
     ) -> bool {
         let mut emptied_expired = false;
         if is_denied {
-            if let Some(q) = self.indirect_tx_queue.get_mut(&ieee) {
-                while q.front().is_some_and(|e| {
-                    now_us.saturating_sub(e.enqueued_at_us) >= MAC_TRANSACTION_PERSISTENCE_TIME_US
-                }) {
-                    q.pop_front();
-                }
-                if q.is_empty() {
-                    self.indirect_tx_queue.remove(&ieee);
-                    if self.indirect_tx_queue.is_empty() {
-                        self.next_indirect_tx_expiry_us = u64::MAX;
-                    }
-                    emptied_expired = true;
-                }
-            }
+            emptied_expired = self.retain_indirect_tx_for_ieee(ieee, false, |e| {
+                now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
+            });
             let allowed = if let Some(q) = self.indirect_tx_queue.get(&ieee) {
                 let denied_count = q.iter().filter(|e| e.is_denied).count();
                 denied_count < MAX_DENIED_INDIRECT_TX_PER_DEVICE
@@ -1191,26 +1143,10 @@ impl ZigbeeHost {
         now_us: u64,
     ) {
         let is_sleepy = self.is_sleepy_direct_neighbor(short_addr);
-        let mut emptied = false;
-        let has_pending = if let Some(queue) = self.indirect_tx_queue.get_mut(&device_ieee) {
-            let had_entries = !queue.is_empty();
-            queue.retain(|e| {
-                now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
-            });
-            if queue.is_empty() {
-                emptied = had_entries;
-                false
-            } else {
-                true
-            }
-        } else {
-            false
-        };
-        if !has_pending && self.indirect_tx_queue.remove(&device_ieee).is_some() {
-            if self.indirect_tx_queue.is_empty() {
-                self.next_indirect_tx_expiry_us = u64::MAX;
-            }
-        }
+        let emptied = self.retain_indirect_tx_for_ieee(device_ieee, false, |e| {
+            now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
+        });
+        let has_pending = self.indirect_tx_queue.contains_key(&device_ieee);
         if (has_pending || is_sleepy) && spinel_frame.len() > 3 {
             self.enqueue_indirect_spinel_for_ieee(device_ieee, spinel_frame, now_us);
             if emptied && self.indirect_tx_len(device_ieee) == 0 {
@@ -1285,6 +1221,65 @@ impl ZigbeeHost {
                     && now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
             })
         })
+    }
+
+    /// Remove `ieee`'s indirect TX queue entry and reset `next_indirect_tx_expiry_us`
+    /// if the queue becomes empty, without emitting `MacSrcMatchRemove` (caller handles
+    /// src-match syncing or immediately re-enqueues).
+    pub(in crate::host) fn remove_indirect_tx_entry(&mut self, ieee: u64) -> bool {
+        if self.indirect_tx_queue.remove(&ieee).is_some() {
+            if self.indirect_tx_queue.is_empty() {
+                self.next_indirect_tx_expiry_us = u64::MAX;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove all queued indirect TX entries for `ieee`, resetting `next_indirect_tx_expiry_us`
+    /// when the queue becomes empty, and pushing `MacSrcMatch*Remove` Spinel frames if any entry
+    /// was removed. Returns `true` if `ieee` had an indirect TX queue entry.
+    pub(in crate::host) fn remove_indirect_tx_and_sync_src_match(&mut self, ieee: u64) -> bool {
+        if self.remove_indirect_tx_entry(ieee) {
+            self.push_src_match_remove_immediate(ieee);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove all queued indirect TX entries for `ieee`, sync `MacSrcMatch` + expiry,
+    /// and clear any `rejoin_poll_aliases` for `ieee`.
+    pub(in crate::host) fn clear_indirect_tx_and_aliases(&mut self, ieee: u64) -> bool {
+        let removed = self.remove_indirect_tx_and_sync_src_match(ieee);
+        self.push_remove_rejoin_poll_aliases_immediate(ieee);
+        removed
+    }
+
+    /// Retain entries in `ieee`'s indirect TX queue matching `keep`. If the queue becomes
+    /// empty, removes the map entry, resets `next_indirect_tx_expiry_us` when the whole map
+    /// is empty, and optionally emits `MacSrcMatchRemove` (`sync_src_match`).
+    /// Returns `true` if `ieee`'s queue was non-empty before and became empty.
+    pub(in crate::host) fn retain_indirect_tx_for_ieee(
+        &mut self,
+        ieee: u64,
+        sync_src_match: bool,
+        mut keep: impl FnMut(&IndirectTxEntry) -> bool,
+    ) -> bool {
+        let mut emptied = false;
+        if let Some(q) = self.indirect_tx_queue.get_mut(&ieee) {
+            let had_entries = !q.is_empty();
+            q.retain(|e| keep(e));
+            if q.is_empty() {
+                self.remove_indirect_tx_entry(ieee);
+                if sync_src_match {
+                    self.push_src_match_remove_immediate(ieee);
+                }
+                emptied = had_entries;
+            }
+        }
+        emptied
     }
 
     /// Return the number of buffered indirect TX frames currently queued for `dst_ieee`.

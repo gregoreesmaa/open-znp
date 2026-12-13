@@ -27,7 +27,70 @@ use crate::host::{
 use crate::nwk::{NwkError, NwkFrameControl, NwkHeader, ZigbeeKeyType, NWK_BROADCAST_RX_ON_IDLE};
 use crate::storm_shaper::BroadcastTx;
 
+/// Post-dispatch action for an APS-secured command's `incoming_aps_fc` (`05-3474-23` §4.4.1.2 Steps 4 & 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApsFcPostAction {
+    /// Keep the advanced `incoming_aps_fc` (normal dispatch success or custom-key error).
+    Keep,
+    /// Keep the advanced `incoming_aps_fc` AND insert into `aps_dup_table` so replays
+    /// of an ignored custom-key command cannot re-enter dispatch.
+    KeepAndInsertDup,
+    /// Roll back `incoming_aps_fc` (and remove newly created device record if `!was_in_devices`).
+    /// Strictly gated on global/well-known key frames (`!has_custom_link_key`).
+    Rollback,
+}
+
+/// Pure decision function encoding `05-3474-23` §4.4.1.2 Steps 4 & 9 (`NN3-1`):
+/// - Never roll back `incoming_aps_fc` after CCM* succeeded under a custom/unique link key.
+/// - On `IgnoredMacFrame` under a custom link key, also record in `aps_dup_table`.
+/// - On `IgnoredMacFrame` or `Err` under a well-known/global key, roll back `incoming_aps_fc`.
+#[inline]
+pub(crate) const fn decide_aps_fc_rollback(
+    has_custom_link_key: bool,
+    is_ignored: bool,
+    is_err: bool,
+) -> ApsFcPostAction {
+    if is_ignored {
+        if has_custom_link_key {
+            ApsFcPostAction::KeepAndInsertDup
+        } else {
+            ApsFcPostAction::Rollback
+        }
+    } else if is_err {
+        if has_custom_link_key {
+            ApsFcPostAction::Keep
+        } else {
+            ApsFcPostAction::Rollback
+        }
+    } else {
+        ApsFcPostAction::Keep
+    }
+}
+
 impl ZigbeeHost {
+    #[inline]
+    fn rollback_aps_fc(
+        &mut self,
+        aps_originator_ieee: u64,
+        was_in_devices: bool,
+        prev_rx_fc_dirty_before_entry: bool,
+        aps_fc_rollback: Option<(u32, bool, bool)>,
+    ) {
+        if !was_in_devices {
+            self.devices.remove(&aps_originator_ieee);
+            self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
+        } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) = aps_fc_rollback {
+            if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
+                rec.incoming_aps_fc = prev_aps_fc;
+                if prev_has_aps_fc {
+                    rec.flags |= DEV_FLAG_HAS_APS_FC;
+                } else {
+                    rec.flags &= !DEV_FLAG_HAS_APS_FC;
+                }
+            }
+            self.rx_fc_dirty = prev_rx_fc_dirty;
+        }
+    }
     #[inline(never)]
     pub(in crate::host) fn build_tunnel_data_outer_aps(
         &mut self,
@@ -164,6 +227,7 @@ impl ZigbeeHost {
         nwk_src_was_known: bool,
         aps_originator_ieee: u64,
         deferred_nwk_fc: Option<(u64, u32)>,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         let src_addr = nwk_header.src_addr;
@@ -315,7 +379,7 @@ impl ZigbeeHost {
                                 (u16::from(cmd_id) << 8) | u16::from(aps.aps_counter),
                                 now_us,
                             );
-                            self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                            self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
                             return Ok((
                                 HostEvent::DuplicateApsFrame {
                                     src_addr,
@@ -353,22 +417,12 @@ impl ZigbeeHost {
                     .aps_dup_table
                     .contains_with_security(src_addr, aps.aps_counter, true, now_us)
             {
-                if !was_in_devices {
-                    self.devices.remove(&aps_originator_ieee);
-                    self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
-                } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) =
-                    aps_fc_rollback
-                {
-                    if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
-                        rec.incoming_aps_fc = prev_aps_fc;
-                        if prev_has_aps_fc {
-                            rec.flags |= DEV_FLAG_HAS_APS_FC;
-                        } else {
-                            rec.flags &= !DEV_FLAG_HAS_APS_FC;
-                        }
-                    }
-                    self.rx_fc_dirty = prev_rx_fc_dirty;
-                }
+                self.rollback_aps_fc(
+                    aps_originator_ieee,
+                    was_in_devices,
+                    prev_rx_fc_dirty_before_entry,
+                    aps_fc_rollback,
+                );
                 self.record_tclk_diag(
                     DIAG_APS_CMD_DUP,
                     0x01,
@@ -376,7 +430,7 @@ impl ZigbeeHost {
                     (u16::from(cmd_id) << 8) | u16::from(aps.aps_counter),
                     now_us,
                 );
-                self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
                 return Ok((
                     HostEvent::DuplicateApsFrame {
                         src_addr,
@@ -407,41 +461,32 @@ impl ZigbeeHost {
                 used_initial_join_key,
                 verified_pending_aps_fc,
                 deferred_nwk_fc,
+                rx_ctx,
                 now_us,
             ) {
                 Ok(res) => {
-                    if matches!(res.0, HostEvent::IgnoredMacFrame(_)) {
-                        // NN3-1 (`05-3474-23` §4.4.1.2 Steps 4 & 9): Never roll back
-                        // `incoming_aps_fc` after CCM* succeeded under a custom/unique link key;
-                        // record `(src_addr, aps_counter, true)` in `aps_dup_table` so replays
-                        // cannot re-enter dispatch. Rollback is strictly gated on global/well-known
-                        // key frames (`!has_custom_link_key`).
-                        if has_custom_link_key {
+                    let is_ignored = matches!(res.0, HostEvent::IgnoredMacFrame(_));
+                    match decide_aps_fc_rollback(has_custom_link_key, is_ignored, false) {
+                        ApsFcPostAction::KeepAndInsertDup => {
                             self.aps_dup_table.check_and_insert_with_security(
                                 src_addr,
                                 aps.aps_counter,
                                 true,
                                 now_us,
                             );
-                        } else if !was_in_devices {
-                            self.devices.remove(&aps_originator_ieee);
-                            self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
-                        } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) =
-                            aps_fc_rollback
-                        {
-                            if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
-                                rec.incoming_aps_fc = prev_aps_fc;
-                                if prev_has_aps_fc {
-                                    rec.flags |= DEV_FLAG_HAS_APS_FC;
-                                } else {
-                                    rec.flags &= !DEV_FLAG_HAS_APS_FC;
-                                }
-                            }
-                            self.rx_fc_dirty = prev_rx_fc_dirty;
+                            return Ok(res);
                         }
-                        return Ok(res);
+                        ApsFcPostAction::Rollback => {
+                            self.rollback_aps_fc(
+                                aps_originator_ieee,
+                                was_in_devices,
+                                prev_rx_fc_dirty_before_entry,
+                                aps_fc_rollback,
+                            );
+                            return Ok(res);
+                        }
+                        ApsFcPostAction::Keep => res,
                     }
-                    res
                 }
                 Err(err @ HostError::MissingPendingTclk(_)) => {
                     self.record_tclk_diag(
@@ -451,44 +496,28 @@ impl ZigbeeHost {
                         (u16::from(cmd_id) << 8) | u16::from(aps.aps_counter),
                         now_us,
                     );
-                    if !has_custom_link_key {
-                        if !was_in_devices {
-                            self.devices.remove(&aps_originator_ieee);
-                            self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
-                        } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) =
-                            aps_fc_rollback
-                        {
-                            if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
-                                rec.incoming_aps_fc = prev_aps_fc;
-                                if prev_has_aps_fc {
-                                    rec.flags |= DEV_FLAG_HAS_APS_FC;
-                                } else {
-                                    rec.flags &= !DEV_FLAG_HAS_APS_FC;
-                                }
-                            }
-                            self.rx_fc_dirty = prev_rx_fc_dirty;
-                        }
+                    if decide_aps_fc_rollback(has_custom_link_key, false, true)
+                        == ApsFcPostAction::Rollback
+                    {
+                        self.rollback_aps_fc(
+                            aps_originator_ieee,
+                            was_in_devices,
+                            prev_rx_fc_dirty_before_entry,
+                            aps_fc_rollback,
+                        );
                     }
                     return Err(err);
                 }
                 Err(err) => {
-                    if !has_custom_link_key {
-                        if !was_in_devices {
-                            self.devices.remove(&aps_originator_ieee);
-                            self.rx_fc_dirty = prev_rx_fc_dirty_before_entry;
-                        } else if let Some((prev_aps_fc, prev_has_aps_fc, prev_rx_fc_dirty)) =
-                            aps_fc_rollback
-                        {
-                            if let Some(rec) = self.devices.get_mut(&aps_originator_ieee) {
-                                rec.incoming_aps_fc = prev_aps_fc;
-                                if prev_has_aps_fc {
-                                    rec.flags |= DEV_FLAG_HAS_APS_FC;
-                                } else {
-                                    rec.flags &= !DEV_FLAG_HAS_APS_FC;
-                                }
-                            }
-                            self.rx_fc_dirty = prev_rx_fc_dirty;
-                        }
+                    if decide_aps_fc_rollback(has_custom_link_key, false, true)
+                        == ApsFcPostAction::Rollback
+                    {
+                        self.rollback_aps_fc(
+                            aps_originator_ieee,
+                            was_in_devices,
+                            prev_rx_fc_dirty_before_entry,
+                            aps_fc_rollback,
+                        );
                     }
                     if cmd_id != APS_CMD_UPDATE_DEVICE {
                         let code = Self::aps_cmd_err_code(&err);
@@ -585,7 +614,7 @@ impl ZigbeeHost {
                     (u16::from(cmd_id) << 8) | u16::from(aps.aps_counter),
                     now_us,
                 );
-                self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
                 return Ok((
                     HostEvent::DuplicateApsFrame {
                         src_addr,
@@ -613,6 +642,7 @@ impl ZigbeeHost {
                 false,
                 verified_pending_aps_fc,
                 deferred_nwk_fc,
+                rx_ctx,
                 now_us,
             ) {
                 Ok(res) => res,
@@ -669,6 +699,7 @@ impl ZigbeeHost {
         used_initial_join_key: bool,
         verified_pending_aps_fc: Option<u32>,
         deferred_nwk_fc: Option<(u64, u32)>,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         let src_addr = nwk_header.src_addr;
@@ -732,9 +763,9 @@ impl ZigbeeHost {
                     && is_critical_update
                     && !matches!(event, HostEvent::IgnoredMacFrame(_))
                 {
-                    self.maybe_enqueue_aps_ack_critical(src_addr, aps, now_us);
+                    self.maybe_enqueue_aps_ack_critical(src_addr, aps, rx_ctx, now_us);
                 } else {
-                    self.maybe_enqueue_aps_ack(src_addr, aps, now_us);
+                    self.maybe_enqueue_aps_ack(src_addr, aps, rx_ctx, now_us);
                 }
                 return Ok((event, None));
             }
@@ -746,6 +777,7 @@ impl ZigbeeHost {
                     aps_originator_ieee,
                     used_initial_join_key,
                     was_relayed,
+                    rx_ctx,
                     now_us,
                 );
             }
@@ -758,6 +790,7 @@ impl ZigbeeHost {
                     verified_pending_aps_fc,
                     deferred_nwk_fc,
                     was_relayed,
+                    rx_ctx,
                     now_us,
                 );
             }
@@ -841,13 +874,7 @@ impl ZigbeeHost {
                     let mut child_state_changed = self.remove_end_device_child(upd.device_ieee);
                     self.clear_aged_out_child(upd.device_ieee);
                     self.pending_rejoin_sleepy.remove(&upd.device_ieee);
-                    if self.indirect_tx_queue.remove(&upd.device_ieee).is_some() {
-                        if self.indirect_tx_queue.is_empty() {
-                            self.next_indirect_tx_expiry_us = u64::MAX;
-                        }
-                        self.push_src_match_remove_immediate(upd.device_ieee);
-                    }
-                    self.push_remove_rejoin_poll_aliases_immediate(upd.device_ieee);
+                    self.clear_indirect_tx_and_aliases(upd.device_ieee);
                     if owns_short {
                         self.source_routes.invalidate_addr(upd.device_short);
                         self.neighbors.remove(upd.device_short);
@@ -1574,6 +1601,10 @@ mod tests {
                 false,
                 None,
                 None,
+                crate::host::RxContext {
+                    mac_src_ok: true,
+                    auth_known_or_bound: false,
+                },
                 1_000,
             ),
             Err(HostError::ApsZcl(ApsZclError::Crypto(CcmError::AuthFailed)))
@@ -1593,9 +1624,28 @@ mod tests {
                 false,
                 None,
                 None,
+                crate::host::RxContext {
+                    mac_src_ok: true,
+                    auth_known_or_bound: true,
+                },
                 2_000,
             ),
             Ok((HostEvent::UpdateDevice { parent_short, .. }, None)) if parent_short == router_short
         ));
+    }
+
+    #[test]
+    fn decide_aps_fc_rollback_matrix() {
+        // Custom/unique link key: NEVER roll back incoming_aps_fc (05-3474-23 §4.4.1.2).
+        assert_eq!(decide_aps_fc_rollback(true, false, false), ApsFcPostAction::Keep);
+        assert_eq!(decide_aps_fc_rollback(true, false, true), ApsFcPostAction::Keep);
+        assert_eq!(
+            decide_aps_fc_rollback(true, true, false),
+            ApsFcPostAction::KeepAndInsertDup
+        );
+        // Well-known/global key: roll back on IgnoredMacFrame or Err, keep on Ok.
+        assert_eq!(decide_aps_fc_rollback(false, false, false), ApsFcPostAction::Keep);
+        assert_eq!(decide_aps_fc_rollback(false, false, true), ApsFcPostAction::Rollback);
+        assert_eq!(decide_aps_fc_rollback(false, true, false), ApsFcPostAction::Rollback);
     }
 }

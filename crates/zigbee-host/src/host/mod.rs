@@ -600,6 +600,15 @@ pub(in crate::host) const UNASSOC_REQ_KEY_MAX_PER_SEC: u8 = 8;
 /// Global per-second rate limit for `Update-Device(StandardUnsecuredJoin)` processing (`JJ11-1`).
 pub(in crate::host) const UPDATE_DEVICE_JOIN_MAX_PER_SEC: u8 = 16;
 
+/// Per-packet RX authentication/source-consistency context passed explicitly
+/// down the NWK → APS → ZDO / Security / Routing RX handler chain instead of
+/// storing ambient mutable flags on [`ZigbeeHost`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RxContext {
+    pub mac_src_ok: bool,
+    pub auth_known_or_bound: bool,
+}
+
 /// Pending bounded APS retry for an unACKed TCLK command (`Transport-Key(TCLK)` or `Confirm-Key`).
 ///
 /// Stores the APS frame bytes so each retry rebuilds the outer NWK+MAC Spinel frame
@@ -961,8 +970,6 @@ pub struct ZigbeeHost {
     verify_key_fail_window_start_us: u64,
     verify_key_fail_window_count: u8,
     verify_key_fail_last_us: FxHashMap<u64, u64>,
-    current_rx_mac_src_ok: bool,
-    current_rx_auth_known_or_bound: bool,
     last_failover_mtorr_us: Option<u64>,
     next_mtorr_due_us: Option<u64>,
     last_tick_us: u64,
@@ -1135,8 +1142,6 @@ impl ZigbeeHost {
             verify_key_fail_window_start_us: 0,
             verify_key_fail_window_count: 0,
             verify_key_fail_last_us: FxHashMap::default(),
-            current_rx_mac_src_ok: true,
-            current_rx_auth_known_or_bound: false,
             last_failover_mtorr_us: None,
             next_mtorr_due_us: None,
             last_tick_us: 0,
@@ -1623,10 +1628,7 @@ impl ZigbeeHost {
                 self.pending_tclk_cmd_retries
                     .retain(|r| r.src_short != short_addr);
                 self.last_confirm_keys.retain(|&(s, _, _)| s != short_addr);
-                if self.indirect_tx_queue.remove(&old_ieee).is_some() {
-                    if self.indirect_tx_queue.is_empty() {
-                        self.next_indirect_tx_expiry_us = u64::MAX;
-                    }
+                if self.remove_indirect_tx_entry(old_ieee) {
                     if evicted_short.is_some() || !self.indirect_tx_queue.contains_key(&device_ieee)
                     {
                         let rm_short = self.encode_spinel_remove(
@@ -1661,10 +1663,7 @@ impl ZigbeeHost {
             self.pending_tclk_cmd_retries
                 .retain(|r| r.src_short != old_short);
             self.last_confirm_keys.retain(|&(s, _, _)| s != old_short);
-            if self.indirect_tx_queue.remove(&device_ieee).is_some() {
-                if self.indirect_tx_queue.is_empty() {
-                    self.next_indirect_tx_expiry_us = u64::MAX;
-                }
+            if self.remove_indirect_tx_entry(device_ieee) {
                 let rm_short = self.encode_spinel_remove(
                     SpinelProp::MacSrcMatchShortEntries,
                     &old_short.to_le_bytes(),
@@ -1716,18 +1715,11 @@ impl ZigbeeHost {
         self.aps_tx_failures.push((dst_addr, aps_counter));
     }
 
-    /// Drain `(dst_addr, aps_counter, is_superseded)` tuples for `ack_request == true` unicasts
-    /// superseded/coalesced (`is_superseded = true`) or purged (`is_superseded = false`) inside
-    /// [`StormShaper`].
-    pub fn take_canceled_aps_confirms(&mut self) -> Vec<(u16, u8, bool)> {
-        self.shaper.take_canceled_aps_confirms()
-    }
-
-    /// Drain `(is_broadcast, dst_addr, aps_counter, is_superseded)` tuples for non-ACK unicasts
-    /// and APS broadcasts/groupcasts superseded/buffered (`is_superseded = true`) or
-    /// purged/failed (`is_superseded = false`).
-    pub fn take_canceled_non_ack_confirms(&mut self) -> Vec<(bool, u16, u8, bool)> {
-        self.shaper.take_canceled_non_ack_confirms()
+    /// Drain all pending [`crate::storm_shaper::CanceledTxConfirm`] notifications for
+    /// `ack_request == true` unicasts and non-ACK unicasts / APS broadcasts superseded,
+    /// buffered, purged, or failed inside [`StormShaper`] or host indirect-TX diversion.
+    pub fn take_canceled_tx_confirms(&mut self) -> Vec<crate::storm_shaper::CanceledTxConfirm> {
+        self.shaper.take_canceled_tx_confirms()
     }
 
     /// Advance the host state machine to `now_us` and emit all ready Spinel `IID 1` frames
@@ -2038,11 +2030,14 @@ impl ZigbeeHost {
                                     {
                                         self.push_src_match_insert_immediate(dst_ieee);
                                     }
-                                    self.shaper.record_canceled_non_ack_confirm(
-                                        false,
-                                        dst_addr,
-                                        aps_counter,
-                                        true,
+                                    self.shaper.record_canceled_tx_confirm(
+                                        crate::storm_shaper::CanceledTxConfirm {
+                                            is_ack: false,
+                                            is_broadcast: false,
+                                            dst_addr,
+                                            aps_counter,
+                                            is_superseded: true,
+                                        },
                                     );
                                     continue;
                                 }
@@ -2056,11 +2051,14 @@ impl ZigbeeHost {
                             );
                         }
                         Err(_) => {
-                            self.shaper.record_canceled_non_ack_confirm(
-                                false,
-                                dst_addr,
-                                aps_counter,
-                                false,
+                            self.shaper.record_canceled_tx_confirm(
+                                crate::storm_shaper::CanceledTxConfirm {
+                                    is_ack: false,
+                                    is_broadcast: false,
+                                    dst_addr,
+                                    aps_counter,
+                                    is_superseded: false,
+                                },
                             );
                         }
                     }
@@ -2079,8 +2077,15 @@ impl ZigbeeHost {
                         }
                         Err(_) => {
                             if let Some(cnt) = aps_counter {
-                                self.shaper
-                                    .record_canceled_non_ack_confirm(true, 0, cnt, false);
+                                self.shaper.record_canceled_tx_confirm(
+                                    crate::storm_shaper::CanceledTxConfirm {
+                                        is_ack: false,
+                                        is_broadcast: true,
+                                        dst_addr: 0,
+                                        aps_counter: cnt,
+                                        is_superseded: false,
+                                    },
+                                );
                             }
                         }
                     }
@@ -2306,10 +2311,7 @@ impl ZigbeeHost {
 
     #[inline(never)]
     fn purge_device_state(&mut self, short_addr: u16, device_ieee: u64) {
-        if self.indirect_tx_queue.remove(&device_ieee).is_some() {
-            self.push_src_match_remove_immediate(device_ieee);
-        }
-        self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
+        self.clear_indirect_tx_and_aliases(device_ieee);
         self.pending_rejoin_sleepy.remove(&device_ieee);
         self.pending_tc_rejoin_fc_reset.remove(&device_ieee);
         self.pending_join_timeouts.remove(&device_ieee);

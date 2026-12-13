@@ -519,6 +519,7 @@ impl ZigbeeHost {
     }
 
     /// Handle incoming NWK `Route Record` (`0x05`) per `05-3474-23` §3.4.5.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn handle_nwk_route_record_rx(
         &mut self,
         src_addr: u16,
@@ -526,12 +527,13 @@ impl ZigbeeHost {
         _auth_src_ieee: u64,
         nwk_src_ieee: Option<u64>,
         nwk_payload: &[u8],
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
         let Addr::Short(mac_hop) = mac_src else {
             return Ok(());
         };
-        if !self.current_rx_mac_src_ok {
+        if !rx_ctx.mac_src_ok {
             return Ok(());
         }
         if nwk_src_ieee.is_some_and(|e| self.short_to_ieee.get(&src_addr).is_some_and(|&b| b != e))
@@ -594,6 +596,7 @@ impl ZigbeeHost {
         mac_src: Addr,
         nwk_payload: &[u8],
         incoming_cost: u8,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
         let src_addr = nwk_header.src_addr;
@@ -605,7 +608,7 @@ impl ZigbeeHost {
         if (req.options & 0x58) != 0 {
             return Ok(());
         }
-        if !self.current_rx_mac_src_ok {
+        if !rx_ctx.mac_src_ok {
             return Ok(());
         }
         let Addr::Short(nb_short) = mac_src else {
@@ -722,6 +725,7 @@ impl ZigbeeHost {
     }
 
     /// Handle incoming NWK `Route Reply` (`0x02`) per `05-3474-23` §3.4.2 & §3.6.4.5.2.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn handle_nwk_route_reply_rx(
         &mut self,
         nwk_header: &NwkHeader,
@@ -729,13 +733,14 @@ impl ZigbeeHost {
         _auth_src_ieee: u64,
         nwk_payload: &[u8],
         incoming_cost: u8,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
         let reply = parse_route_reply_cmd(nwk_payload)?;
         let Addr::Short(mac_hop) = mac_src else {
             return Ok(());
         };
-        if !self.current_rx_mac_src_ok {
+        if !rx_ctx.mac_src_ok {
             return Ok(());
         }
         if reply.originator_addr == COORDINATOR_SHORT_ADDR
@@ -835,9 +840,10 @@ impl ZigbeeHost {
         mac_src: Addr,
         auth_src_ieee: u64,
         nwk_payload: &[u8],
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
-        if !self.current_rx_mac_src_ok || !self.current_rx_auth_known_or_bound {
+        if !rx_ctx.mac_src_ok || !rx_ctx.auth_known_or_bound {
             return Ok(());
         }
         if let Addr::Short(mac_hop) = mac_src {
@@ -940,10 +946,7 @@ impl ZigbeeHost {
                                         // Clear any stale indirect frames queued for `child_ieee`
                                         // under the conflicting short address before enqueueing
                                         // the unsolicited Rejoin Response (0x07).
-                                        if self.indirect_tx_queue.remove(&child_ieee).is_some() {
-                                            if self.indirect_tx_queue.is_empty() {
-                                                self.next_indirect_tx_expiry_us = u64::MAX;
-                                            }
+                                        if self.remove_indirect_tx_entry(child_ieee) {
                                             let rm_short = self.encode_spinel_remove(
                                                 ieee802154_core::spinel::SpinelProp::MacSrcMatchShortEntries,
                                                 &target_addr.to_le_bytes(),
@@ -991,6 +994,7 @@ impl ZigbeeHost {
         rx_lqi: Option<u8>,
         incoming_cost: u8,
         lqi: u8,
+        rx_ctx: crate::host::RxContext,
         now_us: u64,
     ) -> Result<(), HostError> {
         let coord_entry = find_link_status_entry_for_addr(nwk_payload, COORDINATOR_SHORT_ADDR)?;
@@ -998,7 +1002,7 @@ impl ZigbeeHost {
         if mac_src == Addr::Short(src_addr)
             && src_addr != COORDINATOR_SHORT_ADDR
             && src_addr < 0xFFF8
-            && self.current_rx_mac_src_ok
+            && rx_ctx.mac_src_ok
             && self.ieee_to_short(auth_src_ieee).is_none_or(|s| s == src_addr)
         {
             if self.neighbors.get(src_addr).is_none() {

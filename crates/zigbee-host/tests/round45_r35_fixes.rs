@@ -196,8 +196,14 @@ fn nn1_2_non_ack_unicast_and_groupcast_cancellation_records_confirms() {
         .unwrap();
     assert_ne!(c1, c2, "NN1-2: replacement must allocate a fresh aps_counter");
     assert_eq!(
-        shaper.take_canceled_non_ack_confirms(),
-        vec![(false, dst, c1, true)]
+        shaper.take_canceled_tx_confirms(),
+        vec![zigbee_host::CanceledTxConfirm {
+            is_ack: false,
+            is_broadcast: false,
+            dst_addr: dst,
+            aps_counter: c1,
+            is_superseded: true,
+        }]
     );
 
     // 2. Queued non-ACK unicast purged by purge_device -> is_superseded = false.
@@ -216,8 +222,14 @@ fn nn1_2_non_ack_unicast_and_groupcast_cancellation_records_confirms() {
         .unwrap();
     shaper.purge_device(0x2202);
     assert_eq!(
-        shaper.take_canceled_non_ack_confirms(),
-        vec![(false, 0x2202, c3, false)]
+        shaper.take_canceled_tx_confirms(),
+        vec![zigbee_host::CanceledTxConfirm {
+            is_ack: false,
+            is_broadcast: false,
+            dst_addr: 0x2202,
+            aps_counter: c3,
+            is_superseded: false,
+        }]
     );
 
     // 3. Queued APS groupcast overwritten in place -> old broadcast aps_counter recorded as superseded.
@@ -238,8 +250,14 @@ fn nn1_2_non_ack_unicast_and_groupcast_cancellation_records_confirms() {
         payload: g2_payload,
     }));
     assert_eq!(
-        shaper.take_canceled_non_ack_confirms(),
-        vec![(true, 0, 0x41, true)]
+        shaper.take_canceled_tx_confirms(),
+        vec![zigbee_host::CanceledTxConfirm {
+            is_ack: false,
+            is_broadcast: true,
+            dst_addr: 0,
+            aps_counter: 0x41,
+            is_superseded: true,
+        }]
     );
 
     // 4. Non-ACK unicast diverted to sleepy indirect_tx_queue -> recorded as superseded/buffered.
@@ -262,8 +280,14 @@ fn nn1_2_non_ack_unicast_and_groupcast_cancellation_records_confirms() {
         .unwrap();
     let _ = host.tick(50_000);
     assert!(host
-        .take_canceled_non_ack_confirms()
-        .contains(&(false, sed, c4, true)));
+        .take_canceled_tx_confirms()
+        .contains(&zigbee_host::CanceledTxConfirm {
+            is_ack: false,
+            is_broadcast: false,
+            dst_addr: sed,
+            aps_counter: c4,
+            is_superseded: true,
+        }));
 }
 
 /// NN3-1 (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM* succeeds,
