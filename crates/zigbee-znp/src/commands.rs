@@ -1112,7 +1112,8 @@ impl AfInterPanCtlReq {
         let mut r = Reader::new(payload);
         let cmd = r.read_u8()?;
         let rest = r.read_rest();
-        if rest.len() > 4 {
+        // SWRA198 §3.2.1.5: max payload is 4 bytes (1B Command + 0..=3B Data).
+        if rest.len() > 3 {
             return Err(CodecError::InvalidLength);
         }
         let mut data = [0u8; 4];
@@ -1124,10 +1125,10 @@ impl AfInterPanCtlReq {
         })
     }
 
-    /// Borrow the active parameter bytes (`0..=4`).
+    /// Borrow the active parameter bytes (`0..=3`).
     #[inline]
     pub fn data_slice(&self) -> &[u8] {
-        &self.data[..usize::from(self.data_len).min(4)]
+        &self.data[..usize::from(self.data_len).min(3)]
     }
 
     pub fn to_frame(&self) -> MtFrame {

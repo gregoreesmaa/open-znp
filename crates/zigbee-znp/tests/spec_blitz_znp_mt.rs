@@ -597,14 +597,15 @@ fn sys_reset_req_hard_and_soft_with_startup_options_matrix() {
 fn sys_set_tx_power_valid_and_boundary_dbm() {
     let mut server = new_server();
     for dbm in [-22i8, -10, -1, 0, 5, 10, 20] {
+        let clamped = dbm.clamp(-20, 20);
         let out = wire_dispatch(&mut server, SysSetTxPowerReq { tx_power: dbm }.to_frame());
         assert_eq!(out.responses.len(), 1);
         assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
         assert_eq!(out.responses[0].subsys, MtSubsys::Sys);
         assert_eq!(out.responses[0].cmd1, sys_cmd::SET_TX_POWER);
-        assert_eq!(out.responses[0].payload.len(), 1);
-        assert_eq!(server.tx_power(), dbm);
-        assert_eq!(out.actions, vec![ZnpAction::SetTxPower { dbm }]);
+        assert_eq!(out.responses[0].payload, vec![clamped as u8]);
+        assert_eq!(server.tx_power(), clamped);
+        assert_eq!(out.actions, vec![ZnpAction::SetTxPower { dbm: clamped }]);
     }
 
     // Truncated payload (0 bytes) must not emit SetTxPower

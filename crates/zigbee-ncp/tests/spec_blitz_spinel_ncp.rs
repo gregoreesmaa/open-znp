@@ -2048,12 +2048,11 @@ fn phy_tx_power_srsp_clamped_readback_per_swra198() {
             })
             .expect("SYS_SET_TX_POWER SRSP");
         assert_eq!(srsp.payload.len(), 1);
-        // Z-Stack 3.x (zigbee-herdsman zStack3x0) SYS_SET_TX_POWER SRSP returns ZnpStatus::Success (0x00),
-        // while Spinel PhyTxPower carries the clamped signed TX power [-20, +20] dBm.
+        // SWRA198 §3.9.1.14 / zigbee-herdsman mtCmds.ts: SYS_SET_TX_POWER SRSP returns the
+        // actual clamped signed TX power [-20, +20] dBm as a 1-byte int8.
         assert_eq!(
-            srsp.payload[0],
-            ZnpStatus::Success.as_u8(),
-            "SYS_SET_TX_POWER({requested}) SRSP status mismatch"
+            srsp.payload[0] as i8, expected_clamped,
+            "SYS_SET_TX_POWER({requested}) SRSP clamped TX power mismatch"
         );
         let txp = spinel_raw
             .iter()

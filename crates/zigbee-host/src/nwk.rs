@@ -2318,6 +2318,9 @@ pub fn parse_network_update_cmd(bytes: &[u8]) -> Result<NetworkUpdateCmd, NwkErr
     if count == 0 {
         return Err(NwkError::TooShort);
     }
+    if update_type == NWK_UPDATE_TYPE_PAN_ID_UPDATE && count != 1 {
+        return Err(NwkError::InvalidCommand(bytes[0]));
+    }
     let epid = u64::from_le_bytes([
         bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
     ]);

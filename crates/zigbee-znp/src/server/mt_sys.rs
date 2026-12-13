@@ -445,14 +445,11 @@ impl<N: NvStore> ZnpServer<N> {
             },
             sys_cmd::SET_TX_POWER => match SysSetTxPowerReq::decode(frame.payload) {
                 Ok(req) => {
-                    self.tx_power = req.tx_power;
-                    emit_status_srsp(
-                        MtSubsys::Sys,
-                        sys_cmd::SET_TX_POWER,
-                        ZnpStatus::Success.as_u8(),
-                        on_response,
-                    );
-                    on_action(ZnpActionRef::SetTxPower { dbm: req.tx_power });
+                    let clamped = req.tx_power.clamp(-20, 20);
+                    self.tx_power = clamped;
+                    let buf = [clamped as u8];
+                    on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::SET_TX_POWER, &buf));
+                    on_action(ZnpActionRef::SetTxPower { dbm: clamped });
                 }
                 Err(_) => {
                     emit_status_srsp(

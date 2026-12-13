@@ -25,10 +25,11 @@ use crate::nwk::{
     build_network_status_cmd, decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into,
     parse_network_report_cmd, DeviceType, NetworkStatusCmd, NwkAuxSecHeader, NwkDiscoverRoute,
     NwkError, NwkFrameType, NwkHeader, ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS,
-    NWK_CMD_END_DEVICE_TIMEOUT_REQ, NWK_CMD_LEAVE, NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_REPORT,
-    NWK_CMD_NETWORK_STATUS, NWK_CMD_REJOIN_REQUEST, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY,
+    NWK_CMD_END_DEVICE_TIMEOUT_REQ, NWK_CMD_END_DEVICE_TIMEOUT_RSP, NWK_CMD_LEAVE,
+    NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_REPORT, NWK_CMD_NETWORK_STATUS, NWK_CMD_NETWORK_UPDATE,
+    NWK_CMD_REJOIN_REQUEST, NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY,
     NWK_CMD_ROUTE_REQUEST, NWK_REPORT_TYPE_PAN_ID_CONFLICT, NWK_STATUS_LINK_FAILURE,
-    NWK_STATUS_SOURCE_ROUTE_FAILURE,
+    NWK_STATUS_SOURCE_ROUTE_FAILURE, NWK_STATUS_UNKNOWN_COMMAND,
 };
 
 impl ZigbeeHost {
@@ -828,7 +829,60 @@ impl ZigbeeHost {
                         now_us,
                     );
                 }
-                _ => {}
+                NWK_CMD_REJOIN_RESPONSE
+                | NWK_CMD_NETWORK_UPDATE
+                | NWK_CMD_END_DEVICE_TIMEOUT_RSP => {}
+                _ => {
+                    // 05-3474-23 R23.1 §3.6.13 (p. 411, Figure 3-61): when an unknown/unsupported
+                    // unicast NWK command arrives addressed to the local device, reply with NWK
+                    // Network Status (0x13, Unknown Command) carrying target_addr = src_addr and a
+                    // trailing 1-byte Command Identifier. Never reply to broadcast/multicast.
+                    if !nwk_header.frame_ctrl.multicast
+                        && nwk_header.dst_addr == COORDINATOR_SHORT_ADDR
+                        && rx_ctx.mac_src_ok
+                        && src_addr != COORDINATOR_SHORT_ADDR
+                        && src_addr < 0xFFF8
+                    {
+                        let mac_dst = match mac.prefix.src_addr {
+                            Addr::Short(s) => s,
+                            _ => src_addr,
+                        };
+                        let has_headroom = self.is_sleepy_reply_target(mac_dst, now_us)
+                            || self.immediate_tx.len()
+                                < crate::host::MAX_IMMEDIATE_TX.saturating_sub(8);
+                        if mac_dst != COORDINATOR_SHORT_ADDR && mac_dst < 0xFFF8 && has_headroom {
+                            if now_us.saturating_sub(self.nwk_status_tx_window_start_us)
+                                >= 1_000_000
+                            {
+                                self.nwk_status_tx_window_start_us = now_us;
+                                self.nwk_status_tx_window_count = 0;
+                            }
+                            if self.nwk_status_tx_window_count < crate::host::NWK_STATUS_MAX_PER_SEC
+                            {
+                                self.nwk_status_tx_window_count += 1;
+                                let addr_le = src_addr.to_le_bytes();
+                                let status_bytes = [
+                                    NWK_CMD_NETWORK_STATUS,
+                                    NWK_STATUS_UNKNOWN_COMMAND,
+                                    addr_le[0],
+                                    addr_le[1],
+                                    cmd_id,
+                                ];
+                                let dst_ieee = self.short_to_ieee.get(&src_addr).copied();
+                                if let Ok(frame) = self.build_encrypted_nwk_command_spinel_with_options(
+                                    src_addr,
+                                    mac_dst,
+                                    dst_ieee,
+                                    Some(self.config.ext_addr),
+                                    30,
+                                    &status_bytes,
+                                ) {
+                                    self.enqueue_reply_spinel(mac_dst, frame, now_us);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             return Ok((HostEvent::NwkCommand { src_addr, cmd_id }, None));
         }

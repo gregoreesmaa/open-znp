@@ -426,10 +426,10 @@ fn sys_ping_version_extaddr_txpower_and_reset_roundtrip() {
         vec![ZnpStatus::InvalidParam.as_u8()]
     );
 
-    // SYS_SET_TX_POWER (positive and negative dBm) -> returns ZnpStatus::Success (0x00)
+    // SYS_SET_TX_POWER (positive and negative dBm) -> returns actual clamped signed TX power (SWRA198 §3.9.1.14)
     for dbm in [20i8, 0i8, -12i8] {
         let out = wire_dispatch(&mut server, SysSetTxPowerReq { tx_power: dbm }.to_frame());
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert_eq!(out.responses[0].payload, vec![dbm as u8]);
         assert_eq!(out.actions, vec![ZnpAction::SetTxPower { dbm }]);
         assert_eq!(server.tx_power(), dbm);
     }
