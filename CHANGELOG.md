@@ -4,6 +4,20 @@ All notable changes to `zigbee-host` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Verified dual-client Z-Stack 3.30 ZNP compatibility (`4bbedda`):** Both **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** are now verified end-to-end over the same ZNP wire protocol.
+- **Zero-hardware dual-client E2E test suite (`tests/zigpy_znp_compat/`, `T1–T7`) & `zigpy-znp-e2e` CI job:** Exercises real `zigpy` + `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire clients over TCP against `zigbee-ncp-host` and `MockSpinelRcpServer` (covering probe/reset, `auto_form` + restart persistence, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer Aqara/IKEA/Hue device interview, permit-join/ZDO, and Z2M wire regressions), alongside 13 Rust `zigpy_znp_compat` tests in `crates/zigbee-ncp/tests/zigpy_znp_compat.rs`.
+
+### Fixed
+- **14 P0/P1 ZHA (`zigpy-znp`) & dual-client ZNP compatibility fixes (`4bbedda`):**
+  - `OSALNVWriteExt` 16-bit LE length parsing and 9 virtual OSAL NV item defaults.
+  - `TCLK_SEED` / `LOGICAL_TYPE` NV mirroring and `EXTADDR` reset reconciliation.
+  - TI `EX_TCLK_TABLE` wire layout, `NV_APS_LINK_KEY_TABLE` `authOpt=0x01`, and `EX_ADDRMGR` `Security` bit.
+  - `AF.DataRequestExt` `PROFILE_ZDO` routing with local `0x0000` ZDO responses delivered via `ZDO.MsgCbIncoming` (with `security_use` populated) and ZDO `AF.DataConfirm` suppression.
+  - `AF.IncomingMsgExt` 3-byte trailer, `SYS.SetTxPower` `0x00` status reply, `PANID=0xFFFF` wildcard resolution, and `UTIL.AssocGetWithAddress` 29-byte `ctrl` payload.
+
 ## [0.1.1] - 2026-12-13
 
 Five rounds of spec-verified performance, RAM, and binary-size optimizations across all four workspace crates (all 5/5 independent specification auditors clean across every round).

@@ -8,7 +8,7 @@
 
 **One clean-room `#![no_std]` Rust Zigbee 3.0 coordinator stack — run it on a host or flash it straight to silicon.**
 
-`zigbee-host` speaks **OpenThread Multi-IID Spinel (`IID 1`)** on the radio side and exposes a clean-room **Z-Stack 3.x.0 ZNP** interface on the controller side, so **stock Zigbee2MQTT (`adapter: zstack`)** and **stock Home Assistant ZHA (`zigpy-znp`)** work out of the box with all 3,500+ community device converters.
+`zigbee-host` speaks **OpenThread Multi-IID Spinel (`IID 1`)** on the radio side and exposes a clean-room **Z-Stack 3.30 ZNP** interface on the controller side, with verified **dual-client compatibility** for both **stock Zigbee2MQTT (`adapter: zstack`)** and **stock Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** over the same wire protocol.
 
 ---
 
@@ -79,7 +79,7 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 - **Base Device Behavior (`13-0402 §10`)** — Trust Center Link Keys, BDB Install Codes, and **Inter-PAN / Touchlink** commissioning with per-frame `PROP_STREAM_RAW` channel metadata (`[channel, 4, 0]` / `[channel]`) for opportunistic off-channel scans
 - **Zigbee Green Power (`14-0563`)** — Stub NWK framing (`AppId::SrcId` & `AppId::Ieee`), AES-128-CCM\* `MIC-32` / `ENC-MIC-32` security, and persisted `GpReplayTable` + `gp_keys` (verified live on EP 242 GP Proxy Basic `0x0021`)
 - **Zigbee Cluster Library (`ZCL r8`)** — attribute read/report codecs and core clusters (On/Off, Level Control, Color Control, Groups, Green Power, Touchlink)
-- **TI Z-Stack 3.x.0 ZNP** — Monitor & Test (MT) wire protocol server (`zigbee-znp`, advertising `SYS_PING` `MT_CAP_APP_CNF = 0x0400`) with full `coordinator_backup.json` restore & symmetric export (`NV_NIB`, `EX_ADDRMGR`, `EX_DEVICE_LIST` direct SED restore, `EX_TCLK_TABLE`, `NV_APS_LINK_KEY_TABLE`, `EX_APS_KEY_DATA_TABLE`) for stock Zigbee2MQTT and Home Assistant ZHA
+- **TI Z-Stack 3.30 ZNP** — Monitor & Test (MT) wire protocol server (`zigbee-znp`, advertising `SYS_PING` `MT_CAP_APP_CNF = 0x0400`) with verified dual-client compatibility for both **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)**, including `OSALNVWriteExt` 16-bit LE lengths, `AF.DataRequestExt` `PROFILE_ZDO` + local `0x0000` ZDO via `ZDO.MsgCbIncoming`, TI `EX_TCLK_TABLE` layout, `UTIL.AssocGetWithAddress`, and full `coordinator_backup.json` restore & symmetric export (`NV_NIB`, `EX_ADDRMGR`, `EX_DEVICE_LIST` direct SED restore, `EX_TCLK_TABLE`, `NV_APS_LINK_KEY_TABLE`, `EX_APS_KEY_DATA_TABLE`)
 
 1. **Modules mirror the specifications.** Every protocol subsystem maps directly to its official specification (`specs/INDEX.md`):
    - **Zigbee PRO (`05-3474-23`)** — `zigbee_host::host::zigbee_pro_05_3474` (`annex_d_mac`, `ch2_aps` + `zdp_zdo`, `ch3_nwk` + `broadcast`/`child_aging`/`leave_tx`/`rejoin`/`routing`, `ch4_security`), plus wire codecs in `mac`, `nwk_layer`, `aps`, `security`, `zdo`
@@ -349,14 +349,19 @@ zigbee_ncp_destroy(ncp);
 
 ## Testing & Verification
 
-The workspace ships with **2,461 tests** under `cargo test --workspace` (**2,467 tests** under `cargo test --workspace --all-features`, `0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) covering IEEE 802.15.4 framing/AES-CCM\*, Zigbee PRO NWK routing & APS/ZDO security, Green Power (`14-0563`), Touchlink/Inter-PAN (`13-0402 §8/§10`), Z-Stack 3.x.0 ZNP wire compliance & backup parity, Two-Gear BTT storm shaping, direct SED indirect TX, fail-closed NVS persistence, and end-to-end ZNP ↔ Spinel flows:
+The workspace ships with **2,474 tests** under `cargo test --workspace` (**2,480 tests** under `cargo test --workspace --all-features`, `0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) plus a **7-test zero-hardware dual-client Python E2E suite** (`tests/zigpy_znp_compat/`, `T1–T7`, run in CI via the `zigpy-znp-e2e` job) driving real `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire flows against `zigbee-ncp-host` and `MockSpinelRcpServer`:
 
 ```bash
-# Run all 2,467 workspace tests (all features, including zigbee-ncp-host std daemon tests)
+# Run all 2,480 workspace tests (all features, including zigbee-ncp-host std daemon tests)
 cargo test --workspace --all-features
 
-# Run all 2,461 default-feature workspace tests
+# Run all 2,474 default-feature workspace tests
 cargo test --workspace
+
+# Run the T1–T7 dual-client ZHA (zigpy-znp) + Z2M E2E suite (no hardware required)
+cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
+pip install -r tests/zigpy_znp_compat/requirements.txt
+pytest -v tests/zigpy_znp_compat/
 
 # Verify pure no_std compilation of core crates
 cargo check --workspace --no-default-features
@@ -366,13 +371,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-| Crate | Default Tests | `--all-features` Tests | Focus |
+| Crate / Suite | Default Tests | `--all-features` Tests | Focus |
 | :--- | :---: | :---: | :--- |
 | `ieee802154-core` | 74 | 74 | 802.15.4 MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite clean-room spec vectors |
 | `zigbee-host` | 1,674 | 1,674 | NWK routing/MTORR/Link Status, APS/ZCL, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, NV persistence, Two-Gear BTT `StormShaper`, clause-by-clause spec & resilience suites |
-| `zigbee-ncp` | 482 | 488 | ZNP ↔ Spinel E2E, backup restore/export, GP/Inter-PAN channel metadata, SED & MTORR hardening, storm/scale, multi-round regression suite (+6 `zigbee-ncp-host` `std` daemon tests) |
-| `zigbee-znp` | 231 | 231 | MT framing/FCS, Z-Stack 3.x.0 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance |
-| **Total** | **2,461** | **2,467** | **0 warnings, 0 failures** |
+| `zigbee-ncp` | 495 | 501 | ZNP ↔ Spinel E2E, `zigpy-znp` ZHA + Z2M dual-client wire compatibility (`zigpy_znp_compat`), backup restore/export, GP/Inter-PAN channel metadata, SED & MTORR hardening, storm/scale, multi-round regression suite (+6 `zigbee-ncp-host` `std` daemon tests) |
+| `zigbee-znp` | 231 | 231 | MT framing/FCS, Z-Stack 3.30 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance |
+| **Rust Total** | **2,474** | **2,480** | **0 warnings, 0 failures** |
+| `tests/zigpy_znp_compat` (`T1–T7`) | — | **7 E2E** | Zero-hardware `zigpy-znp` (ZHA) & Z2M dual-client E2E: probe/boot, `auto_form` + restart, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer (Aqara/IKEA/Hue) interview, permit-join/ZDO, and Z2M wire regressions (`zigpy-znp-e2e` CI job) |
 
 ---
 

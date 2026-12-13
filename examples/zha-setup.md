@@ -1,6 +1,6 @@
 # Home Assistant ZHA (`zigpy-znp`) Setup Guide
 
-`zigbee-host` implements the standard **TI Z-Stack 3.x.0 ZNP** wire protocol, so Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration (`zigpy-znp`) works out of the box in both deployment modes — no custom integration or patches required.
+`zigbee-host` implements the standard **TI Z-Stack 3.30 ZNP** wire protocol with verified dual-client compatibility for both **Zigbee2MQTT (`adapter: zstack`)** and Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration (`zigpy-znp`, `radio_type: znp`) — no custom integration or patches required.
 
 ---
 
@@ -30,21 +30,22 @@ Use this when the Nabu Casa ZBT-2 ESP32-S3 is flashed with `open-multipan` (`CON
    - `...-if00` → Thread / OpenThread Border Router (Spinel `IID 0`)
    - `...-if02` → Zigbee ZNP NCP (**select this one for ZHA**)
 2. In Home Assistant, go to **Settings → Devices & services → + Add Integration → Zigbee Home Automation**.
+   > **ZBT-2 Auto-Discovery Note:** Home Assistant's `homeassistant_connect_zbt2` discovery matches VID/PID `0x303A:0x831A` on **`if00`** (which serves OTBR Spinel, not ZNP). Ignore any auto-discovered ZBT-2 ZHA prompt on `if00` and always select **Enter Manually** (or explicitly pick the **`...-if02`** port) with radio type **ZNP**.
 3. On **Select serial port**, select the `-if02` device (or choose **Enter Manually** and enter `/dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02`).
-4. On **Radio Type**, select **ZNP = Texas Instruments Z-Stack ZNP protocol: CC253x, CC26x2, CC13x2**.
+4. On **Radio Type**, select **ZNP = Texas Instruments Z-Stack ZNP protocol: CC253x, CC26x2, CC13x2** (`radio_type: znp`).
 5. On **Serial Port Settings**:
    - **Serial device path:** `/dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02`
    - **Port speed:** `460800`
    - **Data flow control:** `None` (no `rtscts`, no `xonxoff`)
-6. Complete **Network Formation** (or restore from a ZHA/Open Coordinator Backup JSON).
+6. On **Network Formation**, choose **Keep radio network settings** (`reuse_settings`) to adopt an existing Zigbee2MQTT network from ZBT-2 NVS with zero re-pairing, or **Erase network settings and create a new network** for a fresh install.
 
 ---
 
-## MultiPAN Channel Alignment
+## Recommended `configuration.yaml` (MultiPAN Channel Alignment & ZNP Tuning)
 
 When sharing a single 802.15.4 radio with **OpenThread Border Router (OTBR)**, Zigbee **must** run on the same 802.15.4 channel as your Thread network (for example, channel `15`).
 
-To pin ZHA's channel before forming a new network (or verify it), add the following to Home Assistant's `configuration.yaml` and restart HA before running ZHA setup:
+Add the following to Home Assistant's `configuration.yaml` and restart HA before running ZHA setup:
 
 ```yaml
 zha:
@@ -52,7 +53,18 @@ zha:
     network:
       channel: 15
       channels: [15]
+    max_concurrent_requests: 8
+    znp_config:
+      skip_bootloader: false
 ```
+
+## Zero-Re-Pair Migration from Zigbee2MQTT (`reuse_settings`) & Rollback
+
+Because both Zigbee2MQTT (`adapter: zstack`) and ZHA (`zigpy-znp`, `radio_type: znp`) speak the same Z-Stack 3.30 ZNP NV layout stored in ZBT-2 NVS (`0x9000`) or `--nv-file`:
+
+1. Stop and disable the **Zigbee2MQTT** add-on (never run Z2M and ZHA simultaneously on the same endpoint).
+2. Add **ZHA** using `...-if02` (`460800`, flow control `None`, `radio_type: znp`) and choose **Keep radio network settings** (`reuse_settings`). ZHA reads the existing network key, PAN ID, channel, frame counters, and device/link-key tables straight from NVS — **no devices need to be re-paired**.
+3. **Rollback (`< 2 min`):** If you ever want to switch back, simply disable/remove ZHA and start Zigbee2MQTT again; ZBT-2 NVS (`0x9000`) remains intact and mutually compatible.
 
 ## Notes & Troubleshooting
 
