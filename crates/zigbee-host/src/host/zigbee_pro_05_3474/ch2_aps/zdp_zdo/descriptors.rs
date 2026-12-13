@@ -3,6 +3,7 @@
 
 use ieee802154_core::frame::{Addr, FrameType};
 
+use super::zdo_reply_result;
 use crate::aps_zcl::{
     parse_active_ep_req, parse_match_desc_req_header, parse_node_desc_req, parse_power_desc_req,
     parse_simple_desc_req, ActiveEpRsp, ApsHeader, ApsZclError, NodeDescRsp, PowerDescRsp,
@@ -20,6 +21,8 @@ use crate::host::{
 use crate::nwk::{NWK_BROADCAST_ALL, NWK_BROADCAST_ROUTERS, NWK_BROADCAST_RX_ON_IDLE};
 
 impl ZigbeeHost {
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_zdo_node_desc_req(
         &mut self,
@@ -59,18 +62,7 @@ impl ZigbeeHost {
                     Ok(rsp_bytes.len())
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_NODE_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_NODE_DESC_REQ, tsn);
         } else if !is_broadcast {
             let status = self.zdo_non_coord_desc_status(nwk_addr);
             let replied = self.build_zdo_reply_spinel(
@@ -88,22 +80,13 @@ impl ZigbeeHost {
                     Ok(4)
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_NODE_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_NODE_DESC_REQ, tsn);
         }
         Ok(None)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_zdo_active_ep_req(
         &mut self,
         aps_payload: &[u8],
@@ -142,18 +125,7 @@ impl ZigbeeHost {
                     )
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_ACTIVE_EP_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_ACTIVE_EP_REQ, tsn);
         } else if !is_broadcast {
             let status = self.zdo_non_coord_desc_status(nwk_addr);
             let replied = self.build_zdo_reply_spinel(
@@ -163,22 +135,13 @@ impl ZigbeeHost {
                 now_us,
                 |_, buf| ActiveEpRsp::encode_slice_into(tsn, status, nwk_addr, &[], buf),
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_ACTIVE_EP_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_ACTIVE_EP_REQ, tsn);
         }
         Ok(None)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_zdo_match_desc_req(
         &mut self,
         aps_payload: &[u8],
@@ -246,18 +209,7 @@ impl ZigbeeHost {
                     )
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_MATCH_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_MATCH_DESC_REQ, tsn);
         } else if !is_broadcast && nwk_addr_of_interest < 0xFFF8 {
             let status = self.zdo_non_coord_desc_status(nwk_addr_of_interest);
             let replied = self.build_zdo_reply_spinel(
@@ -269,22 +221,13 @@ impl ZigbeeHost {
                     ActiveEpRsp::encode_slice_into(tsn, status, nwk_addr_of_interest, &[], buf)
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_MATCH_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_MATCH_DESC_REQ, tsn);
         }
         Ok(None)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_zdo_power_desc_req(
         &mut self,
         aps_payload: &[u8],
@@ -309,18 +252,7 @@ impl ZigbeeHost {
                     Ok(rsp_bytes.len())
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_POWER_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_POWER_DESC_REQ, tsn);
         } else if !is_broadcast {
             let status = self.zdo_non_coord_desc_status(nwk_addr);
             let replied = self.build_zdo_reply_spinel(
@@ -338,22 +270,13 @@ impl ZigbeeHost {
                     Ok(4)
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_POWER_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_POWER_DESC_REQ, tsn);
         }
         Ok(None)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_zdo_simple_desc_req(
         &mut self,
         aps_payload: &[u8],
@@ -416,18 +339,7 @@ impl ZigbeeHost {
                     }
                 },
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_SIMPLE_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_SIMPLE_DESC_REQ, tsn);
         } else if !is_broadcast {
             let status = if !matches!(endpoint, 1..=240 | 242) {
                 ZDO_STATUS_INVALID_EP
@@ -441,18 +353,7 @@ impl ZigbeeHost {
                 now_us,
                 |_, buf| SimpleDescRsp::encode_into(tsn, status, nwk_addr, &[], buf),
             );
-            return Ok(Some((
-                if replied {
-                    HostEvent::ZdoRequestReplied {
-                        src_addr,
-                        cluster_id: ZDO_SIMPLE_DESC_REQ,
-                        tsn,
-                    }
-                } else {
-                    HostEvent::IgnoredMacFrame(FrameType::Data)
-                },
-                None,
-            )));
+            return zdo_reply_result(replied, src_addr, ZDO_SIMPLE_DESC_REQ, tsn);
         }
         Ok(None)
     }

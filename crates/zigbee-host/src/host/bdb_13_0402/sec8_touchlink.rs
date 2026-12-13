@@ -17,6 +17,8 @@ use crate::nwk::NWK_INTERPAN_FCF;
 
 impl ZigbeeHost {
     /// Process an incoming Inter-PAN / Touchlink frame (`13-0402-13` §8.7–8.8).
+    #[cold]
+    #[inline(never)]
     pub(in crate::host) fn handle_interpan_rx(
         &self,
         mac: &ParsedFrame<'_>,
@@ -80,6 +82,8 @@ impl ZigbeeHost {
 
     /// Encode an IEEE 802.15.4 Inter-PAN / Touchlink (`13-0402` §10.2.1) Data frame directly
     /// into a Spinel `IID 1` `PropValueSet(StreamRaw)` slice `out`, returning total bytes written.
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub fn build_interpan_spinel_into(
         &mut self,

@@ -11,8 +11,8 @@ use zigbee_host::{
     ApsDeliveryMode, ApsHeader, DeviceAnnce, DeviceType, RxApsMeta, ZigbeeHost, PROFILE_ZDO,
 };
 use zigbee_znp::{
-    zdo_cmd, MtCmdType, MtFrameRef, MtSubsys, NvStore, ZdoLeaveInd, ZdoMsgCbIncomingRef, ZnpServer,
-    ZnpStatus, MAX_PAYLOAD_LEN,
+    zdo_cmd, MtCmdType, MtFrameRef, MtSubsys, NvStore, ZdoMsgCbIncomingRef, ZnpServer, ZnpStatus,
+    MAX_PAYLOAD_LEN,
 };
 
 use crate::ncp::{
@@ -85,6 +85,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Emit `ZDO_END_DEVICE_ANNCE_IND` + optional `ZDO_MSG_CB_INCOMING` (`0x0013`) and persist
     /// the host snapshot if the address table changed.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn emit_zdo_device_announced(&mut self, annce: &DeviceAnnce, now_us: u64) {
         self.push_zdo_end_device_annce_ind(
             annce.nwk_addr,
@@ -140,6 +142,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Emit `ZDO_MSG_CB_INCOMING (0x45FF)` (`SWRA198` §3.12.2.31 p. 201) for a coordinator-handled
     /// ZDO request (`Node_Desc_req`, `Match_Desc_req`, etc.) if the host registered that cluster ID.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn emit_zdo_request_cb_incoming(
         &mut self,
         src_addr: u16,
@@ -193,6 +197,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Emit `ZDO_LEAVE_IND` (`SWRA198` §3.12.2.29), purge group membership when not rejoining,
     /// and persist the host snapshot.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn emit_zdo_leave_ind(
         &mut self,
         short_addr: u16,
@@ -207,14 +213,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
             .host
             .as_deref()
             .map_or((false, false), ZigbeeHost::last_device_left_flags);
-        let ind = self.server.build_zdo_leave_ind(&ZdoLeaveInd {
-            src_addr: short_addr,
-            ext_addr: ieee.to_le_bytes(),
-            request: u8::from(request),
-            remove: u8::from(remove_children),
-            rejoin: u8::from(rejoin),
-        });
-        self.push_znp_frame(&ind);
+        let mut payload = [0u8; 13];
+        payload[0..2].copy_from_slice(&short_addr.to_le_bytes());
+        payload[2..10].copy_from_slice(&ieee.to_le_bytes());
+        payload[10] = u8::from(request);
+        payload[11] = u8::from(remove_children);
+        payload[12] = u8::from(rejoin);
+        self.push_znp_frame_ref(MtFrameRef::areq(
+            MtSubsys::Zdo,
+            zdo_cmd::LEAVE_IND,
+            &payload,
+        ));
         if self
             .host
             .as_deref_mut()
@@ -226,6 +235,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     /// Emit `ZDO_SRC_RTG_IND` (`SWRA198` §3.12.2.27) when a NWK Route Record is received.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn emit_zdo_src_rtg_ind(&mut self, src_addr: u16) {
         let mut relays = [0u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS];
         let count = match self
@@ -411,13 +422,11 @@ pub(crate) fn emit_zdo_incoming_rsp_into<N: NvStore>(
 pub(crate) enum SendZdoOutcome {
     /// Answered locally with a typed MT `ZDO_*_RSP` AREQ `(cmd1, payload)` (no RF TX).
     LocalRsp(u8, Vec<u8>),
+    /// Answered locally with a short (<= 12-byte) typed MT `ZDO_*_RSP` AREQ without heap alloc.
+    LocalShortRsp(u8, u8, [u8; 12]),
     /// Local coordinator `ZDO_MGMT_LEAVE_REQ(dst_addr == 0x0000, !rejoin)` purged device state
     /// and enqueued an OTA `NWK Leave(request=1, rejoin=0)` frame (`UU2-3`).
-    LocalLeavePurged {
-        rsp_payload: Vec<u8>,
-        short_addr: u16,
-        device_ieee: u64,
-    },
+    LocalLeavePurged { short_addr: u16, device_ieee: u64 },
     /// Enqueued an OTA ZDO frame over RF (with optional newly-bumped `nwkUpdateId` and
     /// optional deferred 9 s channel switch target from `ZDO_MGMT_NWK_UPDATE_REQ` `0xFE`).
     SentRf {
@@ -437,12 +446,14 @@ pub(crate) enum SendZdoOutcome {
 /// Translate an outbound `MT_ZDO` SREQ (`SWRA198` §3.12.1) into either a local coordinator
 /// typed MT `ZDO_*_RSP` AREQ (when targeting `0x0000` / coordinator IEEE) or an OTA ZDO
 /// broadcast/unicast frame via [`ZigbeeHost`].
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_send_zdo(
     host: Option<&mut ZigbeeHost>,
     spinel_tx: &mut FrameQueue,
     evicted_confirms: &mut Vec<(u8, u8, u8)>,
-    pending_spinel_tx: &mut Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
     interpan_active: bool,
@@ -538,7 +549,9 @@ pub(crate) fn handle_send_zdo(
                     zdo_cmd::UNBIND_RSP
                 };
                 // 0x84 = ZDO_STATUS_NOT_SUPPORTED (coordinator has no local binding table).
-                return SendZdoOutcome::LocalRsp(rsp_cmd, alloc::vec![0x00, 0x00, 0x84]);
+                let mut buf = [0u8; 12];
+                buf[2] = 0x84;
+                return SendZdoOutcome::LocalShortRsp(rsp_cmd, 3, buf);
             }
         }
         // ZDO_MGMT_LQI_REQ (0x0031): [DstAddr(2), StartIndex(1)]
@@ -561,15 +574,10 @@ pub(crate) fn handle_send_zdo(
         0x0033 if payload.len() >= 3 => {
             let dst_addr = u16::from_le_bytes([payload[0], payload[1]]);
             if dst_addr == COORD_SHORT_ADDR {
-                let rsp = alloc::vec![
-                    0x00,
-                    0x00,
-                    ZnpStatus::Success.as_u8(),
-                    0x00,
-                    payload[2],
-                    0x00,
-                ];
-                return SendZdoOutcome::LocalRsp(zdo_cmd::MGMT_BIND_RSP, rsp);
+                let mut buf = [0u8; 12];
+                buf[2] = ZnpStatus::Success.as_u8();
+                buf[4] = payload[2];
+                return SendZdoOutcome::LocalShortRsp(zdo_cmd::MGMT_BIND_RSP, 6, buf);
             }
         }
         // ZDO_MGMT_LEAVE_REQ (0x0034): [DstAddr(2), DeviceAddress(8), RemoveChildren_Rejoin(1)]
@@ -637,11 +645,6 @@ pub(crate) fn handle_send_zdo(
                                                 );
                                             }
                                             return SendZdoOutcome::LocalLeavePurged {
-                                                rsp_payload: alloc::vec![
-                                                    0x00,
-                                                    0x00,
-                                                    ZnpStatus::Success.as_u8(),
-                                                ],
                                                 short_addr: child_short,
                                                 device_ieee,
                                             };
@@ -678,10 +681,9 @@ pub(crate) fn handle_send_zdo(
                 } else {
                     0x81 // ZDO_STATUS_DEVICE_NOT_FOUND
                 };
-                return SendZdoOutcome::LocalRsp(
-                    zdo_cmd::MGMT_LEAVE_RSP,
-                    alloc::vec![0x00, 0x00, status],
-                );
+                let mut buf = [0u8; 12];
+                buf[2] = status;
+                return SendZdoOutcome::LocalShortRsp(zdo_cmd::MGMT_LEAVE_RSP, 3, buf);
             }
         }
         // ZDO_MGMT_NWK_UPDATE_REQ (0x0038): [DstAddr(2), DstAddrMode(1), ChannelMask(4),
@@ -693,18 +695,24 @@ pub(crate) fn handle_send_zdo(
                 let scan_duration = payload[7];
                 match scan_duration {
                     0x00..=0x05 => {
-                        return SendZdoOutcome::LocalRsp(
+                        let mut buf = [0u8; 12];
+                        buf[2] = 0x84;
+                        return SendZdoOutcome::LocalShortRsp(
                             zdo_cmd::MGMT_NWK_UPDATE_NOTIFY,
-                            alloc::vec![0x00, 0x00, 0x84, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                            12,
+                            buf,
                         );
                     }
                     0xFE => {
                         let channel_mask =
                             u32::from_le_bytes([payload[3], payload[4], payload[5], payload[6]]);
                         if (channel_mask & !0x07FFF800) != 0 || channel_mask.count_ones() != 1 {
-                            return SendZdoOutcome::LocalRsp(
+                            let mut buf = [0u8; 12];
+                            buf[2] = 0x80;
+                            return SendZdoOutcome::LocalShortRsp(
                                 zdo_cmd::MGMT_NWK_UPDATE_NOTIFY,
-                                alloc::vec![0x00, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                                12,
+                                buf,
                             );
                         }
                         let scheduled_channel_switch = first_channel_from_mask(channel_mask);
@@ -722,9 +730,12 @@ pub(crate) fn handle_send_zdo(
                         };
                     }
                     _ => {
-                        return SendZdoOutcome::LocalRsp(
+                        let mut buf = [0u8; 12];
+                        buf[2] = 0x80;
+                        return SendZdoOutcome::LocalShortRsp(
                             zdo_cmd::MGMT_NWK_UPDATE_NOTIFY,
-                            alloc::vec![0x00, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                            12,
+                            buf,
                         );
                     }
                 }
@@ -862,15 +873,17 @@ pub(crate) fn handle_send_zdo(
     let enqueued = if dst_short >= 0xFFF8 {
         let aps_counter = host.alloc_aps_counter();
         let aps = ApsHeader::zdo(ApsDeliveryMode::Broadcast, cluster_id, aps_counter, false);
-        let mut aps_buf = [0u8; MAX_PSDU_LEN];
-        let Ok(hdr_len) = aps.try_encode_into(&mut aps_buf) else {
+        let mut hdr_buf = [0u8; 16];
+        let Ok(hdr_len) = aps.try_encode_into(&mut hdr_buf) else {
             return SendZdoOutcome::None;
         };
         let total = hdr_len + 1 + body.len();
         if total <= MAX_PSDU_LEN {
-            aps_buf[hdr_len] = tsn;
-            aps_buf[hdr_len + 1..total].copy_from_slice(body);
-            host.enqueue_aps_broadcast(dst_short, 30, aps_buf[..total].to_vec())
+            let mut aps_frame = Vec::with_capacity(total);
+            aps_frame.extend_from_slice(&hdr_buf[..hdr_len]);
+            aps_frame.push(tsn);
+            aps_frame.extend_from_slice(body);
+            host.enqueue_aps_broadcast(dst_short, 30, aps_frame)
         } else {
             false
         }
@@ -907,6 +920,8 @@ pub(crate) fn handle_send_zdo(
 /// Build local coordinator `ZDO_NWK_ADDR_RSP` (`0x4580`) or `ZDO_IEEE_ADDR_RSP` (`0x4581`)
 /// payload (`SWRA198` §3.12.2.1–3.12.2.2, pp. 165–166: 13-byte minimum, `startindex` at [11],
 /// `numassocdev` at [12]).
+#[cold]
+#[inline(never)]
 fn build_local_addr_rsp(
     host: Option<&ZigbeeHost>,
     target_ieee: u64,
@@ -963,6 +978,8 @@ fn build_local_addr_rsp(
 }
 
 /// Build local coordinator `ZDO_MGMT_LQI_RSP` (`0x45B1`, `SWRA198` §3.12.2.16, pp. 177–178).
+#[cold]
+#[inline(never)]
 fn build_local_mgmt_lqi_rsp(host: Option<&ZigbeeHost>, start_index: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(6 + 3 * 22);
     out.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
@@ -1032,6 +1049,8 @@ fn build_local_mgmt_lqi_rsp(host: Option<&ZigbeeHost>, start_index: u8) -> Vec<u
 }
 
 /// Build local coordinator `ZDO_MGMT_RTG_RSP` (`0x45B2`, `SWRA198` §3.12.2.17, pp. 178–179).
+#[cold]
+#[inline(never)]
 fn build_local_mgmt_rtg_rsp(host: Option<&ZigbeeHost>, start_index: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(6 + 15 * 5);
     out.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());

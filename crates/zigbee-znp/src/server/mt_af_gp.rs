@@ -18,59 +18,49 @@ impl<N: NvStore> ZnpServer<N> {
         on_action: &mut dyn FnMut(ZnpActionRef<'_>),
     ) {
         match frame.cmd1 {
-            af_cmd::REGISTER => match AfRegisterReq::decode(frame.payload) {
-                Ok(req) => {
-                    let status = if req.endpoint == 0 || req.endpoint == 0xFF {
-                        ZnpStatus::InvalidParam.as_u8()
-                    } else if let alloc::collections::btree_map::Entry::Vacant(e) =
-                        self.endpoints.entry(req.endpoint)
-                    {
-                        e.insert(AfEndpoint {
-                            endpoint: req.endpoint,
-                            app_prof_id: req.app_prof_id,
-                            app_device_id: req.app_device_id,
-                            app_dev_ver: req.app_dev_ver,
-                            latency_req: req.latency_req,
-                            in_clusters: req.in_clusters,
-                            out_clusters: req.out_clusters,
-                        });
-                        ZnpStatus::Success.as_u8()
-                    } else {
-                        ZnpStatus::DuplicateEntry.as_u8()
-                    };
-                    emit_status_srsp(MtSubsys::Af, af_cmd::REGISTER, status, on_response);
-                }
-                Err(_) => {
-                    emit_status_srsp(
-                        MtSubsys::Af,
-                        af_cmd::REGISTER,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
-                }
-            },
-            af_cmd::DELETE => match AfDeleteReq::decode(frame.payload) {
-                Ok(req) => {
-                    if self.interpan_endpoint == Some(req.endpoint) {
-                        self.interpan_endpoint = None;
+            af_cmd::REGISTER => {
+                let status = match AfRegisterReq::decode(frame.payload) {
+                    Ok(req) => {
+                        if req.endpoint == 0 || req.endpoint == 0xFF {
+                            ZnpStatus::InvalidParam.as_u8()
+                        } else if let alloc::collections::btree_map::Entry::Vacant(e) =
+                            self.endpoints.entry(req.endpoint)
+                        {
+                            e.insert(AfEndpoint {
+                                endpoint: req.endpoint,
+                                app_prof_id: req.app_prof_id,
+                                app_device_id: req.app_device_id,
+                                app_dev_ver: req.app_dev_ver,
+                                latency_req: req.latency_req,
+                                in_clusters: req.in_clusters,
+                                out_clusters: req.out_clusters,
+                            });
+                            ZnpStatus::Success.as_u8()
+                        } else {
+                            ZnpStatus::DuplicateEntry.as_u8()
+                        }
                     }
-                    self.groups.retain(|(ep, _, _)| *ep != req.endpoint);
-                    let status = if self.endpoints.remove(&req.endpoint).is_some() {
-                        ZnpStatus::Success.as_u8()
-                    } else {
-                        ZnpStatus::Failure.as_u8()
-                    };
-                    emit_status_srsp(MtSubsys::Af, af_cmd::DELETE, status, on_response);
-                }
-                Err(_) => {
-                    emit_status_srsp(
-                        MtSubsys::Af,
-                        af_cmd::DELETE,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
-                }
-            },
+                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
+                };
+                emit_status_srsp(MtSubsys::Af, af_cmd::REGISTER, status, on_response);
+            }
+            af_cmd::DELETE => {
+                let status = match AfDeleteReq::decode(frame.payload) {
+                    Ok(req) => {
+                        if self.interpan_endpoint == Some(req.endpoint) {
+                            self.interpan_endpoint = None;
+                        }
+                        self.groups.retain(|(ep, _, _)| *ep != req.endpoint);
+                        if self.endpoints.remove(&req.endpoint).is_some() {
+                            ZnpStatus::Success.as_u8()
+                        } else {
+                            ZnpStatus::Failure.as_u8()
+                        }
+                    }
+                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
+                };
+                emit_status_srsp(MtSubsys::Af, af_cmd::DELETE, status, on_response);
+            }
             af_cmd::DATA_REQUEST => match AfDataRequestRef::decode(frame.payload) {
                 Ok(req) => {
                     let mut dst_addr = [0u8; 8];
@@ -168,76 +158,52 @@ impl<N: NvStore> ZnpServer<N> {
                     );
                 }
             },
-            af_cmd::INTER_PAN_CTL => match AfInterPanCtlReq::decode(frame.payload) {
-                Ok(req) => match InterPanCtlCmd::from_u8(req.cmd) {
-                    Some(InterPanCtlCmd::Clr) => {
-                        self.interpan_channel = None;
-                        emit_status_srsp(
-                            MtSubsys::Af,
-                            af_cmd::INTER_PAN_CTL,
-                            ZnpStatus::Success.as_u8(),
-                            on_response,
-                        );
-                        on_action(ZnpActionRef::InterPanCtl(InterPanCtlAction::Clr));
-                    }
-                    Some(InterPanCtlCmd::Set)
-                        if req.data_len >= 1 && (11..=26).contains(&req.data[0]) =>
-                    {
-                        let ch = req.data[0];
-                        self.interpan_channel = Some(ch);
-                        emit_status_srsp(
-                            MtSubsys::Af,
-                            af_cmd::INTER_PAN_CTL,
-                            ZnpStatus::Success.as_u8(),
-                            on_response,
-                        );
-                        on_action(ZnpActionRef::InterPanCtl(InterPanCtlAction::Set {
-                            channel: ch,
-                        }));
-                    }
-                    Some(InterPanCtlCmd::Reg)
-                        if req.data_len >= 1 && self.endpoints.contains_key(&req.data[0]) =>
-                    {
-                        let ep = req.data[0];
-                        self.interpan_endpoint = Some(ep);
-                        emit_status_srsp(
-                            MtSubsys::Af,
-                            af_cmd::INTER_PAN_CTL,
-                            ZnpStatus::Success.as_u8(),
-                            on_response,
-                        );
-                        on_action(ZnpActionRef::InterPanCtl(InterPanCtlAction::Reg {
-                            endpoint: ep,
-                        }));
-                    }
-                    Some(InterPanCtlCmd::Chk) if req.data_len >= 3 => {
-                        let pan_id = u16::from_le_bytes([req.data[0], req.data[1]]);
-                        let ep = req.data[2];
-                        let status = if ep == 0xFE || (pan_id != 0 && pan_id != self.pan_id) {
-                            ZnpStatus::Success.as_u8()
-                        } else {
-                            ZnpStatus::Failure.as_u8()
-                        };
-                        emit_status_srsp(MtSubsys::Af, af_cmd::INTER_PAN_CTL, status, on_response);
-                    }
-                    _ => {
-                        emit_status_srsp(
-                            MtSubsys::Af,
-                            af_cmd::INTER_PAN_CTL,
-                            ZnpStatus::InvalidParam.as_u8(),
-                            on_response,
-                        );
-                    }
-                },
-                Err(_) => {
-                    emit_status_srsp(
-                        MtSubsys::Af,
-                        af_cmd::INTER_PAN_CTL,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
+            af_cmd::INTER_PAN_CTL => {
+                let (status, action) = match AfInterPanCtlReq::decode(frame.payload) {
+                    Ok(req) => match InterPanCtlCmd::from_u8(req.cmd) {
+                        Some(InterPanCtlCmd::Clr) => {
+                            self.interpan_channel = None;
+                            (ZnpStatus::Success.as_u8(), Some(InterPanCtlAction::Clr))
+                        }
+                        Some(InterPanCtlCmd::Set)
+                            if req.data_len >= 1 && (11..=26).contains(&req.data[0]) =>
+                        {
+                            let ch = req.data[0];
+                            self.interpan_channel = Some(ch);
+                            (
+                                ZnpStatus::Success.as_u8(),
+                                Some(InterPanCtlAction::Set { channel: ch }),
+                            )
+                        }
+                        Some(InterPanCtlCmd::Reg)
+                            if req.data_len >= 1 && self.endpoints.contains_key(&req.data[0]) =>
+                        {
+                            let ep = req.data[0];
+                            self.interpan_endpoint = Some(ep);
+                            (
+                                ZnpStatus::Success.as_u8(),
+                                Some(InterPanCtlAction::Reg { endpoint: ep }),
+                            )
+                        }
+                        Some(InterPanCtlCmd::Chk) if req.data_len >= 3 => {
+                            let pan_id = u16::from_le_bytes([req.data[0], req.data[1]]);
+                            let ep = req.data[2];
+                            let st = if ep == 0xFE || (pan_id != 0 && pan_id != self.pan_id) {
+                                ZnpStatus::Success.as_u8()
+                            } else {
+                                ZnpStatus::Failure.as_u8()
+                            };
+                            (st, None)
+                        }
+                        _ => (ZnpStatus::InvalidParam.as_u8(), None),
+                    },
+                    Err(_) => (ZnpStatus::InvalidParam.as_u8(), None),
+                };
+                emit_status_srsp(MtSubsys::Af, af_cmd::INTER_PAN_CTL, status, on_response);
+                if let Some(act) = action {
+                    on_action(ZnpActionRef::InterPanCtl(act));
                 }
-            },
+            }
             _ => {
                 if frame.cmd_type == MtCmdType::Sreq {
                     emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response);
@@ -256,33 +222,28 @@ impl<N: NvStore> ZnpServer<N> {
         frame: MtFrameRef<'_>,
         on_response: &mut dyn FnMut(MtFrameRef<'_>),
     ) {
+        if frame.cmd_type != MtCmdType::Sreq {
+            return;
+        }
         match frame.cmd1 {
             gp_cmd::DATA_REQ => {
                 // LL10-4: Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`.
-                if frame.cmd_type == MtCmdType::Sreq {
-                    emit_status_srsp(
-                        MtSubsys::Gp,
-                        frame.cmd1,
-                        ZnpStatus::BufferFull.as_u8(),
-                        on_response,
-                    );
-                }
+                emit_status_srsp(
+                    MtSubsys::Gp,
+                    frame.cmd1,
+                    ZnpStatus::BufferFull.as_u8(),
+                    on_response,
+                );
             }
             gp_cmd::SEC_RSP => {
-                if frame.cmd_type == MtCmdType::Sreq {
-                    emit_status_srsp(
-                        MtSubsys::Gp,
-                        frame.cmd1,
-                        ZnpStatus::Success.as_u8(),
-                        on_response,
-                    );
-                }
+                emit_status_srsp(
+                    MtSubsys::Gp,
+                    frame.cmd1,
+                    ZnpStatus::Success.as_u8(),
+                    on_response,
+                );
             }
-            _ => {
-                if frame.cmd_type == MtCmdType::Sreq {
-                    emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response);
-                }
-            }
+            _ => emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response),
         }
     }
 }

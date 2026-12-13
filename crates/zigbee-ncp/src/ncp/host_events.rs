@@ -346,6 +346,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn remove_device_on_leave(&mut self, short_addr: u16, ieee: u64) {
         let matching_shorts: Vec<u16> = self
             .group_member_ieee
@@ -378,6 +380,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn prune_stale_assoc_and_groups(&mut self) {
         let invalidated = self.collect_and_prune_stale_assoc(None);
         for stale in invalidated {
@@ -385,50 +389,63 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn collect_and_prune_stale_assoc(&mut self, keep_short: Option<u16>) -> Vec<u16> {
         let mut invalidated: Vec<u16> = Vec::new();
         if let Some(host) = self.host.as_ref() {
-            while let Some(stale) =
-                self.server
-                    .assoc_devices()
-                    .iter()
-                    .copied()
-                    .find(|&existing| {
-                        keep_short != Some(existing)
-                            && (host.short_to_ieee(existing).is_none()
-                                || self.assoc_device_ieee.get(&existing).is_some_and(|&prev| {
-                                    host.short_to_ieee(existing) != Some(prev)
-                                }))
-                    })
-            {
+            // Single O(N) pass over `assoc_devices` with one `short_to_ieee` lookup per entry.
+            for &existing in self.server.assoc_devices() {
+                if keep_short == Some(existing) {
+                    continue;
+                }
+                let is_stale = match host.short_to_ieee(existing) {
+                    None => true,
+                    Some(cur) => self
+                        .assoc_device_ieee
+                        .get(&existing)
+                        .is_some_and(|&prev| prev != cur),
+                };
+                if is_stale && !invalidated.contains(&existing) {
+                    invalidated.push(existing);
+                }
+            }
+            for &stale in &invalidated {
                 self.server.remove_assoc_short_addr(stale);
                 self.assoc_device_ieee.remove(&stale);
-                if !invalidated.contains(&stale) {
-                    invalidated.push(stale);
-                }
             }
             self.assoc_device_ieee
                 .retain(|s, _| self.server.assoc_devices().contains(s));
             for members in self.group_members.values() {
                 for &m in members {
-                    let is_stale = host.short_to_ieee(m).is_none()
-                        || self
+                    if keep_short == Some(m) || invalidated.contains(&m) {
+                        continue;
+                    }
+                    let is_stale = match host.short_to_ieee(m) {
+                        None => true,
+                        Some(cur) => self
                             .group_member_ieee
                             .get(&m)
-                            .is_some_and(|&prev| host.short_to_ieee(m) != Some(prev));
-                    if keep_short != Some(m) && is_stale && !invalidated.contains(&m) {
+                            .is_some_and(|&prev| prev != cur),
+                    };
+                    if is_stale {
                         invalidated.push(m);
                     }
                 }
             }
             for members in self.non_ep1_group_members.values() {
                 for &(m, _) in members {
-                    let is_stale = host.short_to_ieee(m).is_none()
-                        || self
+                    if keep_short == Some(m) || invalidated.contains(&m) {
+                        continue;
+                    }
+                    let is_stale = match host.short_to_ieee(m) {
+                        None => true,
+                        Some(cur) => self
                             .group_member_ieee
                             .get(&m)
-                            .is_some_and(|&prev| host.short_to_ieee(m) != Some(prev));
-                    if keep_short != Some(m) && is_stale && !invalidated.contains(&m) {
+                            .is_some_and(|&prev| prev != cur),
+                    };
+                    if is_stale {
                         invalidated.push(m);
                     }
                 }
@@ -437,6 +454,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         invalidated
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn register_device_addr_synced(&mut self, ext_addr: [u8; 8], short_addr: u16) {
         if short_addr == COORD_SHORT_ADDR || short_addr >= 0xFFF8 {
             return;
@@ -493,6 +512,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 }
 
+#[cold]
+#[inline(never)]
 fn sync_group_to_host(
     group_members: &BTreeMap<u16, Vec<u16>>,
     non_ep1_group_members: &BTreeMap<u16, Vec<(u16, u8)>>,
@@ -549,6 +570,8 @@ pub(crate) fn register_group_in(
     sync_group_to_host(group_members, non_ep1_group_members, host, group_id);
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn register_group_member_ep_in(
     group_members: &mut BTreeMap<u16, Vec<u16>>,
     non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
@@ -593,6 +616,8 @@ pub(crate) fn register_group_member_ep_in(
     sync_group_to_host(group_members, non_ep1_group_members, host, group_id);
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn remove_from_group_ep_in(
     group_members: &mut BTreeMap<u16, Vec<u16>>,
     non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
@@ -628,6 +653,8 @@ pub(crate) fn remove_from_group_ep_in(
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn remove_from_all_groups_ep_in(
     group_members: &mut BTreeMap<u16, Vec<u16>>,
     non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
@@ -635,6 +662,11 @@ pub(crate) fn remove_from_all_groups_ep_in(
     member: u16,
     dst_ep: u8,
 ) {
+    if (dst_ep == 1 && group_members.is_empty())
+        || (dst_ep != 1 && non_ep1_group_members.is_empty())
+    {
+        return;
+    }
     let mut affected = Vec::new();
     if dst_ep == 1 {
         for (&group_id, entry) in group_members.iter_mut() {
@@ -665,12 +697,17 @@ pub(crate) fn remove_from_all_groups_ep_in(
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn remove_from_all_groups_in(
     group_members: &mut BTreeMap<u16, Vec<u16>>,
     non_ep1_group_members: &mut BTreeMap<u16, Vec<(u16, u8)>>,
     mut host: Option<&mut ZigbeeHost>,
     member: u16,
 ) {
+    if group_members.is_empty() && non_ep1_group_members.is_empty() {
+        return;
+    }
     let mut affected = Vec::new();
     for (&group_id, entry) in group_members.iter_mut() {
         let before = entry.len();

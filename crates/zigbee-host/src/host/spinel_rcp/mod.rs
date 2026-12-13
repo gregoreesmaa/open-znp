@@ -117,29 +117,34 @@ impl ZigbeeHost {
         }
     }
 
+    /// Push a single Spinel `PROP_VALUE_REMOVE` frame directly onto `immediate_tx` without heap allocation.
+    pub(in crate::host) fn push_spinel_remove_immediate(
+        &mut self,
+        prop: SpinelProp,
+        payload: &[u8],
+    ) {
+        let mut buf = [0u8; 24];
+        if let Ok(len) =
+            self.encode_spinel_cmd_into(SpinelCmd::PropValueRemove, prop, payload, &mut buf)
+        {
+            self.push_immediate_tx_slice(&buf[..len]);
+        }
+    }
+
     /// Push Spinel `PROP_VALUE_REMOVE` frames for `MAC_SRC_MATCH_SHORT_ENTRIES`,
     /// `MAC_SRC_MATCH_EXT_ENTRIES`, and any temporary rejoin poll aliases directly onto
     /// `immediate_tx` without heap allocation.
     pub(in crate::host) fn push_src_match_remove_immediate(&mut self, dst_ieee: u64) {
-        let mut buf = [0u8; 24];
         if let Some(short_addr) = self.ieee_to_short(dst_ieee) {
-            if let Ok(len) = self.encode_spinel_cmd_into(
-                SpinelCmd::PropValueRemove,
+            self.push_spinel_remove_immediate(
                 SpinelProp::MacSrcMatchShortEntries,
                 &short_addr.to_le_bytes(),
-                &mut buf,
-            ) {
-                self.push_immediate_tx_slice(&buf[..len]);
-            }
+            );
         }
-        if let Ok(len) = self.encode_spinel_cmd_into(
-            SpinelCmd::PropValueRemove,
+        self.push_spinel_remove_immediate(
             SpinelProp::MacSrcMatchExtEntries,
             &dst_ieee.to_be_bytes(),
-            &mut buf,
-        ) {
-            self.push_immediate_tx_slice(&buf[..len]);
-        }
+        );
         self.push_remove_rejoin_poll_aliases_immediate(dst_ieee);
     }
 
@@ -160,11 +165,17 @@ impl ZigbeeHost {
         let ack_request = ack_request && mac_dst < 0xFFF8;
         let tid = self.alloc_spinel_tid();
         let mac_seq = self.alloc_mac_seq();
-        let frame_pending = self
-            .short_to_ieee
-            .get(&mac_dst)
-            .or_else(|| self.rejoin_poll_aliases.get(&mac_dst))
-            .is_some_and(|ieee| self.indirect_tx_len(*ieee) > 0);
+        let frame_pending = mac_dst < 0xFFF8
+            && !self.indirect_tx_queue.is_empty()
+            && self
+                .short_to_ieee
+                .get(&mac_dst)
+                .or_else(|| {
+                    (!self.rejoin_poll_aliases.is_empty())
+                        .then(|| self.rejoin_poll_aliases.get(&mac_dst))
+                        .flatten()
+                })
+                .is_some_and(|ieee| self.indirect_tx_len(*ieee) > 0);
         let builder = FrameBuilder {
             fcf: FrameControl {
                 frame_type: FrameType::Data,

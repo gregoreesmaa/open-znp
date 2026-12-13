@@ -552,42 +552,46 @@ impl StormShaper {
         dst_endpoint: u8,
         now_us: u64,
     ) -> bool {
-        let matches_tx = matches!(
-            self.in_flight.get(&(src_addr, aps_counter)),
-            Some(tx)
-                if tx.cluster_id == cluster_id
-                    && tx.dst_ep == src_endpoint
-                    && tx.src_ep == dst_endpoint
-        );
-        if !matches_tx {
-            return false;
+        if let alloc::collections::btree_map::Entry::Occupied(occ) =
+            self.in_flight.entry((src_addr, aps_counter))
+        {
+            let tx = occ.get();
+            if tx.cluster_id == cluster_id && tx.dst_ep == src_endpoint && tx.src_ep == dst_endpoint
+            {
+                occ.remove();
+                self.finish_aps_ack(src_addr, aps_counter, now_us);
+                return true;
+            }
         }
-        self.on_aps_ack_at(src_addr, aps_counter, now_us)
+        false
     }
 
     /// Notify the shaper that an APS ACK arrived from `src_addr` for `aps_counter` at `now_us`.
     pub fn on_aps_ack_at(&mut self, src_addr: u16, aps_counter: u8, now_us: u64) -> bool {
-        let ts = now_us.max(self.last_tick_us);
         if self.in_flight.remove(&(src_addr, aps_counter)).is_some() {
-            if !self.pending_verifications.is_empty() {
-                let expiry = ts.saturating_add(DEFAULT_VERIFICATION_TIMEOUT_US);
-                for v in &mut self.pending_verifications {
-                    if v.dst_addr == src_addr && v.probe_aps_counter == Some(aps_counter) {
-                        v.probe_aps_counter = None;
-                        v.probe_sent_at_us = ts;
-                        self.next_verification_expiry_us =
-                            self.next_verification_expiry_us.min(expiry);
-                    }
-                }
-            }
-            if self.in_flight.is_empty() {
-                self.next_in_flight_timeout_us = u64::MAX;
-            }
-            self.stats.aps_acks_received += 1;
+            self.finish_aps_ack(src_addr, aps_counter, now_us);
             true
         } else {
             false
         }
+    }
+
+    fn finish_aps_ack(&mut self, src_addr: u16, aps_counter: u8, now_us: u64) {
+        let ts = now_us.max(self.last_tick_us);
+        if !self.pending_verifications.is_empty() {
+            let expiry = ts.saturating_add(DEFAULT_VERIFICATION_TIMEOUT_US);
+            for v in &mut self.pending_verifications {
+                if v.dst_addr == src_addr && v.probe_aps_counter == Some(aps_counter) {
+                    v.probe_aps_counter = None;
+                    v.probe_sent_at_us = ts;
+                    self.next_verification_expiry_us = self.next_verification_expiry_us.min(expiry);
+                }
+            }
+        }
+        if self.in_flight.is_empty() {
+            self.next_in_flight_timeout_us = u64::MAX;
+        }
+        self.stats.aps_acks_received += 1;
     }
 
     /// Notify the shaper that an APS ACK arrived from `src_addr` for `aps_counter`.

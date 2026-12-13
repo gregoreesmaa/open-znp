@@ -354,6 +354,23 @@ impl StormShaper {
         earliest.map(|ts| ts.max(now_us))
     }
 
+    fn invalidate_group_light_states(&mut self, group_id: u16, expected_on: bool) {
+        if self.known_light_states.is_empty() {
+            return;
+        }
+        if let Some(members) = self.groups.get(&group_id) {
+            for &member in members {
+                if let alloc::collections::btree_map::Entry::Occupied(occ) =
+                    self.known_light_states.entry(member)
+                {
+                    if occ.get().0 != expected_on {
+                        occ.remove();
+                    }
+                }
+            }
+        }
+    }
+
     /// Advance the shaper to `now_us` and append all frames ready for transmission into `out`.
     pub fn tick_into(&mut self, now_us: u64, out: &mut Vec<ScheduledTx>) {
         self.tick_core(now_us, out);
@@ -549,16 +566,7 @@ impl StormShaper {
                                 | GroupcastKind::Color(_) => None,
                             };
                             if let Some(expected_on) = target_on {
-                                if let Some(members) = self.groups.get(&sem.group_id) {
-                                    for &member in members {
-                                        if matches!(
-                                            self.known_light_states.get(&member),
-                                            Some(&(st, _)) if st != expected_on
-                                        ) {
-                                            self.known_light_states.remove(&member);
-                                        }
-                                    }
-                                }
+                                self.invalidate_group_light_states(sem.group_id, expected_on);
                                 self.cancel_group_verifications_if(sem.group_id, |v| {
                                     v.expected_on != expected_on
                                 });
@@ -566,23 +574,16 @@ impl StormShaper {
                         } else if let Some((group_id, expected_on_opt)) = item.group_state_mutation
                         {
                             if let Some(expected_on) = expected_on_opt {
-                                if let Some(members) = self.groups.get(&group_id) {
-                                    for &member in members {
-                                        if matches!(
-                                            self.known_light_states.get(&member),
-                                            Some(&(st, _)) if st != expected_on
-                                        ) {
-                                            self.known_light_states.remove(&member);
-                                        }
-                                    }
-                                }
+                                self.invalidate_group_light_states(group_id, expected_on);
                                 self.cancel_group_verifications_if(group_id, |v| {
                                     v.expected_on != expected_on
                                 });
                             } else {
-                                if let Some(members) = self.groups.get(&group_id) {
-                                    for &member in members {
-                                        self.known_light_states.remove(&member);
+                                if !self.known_light_states.is_empty() {
+                                    if let Some(members) = self.groups.get(&group_id) {
+                                        for &member in members {
+                                            self.known_light_states.remove(&member);
+                                        }
                                     }
                                 }
                                 self.cancel_group_verifications_if(group_id, |_| true);
@@ -597,16 +598,7 @@ impl StormShaper {
                     self.record_multihop_bcast(now_us);
                     match item.payload {
                         CoalescedGroupcastPayload::OnOff { on } => {
-                            if let Some(members) = self.groups.get(&item.group_id) {
-                                for &member in members {
-                                    if matches!(
-                                        self.known_light_states.get(&member),
-                                        Some(&(st, _)) if st != on
-                                    ) {
-                                        self.known_light_states.remove(&member);
-                                    }
-                                }
-                            }
+                            self.invalidate_group_light_states(item.group_id, on);
                             out.push_groupcast(item.group_id, on);
                             self.schedule_group_verifications(item.group_id, on, now_us);
                         }
@@ -619,16 +611,7 @@ impl StormShaper {
                                 self.cancel_group_verifications_if(item.group_id, |v| {
                                     v.expected_on != expected_on
                                 });
-                                if let Some(members) = self.groups.get(&item.group_id) {
-                                    for &member in members {
-                                        if matches!(
-                                            self.known_light_states.get(&member),
-                                            Some(&(st, _)) if st != expected_on
-                                        ) {
-                                            self.known_light_states.remove(&member);
-                                        }
-                                    }
-                                }
+                                self.invalidate_group_light_states(item.group_id, expected_on);
                             }
                             out.push_groupcast_zcl(item.group_id, src_ep, cmd);
                         }
@@ -668,35 +651,29 @@ impl StormShaper {
                 .map(|q| q.tx)
             {
                 if tx.dst_ep == 1 && tx.payload.len() >= 3 && (tx.payload[0] & 0x0F) == 0x01 {
-                    let cmd_id = tx.payload[2];
-                    let invalidate = match tx.cluster_id {
-                        CLUSTER_ON_OFF => match cmd_id {
-                            0x00 | 0x40 => matches!(
-                                self.known_light_states.get(&tx.dst_addr),
-                                Some(&(true, _))
-                            ),
-                            0x01 | 0x41 | 0x42 => matches!(
-                                self.known_light_states.get(&tx.dst_addr),
-                                Some(&(false, _))
-                            ),
-                            0x02 => true,
-                            _ => false,
-                        },
-                        CLUSTER_LEVEL_CONTROL if cmd_id == 0x04 => {
-                            if let Some(target_on) = tx.payload.get(3).map(|&lvl| lvl > 0) {
-                                matches!(
-                                    self.known_light_states.get(&tx.dst_addr),
-                                    Some(&(st, _)) if st != target_on
-                                )
-                            } else {
-                                false
+                    if !self.known_light_states.is_empty() {
+                        let cmd_id = tx.payload[2];
+                        if let alloc::collections::btree_map::Entry::Occupied(occ) =
+                            self.known_light_states.entry(tx.dst_addr)
+                        {
+                            let st = occ.get().0;
+                            let invalidate = match tx.cluster_id {
+                                CLUSTER_ON_OFF => match cmd_id {
+                                    0x00 | 0x40 => st,
+                                    0x01 | 0x41 | 0x42 => !st,
+                                    0x02 => true,
+                                    _ => false,
+                                },
+                                CLUSTER_LEVEL_CONTROL if cmd_id == 0x04 => {
+                                    tx.payload.get(3).is_some_and(|&lvl| st != (lvl > 0))
+                                }
+                                CLUSTER_LEVEL_CONTROL if matches!(cmd_id, 0x05 | 0x06) => true,
+                                _ => false,
+                            };
+                            if invalidate {
+                                occ.remove();
                             }
                         }
-                        CLUSTER_LEVEL_CONTROL if matches!(cmd_id, 0x05 | 0x06) => true,
-                        _ => false,
-                    };
-                    if invalidate {
-                        self.known_light_states.remove(&tx.dst_addr);
                     }
                     if Self::is_state_mutating_on_off_or_level(
                         tx.cluster_id,

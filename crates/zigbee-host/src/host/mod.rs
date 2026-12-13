@@ -685,6 +685,9 @@ impl ImmediateTxQueue {
     }
 
     fn drain_up_to(&mut self, max_frames: usize, mut emit: impl FnMut(&[u8])) -> usize {
+        if self.lens.is_empty() || max_frames == 0 {
+            return 0;
+        }
         let mut drained = 0usize;
         while drained < max_frames {
             let Some(len) = self.lens.pop_front() else {
@@ -1252,40 +1255,69 @@ impl ZigbeeHost {
     ) -> Option<&mut DeviceRecord> {
         self.device_access_seq = self.device_access_seq.wrapping_add(1);
         let seq = self.device_access_seq;
+        if self.devices.len() < MAX_DEVICES {
+            return match self.devices.entry(ieee) {
+                alloc::collections::btree_map::Entry::Occupied(occ) => {
+                    let rec = occ.into_mut();
+                    rec.last_seen_seq = seq;
+                    Some(rec)
+                }
+                alloc::collections::btree_map::Entry::Vacant(vac) => {
+                    self.export_order_dirty = true;
+                    self.sorted_export_ieees.clear();
+                    self.sorted_link_key_ieees.clear();
+                    self.sorted_direct_ed_entries.clear();
+                    let rec = vac.insert(DeviceRecord {
+                        last_seen_seq: seq,
+                        ..DeviceRecord::default()
+                    });
+                    Some(rec)
+                }
+            };
+        }
+        self.ensure_device_entry_mut_at_cap(ieee, seq, allow_bound_eviction)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ensure_device_entry_mut_at_cap(
+        &mut self,
+        ieee: u64,
+        seq: u32,
+        allow_bound_eviction: bool,
+    ) -> Option<&mut DeviceRecord> {
         if self.devices.contains_key(&ieee) {
             let rec = self.devices.get_mut(&ieee)?;
             rec.last_seen_seq = seq;
             return Some(rec);
         }
-        if self.devices.len() >= MAX_DEVICES {
-            let evict_ieee = self
-                .devices
-                .iter()
-                .filter(|(_, rec)| rec.short_addr == SHORT_ADDR_UNKNOWN && rec.link_key.is_none())
-                .max_by_key(|(_, rec)| seq.wrapping_sub(rec.last_seen_seq))
-                .map(|(&k, _)| k)
-                .or_else(|| {
-                    if !allow_bound_eviction {
-                        return None;
-                    }
-                    self.devices
-                        .iter()
-                        .filter(|(&k, rec)| {
-                            rec.link_key.is_none()
-                                && !self.end_device_children.contains(&k)
-                                && (rec.short_addr == SHORT_ADDR_UNKNOWN
-                                    || self.neighbors.get(rec.short_addr).is_none())
-                        })
-                        .max_by_key(|(_, rec)| seq.wrapping_sub(rec.last_seen_seq))
-                        .map(|(&k, _)| k)
-                });
-            let evict_ieee = evict_ieee?;
-            let evict_short = self
-                .devices
-                .get(&evict_ieee)
-                .map_or(SHORT_ADDR_UNKNOWN, |rec| rec.short_addr);
-            self.purge_device_state(evict_short, evict_ieee);
-        }
+        let evict_ieee = self
+            .devices
+            .iter()
+            .filter(|(_, rec)| rec.short_addr == SHORT_ADDR_UNKNOWN && rec.link_key.is_none())
+            .max_by_key(|(_, rec)| seq.wrapping_sub(rec.last_seen_seq))
+            .map(|(&k, _)| k)
+            .or_else(|| {
+                if !allow_bound_eviction {
+                    return None;
+                }
+                self.devices
+                    .iter()
+                    .filter(|(&k, rec)| {
+                        rec.link_key.is_none()
+                            && !self.end_device_children.contains(&k)
+                            && (rec.short_addr == SHORT_ADDR_UNKNOWN
+                                || self.neighbors.get(rec.short_addr).is_none())
+                    })
+                    .max_by_key(|(_, rec)| seq.wrapping_sub(rec.last_seen_seq))
+                    .map(|(&k, _)| k)
+            });
+        let evict_ieee = evict_ieee?;
+        let evict_short = self
+            .devices
+            .get(&evict_ieee)
+            .map_or(SHORT_ADDR_UNKNOWN, |rec| rec.short_addr);
+        self.purge_device_state(evict_short, evict_ieee);
         self.invalidate_export_order();
         let rec = self.devices.entry(ieee).or_default();
         rec.last_seen_seq = seq;
@@ -1604,93 +1636,110 @@ impl ZigbeeHost {
         if self.rejoin_poll_aliases.remove(&short_addr).is_some()
             && (evicted_short.is_some() || !self.indirect_tx_queue.contains_key(&device_ieee))
         {
-            let frame = self.encode_spinel_remove(
+            self.push_spinel_remove_immediate(
                 SpinelProp::MacSrcMatchShortEntries,
                 &short_addr.to_le_bytes(),
             );
-            self.push_immediate_tx(frame);
         }
         let displaced_ieee = self.short_to_ieee.insert(short_addr, device_ieee);
         if let Some(old_ieee) = displaced_ieee {
             if old_ieee != device_ieee {
-                let mut remove_old_rec = false;
-                if let Some(old_rec) = self.devices.get_mut(&old_ieee) {
-                    if old_rec.short_addr == short_addr {
-                        old_rec.short_addr = SHORT_ADDR_UNKNOWN;
-                        remove_old_rec = old_rec.is_empty();
-                    }
-                }
-                if remove_old_rec {
-                    self.devices.remove(&old_ieee);
-                    self.prev_nwk_incoming_fc.remove(&old_ieee);
-                    self.pending_tclk_keys.remove(&old_ieee);
-                }
-                self.neighbors.remove(short_addr);
-                self.source_routes.invalidate_addr(short_addr);
-                self.neighbor_link_costs.remove(&short_addr);
-                self.end_device_timeouts.remove(&short_addr);
-                self.sleepy_neighbors.remove(&short_addr);
-                self.remove_end_device_child(old_ieee);
-                self.aps_dup_table.remove_src(short_addr);
-                self.clear_aps_frag_slots_for(short_addr, Some(old_ieee));
-                self.shaper.purge_device(short_addr);
-                self.pending_join_timeouts.remove(&old_ieee);
-                self.clear_pending_tunnel_retry(old_ieee);
-                self.pending_rejoin_sleepy.remove(&old_ieee);
-                self.clear_aged_out_child(old_ieee);
-                self.pending_tclk_cmd_retries
-                    .retain(|r| r.src_short != short_addr);
-                self.last_confirm_keys.retain(|&(s, _, _)| s != short_addr);
-                if self.remove_indirect_tx_entry(old_ieee) {
-                    if evicted_short.is_some() || !self.indirect_tx_queue.contains_key(&device_ieee)
-                    {
-                        let rm_short = self.encode_spinel_remove(
-                            SpinelProp::MacSrcMatchShortEntries,
-                            &short_addr.to_le_bytes(),
-                        );
-                        self.push_immediate_tx(rm_short);
-                    }
-                    let rm_ext = self.encode_spinel_remove(
-                        SpinelProp::MacSrcMatchExtEntries,
-                        &old_ieee.to_be_bytes(),
-                    );
-                    self.push_immediate_tx(rm_ext);
-                    self.push_remove_rejoin_poll_aliases_immediate(old_ieee);
-                }
+                self.cleanup_displaced_ieee_binding(
+                    short_addr,
+                    old_ieee,
+                    device_ieee,
+                    evicted_short.is_some(),
+                );
             }
         }
         if let Some(old_short) = evicted_short {
-            self.neighbors.remove(old_short);
-            self.source_routes.invalidate_addr(old_short);
-            self.neighbor_link_costs.remove(&old_short);
-            self.end_device_timeouts.remove(&old_short);
-            self.sleepy_neighbors.remove(&old_short);
-            self.aps_dup_table.remove_src(old_short);
-            self.clear_aps_frag_slots_for(old_short, Some(device_ieee));
-            self.shaper.purge_device(old_short);
-            if let Some(pjt) = self.pending_join_timeouts.get_mut(&device_ieee) {
-                if pjt.device_short == old_short {
-                    pjt.device_short = short_addr;
-                }
-            }
-            self.pending_tclk_cmd_retries
-                .retain(|r| r.src_short != old_short);
-            self.last_confirm_keys.retain(|&(s, _, _)| s != old_short);
-            if self.remove_indirect_tx_entry(device_ieee) {
-                let rm_short = self.encode_spinel_remove(
-                    SpinelProp::MacSrcMatchShortEntries,
-                    &old_short.to_le_bytes(),
-                );
-                let rm_ext = self.encode_spinel_remove(
-                    SpinelProp::MacSrcMatchExtEntries,
-                    &device_ieee.to_be_bytes(),
-                );
-                self.push_immediate_tx(rm_short);
-                self.push_immediate_tx(rm_ext);
-                self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
-            }
+            self.cleanup_evicted_short_binding(old_short, short_addr, device_ieee);
         }
         true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cleanup_displaced_ieee_binding(
+        &mut self,
+        short_addr: u16,
+        old_ieee: u64,
+        device_ieee: u64,
+        had_evicted_short: bool,
+    ) {
+        let mut remove_old_rec = false;
+        if let Some(old_rec) = self.devices.get_mut(&old_ieee) {
+            if old_rec.short_addr == short_addr {
+                old_rec.short_addr = SHORT_ADDR_UNKNOWN;
+                remove_old_rec = old_rec.is_empty();
+            }
+        }
+        if remove_old_rec {
+            self.devices.remove(&old_ieee);
+            self.prev_nwk_incoming_fc.remove(&old_ieee);
+            self.pending_tclk_keys.remove(&old_ieee);
+        }
+        self.neighbors.remove(short_addr);
+        self.source_routes.invalidate_addr(short_addr);
+        self.neighbor_link_costs.remove(&short_addr);
+        self.end_device_timeouts.remove(&short_addr);
+        self.sleepy_neighbors.remove(&short_addr);
+        self.remove_end_device_child(old_ieee);
+        self.aps_dup_table.remove_src(short_addr);
+        self.clear_aps_frag_slots_for(short_addr, Some(old_ieee));
+        self.shaper.purge_device(short_addr);
+        self.pending_join_timeouts.remove(&old_ieee);
+        self.clear_pending_tunnel_retry(old_ieee);
+        self.pending_rejoin_sleepy.remove(&old_ieee);
+        self.clear_aged_out_child(old_ieee);
+        self.pending_tclk_cmd_retries
+            .retain(|r| r.src_short != short_addr);
+        self.last_confirm_keys.retain(|&(s, _, _)| s != short_addr);
+        if self.remove_indirect_tx_entry(old_ieee) {
+            if had_evicted_short || !self.indirect_tx_queue.contains_key(&device_ieee) {
+                self.push_spinel_remove_immediate(
+                    SpinelProp::MacSrcMatchShortEntries,
+                    &short_addr.to_le_bytes(),
+                );
+            }
+            self.push_spinel_remove_immediate(
+                SpinelProp::MacSrcMatchExtEntries,
+                &old_ieee.to_be_bytes(),
+            );
+            self.push_remove_rejoin_poll_aliases_immediate(old_ieee);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cleanup_evicted_short_binding(&mut self, old_short: u16, new_short: u16, device_ieee: u64) {
+        self.neighbors.remove(old_short);
+        self.source_routes.invalidate_addr(old_short);
+        self.neighbor_link_costs.remove(&old_short);
+        self.end_device_timeouts.remove(&old_short);
+        self.sleepy_neighbors.remove(&old_short);
+        self.aps_dup_table.remove_src(old_short);
+        self.clear_aps_frag_slots_for(old_short, Some(device_ieee));
+        self.shaper.purge_device(old_short);
+        if let Some(pjt) = self.pending_join_timeouts.get_mut(&device_ieee) {
+            if pjt.device_short == old_short {
+                pjt.device_short = new_short;
+            }
+        }
+        self.pending_tclk_cmd_retries
+            .retain(|r| r.src_short != old_short);
+        self.last_confirm_keys.retain(|&(s, _, _)| s != old_short);
+        if self.remove_indirect_tx_entry(device_ieee) {
+            self.push_spinel_remove_immediate(
+                SpinelProp::MacSrcMatchShortEntries,
+                &old_short.to_le_bytes(),
+            );
+            self.push_spinel_remove_immediate(
+                SpinelProp::MacSrcMatchExtEntries,
+                &device_ieee.to_be_bytes(),
+            );
+            self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
+        }
     }
 
     /// Return `true` if `short_addr` belongs to at least one registered Zigbee group.
@@ -1781,6 +1830,7 @@ impl ZigbeeHost {
     /// Variant of [`Self::tick_with_burst_cap_meta`] that optionally pauses `StormShaper` emission
     /// (`allow_shaper = false`) when all 15 Spinel TX TIDs are in flight, while still draining
     /// fire-and-forget `immediate_tx` (`TID = 0`) frames (`NN1-1` / `NN9-1` / `NN11-1`).
+    #[inline]
     pub fn tick_with_burst_cap_and_shaper_meta(
         &mut self,
         now_us: u64,
@@ -1788,10 +1838,19 @@ impl ZigbeeHost {
         allow_shaper: bool,
         mut emit: impl FnMut(&[u8], SpinelTxMeta),
     ) {
-        self.last_tick_us = self.last_tick_us.max(now_us);
-        self.rebase_restored_children(now_us);
-        self.tick_tclk_timeouts(now_us);
+        self.tick_with_burst_cap_and_shaper_meta_dyn(
+            now_us,
+            max_immediate,
+            allow_shaper,
+            &mut emit,
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_pending_tclk_cmd_retries(&mut self, now_us: u64) {
         let mut ck_idx = 0usize;
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
         while ck_idx < self.pending_tclk_cmd_retries.len() {
             if now_us >= self.pending_tclk_cmd_retries[ck_idx].next_retry_us {
                 let src_short = self.pending_tclk_cmd_retries[ck_idx].src_short;
@@ -1814,26 +1873,28 @@ impl ZigbeeHost {
                     ck_idx += 1;
                     continue;
                 }
-                let aps_bytes = self.pending_tclk_cmd_retries[ck_idx].aps_bytes.clone();
                 let retries_left = self.pending_tclk_cmd_retries[ck_idx]
                     .retries_left
                     .saturating_sub(1);
-                self.pending_tclk_cmd_retries[ck_idx].retries_left = retries_left;
-                if retries_left == 0 {
-                    self.pending_tclk_cmd_retries.remove(ck_idx);
+                let aps_bytes = if retries_left == 0 {
+                    self.pending_tclk_cmd_retries.remove(ck_idx).aps_bytes
                 } else {
+                    self.pending_tclk_cmd_retries[ck_idx].retries_left = retries_left;
                     self.pending_tclk_cmd_retries[ck_idx].next_retry_us =
                         now_us.saturating_add(TCLK_CMD_RETRY_INTERVAL_US);
+                    let cloned = self.pending_tclk_cmd_retries[ck_idx].aps_bytes.clone();
                     ck_idx += 1;
-                }
+                    cloned
+                };
                 if relay_override_len > 0 {
-                    if let Ok(frame) = self.build_encrypted_nwk_data_spinel_with_relays(
+                    if let Ok(len) = self.build_encrypted_nwk_data_spinel_with_relays_into(
                         src_short,
                         true,
                         Some(&relay_override[..relay_override_len]),
                         &aps_bytes,
+                        &mut spinel_buf,
                     ) {
-                        self.push_immediate_tx(frame);
+                        self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
                 } else {
                     if retries_left <= TCLK_CMD_MAX_RETRIES.saturating_sub(2) {
@@ -1866,7 +1927,13 @@ impl ZigbeeHost {
                 ck_idx += 1;
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_pending_tunnel_retries(&mut self, now_us: u64) {
         let mut tr_idx = 0usize;
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
         while tr_idx < self.pending_tunnel_retries.len() {
             if now_us >= self.pending_tunnel_retries[tr_idx].next_retry_us {
                 let entry = self.pending_tunnel_retries.remove(tr_idx);
@@ -1878,17 +1945,113 @@ impl ZigbeeHost {
                     true
                 };
                 if still_needed && entry.retries_left > 0 {
-                    if let Ok(frame) = self.build_encrypted_nwk_data_spinel(
+                    if let Ok(len) = self.build_encrypted_nwk_data_spinel_into(
                         entry.parent_short,
                         true,
                         &entry.outer_aps_bytes,
+                        &mut spinel_buf,
                     ) {
-                        self.push_immediate_tx(frame);
+                        self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
                 }
             } else {
                 tr_idx += 1;
             }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drain_delayed_broadcast_relays(
+        &mut self,
+        now_us: u64,
+        remaining_budget: &mut usize,
+        emit: &mut dyn FnMut(&[u8], SpinelTxMeta),
+    ) {
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        let mut r_idx = 0usize;
+        while r_idx < self.delayed_broadcast_relays.len() && *remaining_budget > 0 {
+            if now_us >= self.delayed_broadcast_relays[r_idx].due_us {
+                let relay = self.delayed_broadcast_relays.remove(r_idx);
+                if let Ok(len) = self.encrypt_and_wrap_broadcast_spinel_into(
+                    &relay.nwk_hdr,
+                    &relay.nwk_payload,
+                    &mut spinel_buf,
+                ) {
+                    emit(&spinel_buf[..len], SpinelTxMeta::Other);
+                    *remaining_budget = remaining_budget.saturating_sub(1);
+                    if relay.passive_ack {
+                        self.register_pending_passive_ack(
+                            relay.nwk_hdr,
+                            relay.nwk_payload,
+                            relay.expected_relayers,
+                            now_us,
+                        );
+                    }
+                }
+                continue;
+            }
+            r_idx += 1;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drain_pending_passive_acks(
+        &mut self,
+        now_us: u64,
+        remaining_budget: &mut usize,
+        emit: &mut dyn FnMut(&[u8], SpinelTxMeta),
+    ) {
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        let mut payload_buf = [0u8; MAX_PSDU_LEN];
+        let mut idx = 0usize;
+        while idx < self.pending_passive_acks.len() && *remaining_budget > 0 {
+            if now_us >= self.pending_passive_acks[idx].next_retry_us {
+                let nwk_hdr = self.pending_passive_acks[idx].nwk_hdr.clone();
+                let payload_len = self.pending_passive_acks[idx]
+                    .nwk_payload
+                    .len()
+                    .min(MAX_PSDU_LEN);
+                payload_buf[..payload_len]
+                    .copy_from_slice(&self.pending_passive_acks[idx].nwk_payload[..payload_len]);
+                if let Ok(len) = self.encrypt_and_wrap_broadcast_spinel_into(
+                    &nwk_hdr,
+                    &payload_buf[..payload_len],
+                    &mut spinel_buf,
+                ) {
+                    emit(&spinel_buf[..len], SpinelTxMeta::Other);
+                    *remaining_budget = remaining_budget.saturating_sub(1);
+                }
+                self.pending_passive_acks[idx].retries_left = self.pending_passive_acks[idx]
+                    .retries_left
+                    .saturating_sub(1);
+                if self.pending_passive_acks[idx].retries_left == 0 {
+                    self.pending_passive_acks.remove(idx);
+                    continue;
+                }
+                self.pending_passive_acks[idx].next_retry_us =
+                    now_us.saturating_add(crate::nwk::NWK_PASSIVE_ACK_TIMEOUT_US);
+            }
+            idx += 1;
+        }
+    }
+
+    fn tick_with_burst_cap_and_shaper_meta_dyn(
+        &mut self,
+        now_us: u64,
+        max_immediate: usize,
+        allow_shaper: bool,
+        emit: &mut dyn FnMut(&[u8], SpinelTxMeta),
+    ) {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        self.rebase_restored_children(now_us);
+        self.tick_tclk_timeouts(now_us);
+        if !self.pending_tclk_cmd_retries.is_empty() {
+            self.tick_pending_tclk_cmd_retries(now_us);
+        }
+        if !self.pending_tunnel_retries.is_empty() {
+            self.tick_pending_tunnel_retries(now_us);
         }
         if !self.end_device_children.is_empty() && now_us >= self.next_child_aging_due_us {
             self.tick_child_aging(now_us);
@@ -1919,200 +2082,211 @@ impl ZigbeeHost {
             emit(&frame, SpinelTxMeta::Other);
         }
 
-        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
-        for item in scheduled.drain(..) {
-            match item {
-                HostScheduledTx::GroupcastOnOff { group_id, on } => {
-                    if let Ok(len) = self.build_groupcast_on_off_spinel_into(
-                        group_id,
-                        on,
-                        now_us,
-                        &mut spinel_buf,
-                    ) {
-                        emit(&spinel_buf[..len], SpinelTxMeta::Other);
+        if !scheduled.is_empty() {
+            let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+            for item in scheduled.drain(..) {
+                match item {
+                    HostScheduledTx::GroupcastOnOff { group_id, on } => {
+                        if let Ok(len) = self.build_groupcast_on_off_spinel_into(
+                            group_id,
+                            on,
+                            now_us,
+                            &mut spinel_buf,
+                        ) {
+                            emit(&spinel_buf[..len], SpinelTxMeta::Other);
+                        }
                     }
-                }
-                HostScheduledTx::GroupcastZcl {
-                    group_id,
-                    src_ep,
-                    cmd,
-                } => {
-                    if let Ok(len) = self.build_groupcast_zcl_spinel_into(
+                    HostScheduledTx::GroupcastZcl {
                         group_id,
                         src_ep,
-                        &cmd,
-                        now_us,
-                        &mut spinel_buf,
-                    ) {
-                        emit(&spinel_buf[..len], SpinelTxMeta::Other);
-                    }
-                }
-                HostScheduledTx::RouteFailover(dst_addr) => {
-                    let primary_first_hop_asymmetric = self
-                        .source_routes
-                        .get_relays(dst_addr)
-                        .and_then(|r| r.last().copied())
-                        .is_some_and(|first_hop| {
-                            self.neighbors
-                                .get(first_hop)
-                                .is_some_and(|n| n.outgoing_cost == 0)
-                        });
-                    let has_backup = if self
-                        .neighbors
-                        .get(dst_addr)
-                        .is_some_and(|n| n.outgoing_cost > 0)
-                    {
-                        self.source_routes.failover(dst_addr)
-                    } else {
-                        self.source_routes
-                            .failover_or_drop_dead_sole(dst_addr, primary_first_hop_asymmetric)
-                    };
-                    if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
-                        self.maybe_enqueue_failover_mtorr(now_us);
-                    }
-                }
-                HostScheduledTx::InFlightUnicast {
-                    dst_addr,
-                    aps_counter,
-                } => {
-                    let sleepy_ieee = if self.is_sleepy_reply_target(dst_addr, now_us) {
-                        self.short_to_ieee.get(&dst_addr).copied()
-                    } else {
-                        None
-                    };
-                    if let Some(dst_ieee) = sleepy_ieee {
-                        if self.has_unexpired_indirect_aps_counter(dst_ieee, aps_counter, now_us) {
-                            self.shaper
-                                .defer_in_flight_retry(dst_addr, aps_counter, now_us);
-                            continue;
+                        cmd,
+                    } => {
+                        if let Ok(len) = self.build_groupcast_zcl_spinel_into(
+                            group_id,
+                            src_ep,
+                            &cmd,
+                            now_us,
+                            &mut spinel_buf,
+                        ) {
+                            emit(&spinel_buf[..len], SpinelTxMeta::Other);
                         }
                     }
-                    match self.build_in_flight_unicast_spinel_into(
+                    HostScheduledTx::RouteFailover(dst_addr) => {
+                        let primary_first_hop_asymmetric = self
+                            .source_routes
+                            .get_relays(dst_addr)
+                            .and_then(|r| r.last().copied())
+                            .is_some_and(|first_hop| {
+                                self.neighbors
+                                    .get(first_hop)
+                                    .is_some_and(|n| n.outgoing_cost == 0)
+                            });
+                        let has_backup = if self
+                            .neighbors
+                            .get(dst_addr)
+                            .is_some_and(|n| n.outgoing_cost > 0)
+                        {
+                            self.source_routes.failover(dst_addr)
+                        } else {
+                            self.source_routes
+                                .failover_or_drop_dead_sole(dst_addr, primary_first_hop_asymmetric)
+                        };
+                        if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
+                            self.maybe_enqueue_failover_mtorr(now_us);
+                        }
+                    }
+                    HostScheduledTx::InFlightUnicast {
                         dst_addr,
                         aps_counter,
-                        &mut spinel_buf,
-                    ) {
-                        Ok(len) => {
-                            // Automatic indirect routing ONLY for direct neighbors with !rx_on_when_idle.
-                            if let Some(dst_ieee) = sleepy_ieee {
-                                if len > 3 {
-                                    let was_empty = self.indirect_tx_len(dst_ieee) == 0;
-                                    if self.enqueue_indirect_tx_inner(
-                                        dst_ieee,
-                                        spinel_buf[3..len].to_vec(),
-                                        now_us,
-                                        Some(aps_counter),
-                                    ) && was_empty
-                                    {
-                                        self.push_src_match_insert_immediate(dst_ieee);
-                                    }
-                                    continue;
-                                }
+                    } => {
+                        let sleepy_ieee = if self.is_sleepy_reply_target(dst_addr, now_us) {
+                            self.short_to_ieee.get(&dst_addr).copied()
+                        } else {
+                            None
+                        };
+                        if let Some(dst_ieee) = sleepy_ieee {
+                            if self.has_unexpired_indirect_aps_counter(
+                                dst_ieee,
+                                aps_counter,
+                                now_us,
+                            ) {
+                                self.shaper
+                                    .defer_in_flight_retry(dst_addr, aps_counter, now_us);
+                                continue;
                             }
-                            emit(
-                                &spinel_buf[..len],
-                                SpinelTxMeta::InFlightUnicast {
-                                    dst_addr,
-                                    aps_counter,
-                                },
-                            );
                         }
-                        Err(
-                            HostError::Frame(FrameError::BufferTooSmall)
-                            | HostError::Nwk(
-                                NwkError::BufferTooSmall | NwkError::FrameCounterExhausted,
-                            ),
-                        ) => {
-                            self.shaper.abort_in_flight(dst_addr, aps_counter);
-                            self.record_aps_tx_failure(dst_addr, aps_counter);
-                        }
-                        Err(_) => {}
-                    }
-                }
-                HostScheduledTx::ApsTxFailed {
-                    dst_addr,
-                    aps_counter,
-                } => {
-                    self.record_aps_tx_failure(dst_addr, aps_counter);
-                }
-                HostScheduledTx::UnicastNoAck(tx) => {
-                    let dst_addr = tx.dst_addr;
-                    let aps_counter = tx.aps_counter;
-                    let sleepy_ieee = if self.is_sleepy_reply_target(dst_addr, now_us) {
-                        self.short_to_ieee.get(&dst_addr).copied()
-                    } else {
-                        None
-                    };
-                    match self.build_unicast_tx_spinel_into(&tx, &mut spinel_buf) {
-                        Ok(len) => {
-                            if let Some(dst_ieee) = sleepy_ieee {
-                                if len > 3 {
-                                    let was_empty = self.indirect_tx_len(dst_ieee) == 0;
-                                    let enqueued = self.enqueue_indirect_tx_inner(
-                                        dst_ieee,
-                                        spinel_buf[3..len].to_vec(),
-                                        now_us,
-                                        Some(aps_counter),
-                                    );
-                                    if enqueued && was_empty {
-                                        self.push_src_match_insert_immediate(dst_ieee);
+                        match self.build_in_flight_unicast_spinel_into(
+                            dst_addr,
+                            aps_counter,
+                            &mut spinel_buf,
+                        ) {
+                            Ok(len) => {
+                                // Automatic indirect routing ONLY for direct neighbors with !rx_on_when_idle.
+                                if let Some(dst_ieee) = sleepy_ieee {
+                                    if len > 3 {
+                                        let was_empty = self.indirect_tx_len(dst_ieee) == 0;
+                                        if self.enqueue_indirect_tx_inner(
+                                            dst_ieee,
+                                            spinel_buf[3..len].to_vec(),
+                                            now_us,
+                                            Some(aps_counter),
+                                        ) && was_empty
+                                        {
+                                            self.push_src_match_insert_immediate(dst_ieee);
+                                        }
+                                        continue;
                                     }
-                                    self.shaper.record_canceled_tx_confirm(
-                                        crate::storm_shaper::CanceledTxConfirm {
-                                            is_ack: false,
-                                            is_broadcast: false,
-                                            dst_addr,
-                                            aps_counter,
-                                            is_superseded: enqueued,
-                                        },
-                                    );
-                                    continue;
                                 }
+                                emit(
+                                    &spinel_buf[..len],
+                                    SpinelTxMeta::InFlightUnicast {
+                                        dst_addr,
+                                        aps_counter,
+                                    },
+                                );
                             }
-                            emit(
-                                &spinel_buf[..len],
-                                SpinelTxMeta::UnicastNoAck {
-                                    dst_addr,
-                                    aps_counter,
-                                },
-                            );
-                        }
-                        Err(_) => {
-                            self.shaper.record_canceled_tx_confirm(
-                                crate::storm_shaper::CanceledTxConfirm {
-                                    is_ack: false,
-                                    is_broadcast: false,
-                                    dst_addr,
-                                    aps_counter,
-                                    is_superseded: false,
-                                },
-                            );
+                            Err(
+                                HostError::Frame(FrameError::BufferTooSmall)
+                                | HostError::Nwk(
+                                    NwkError::BufferTooSmall | NwkError::FrameCounterExhausted,
+                                ),
+                            ) => {
+                                self.shaper.abort_in_flight(dst_addr, aps_counter);
+                                self.record_aps_tx_failure(dst_addr, aps_counter);
+                            }
+                            Err(_) => {}
                         }
                     }
-                }
-                HostScheduledTx::Broadcast(bcast) => {
-                    let aps_counter = if !bcast.is_nwk_command {
-                        ApsHeader::parse(&bcast.payload)
-                            .ok()
-                            .map(|(h, _)| h.aps_counter)
-                    } else {
-                        None
-                    };
-                    match self.build_broadcast_spinel_into(&bcast, now_us, true, &mut spinel_buf) {
-                        Ok(len) => {
-                            emit(&spinel_buf[..len], SpinelTxMeta::Broadcast { aps_counter });
-                        }
-                        Err(_) => {
-                            if let Some(cnt) = aps_counter {
+                    HostScheduledTx::ApsTxFailed {
+                        dst_addr,
+                        aps_counter,
+                    } => {
+                        self.record_aps_tx_failure(dst_addr, aps_counter);
+                    }
+                    HostScheduledTx::UnicastNoAck(tx) => {
+                        let dst_addr = tx.dst_addr;
+                        let aps_counter = tx.aps_counter;
+                        let sleepy_ieee = if self.is_sleepy_reply_target(dst_addr, now_us) {
+                            self.short_to_ieee.get(&dst_addr).copied()
+                        } else {
+                            None
+                        };
+                        match self.build_unicast_tx_spinel_into(&tx, &mut spinel_buf) {
+                            Ok(len) => {
+                                if let Some(dst_ieee) = sleepy_ieee {
+                                    if len > 3 {
+                                        let was_empty = self.indirect_tx_len(dst_ieee) == 0;
+                                        let enqueued = self.enqueue_indirect_tx_inner(
+                                            dst_ieee,
+                                            spinel_buf[3..len].to_vec(),
+                                            now_us,
+                                            Some(aps_counter),
+                                        );
+                                        if enqueued && was_empty {
+                                            self.push_src_match_insert_immediate(dst_ieee);
+                                        }
+                                        self.shaper.record_canceled_tx_confirm(
+                                            crate::storm_shaper::CanceledTxConfirm {
+                                                is_ack: false,
+                                                is_broadcast: false,
+                                                dst_addr,
+                                                aps_counter,
+                                                is_superseded: enqueued,
+                                            },
+                                        );
+                                        continue;
+                                    }
+                                }
+                                emit(
+                                    &spinel_buf[..len],
+                                    SpinelTxMeta::UnicastNoAck {
+                                        dst_addr,
+                                        aps_counter,
+                                    },
+                                );
+                            }
+                            Err(_) => {
                                 self.shaper.record_canceled_tx_confirm(
                                     crate::storm_shaper::CanceledTxConfirm {
                                         is_ack: false,
-                                        is_broadcast: true,
-                                        dst_addr: 0,
-                                        aps_counter: cnt,
+                                        is_broadcast: false,
+                                        dst_addr,
+                                        aps_counter,
                                         is_superseded: false,
                                     },
                                 );
+                            }
+                        }
+                    }
+                    HostScheduledTx::Broadcast(bcast) => {
+                        let aps_counter = if !bcast.is_nwk_command {
+                            ApsHeader::parse(&bcast.payload)
+                                .ok()
+                                .map(|(h, _)| h.aps_counter)
+                        } else {
+                            None
+                        };
+                        match self.build_broadcast_spinel_into(
+                            &bcast,
+                            now_us,
+                            true,
+                            &mut spinel_buf,
+                        ) {
+                            Ok(len) => {
+                                emit(&spinel_buf[..len], SpinelTxMeta::Broadcast { aps_counter });
+                            }
+                            Err(_) => {
+                                if let Some(cnt) = aps_counter {
+                                    self.shaper.record_canceled_tx_confirm(
+                                        crate::storm_shaper::CanceledTxConfirm {
+                                            is_ack: false,
+                                            is_broadcast: true,
+                                            dst_addr: 0,
+                                            aps_counter: cnt,
+                                            is_superseded: false,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -2124,61 +2298,12 @@ impl ZigbeeHost {
             .drain_up_to(remaining_budget, |f| emit(f, SpinelTxMeta::Other));
         let mut remaining_budget = remaining_budget.saturating_sub(drained_second);
         // Drain jittered NWK broadcast relays (`05-3474-23` §3.6.6 `nwkcMaxBroadcastJitter` = 64 ms).
-        let mut r_idx = 0usize;
-        while r_idx < self.delayed_broadcast_relays.len() && remaining_budget > 0 {
-            if now_us >= self.delayed_broadcast_relays[r_idx].due_us {
-                let relay = self.delayed_broadcast_relays.remove(r_idx);
-                if let Ok(len) = self.encrypt_and_wrap_broadcast_spinel_into(
-                    &relay.nwk_hdr,
-                    &relay.nwk_payload,
-                    &mut spinel_buf,
-                ) {
-                    emit(&spinel_buf[..len], SpinelTxMeta::Other);
-                    remaining_budget = remaining_budget.saturating_sub(1);
-                    if relay.passive_ack {
-                        self.register_pending_passive_ack(
-                            relay.nwk_hdr,
-                            relay.nwk_payload,
-                            relay.expected_relayers,
-                            now_us,
-                        );
-                    }
-                }
-                continue;
-            }
-            r_idx += 1;
+        if remaining_budget > 0 && !self.delayed_broadcast_relays.is_empty() {
+            self.drain_delayed_broadcast_relays(now_us, &mut remaining_budget, emit);
         }
         // Drain NWK broadcast passive-ACK retries (`05-3474-23` §3.6.6, `nwkPassiveAckTimeout` = 500 ms).
-        let mut idx = 0usize;
-        while idx < self.pending_passive_acks.len() && remaining_budget > 0 {
-            if now_us >= self.pending_passive_acks[idx].next_retry_us {
-                let nwk_hdr = self.pending_passive_acks[idx].nwk_hdr.clone();
-                let mut payload_buf = [0u8; MAX_PSDU_LEN];
-                let payload_len = self.pending_passive_acks[idx]
-                    .nwk_payload
-                    .len()
-                    .min(MAX_PSDU_LEN);
-                payload_buf[..payload_len]
-                    .copy_from_slice(&self.pending_passive_acks[idx].nwk_payload[..payload_len]);
-                if let Ok(len) = self.encrypt_and_wrap_broadcast_spinel_into(
-                    &nwk_hdr,
-                    &payload_buf[..payload_len],
-                    &mut spinel_buf,
-                ) {
-                    emit(&spinel_buf[..len], SpinelTxMeta::Other);
-                    remaining_budget = remaining_budget.saturating_sub(1);
-                }
-                self.pending_passive_acks[idx].retries_left = self.pending_passive_acks[idx]
-                    .retries_left
-                    .saturating_sub(1);
-                if self.pending_passive_acks[idx].retries_left == 0 {
-                    self.pending_passive_acks.remove(idx);
-                    continue;
-                }
-                self.pending_passive_acks[idx].next_retry_us =
-                    now_us.saturating_add(crate::nwk::NWK_PASSIVE_ACK_TIMEOUT_US);
-            }
-            idx += 1;
+        if remaining_budget > 0 && !self.pending_passive_acks.is_empty() {
+            self.drain_pending_passive_acks(now_us, &mut remaining_budget, emit);
         }
         self.scheduled_scratch = scheduled;
     }

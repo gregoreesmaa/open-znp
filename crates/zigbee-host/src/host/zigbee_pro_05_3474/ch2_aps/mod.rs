@@ -18,7 +18,9 @@ use crate::aps_zcl::{
     ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES, ZDO_DEVICE_ANNCE,
 };
 #[cfg(feature = "zcl-attr-parse")]
-use crate::aps_zcl::{parse_zcl_read_attributes_response, parse_zcl_report_attributes};
+use crate::aps_zcl::{
+    parse_zcl_read_attributes_response, parse_zcl_report_attributes, ZclValue, ZCL_ATTR_ON_OFF,
+};
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_ERR, DIAG_CONFIRM_KEY_ACK};
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, APS_FRAG_MAX_BLOCKS, APS_FRAG_MAX_PAYLOAD,
@@ -56,19 +58,20 @@ impl ZigbeeHost {
         let (aps, aps_len) = ApsHeader::parse(nwk_payload)?;
 
         if aps.frame_type == ApsFrameType::Ack {
-            let matched_last = self
-                .last_confirm_keys
-                .iter()
-                .position(|&(s, cnt, _)| s == src_addr && cnt == Some(aps.aps_counter));
-            let matched_retry = self
-                .pending_tclk_cmd_retries
-                .iter()
-                .position(|r| r.src_short == src_addr && r.aps_counter == aps.aps_counter);
-            if matched_last.is_some() || matched_retry.is_some() {
+            let mut matched_tclk = false;
+            if !self.last_confirm_keys.is_empty() {
+                let before = self.last_confirm_keys.len();
                 self.last_confirm_keys
                     .retain(|&(s, cnt, _)| !(s == src_addr && cnt == Some(aps.aps_counter)));
+                matched_tclk |= self.last_confirm_keys.len() != before;
+            }
+            if !self.pending_tclk_cmd_retries.is_empty() {
+                let before = self.pending_tclk_cmd_retries.len();
                 self.pending_tclk_cmd_retries
                     .retain(|r| !(r.src_short == src_addr && r.aps_counter == aps.aps_counter));
+                matched_tclk |= self.pending_tclk_cmd_retries.len() != before;
+            }
+            if matched_tclk {
                 self.record_tclk_diag(
                     DIAG_CONFIRM_KEY_ACK,
                     u8::from(aps.ack_format),
@@ -166,46 +169,48 @@ impl ZigbeeHost {
         } else {
             None
         };
-        let pending_cmd_joiner_ieee = if aps.frame_type == ApsFrameType::Command {
-            let holder_has_no_tclk = self.short_to_ieee.get(&src_addr).is_none_or(|&holder| {
-                self.devices
-                    .get(&holder)
-                    .and_then(|r| r.link_key.as_ref())
-                    .is_none()
-            });
-            if holder_has_no_tclk {
-                let is_direct_hop = mac_src == Addr::Short(src_addr)
-                    || (mac_src == Addr::Extended(auth_src_ieee)
-                        && self
-                            .ieee_to_short(auth_src_ieee)
-                            .is_none_or(|s| s == src_addr));
-                let explicit_ieee = nwk_header
-                    .src_ieee
-                    .or(aps_aux_source_ieee)
-                    .or(verify_key_cmd_ieee)
-                    .or_else(|| is_direct_hop.then_some(auth_src_ieee));
-                if let Some(ieee) = explicit_ieee {
-                    self.pending_join_timeouts
-                        .get(&ieee)
-                        .is_some_and(|p| p.device_short == src_addr && now_us < p.deadline_us)
-                        .then_some(ieee)
+        let bound_short_ieee = self.short_to_ieee.get(&src_addr).copied();
+        let pending_cmd_joiner_ieee =
+            if aps.frame_type == ApsFrameType::Command && !self.pending_join_timeouts.is_empty() {
+                let holder_has_no_tclk = bound_short_ieee.is_none_or(|holder| {
+                    self.devices
+                        .get(&holder)
+                        .is_none_or(|r| r.link_key.is_none())
+                });
+                if holder_has_no_tclk {
+                    let is_direct_hop = mac_src == Addr::Short(src_addr)
+                        || (mac_src == Addr::Extended(auth_src_ieee)
+                            && self
+                                .ieee_to_short(auth_src_ieee)
+                                .is_none_or(|s| s == src_addr));
+                    let explicit_ieee = nwk_header
+                        .src_ieee
+                        .or(aps_aux_source_ieee)
+                        .or(verify_key_cmd_ieee)
+                        .or_else(|| is_direct_hop.then_some(auth_src_ieee));
+                    if let Some(ieee) = explicit_ieee {
+                        self.pending_join_timeouts
+                            .get(&ieee)
+                            .is_some_and(|p| p.device_short == src_addr && now_us < p.deadline_us)
+                            .then_some(ieee)
+                    } else {
+                        self.pending_join_timeouts
+                            .iter()
+                            .find(|(_, p)| p.device_short == src_addr && now_us < p.deadline_us)
+                            .map(|(&ieee, _)| ieee)
+                    }
                 } else {
-                    self.pending_join_timeouts
-                        .iter()
-                        .find(|(_, p)| p.device_short == src_addr && now_us < p.deadline_us)
-                        .map(|(&ieee, _)| ieee)
+                    None
                 }
             } else {
                 None
-            }
-        } else {
-            None
-        };
-        let pending_tc_rejoin_ieee = {
-            let short_has_verified_tclk = self
-                .short_to_ieee
-                .get(&src_addr)
-                .is_some_and(|ieee| self.devices.get(ieee).and_then(|r| r.link_key).is_some());
+            };
+        let pending_tc_rejoin_ieee = if !self.pending_tc_rejoin_fc_reset.is_empty() {
+            let short_has_verified_tclk = bound_short_ieee.is_some_and(|ieee| {
+                self.devices
+                    .get(&ieee)
+                    .is_some_and(|r| r.link_key.is_some())
+            });
             if !short_has_verified_tclk {
                 let explicit_ieee = nwk_header
                     .src_ieee
@@ -237,11 +242,11 @@ impl ZigbeeHost {
             } else {
                 None
             }
+        } else {
+            None
         };
         if !is_unencrypted_device_annce && pending_cmd_joiner_ieee.is_none() {
-            if let (Some(&bound_ieee), Some(hdr_ieee)) =
-                (self.short_to_ieee.get(&src_addr), nwk_header.src_ieee)
-            {
+            if let (Some(bound_ieee), Some(hdr_ieee)) = (bound_short_ieee, nwk_header.src_ieee) {
                 if hdr_ieee != bound_ieee && pending_tc_rejoin_ieee != Some(hdr_ieee) {
                     return Err(HostError::ApsZcl(ApsZclError::Crypto(CcmError::AuthFailed)));
                 }
@@ -250,7 +255,7 @@ impl ZigbeeHost {
         let aps_originator_ieee = pending_cmd_joiner_ieee
             .or(nwk_header.src_ieee)
             .or(pending_tc_rejoin_ieee)
-            .or_else(|| self.short_to_ieee.get(&src_addr).copied())
+            .or(bound_short_ieee)
             .or(aps_aux_source_ieee)
             .or_else(|| {
                 if mac_src == Addr::Short(src_addr) {
@@ -337,8 +342,7 @@ impl ZigbeeHost {
         // still send the APS ACK so the sender stops retrying, while suppressing duplicate
         // ZCL/ZDO application dispatch. When `ack_request == false`, `maybe_enqueue_aps_ack`
         // emits no ACK per §2.2.8.4.3.1 (PDF p. 102).
-        let is_node_desc_req_coord = aps.frame_type == ApsFrameType::Data
-            && aps.profile_id == Some(PROFILE_ZDO)
+        let is_node_desc_req_coord = aps.profile_id == Some(PROFILE_ZDO)
             && aps.dst_endpoint == Some(0)
             && aps.cluster_id == Some(crate::aps_zcl::ZDO_NODE_DESC_REQ)
             && crate::aps_zcl::parse_node_desc_req(&nwk_payload[aps_len..])
@@ -350,8 +354,8 @@ impl ZigbeeHost {
             None
         };
         let allow_dup_insert = rx_ctx.mac_src_ok
-            && (self.is_permit_join_open(now_us)
-                || self.short_to_ieee.contains_key(&src_addr)
+            && (bound_short_ieee.is_some()
+                || self.is_permit_join_open(now_us)
                 || (mac_src == Addr::Short(src_addr)
                     && self
                         .ieee_to_short(auth_src_ieee)
@@ -367,25 +371,6 @@ impl ZigbeeHost {
             self.aps_dup_table
                 .contains_with_security(src_addr, aps.aps_counter, false, now_us)
         };
-        if is_dup {
-            if nwk_header.dst_addr < 0xFFF8 {
-                self.maybe_enqueue_aps_ack_with_direct_pjt(
-                    src_addr,
-                    &aps,
-                    direct_pjt_ack,
-                    false,
-                    rx_ctx,
-                    now_us,
-                );
-            }
-            return Ok((
-                HostEvent::DuplicateApsFrame {
-                    src_addr,
-                    aps_counter: aps.aps_counter,
-                },
-                None,
-            ));
-        }
         if nwk_header.dst_addr < 0xFFF8 {
             self.maybe_enqueue_aps_ack_with_direct_pjt(
                 src_addr,
@@ -395,6 +380,15 @@ impl ZigbeeHost {
                 rx_ctx,
                 now_us,
             );
+        }
+        if is_dup {
+            return Ok((
+                HostEvent::DuplicateApsFrame {
+                    src_addr,
+                    aps_counter: aps.aps_counter,
+                },
+                None,
+            ));
         }
 
         self.dispatch_aps_data_payload(
@@ -818,9 +812,14 @@ impl ZigbeeHost {
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
                                     {
-                                        scan_zcl_report_on_off(aps_payload, |on| {
-                                            self.shaper.confirm_light_state(src_addr, on, now_us);
-                                        });
+                                        for r in &reports {
+                                            if r.attr_id == ZCL_ATTR_ON_OFF {
+                                                if let ZclValue::Bool(on) = r.value {
+                                                    self.shaper
+                                                        .confirm_light_state(src_addr, on, now_us);
+                                                }
+                                            }
+                                        }
                                     }
                                     let meta = capture_meta.then(|| {
                                         self.build_rx_aps_meta(
@@ -862,10 +861,15 @@ impl ZigbeeHost {
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
                                     {
-                                        scan_zcl_read_attr_rsp_on_off(aps_payload, |is_on| {
-                                            self.shaper
-                                                .confirm_light_state(src_addr, is_on, now_us);
-                                        });
+                                        for rec in &records {
+                                            if rec.attr_id == ZCL_ATTR_ON_OFF {
+                                                if let Some(ZclValue::Bool(is_on)) = rec.value {
+                                                    self.shaper.confirm_light_state(
+                                                        src_addr, is_on, now_us,
+                                                    );
+                                                }
+                                            }
+                                        }
                                     }
                                     let meta = capture_meta.then(|| {
                                         self.build_rx_aps_meta(
@@ -1174,10 +1178,7 @@ impl ZigbeeHost {
         if eh.fragmentation == 0x01 {
             // First fragment: block_number carries total_blocks (1..=APS_FRAG_MAX_BLOCKS).
             let total_blocks = blk_field;
-            if total_blocks == 0
-                || total_blocks > APS_FRAG_MAX_BLOCKS
-                || frag_payload.len() > APS_FRAG_MAX_PAYLOAD
-            {
+            if frag_payload.len() > APS_FRAG_MAX_PAYLOAD {
                 return Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader));
             }
             if total_blocks == 1 {
@@ -1289,9 +1290,6 @@ impl ZigbeeHost {
 
         // Subsequent fragment (`fragmentation == 0x02`): blk_field is 0-based block index (>= 1).
         let block_idx = blk_field;
-        if block_idx == 0 {
-            return Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader));
-        }
         let Some(slot_idx) = self.aps_frag_slots.iter().position(|s| {
             s.in_use
                 && s.src_addr == src_addr

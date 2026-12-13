@@ -26,6 +26,8 @@ fn encode_mac_addr(addr: Addr) -> (u8, [u8; 8]) {
 
 impl ZigbeeHost {
     /// Process an incoming Zigbee Green Power frame (`14-0563-19` §A.1.4–A.1.5, §A.3.6.1.2).
+    #[cold]
+    #[inline(never)]
     pub(in crate::host) fn handle_green_power_rx(
         &mut self,
         mac: &ParsedFrame<'_>,

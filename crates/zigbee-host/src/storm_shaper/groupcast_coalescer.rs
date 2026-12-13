@@ -55,26 +55,32 @@ impl StormShaper {
     /// Record a light's known On/Off state with an explicit timestamp `now_us` for TTL-bounded
     /// deduplication.
     pub fn update_light_state_at(&mut self, short_addr: u16, is_on: bool, now_us: u64) {
-        if !self.known_light_states.contains_key(&short_addr)
-            && self.known_light_states.len() >= MAX_KNOWN_LIGHT_STATES
+        if self.known_light_states.len() >= MAX_KNOWN_LIGHT_STATES
+            && !self.known_light_states.contains_key(&short_addr)
         {
-            let ttl = self.config.state_ttl_us;
-            if ttl > 0 {
-                self.known_light_states
-                    .retain(|_, &mut (_, ts)| now_us.saturating_sub(ts) < ttl);
-            }
-            if self.known_light_states.len() >= MAX_KNOWN_LIGHT_STATES {
-                if let Some(oldest_addr) = self
-                    .known_light_states
-                    .iter()
-                    .min_by_key(|(_, &(_, ts))| ts)
-                    .map(|(&addr, _)| addr)
-                {
-                    self.known_light_states.remove(&oldest_addr);
-                }
-            }
+            self.evict_known_light_states_at_cap(now_us);
         }
         self.known_light_states.insert(short_addr, (is_on, now_us));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn evict_known_light_states_at_cap(&mut self, now_us: u64) {
+        let ttl = self.config.state_ttl_us;
+        if ttl > 0 {
+            self.known_light_states
+                .retain(|_, &mut (_, ts)| now_us.saturating_sub(ts) < ttl);
+        }
+        if self.known_light_states.len() >= MAX_KNOWN_LIGHT_STATES {
+            if let Some(oldest_addr) = self
+                .known_light_states
+                .iter()
+                .min_by_key(|(_, &(_, ts))| ts)
+                .map(|(&addr, _)| addr)
+            {
+                self.known_light_states.remove(&oldest_addr);
+            }
+        }
     }
 
     /// Evict a light's cached On/Off state so the next command is never deduplicated.

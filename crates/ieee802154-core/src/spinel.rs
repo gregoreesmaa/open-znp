@@ -686,6 +686,28 @@ pub fn encode_stream_raw_tx(
     Ok(total)
 }
 
+#[cold]
+#[inline(never)]
+fn decode_stream_raw_tx_short(m: &[u8]) -> StreamRawTxMeta {
+    let tx_delay_us = m
+        .get(7..11)
+        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    let tx_delay_base_time_us = m
+        .get(11..15)
+        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    StreamRawTxMeta {
+        channel: m.first().copied().unwrap_or(0),
+        max_csma_backoffs: m.get(1).copied().unwrap_or(4),
+        max_frame_retries: m.get(2).copied().unwrap_or(3),
+        csma_ca_enabled: m.get(3).is_none_or(|&b| b != 0),
+        is_header_updated: m.get(4).is_some_and(|&b| b != 0),
+        is_a_retransmit: m.get(5).is_some_and(|&b| b != 0),
+        is_security_processed: m.get(6).is_some_and(|&b| b != 0),
+        tx_delay_us,
+        tx_delay_base_time_us,
+    }
+}
+
 /// Decode an OpenThread Spinel `PROP_STREAM_RAW` TX payload into `(psdu, StreamRawTxMeta)`.
 ///
 /// Tolerant of short trailing TX metadata (0..15 bytes after the length-prefixed PSDU) so
@@ -700,26 +722,22 @@ pub fn decode_stream_raw_tx(data: &[u8]) -> Result<(&[u8], StreamRawTxMeta), Spi
     let Some((psdu, m)) = rest.split_at_checked(psdu_len) else {
         return Err(SpinelError::TooShort);
     };
-    let tx_delay_us = m
-        .get(7..11)
-        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
-    let tx_delay_base_time_us = m
-        .get(11..15)
-        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
-    Ok((
-        psdu,
+    let meta = if let Some(m15) = m.first_chunk::<15>() {
         StreamRawTxMeta {
-            channel: m.first().copied().unwrap_or(0),
-            max_csma_backoffs: m.get(1).copied().unwrap_or(4),
-            max_frame_retries: m.get(2).copied().unwrap_or(3),
-            csma_ca_enabled: m.get(3).is_none_or(|&b| b != 0),
-            is_header_updated: m.get(4).is_some_and(|&b| b != 0),
-            is_a_retransmit: m.get(5).is_some_and(|&b| b != 0),
-            is_security_processed: m.get(6).is_some_and(|&b| b != 0),
-            tx_delay_us,
-            tx_delay_base_time_us,
-        },
-    ))
+            channel: m15[0],
+            max_csma_backoffs: m15[1],
+            max_frame_retries: m15[2],
+            csma_ca_enabled: m15[3] != 0,
+            is_header_updated: m15[4] != 0,
+            is_a_retransmit: m15[5] != 0,
+            is_security_processed: m15[6] != 0,
+            tx_delay_us: u32::from_le_bytes([m15[7], m15[8], m15[9], m15[10]]),
+            tx_delay_base_time_us: u32::from_le_bytes([m15[11], m15[12], m15[13], m15[14]]),
+        }
+    } else {
+        decode_stream_raw_tx_short(m)
+    };
+    Ok((psdu, meta))
 }
 
 /// Encode a Spinel packed unsigned integer (`uint21`, 1..3 bytes) into `out`.
@@ -729,25 +747,25 @@ pub fn encode_uint21(val: u32, out: &mut [u8]) -> Result<usize, SpinelError> {
         return Err(SpinelError::InvalidUint21);
     }
     if val < 0x80 {
-        if out.is_empty() {
+        let [b0, ..] = out else {
             return Err(SpinelError::BufferTooSmall);
-        }
-        out[0] = val as u8;
+        };
+        *b0 = val as u8;
         Ok(1)
     } else if val < 0x4000 {
-        if out.len() < 2 {
+        let [b0, b1, ..] = out else {
             return Err(SpinelError::BufferTooSmall);
-        }
-        out[0] = ((val & 0x7F) as u8) | 0x80;
-        out[1] = (val >> 7) as u8;
+        };
+        *b0 = ((val & 0x7F) as u8) | 0x80;
+        *b1 = (val >> 7) as u8;
         Ok(2)
     } else {
-        if out.len() < 3 {
+        let [b0, b1, b2, ..] = out else {
             return Err(SpinelError::BufferTooSmall);
-        }
-        out[0] = ((val & 0x7F) as u8) | 0x80;
-        out[1] = (((val >> 7) & 0x7F) as u8) | 0x80;
-        out[2] = (val >> 14) as u8;
+        };
+        *b0 = ((val & 0x7F) as u8) | 0x80;
+        *b1 = (((val >> 7) & 0x7F) as u8) | 0x80;
+        *b2 = (val >> 14) as u8;
         Ok(3)
     }
 }
@@ -817,19 +835,18 @@ pub fn encode_spinel_frame(frame: &SpinelFrame<'_>, out: &mut [u8]) -> Result<us
 /// Decode a raw Spinel frame (after HDLC-Lite deframing & FCS check).
 #[inline]
 pub fn decode_spinel_frame(data: &[u8]) -> Result<SpinelFrame<'_>, SpinelError> {
-    if data.is_empty() {
+    let Some((&hdr_byte, mut rem)) = data.split_first() else {
         return Err(SpinelError::TooShort);
-    }
-    let header = SpinelHeader::from_byte(data[0])?;
-    let mut pos = 1;
+    };
+    let header = SpinelHeader::from_byte(hdr_byte)?;
 
-    let (cmd_raw, n) = decode_uint21(&data[pos..])?;
-    pos += n;
+    let (cmd_raw, n) = decode_uint21(rem)?;
+    rem = &rem[n..];
     let cmd = SpinelCmd::from_u32(cmd_raw)?;
 
     let prop = if cmd.has_prop() {
-        let (prop_raw, m) = decode_uint21(&data[pos..])?;
-        pos += m;
+        let (prop_raw, m) = decode_uint21(rem)?;
+        rem = &rem[m..];
         Some(SpinelProp::from_u32(prop_raw))
     } else {
         None
@@ -839,7 +856,7 @@ pub fn decode_spinel_frame(data: &[u8]) -> Result<SpinelFrame<'_>, SpinelError> 
         header,
         cmd,
         prop,
-        payload: &data[pos..],
+        payload: rem,
     })
 }
 
@@ -940,7 +957,10 @@ fn write_escaped(b: u8, out: &mut [u8]) -> Result<&mut [u8], SpinelError> {
 /// Encode `payload` as an HDLC-Lite frame (`0x7E | escaped(payload) | escaped(FCS-16 LE) | 0x7E`).
 pub fn encode_hdlc(payload: &[u8], out: &mut [u8]) -> Result<usize, SpinelError> {
     let out_len = out.len();
-    if out_len < 4 {
+    let Some(min_len) = payload.len().checked_add(4) else {
+        return Err(SpinelError::BufferTooSmall);
+    };
+    if out_len < min_len {
         return Err(SpinelError::BufferTooSmall);
     }
     let fcs = hdlc_fcs(payload);
@@ -1096,7 +1116,10 @@ fn hdlc_push_byte_inner<'a>(
                     Some(Err(SpinelError::InvalidFcs))
                 } else {
                     let payload_len = *len - 2;
-                    Some(Ok(&buf[..payload_len]))
+                    match buf.get(..payload_len) {
+                        Some(payload) => Some(Ok(payload)),
+                        None => Some(Err(SpinelError::FrameTooLong)),
+                    }
                 }
             }
         };

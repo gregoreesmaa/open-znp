@@ -275,49 +275,7 @@ impl NvStore for FfiNvStore {
             return None;
         }
         if n < 0 {
-            if let Some(len_fn) = self.vtable.len {
-                // SAFETY: Caller guarantees `vtable.len` and `vtable.ctx` are valid.
-                let full = unsafe { len_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
-                if full >= 0 && (full as usize) > out.len() {
-                    let full_usize = full as usize;
-                    let mut data = vec![0u8; full_usize.max(1)];
-                    // SAFETY: `data` is valid for `data.len()` writable bytes.
-                    let m = unsafe {
-                        get_fn(
-                            self.vtable.ctx,
-                            sys_id,
-                            item_id,
-                            sub_id,
-                            data.as_mut_ptr(),
-                            data.len(),
-                        )
-                    };
-                    if m < 0 {
-                        data.zeroize();
-                        return None;
-                    }
-                    let written = (m as usize).min(data.len());
-                    data.truncate(written);
-                    let copy_len = written.min(out.len());
-                    out[..copy_len].copy_from_slice(&data[..copy_len]);
-                    if written <= MAX_CACHED_ITEM_BYTES {
-                        self.cache
-                            .borrow_mut()
-                            .insert(key, CacheEntry::Present(data));
-                    } else {
-                        data.zeroize();
-                    }
-                    return Some(written);
-                }
-            } else if out.len() < DEFAULT_NV_READ_CAP {
-                let mut data = self.get(sys_id, item_id, sub_id)?;
-                let full_len = data.len();
-                let copy_len = full_len.min(out.len());
-                out[..copy_len].copy_from_slice(&data[..copy_len]);
-                data.zeroize();
-                return Some(full_len);
-            }
-            return None;
+            return self.get_into_oversized_fallback(key, sys_id, item_id, sub_id, out, get_fn);
         }
         let n_usize = n as usize;
         if n_usize < out.len() {
@@ -436,39 +394,109 @@ impl NvStore for FfiNvStore {
                 Err(())
             }
         } else {
-            // Fallback: probe via `get` if `len` was not supplied.
-            let Some(get_fn) = self.vtable.get else {
-                return Err(());
-            };
-            let mut buf = vec![0u8; DEFAULT_NV_READ_CAP];
-            // SAFETY: Caller guarantees `vtable.get` and `vtable.ctx` are valid,
-            // and `buf` provides `buf.len()` writable bytes.
-            let n = unsafe {
-                get_fn(
-                    self.vtable.ctx,
-                    sys_id,
-                    item_id,
-                    sub_id,
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                )
-            };
-            if n == NV_NOT_FOUND {
-                buf.zeroize();
-                self.cache.borrow_mut().insert(key, CacheEntry::Missing);
-                Ok(None)
-            } else if n >= 0 {
-                let n_usize = n as usize;
-                let written = n_usize.min(buf.len());
-                if n_usize < buf.len() && written <= MAX_CACHED_ITEM_BYTES {
-                    self.cache.borrow_mut().insert_slice(key, &buf[..written]);
+            self.try_len_via_get(key, sys_id, item_id, sub_id)
+        }
+    }
+}
+
+impl FfiNvStore {
+    #[cold]
+    #[inline(never)]
+    fn get_into_oversized_fallback(
+        &self,
+        key: u64,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        out: &mut [u8],
+        get_fn: unsafe extern "C" fn(*mut c_void, u8, u16, u16, *mut u8, usize) -> i32,
+    ) -> Option<usize> {
+        if let Some(len_fn) = self.vtable.len {
+            // SAFETY: Caller guarantees `vtable.len` and `vtable.ctx` are valid.
+            let full = unsafe { len_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
+            if full >= 0 && (full as usize) > out.len() {
+                let full_usize = full as usize;
+                let mut data = vec![0u8; full_usize.max(1)];
+                // SAFETY: `data` is valid for `data.len()` writable bytes.
+                let m = unsafe {
+                    get_fn(
+                        self.vtable.ctx,
+                        sys_id,
+                        item_id,
+                        sub_id,
+                        data.as_mut_ptr(),
+                        data.len(),
+                    )
+                };
+                if m < 0 {
+                    data.zeroize();
+                    return None;
                 }
-                buf.zeroize();
-                Ok(Some(written))
-            } else {
-                buf.zeroize();
-                Err(())
+                let written = (m as usize).min(data.len());
+                data.truncate(written);
+                let copy_len = written.min(out.len());
+                out[..copy_len].copy_from_slice(&data[..copy_len]);
+                if written <= MAX_CACHED_ITEM_BYTES {
+                    self.cache
+                        .borrow_mut()
+                        .insert(key, CacheEntry::Present(data));
+                } else {
+                    data.zeroize();
+                }
+                return Some(written);
             }
+        } else if out.len() < DEFAULT_NV_READ_CAP {
+            let mut data = self.get(sys_id, item_id, sub_id)?;
+            let full_len = data.len();
+            let copy_len = full_len.min(out.len());
+            out[..copy_len].copy_from_slice(&data[..copy_len]);
+            data.zeroize();
+            return Some(full_len);
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_len_via_get(
+        &self,
+        key: u64,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+    ) -> Result<Option<usize>, ()> {
+        // Fallback: probe via `get` if `len` was not supplied.
+        let Some(get_fn) = self.vtable.get else {
+            return Err(());
+        };
+        let mut buf = vec![0u8; DEFAULT_NV_READ_CAP];
+        // SAFETY: Caller guarantees `vtable.get` and `vtable.ctx` are valid,
+        // and `buf` provides `buf.len()` writable bytes.
+        let n = unsafe {
+            get_fn(
+                self.vtable.ctx,
+                sys_id,
+                item_id,
+                sub_id,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        if n == NV_NOT_FOUND {
+            buf.zeroize();
+            self.cache.borrow_mut().insert(key, CacheEntry::Missing);
+            Ok(None)
+        } else if n >= 0 {
+            let n_usize = n as usize;
+            let written = n_usize.min(buf.len());
+            if n_usize < buf.len() && written <= MAX_CACHED_ITEM_BYTES {
+                self.cache.borrow_mut().insert_slice(key, &buf[..written]);
+            }
+            buf.zeroize();
+            Ok(Some(written))
+        } else {
+            buf.zeroize();
+            Err(())
         }
     }
 }
@@ -491,7 +519,7 @@ impl ZigbeeNcpHandle {
                 unsafe { cb(frame.as_ptr(), frame.len(), ctx) };
             });
         } else {
-            self.ncp.drain_znp_tx_with(|_| {});
+            self.ncp.clear_znp_tx();
         }
 
         if let Some(cb) = self.spinel_tx_cb {
@@ -501,7 +529,7 @@ impl ZigbeeNcpHandle {
                 unsafe { cb(frame.as_ptr(), frame.len(), ctx) };
             });
         } else {
-            self.ncp.drain_spinel_tx_with(|_| {});
+            self.ncp.clear_spinel_tx();
         }
     }
 }
@@ -515,6 +543,7 @@ impl ZigbeeNcpHandle {
 ///   and `spinel_tx_cb` must remain valid until `zigbee_ncp_destroy` is called.
 /// - Callbacks invoked by the NCP (`nv.*`, `znp_tx_cb`, `spinel_tx_cb`) must
 ///   **not** re-enter any `zigbee_ncp_*` function on the same handle.
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_create(
     coordinator_ieee: u64,
@@ -556,6 +585,7 @@ pub unsafe extern "C" fn zigbee_ncp_create(
 ///   that has not already been destroyed.
 /// - Caller must have exclusive access to `handle` (no concurrent calls on the
 ///   same handle, and no re-entrant calls from callbacks).
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_destroy(handle: *mut ZigbeeNcpHandle) {
     if !handle.is_null() {
@@ -647,6 +677,7 @@ pub unsafe extern "C" fn zigbee_ncp_tick(handle: *mut ZigbeeNcpHandle, now_us: u
 /// # Safety
 /// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
 ///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_on_host_disconnect(handle: *mut ZigbeeNcpHandle) {
     if handle.is_null() {
@@ -664,6 +695,7 @@ pub unsafe extern "C" fn zigbee_ncp_on_host_disconnect(handle: *mut ZigbeeNcpHan
 /// # Safety
 /// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
 ///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_set_ot_stream_raw_meta(
     handle: *mut ZigbeeNcpHandle,

@@ -14,11 +14,11 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aps_zcl::{
-    build_remove_device_aps, build_switch_key_aps, build_transport_key_aps,
-    decrypt_aps_command_payload_with_cipher_into, ApsDeliveryMode, ApsHeader, ApsZclError,
-    RemoveDeviceCommand, SwitchKeyCommand, TransportKeyCommand, UpdateDeviceCommand,
-    UpdateDeviceStatus, APS_CMD_REQUEST_KEY, APS_CMD_TUNNEL_DATA, APS_CMD_UPDATE_DEVICE,
-    APS_CMD_VERIFY_KEY,
+    build_remove_device_aps_into, build_switch_key_aps, build_switch_key_aps_into,
+    build_transport_key_aps_into, decrypt_aps_command_payload_with_cipher_into, ApsDeliveryMode,
+    ApsHeader, ApsZclError, RemoveDeviceCommand, SwitchKeyCommand, TransportKeyCommand,
+    UpdateDeviceCommand, UpdateDeviceStatus, APS_CMD_REQUEST_KEY, APS_CMD_TUNNEL_DATA,
+    APS_CMD_UPDATE_DEVICE, APS_CMD_VERIFY_KEY,
 };
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_DUP, DIAG_APS_CMD_ERR};
 use crate::host::{
@@ -26,7 +26,6 @@ use crate::host::{
     DEV_FLAG_HAS_NWK_FC,
 };
 use crate::nwk::{NwkError, NwkFrameControl, NwkHeader, ZigbeeKeyType, NWK_BROADCAST_RX_ON_IDLE};
-use crate::storm_shaper::BroadcastTx;
 
 /// Post-dispatch action for an APS-secured command's `incoming_aps_fc` (`05-3474-23` §4.4.1.2 Steps 4 & 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +68,8 @@ pub(crate) const fn decide_aps_fc_rollback(
 }
 
 impl ZigbeeHost {
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(in crate::host) fn rollback_aps_fc(
         &mut self,
         aps_originator_ieee: u64,
@@ -102,33 +102,48 @@ impl ZigbeeHost {
             }
         }
     }
+    #[cold]
+    #[inline(never)]
+    pub(in crate::host) fn build_tunnel_data_outer_aps_into(
+        &mut self,
+        dst_ieee: u64,
+        inner_aps_bytes: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, HostError> {
+        let outer_aps_cnt = self.shaper.alloc_aps_counter();
+        // Zigbee PRO `05-3474-23` §4.4.11 (p. 461) & Table 4-7 (p. 429):
+        // Tunnel-Data outer APS header sets security = false, ack_request = false.
+        let hdr_len = ApsHeader::command(outer_aps_cnt, false, false).try_encode_into(out)?;
+        let total_len = hdr_len
+            .checked_add(9)
+            .and_then(|n| n.checked_add(inner_aps_bytes.len()))
+            .ok_or(HostError::Frame(FrameError::BufferTooSmall))?;
+        if total_len > MAX_PSDU_LEN || total_len > out.len() {
+            return Err(HostError::Frame(FrameError::BufferTooSmall));
+        }
+        out[hdr_len] = APS_CMD_TUNNEL_DATA;
+        out[hdr_len + 1..hdr_len + 9].copy_from_slice(&dst_ieee.to_le_bytes());
+        out[hdr_len + 9..total_len].copy_from_slice(inner_aps_bytes);
+        Ok(total_len)
+    }
+
+    #[cold]
     #[inline(never)]
     pub(in crate::host) fn build_tunnel_data_outer_aps(
         &mut self,
         dst_ieee: u64,
         inner_aps_bytes: &[u8],
     ) -> Result<Vec<u8>, HostError> {
-        let outer_aps_cnt = self.shaper.alloc_aps_counter();
-        // Zigbee PRO `05-3474-23` §4.4.11 (p. 461) & Table 4-7 (p. 429):
-        // Tunnel-Data outer APS header sets security = false, ack_request = false.
-        let mut outer_aps = [0u8; MAX_PSDU_LEN];
-        let hdr_len =
-            ApsHeader::command(outer_aps_cnt, false, false).try_encode_into(&mut outer_aps)?;
-        let total_len = hdr_len
-            .checked_add(9)
-            .and_then(|n| n.checked_add(inner_aps_bytes.len()))
-            .ok_or(HostError::Frame(FrameError::BufferTooSmall))?;
-        if total_len > MAX_PSDU_LEN {
-            return Err(HostError::Frame(FrameError::BufferTooSmall));
-        }
-        outer_aps[hdr_len] = APS_CMD_TUNNEL_DATA;
-        outer_aps[hdr_len + 1..hdr_len + 9].copy_from_slice(&dst_ieee.to_le_bytes());
-        outer_aps[hdr_len + 9..total_len].copy_from_slice(inner_aps_bytes);
-        let res = outer_aps[..total_len].to_vec();
-        outer_aps[..total_len].zeroize();
-        Ok(res)
+        let mut outer_aps = Zeroizing::new([0u8; MAX_PSDU_LEN]);
+        let total_len = self.build_tunnel_data_outer_aps_into(
+            dst_ieee,
+            inner_aps_bytes,
+            outer_aps.as_mut_slice(),
+        )?;
+        Ok(outer_aps[..total_len].to_vec())
     }
 
+    #[cold]
     #[inline(never)]
     pub(in crate::host) fn wrap_transport_key_via_router_spinel(
         &mut self,
@@ -136,15 +151,19 @@ impl ZigbeeHost {
         dst_ieee: u64,
         inner_aps_bytes: &[u8],
     ) -> Result<Vec<u8>, HostError> {
-        let mut outer_aps = self.build_tunnel_data_outer_aps(dst_ieee, inner_aps_bytes)?;
-        let res = self.build_encrypted_nwk_data_spinel(router_short, true, &outer_aps);
-        outer_aps.zeroize();
-        res
+        let mut outer_aps = Zeroizing::new([0u8; MAX_PSDU_LEN]);
+        let total_len = self.build_tunnel_data_outer_aps_into(
+            dst_ieee,
+            inner_aps_bytes,
+            outer_aps.as_mut_slice(),
+        )?;
+        self.build_encrypted_nwk_data_spinel(router_short, true, &outer_aps[..total_len])
     }
 
     /// Build a Spinel `IID 1` `StreamRaw` frame carrying an NWK-encrypted APS `Tunnel-Data`
     /// (`0x0E`) command addressed to `router_short`, wrapping the APS-encrypted `Transport-Key`
     /// (Standard Network Key) for `dst_ieee` during a router-mediated join or rejoin.
+    #[cold]
     pub fn build_transport_key_via_router_spinel(
         &mut self,
         router_short: u16,
@@ -159,11 +178,22 @@ impl ZigbeeHost {
             src_ieee: self.config.ext_addr,
         };
         let inner_aps_cnt = self.shaper.alloc_aps_counter();
-        let inner_aps_bytes =
-            build_transport_key_aps(&cmd, inner_aps_cnt, aps_frame_counter, tc_link_key)?;
-        self.wrap_transport_key_via_router_spinel(router_short, dst_ieee, &inner_aps_bytes)
+        let mut inner_aps_buf = Zeroizing::new([0u8; 64]);
+        let inner_len = build_transport_key_aps_into(
+            &cmd,
+            inner_aps_cnt,
+            aps_frame_counter,
+            tc_link_key,
+            inner_aps_buf.as_mut_slice(),
+        )?;
+        self.wrap_transport_key_via_router_spinel(
+            router_short,
+            dst_ieee,
+            &inner_aps_buf[..inner_len],
+        )
     }
 
+    #[cold]
     #[inline(never)]
     pub(in crate::host) fn wrap_transport_key_spinel(
         &mut self,
@@ -204,6 +234,7 @@ impl ZigbeeHost {
 
     /// Build a full Spinel `IID 1` `StreamRaw` frame carrying an APS-encrypted `Transport-Key`
     /// command (encrypted under the Trust Center Link Key, e.g., `ZIGBEE_ALLIANCE_09_KEY`).
+    #[cold]
     pub fn build_transport_key_spinel(
         &mut self,
         dst_short: u16,
@@ -218,8 +249,15 @@ impl ZigbeeHost {
             src_ieee: self.config.ext_addr,
         };
         let aps_cnt = self.shaper.alloc_aps_counter();
-        let aps_bytes = build_transport_key_aps(&cmd, aps_cnt, aps_frame_counter, tc_link_key)?;
-        self.wrap_transport_key_spinel(dst_short, dst_ieee, &aps_bytes)
+        let mut aps_buf = Zeroizing::new([0u8; 64]);
+        let aps_len = build_transport_key_aps_into(
+            &cmd,
+            aps_cnt,
+            aps_frame_counter,
+            tc_link_key,
+            aps_buf.as_mut_slice(),
+        )?;
+        self.wrap_transport_key_spinel(dst_short, dst_ieee, &aps_buf[..aps_len])
     }
 
     #[cold]
@@ -284,23 +322,20 @@ impl ZigbeeHost {
                         // `UpdateDeviceStatus::StandardUnsecuredJoin`, NOT Trust Center Rejoin)
                         // when install-code policy is satisfied, strictly for
                         // `APS_CMD_REQUEST_KEY`.
+                        let ic_key = self.install_code_keys.get(&aps_originator_ieee);
                         let allow_initial_fallback = self
                             .devices
                             .get(&aps_originator_ieee)
-                            .and_then(|r| r.link_key.as_ref())
-                            .is_some()
+                            .is_some_and(|r| r.link_key.is_some())
                             && self
                                 .pending_join_timeouts
                                 .get(&aps_originator_ieee)
                                 .is_some_and(|p| {
                                     now_us < p.deadline_us && p.device_short == src_addr
                                 })
-                            && (!self.join_uses_install_code_key
-                                || self.install_code_keys.contains_key(&aps_originator_ieee));
+                            && (!self.join_uses_install_code_key || ic_key.is_some());
                         let initial_fallback = if allow_initial_fallback {
-                            let res = if let Some(ic_key) =
-                                self.install_code_keys.get(&aps_originator_ieee)
-                            {
+                            let res = if let Some(ic_key) = ic_key {
                                 let ic_cipher = Aes128::new(ic_key);
                                 decrypt_aps_command_payload_with_cipher_into(
                                     nwk_payload,
@@ -572,32 +607,36 @@ impl ZigbeeHost {
                             self.pending_tc_rejoin_fc_reset.remove(&fc_ieee);
                         }
                     }
-                } else if (was_relayed || auth_src_ieee != aps_originator_ieee)
-                    && self
-                        .pending_tc_rejoin_fc_reset
-                        .get(&aps_originator_ieee)
-                        .is_some_and(|entry| {
-                            entry.allow_fc_reset
-                                && now_us.saturating_sub(entry.ts_us)
-                                    <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
-                        })
-                {
+                } else if was_relayed || auth_src_ieee != aps_originator_ieee {
+                    let mut should_reset_nwk_fc = false;
+                    let mut remove_entry = false;
                     if let Some(entry) = self
                         .pending_tc_rejoin_fc_reset
                         .get_mut(&aps_originator_ieee)
                     {
-                        if entry.tc_rejoin_new_short.is_some() {
-                            entry.allow_fc_reset = false;
-                        } else {
-                            self.pending_tc_rejoin_fc_reset.remove(&aps_originator_ieee);
+                        if entry.allow_fc_reset
+                            && now_us.saturating_sub(entry.ts_us)
+                                <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                        {
+                            should_reset_nwk_fc = true;
+                            if entry.tc_rejoin_new_short.is_some() {
+                                entry.allow_fc_reset = false;
+                            } else {
+                                remove_entry = true;
+                            }
                         }
                     }
-                    if let Some(rec) = self.ensure_device_entry_mut(aps_originator_ieee) {
-                        rec.incoming_nwk_fc = 0;
-                        rec.flags &= !DEV_FLAG_HAS_NWK_FC;
-                        self.rx_fc_dirty = true;
+                    if remove_entry {
+                        self.pending_tc_rejoin_fc_reset.remove(&aps_originator_ieee);
                     }
-                    self.prev_nwk_incoming_fc.remove(&aps_originator_ieee);
+                    if should_reset_nwk_fc {
+                        if let Some(rec) = self.ensure_device_entry_mut(aps_originator_ieee) {
+                            rec.incoming_nwk_fc = 0;
+                            rec.flags &= !DEV_FLAG_HAS_NWK_FC;
+                            self.rx_fc_dirty = true;
+                        }
+                        self.prev_nwk_incoming_fc.remove(&aps_originator_ieee);
+                    }
                 }
             }
             if has_custom_link_key && key_source == ApsKeySource::DeviceKey {
@@ -711,6 +750,7 @@ impl ZigbeeHost {
         }
     }
 
+    #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn dispatch_aps_command_payload(
@@ -812,6 +852,7 @@ impl ZigbeeHost {
     /// Build a Spinel `IID 1` `StreamRaw` frame carrying an NWK+APS-encrypted APS `Remove-Device`
     /// (`0x07`) command addressed to `parent_short` requesting removal of `target_ieee`
     /// (`05-3474-23` §4.4.11.3, pp. 465–466; §4.4.1.3 Table 4-7, p. 429).
+    #[cold]
     pub fn build_remove_device_spinel(
         &mut self,
         parent_short: u16,
@@ -822,14 +863,22 @@ impl ZigbeeHost {
         let aps_cnt = self.shaper.alloc_aps_counter();
         let aps_fc = self.alloc_aps_frame_counter()?;
         let mut parent_key = self.device_link_key(parent_ieee);
-        let aps_res =
-            build_remove_device_aps(&cmd, aps_cnt, aps_fc, self.config.ext_addr, &parent_key);
+        let mut aps_buf = Zeroizing::new([0u8; 32]);
+        let aps_res = build_remove_device_aps_into(
+            &cmd,
+            aps_cnt,
+            aps_fc,
+            self.config.ext_addr,
+            &parent_key,
+            aps_buf.as_mut_slice(),
+        );
         parent_key.zeroize();
-        let aps_bytes = aps_res?;
-        self.build_encrypted_nwk_data_spinel(parent_short, true, &aps_bytes)
+        let aps_len = aps_res?;
+        self.build_encrypted_nwk_data_spinel(parent_short, true, &aps_buf[..aps_len])
     }
 
     /// Build and enqueue an APS `Remove-Device` (`0x07`) command to `parent_short`.
+    #[cold]
     pub fn enqueue_remove_device(
         &mut self,
         parent_short: u16,
@@ -845,25 +894,35 @@ impl ZigbeeHost {
     /// Build a Spinel `IID 1` `StreamRaw` frame carrying an NWK-encrypted broadcast (`0xFFFD`)
     /// APS `Switch-Key` (`0x09`) command announcing `key_seq_num` (`05-3474-23` §4.4.11.5 p. 467,
     /// §4.4.1.3 Table 4-7 p. 429, §4.7.3.12.5 p. 523).
+    #[cold]
     pub fn build_switch_key_broadcast_spinel(
         &mut self,
         key_seq_num: u8,
     ) -> Result<Vec<u8>, HostError> {
         let aps_cnt = self.shaper.alloc_aps_counter();
-        let aps_bytes = build_switch_key_aps(&SwitchKeyCommand { key_seq_num }, aps_cnt, true);
-        let bcast = BroadcastTx {
-            dst_addr: NWK_BROADCAST_RX_ON_IDLE,
-            is_nwk_command: false,
-            radius: 30,
-            payload: aps_bytes,
-        };
+        let mut aps_buf = [0u8; 4];
+        let aps_len = build_switch_key_aps_into(
+            &SwitchKeyCommand { key_seq_num },
+            aps_cnt,
+            true,
+            &mut aps_buf,
+        );
         let mut out = [0u8; MAX_PSDU_LEN + 8];
-        let len = self.build_broadcast_spinel_into(&bcast, 0, false, &mut out)?;
+        let len = self.build_broadcast_parts_spinel_into(
+            NWK_BROADCAST_RX_ON_IDLE,
+            30,
+            false,
+            &aps_buf[..aps_len],
+            0,
+            false,
+            &mut out,
+        )?;
         Ok(out[..len].to_vec())
     }
 
     /// Enqueue a rate-limited broadcast (`0xFFFD`) APS `Switch-Key` (`0x09`) command through
     /// the StormShaper broadcast queue.
+    #[cold]
     pub fn enqueue_switch_key_broadcast(&mut self, key_seq_num: u8) -> bool {
         let aps_cnt = self.shaper.alloc_aps_counter();
         let aps_bytes = build_switch_key_aps(&SwitchKeyCommand { key_seq_num }, aps_cnt, true);
@@ -877,6 +936,7 @@ impl ZigbeeHost {
     ///    during the transition window (never used for outbound frames).
     /// 3. Activates `new_key` / `new_key_seq_num`, resets outgoing `nwk_frame_counter = 1`, and
     ///    resets per-device `incoming_nwk_fc = 0` for the new key space.
+    #[cold]
     pub fn rotate_network_key(
         &mut self,
         mut new_key: [u8; 16],
@@ -921,6 +981,7 @@ impl ZigbeeHost {
 
     /// Explicitly stage a previous network key for incoming NWK decryption fallback during
     /// key rotation (`05-3474-23` §4.7.3.12.6, p. 523).
+    #[cold]
     pub fn set_previous_network_key(&mut self, prev_key_seq_num: u8, mut prev_key: [u8; 16]) {
         let prev_key_z = Zeroizing::new(prev_key);
         prev_key.zeroize();
@@ -935,6 +996,7 @@ impl ZigbeeHost {
     }
 
     /// Clear and zeroize the previous network key fallback once the rotation transition window ends.
+    #[cold]
     pub fn clear_previous_network_key(&mut self) {
         self.prev_network_key = None;
         self.prev_nwk_incoming_fc.clear();

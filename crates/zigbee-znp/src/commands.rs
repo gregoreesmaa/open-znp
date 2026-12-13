@@ -598,10 +598,12 @@ impl SysOsalNvReadReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(3);
-        out.extend_from_slice(&self.id.to_le_bytes());
-        out.push(self.offset);
-        MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_READ, out)
+        let [id0, id1] = self.id.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Sys,
+            sys_cmd::OSAL_NV_READ,
+            vec![id0, id1, self.offset],
+        )
     }
 }
 
@@ -677,10 +679,13 @@ impl SysOsalNvDeleteReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(4);
-        out.extend_from_slice(&self.id.to_le_bytes());
-        out.extend_from_slice(&self.item_len.to_le_bytes());
-        MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_DELETE, out)
+        let [id0, id1] = self.id.to_le_bytes();
+        let [len0, len1] = self.item_len.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Sys,
+            sys_cmd::OSAL_NV_DELETE,
+            vec![id0, id1, len0, len1],
+        )
     }
 }
 
@@ -722,10 +727,13 @@ impl SysOsalNvReadExtReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(4);
-        out.extend_from_slice(&self.id.to_le_bytes());
-        out.extend_from_slice(&self.offset.to_le_bytes());
-        MtFrame::sreq(MtSubsys::Sys, sys_cmd::OSAL_NV_READ_EXT, out)
+        let [id0, id1] = self.id.to_le_bytes();
+        let [off0, off1] = self.offset.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Sys,
+            sys_cmd::OSAL_NV_READ_EXT,
+            vec![id0, id1, off0, off1],
+        )
     }
 }
 
@@ -829,12 +837,12 @@ impl SysNvCreateReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(9);
-        out.push(self.sys_id);
-        out.extend_from_slice(&self.item_id.to_le_bytes());
-        out.extend_from_slice(&self.sub_id.to_le_bytes());
-        out.extend_from_slice(&self.length.to_le_bytes());
-        MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_CREATE, out)
+        let mut out = [0u8; 9];
+        out[0] = self.sys_id;
+        out[1..3].copy_from_slice(&self.item_id.to_le_bytes());
+        out[3..5].copy_from_slice(&self.sub_id.to_le_bytes());
+        out[5..9].copy_from_slice(&self.length.to_le_bytes());
+        MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_CREATE, out.to_vec())
     }
 }
 
@@ -857,11 +865,9 @@ impl SysNvKeyReq {
     }
 
     pub fn to_frame(&self, cmd1: u8) -> MtFrame {
-        let mut out = Vec::with_capacity(5);
-        out.push(self.sys_id);
-        out.extend_from_slice(&self.item_id.to_le_bytes());
-        out.extend_from_slice(&self.sub_id.to_le_bytes());
-        MtFrame::sreq(MtSubsys::Sys, cmd1, out)
+        let [id0, id1] = self.item_id.to_le_bytes();
+        let [sub0, sub1] = self.sub_id.to_le_bytes();
+        MtFrame::sreq(MtSubsys::Sys, cmd1, vec![self.sys_id, id0, id1, sub0, sub1])
     }
 }
 
@@ -888,13 +894,13 @@ impl SysNvReadReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(8);
-        out.push(self.sys_id);
-        out.extend_from_slice(&self.item_id.to_le_bytes());
-        out.extend_from_slice(&self.sub_id.to_le_bytes());
-        out.extend_from_slice(&self.offset.to_le_bytes());
-        out.push(self.len);
-        MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_READ, out)
+        let mut out = [0u8; 8];
+        out[0] = self.sys_id;
+        out[1..3].copy_from_slice(&self.item_id.to_le_bytes());
+        out[3..5].copy_from_slice(&self.sub_id.to_le_bytes());
+        out[5..7].copy_from_slice(&self.offset.to_le_bytes());
+        out[7] = self.len;
+        MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_READ, out.to_vec())
     }
 }
 
@@ -1354,9 +1360,10 @@ impl<'a> AfDataRequestSrcRtgRef<'a> {
         if usize::from(relay_count) > Self::MAX_RELAYS {
             return Err(CodecError::InvalidLength);
         }
+        let relay_bytes = r.read_bytes(usize::from(relay_count) * 2)?;
         let mut relay_list = [0u16; Self::MAX_RELAYS];
-        for slot in relay_list.iter_mut().take(usize::from(relay_count)) {
-            *slot = r.read_u16()?;
+        for (slot, &chunk) in relay_list.iter_mut().zip(relay_bytes.as_chunks::<2>().0) {
+            *slot = u16::from_le_bytes(chunk);
         }
         let len = usize::from(r.read_u8()?);
         let data = r.read_bytes(len)?;
@@ -1962,10 +1969,12 @@ impl ZdoExtFindGroupReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(3);
-        out.push(self.endpoint);
-        out.extend_from_slice(&self.group_id.to_le_bytes());
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_FIND_GROUP, out)
+        let [g0, g1] = self.group_id.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_FIND_GROUP,
+            vec![self.endpoint, g0, g1],
+        )
     }
 }
 
@@ -2052,10 +2061,12 @@ impl ZdoExtRemoveGroupReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(3);
-        out.push(self.endpoint);
-        out.extend_from_slice(&self.group_id.to_le_bytes());
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_REMOVE_GROUP, out)
+        let [g0, g1] = self.group_id.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_REMOVE_GROUP,
+            vec![self.endpoint, g0, g1],
+        )
     }
 }
 
@@ -2214,12 +2225,12 @@ impl ZdoMgmtPermitJoinReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(5);
-        out.push(self.addr_mode);
-        out.extend_from_slice(&self.dst_addr.to_le_bytes());
-        out.push(self.duration);
-        out.push(self.tc_significance);
-        MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::MGMT_PERMIT_JOIN_REQ, out)
+        let [d0, d1] = self.dst_addr.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::MGMT_PERMIT_JOIN_REQ,
+            vec![self.addr_mode, d0, d1, self.duration, self.tc_significance],
+        )
     }
 }
 
@@ -2240,10 +2251,12 @@ impl ZdoMgmtPermitJoinRsp {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(3);
-        out.extend_from_slice(&self.src_addr.to_le_bytes());
-        out.push(self.status);
-        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::MGMT_PERMIT_JOIN_RSP, out)
+        let [s0, s1] = self.src_addr.to_le_bytes();
+        MtFrame::areq(
+            MtSubsys::Zdo,
+            zdo_cmd::MGMT_PERMIT_JOIN_RSP,
+            vec![s0, s1, self.status],
+        )
     }
 }
 
@@ -2268,12 +2281,12 @@ impl ZdoEndDeviceAnnceInd {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(13);
-        out.extend_from_slice(&self.src_addr.to_le_bytes());
-        out.extend_from_slice(&self.nwk_addr.to_le_bytes());
-        out.extend_from_slice(&self.ieee_addr);
-        out.push(self.capabilities);
-        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::END_DEVICE_ANNCE_IND, out)
+        let mut out = [0u8; 13];
+        out[0..2].copy_from_slice(&self.src_addr.to_le_bytes());
+        out[2..4].copy_from_slice(&self.nwk_addr.to_le_bytes());
+        out[4..12].copy_from_slice(&self.ieee_addr);
+        out[12] = self.capabilities;
+        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::END_DEVICE_ANNCE_IND, out.to_vec())
     }
 }
 
@@ -2337,13 +2350,13 @@ impl ZdoLeaveInd {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(13);
-        out.extend_from_slice(&self.src_addr.to_le_bytes());
-        out.extend_from_slice(&self.ext_addr);
-        out.push(self.request);
-        out.push(self.remove);
-        out.push(self.rejoin);
-        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::LEAVE_IND, out)
+        let mut out = [0u8; 13];
+        out[0..2].copy_from_slice(&self.src_addr.to_le_bytes());
+        out[2..10].copy_from_slice(&self.ext_addr);
+        out[10] = self.request;
+        out[11] = self.remove;
+        out[12] = self.rejoin;
+        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::LEAVE_IND, out.to_vec())
     }
 }
 
@@ -2366,11 +2379,11 @@ impl ZdoTcDevInd {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(12);
-        out.extend_from_slice(&self.src_nwk_addr.to_le_bytes());
-        out.extend_from_slice(&self.ext_addr);
-        out.extend_from_slice(&self.parent_addr.to_le_bytes());
-        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::TC_DEV_IND, out)
+        let mut out = [0u8; 12];
+        out[0..2].copy_from_slice(&self.src_nwk_addr.to_le_bytes());
+        out[2..10].copy_from_slice(&self.ext_addr);
+        out[10..12].copy_from_slice(&self.parent_addr.to_le_bytes());
+        MtFrame::areq(MtSubsys::Zdo, zdo_cmd::TC_DEV_IND, out.to_vec())
     }
 }
 
@@ -2532,11 +2545,8 @@ impl UtilGetNvInfoRsp {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        MtFrame::srsp(
-            MtSubsys::Util,
-            util_cmd::GET_NV_INFO,
-            self.to_payload().to_vec(),
-        )
+        let payload = zeroize::Zeroizing::new(self.to_payload());
+        MtFrame::srsp(MtSubsys::Util, util_cmd::GET_NV_INFO, payload.to_vec())
     }
 }
 
@@ -2735,10 +2745,12 @@ impl AppCnfBdbSetChannelReq {
     }
 
     pub fn to_frame(&self) -> MtFrame {
-        let mut out = Vec::with_capacity(5);
-        out.push(u8::from(self.is_primary));
-        out.extend_from_slice(&self.channel_mask.to_le_bytes());
-        MtFrame::sreq(MtSubsys::AppCnf, app_cnf_cmd::BDB_SET_CHANNEL, out)
+        let [m0, m1, m2, m3] = self.channel_mask.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::AppCnf,
+            app_cnf_cmd::BDB_SET_CHANNEL,
+            vec![u8::from(self.is_primary), m0, m1, m2, m3],
+        )
     }
 }
 

@@ -41,6 +41,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     // Internal Spinel, Persistence & ZNP helpers
     // -----------------------------------------------------------------------
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn save_snapshot_ota(&mut self, now_us: u64) {
         if self.last_saved_snapshot_hash.is_some()
             && now_us.saturating_sub(self.last_snapshot_save_us) < OTA_SNAPSHOT_COOLDOWN_US
@@ -51,6 +53,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.save_snapshot_now(now_us);
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn save_snapshot_now(&mut self, now_us: u64) {
         if self.snapshot_write_blocked {
             return;
@@ -136,6 +140,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn read_persisted_fcs(&self) -> (u32, u32, bool) {
         let nv = self.server.nv();
         let (fc_nwk, fc_aps, host_fc_err) =
@@ -209,6 +215,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         )
     }
 
+    #[cold]
+    #[inline(never)]
     #[must_use]
     pub(super) fn persist_host_fc_now(&mut self, mirror_sec_material: bool, now_us: u64) -> bool {
         if self.fc_fail_until_us.is_some_and(|until| now_us < until) {
@@ -362,6 +370,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[inline]
     pub(super) fn check_or_retry_fc_persist_blocked(&mut self, now_us: u64) -> bool {
         if self.fc_exceeds_safety_jump() {
             let _ = self.persist_host_fc_now(true, now_us);
@@ -394,14 +403,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
 fn fxhash64(bytes: &[u8]) -> u64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut hash: u64 = 0;
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let word = u64::from_le_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
         hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
     }
-    for &b in chunks.remainder() {
+    for &b in rem {
         hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
     }
     hash

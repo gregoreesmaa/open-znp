@@ -878,7 +878,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         for (&group_id, members) in &self.group_members {
             if !members.is_empty() && !self.non_ep1_group_members.contains_key(&group_id) {
-                host.register_group(group_id, members.clone());
+                host.register_group(group_id, members.iter().copied());
             }
         }
 
@@ -945,6 +945,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn read_backup_max_aps_fc(&self) -> (u32, bool) {
         let mut backup_max_aps_fc: u32 = 0;
         let mut io_err = false;

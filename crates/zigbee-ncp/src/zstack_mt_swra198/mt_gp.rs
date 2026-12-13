@@ -129,6 +129,8 @@ fn has_individual_gp_key_entry(
     })
 }
 
+#[cold]
+#[inline(never)]
 fn clear_gp_keys_for_shared_nwk_reconfig(
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,
@@ -184,6 +186,8 @@ fn clear_gp_keys_for_shared_nwk_reconfig(
 /// Shared GP key upsert + replay-counter seeding helper called by both `handle_mt_gp_sec_rsp`
 /// and `sniff_zcl_gp_pairing` (LL6-2). Returns `true` if `gp_keys` or `gp_replay` was mutated,
 /// and purges matching entries from `gp_unverified_dedup` when mutated.
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn upsert_gp_key_and_seed_replay(
     gp_keys: &mut Vec<GpKeyEntry>,
@@ -813,6 +817,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 /// Sniff outbound ZCL Green Power `GP Pairing` (`cmd 0x01`, ZGP 14-0563 §A.3.3.5.2 Table 31)
 /// on EP 242 / cluster `0x0021` to keep `gp_keys` synchronized with the Z2M/ZHA GP sink.
 /// Returns `true` if `gp_keys` was mutated.
+#[cold]
+#[inline(never)]
 pub(crate) fn sniff_zcl_gp_pairing(
     gp_keys: &mut Vec<GpKeyEntry>,
     gp_replay: &mut Option<Box<GpReplayTable>>,
@@ -978,6 +984,8 @@ pub(crate) fn sniff_zcl_gp_pairing(
 /// Sniff ZCL Green Power `GP Proxy Commissioning Mode` (`cmd 0x02`, `14-0563-19` §A.3.3.5.3
 /// Figures 55–57, p. 136–137; §A.3.6.3.2 `gppCommissioningWindow` default = 180 s, p. 197)
 /// on EP 242 / cluster `0x0021` to gate `GP_COMMISSIONING_NOTIFICATION` (`0x04`) forwarding.
+#[cold]
+#[inline(never)]
 pub(crate) fn sniff_zcl_gp_commissioning_mode(
     gp_commissioning_until_us: &mut Option<u64>,
     gp_commissioning_exit_on_pairing: &mut bool,

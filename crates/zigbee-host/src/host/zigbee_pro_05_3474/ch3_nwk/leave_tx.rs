@@ -143,6 +143,26 @@ impl ZigbeeHost {
         )
     }
 
+    pub(in crate::host) fn build_encrypted_nwk_data_spinel_with_relays_into(
+        &mut self,
+        nwk_dst: u16,
+        is_unicast: bool,
+        relay_override: Option<&[u16]>,
+        aps_payload: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, HostError> {
+        self.build_encrypted_nwk_data_spinel_with_ieee_inner(
+            nwk_dst,
+            None,
+            None,
+            is_unicast,
+            false,
+            relay_override,
+            aps_payload,
+            out,
+        )
+    }
+
     pub(in crate::host) fn build_encrypted_nwk_data_spinel_with_relays(
         &mut self,
         nwk_dst: u16,
@@ -151,12 +171,9 @@ impl ZigbeeHost {
         aps_payload: &[u8],
     ) -> Result<Vec<u8>, HostError> {
         let mut buf = [0u8; 3 + MAX_PSDU_LEN];
-        let len = self.build_encrypted_nwk_data_spinel_with_ieee_inner(
+        let len = self.build_encrypted_nwk_data_spinel_with_relays_into(
             nwk_dst,
-            None,
-            None,
             is_unicast,
-            false,
             relay_override,
             aps_payload,
             &mut buf,

@@ -1015,17 +1015,15 @@ impl ZigbeeHost {
                                         // under the conflicting short address before enqueueing
                                         // the unsolicited Rejoin Response (0x07).
                                         if self.remove_indirect_tx_entry(child_ieee) {
-                                            let rm_short = self.encode_spinel_remove(
+                                            self.push_spinel_remove_immediate(
                                                 ieee802154_core::spinel::SpinelProp::MacSrcMatchShortEntries,
                                                 &target_addr.to_le_bytes(),
                                             );
-                                            self.push_immediate_tx(rm_short);
                                             if !was_sleepy {
-                                                let rm_ext = self.encode_spinel_remove(
+                                                self.push_spinel_remove_immediate(
                                                     ieee802154_core::spinel::SpinelProp::MacSrcMatchExtEntries,
                                                     &child_ieee.to_be_bytes(),
                                                 );
-                                                self.push_immediate_tx(rm_ext);
                                                 self.push_remove_rejoin_poll_aliases_immediate(
                                                     child_ieee,
                                                 );
@@ -1075,37 +1073,40 @@ impl ZigbeeHost {
                 .ieee_to_short(auth_src_ieee)
                 .is_none_or(|s| s == src_addr)
         {
-            if self.neighbors.get(src_addr).is_none() {
+            if let Some(nb) = self.neighbors.get_mut(src_addr) {
+                nb.age = 0;
+                nb.last_seen_us = now_us;
+                if let Some(l) = rx_lqi {
+                    nb.incoming_cost = incoming_cost;
+                    nb.lqi = l;
+                }
+                if let Some(entry) = coord_entry {
+                    nb.outgoing_cost = entry.incoming_cost;
+                } else if first_frame {
+                    nb.outgoing_cost = 0;
+                }
+            } else {
                 self.upsert_neighbor(NeighborEntry {
                     short_addr: src_addr,
                     ext_addr: self.short_to_ieee.get(&src_addr).copied(),
                     device_type: DeviceType::Router,
                     incoming_cost,
-                    outgoing_cost: 0,
+                    outgoing_cost: coord_entry.map_or(0, |e| e.incoming_cost),
                     age: 0,
                     lqi,
                     last_seen_us: now_us,
                 });
-            } else {
-                self.neighbors.touch_with_lqi(
-                    src_addr,
-                    now_us,
-                    rx_lqi.map(|l| (lqi_to_link_cost(l), l)),
-                );
             }
             if let Some(entry) = coord_entry {
                 // Per Zigbee PRO §3.4.8, the neighbor's reported
                 // incoming_cost for the coordinator is our outgoing_cost
                 // to that neighbor. Ignore entries for third-party routers.
-                self.neighbors
-                    .set_outgoing_cost(src_addr, entry.incoming_cost);
                 self.neighbor_link_costs
                     .insert(src_addr, (entry.incoming_cost, entry.outgoing_cost));
                 if entry.outgoing_cost > 0 {
                     self.mark_sent_ext_nonce_short(src_addr);
                 }
             } else if first_frame {
-                self.neighbors.set_outgoing_cost(src_addr, 0);
                 if let Some(costs) = self.neighbor_link_costs.get_mut(&src_addr) {
                     costs.0 = 0;
                     costs.1 = 0;

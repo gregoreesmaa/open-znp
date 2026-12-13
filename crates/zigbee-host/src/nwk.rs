@@ -1136,36 +1136,42 @@ impl NeighborTable {
     /// is worst, then oldest `last_seen_us`) and returns its `short_addr`. Never evicts
     /// [`DeviceType::EndDevice`] children.
     pub fn upsert(&mut self, entry: NeighborEntry) -> Option<u16> {
+        if self.entries.len() < MAX_NEIGHBORS {
+            self.entries.insert(entry.short_addr, entry);
+            return None;
+        }
+        self.upsert_at_cap(entry)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn upsert_at_cap(&mut self, entry: NeighborEntry) -> Option<u16> {
         if let Some(existing) = self.entries.get_mut(&entry.short_addr) {
             *existing = entry;
             return None;
         }
-        let mut evicted = None;
-        if self.entries.len() >= MAX_NEIGHBORS {
-            let victim = self
-                .entries
-                .values()
-                .filter(|e| e.device_type != DeviceType::EndDevice)
-                .max_by_key(|e| {
-                    let cost_rank = if e.incoming_cost == 0 {
-                        8
-                    } else {
-                        e.incoming_cost
-                    };
-                    (
-                        e.age,
-                        cost_rank,
-                        core::cmp::Reverse(e.last_seen_us),
-                        core::cmp::Reverse(e.short_addr),
-                    )
-                })
-                .map(|e| e.short_addr);
-            let victim_short = victim?;
-            self.entries.remove(&victim_short);
-            evicted = Some(victim_short);
-        }
+        let victim = self
+            .entries
+            .values()
+            .filter(|e| e.device_type != DeviceType::EndDevice)
+            .max_by_key(|e| {
+                let cost_rank = if e.incoming_cost == 0 {
+                    8
+                } else {
+                    e.incoming_cost
+                };
+                (
+                    e.age,
+                    cost_rank,
+                    core::cmp::Reverse(e.last_seen_us),
+                    core::cmp::Reverse(e.short_addr),
+                )
+            })
+            .map(|e| e.short_addr);
+        let victim_short = victim?;
+        self.entries.remove(&victim_short);
         self.entries.insert(entry.short_addr, entry);
-        evicted
+        Some(victim_short)
     }
 
     pub fn get(&self, short_addr: u16) -> Option<&NeighborEntry> {
@@ -1518,14 +1524,7 @@ impl SourceRouteCache {
             return;
         }
         if self.routes.len() >= MAX_SOURCE_ROUTE_DESTS && !self.routes.contains_key(&dst_addr) {
-            if let Some(oldest_dst) = self
-                .routes
-                .iter()
-                .min_by_key(|(_, list)| list.first().map_or(0, |e| e.updated_us))
-                .map(|(&dst, _)| dst)
-            {
-                self.routes.remove(&oldest_dst);
-            }
+            self.evict_oldest_dest();
         }
         let list = self
             .routes
@@ -1629,17 +1628,32 @@ impl SourceRouteCache {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn evict_oldest_dest(&mut self) {
+        if let Some(oldest_dst) = self
+            .routes
+            .iter()
+            .min_by_key(|(_, list)| list.first().map_or(0, |e| e.updated_us))
+            .map(|(&dst, _)| dst)
+        {
+            self.routes.remove(&oldest_dst);
+        }
+    }
+
     /// Remove the failed primary route for `dst_addr` and promote the next backup route if one
     /// exists. Returns `true` if a backup route was promoted, `false` if no routes remain.
     pub fn failover(&mut self, dst_addr: u16) -> bool {
-        let Some(list) = self.routes.get_mut(&dst_addr) else {
+        let alloc::collections::btree_map::Entry::Occupied(mut occ) = self.routes.entry(dst_addr)
+        else {
             return false;
         };
+        let list = occ.get_mut();
         if !list.is_empty() {
             list.remove(0);
         }
         if list.is_empty() {
-            self.routes.remove(&dst_addr);
+            occ.remove();
             false
         } else {
             true
@@ -1650,15 +1664,17 @@ impl SourceRouteCache {
     /// backup entries (for non-symmetric-neighbor destinations), and promote the next non-empty
     /// backup route if one exists. Returns `true` iff a non-empty backup route remains.
     pub fn failover_non_empty(&mut self, dst_addr: u16) -> bool {
-        let Some(list) = self.routes.get_mut(&dst_addr) else {
+        let alloc::collections::btree_map::Entry::Occupied(mut occ) = self.routes.entry(dst_addr)
+        else {
             return false;
         };
+        let list = occ.get_mut();
         if !list.is_empty() {
             list.remove(0);
         }
         list.retain(|e| !e.relays.is_empty());
         if list.is_empty() {
-            self.routes.remove(&dst_addr);
+            occ.remove();
             false
         } else {
             true
@@ -1702,9 +1718,11 @@ impl SourceRouteCache {
     /// immediately when `drop_sole_now` is true (e.g., dead/asymmetric first hop) or after a
     /// second consecutive failover strike so dead routes are not pounded for 30 minutes (LL11-1).
     pub fn failover_or_drop_dead_sole(&mut self, dst_addr: u16, drop_sole_now: bool) -> bool {
-        let Some(list) = self.routes.get_mut(&dst_addr) else {
+        let alloc::collections::btree_map::Entry::Occupied(mut occ) = self.routes.entry(dst_addr)
+        else {
             return false;
         };
+        let list = occ.get_mut();
         if list.len() > 1 {
             list.remove(0);
             // NN4-4: Strip empty (`relays.is_empty()`) backup entries when failing over for a
@@ -1713,13 +1731,13 @@ impl SourceRouteCache {
             if !list.is_empty() {
                 return true;
             }
-            self.routes.remove(&dst_addr);
+            occ.remove();
             return false;
         }
         if let Some(sole) = list.first_mut() {
             sole.failover_strikes = sole.failover_strikes.saturating_add(1);
             if drop_sole_now || sole.failover_strikes >= 4 {
-                self.routes.remove(&dst_addr);
+                occ.remove();
             }
         }
         false

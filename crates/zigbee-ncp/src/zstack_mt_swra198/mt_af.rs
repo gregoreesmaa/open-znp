@@ -60,6 +60,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Emit an `AF_INCOMING_MSG_EXT` (`SWRA198` §3.2.2.9) AREQ frame for an incoming
     /// Inter-PAN / Touchlink frame (`13-0402-13` §8.7–8.8).
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_af_interpan_incoming(
         &mut self,
@@ -122,6 +124,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     /// Execute a deferred `AF_INTER_PAN_CTL` (`SWRA198` §3.2.1.6) channel control command.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn handle_interpan_ctl(
         &mut self,
         action: zigbee_znp::InterPanCtlAction,
@@ -162,7 +166,7 @@ pub(crate) fn handle_send_af_data(
     gp_commissioning_exit_on_pairing: &mut bool,
     spinel_tx: &mut FrameQueue,
     evicted_confirms: &mut Vec<(u8, u8, u8)>,
-    pending_spinel_tx: &mut Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
     interpan_channel: Option<u8>,
@@ -186,71 +190,17 @@ pub(crate) fn handle_send_af_data(
     let is_interpan =
         req.dst_endpoint == 0xFE || (req.dst_pan_id != 0 && req.dst_pan_id != host.config().pan_id);
     if is_interpan {
-        let dst_pan_id = if req.dst_pan_id == 0 {
-            MAC_BROADCAST_ADDR
-        } else {
-            req.dst_pan_id
-        };
-        let profile_id = if req.cluster_id == CLUSTER_TOUCHLINK {
-            PROFILE_ZLL
-        } else {
-            registered_profile_id.unwrap_or(PROFILE_HA)
-        };
-        // Gate 1-1: Fail fast with BufferFull when all 15 tracked Spinel TIDs are in flight
-        // so Inter-PAN TX never wraps or evicts an in-flight intra-PAN TID.
-        if use_ot_stream_raw_meta && pending_spinel_tx.len() >= 15 {
-            return (ZnpStatus::BufferFull.as_u8(), false, None, false);
-        }
-        let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
-        let (interpan_mode, interpan_addr) = if req.dst_addr_mode == 0x0F {
-            (0x02, [0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
-        } else {
-            (req.dst_addr_mode, req.dst_addr)
-        };
-        let (status, confirm_deferred) = match host.build_interpan_spinel_into(
-            dst_pan_id,
-            interpan_mode,
-            interpan_addr,
-            req.cluster_id,
-            profile_id,
-            req.data,
-            &mut spinel_buf,
-        ) {
-            Ok(len) => {
-                let occupied = occupied_tid_mask(pending_spinel_tx);
-                let tid = push_spinel_tx_with_channel_into(
-                    spinel_tx,
-                    use_ot_stream_raw_meta,
-                    interpan_channel.unwrap_or(host.config().channel),
-                    occupied,
-                    true,
-                    &spinel_buf[..len],
-                );
-                let deferred = if use_ot_stream_raw_meta {
-                    if let Some(tid) = tid {
-                        // MM7-2: `unicast_dst = None` for Inter-PAN TX so foreign-PAN
-                        // Touchlink NO_ACK never touches own-PAN routing.
-                        let _ = record_pending_spinel_tx_into(
-                            pending_spinel_tx,
-                            evicted_confirms,
-                            tid,
-                            PendingSpinelTxConfirm {
-                                af_confirm: Some((req.src_endpoint, req.trans_id)),
-                                unicast_dst: None,
-                                enqueued_at_us: now_us,
-                            },
-                        );
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                (ZnpStatus::Success.as_u8(), deferred)
-            }
-            Err(_) => (ZnpStatus::BufferFull.as_u8(), false),
-        };
+        let (status, confirm_deferred) = handle_send_af_interpan(
+            host,
+            spinel_tx,
+            evicted_confirms,
+            pending_spinel_tx,
+            use_ot_stream_raw_meta,
+            interpan_channel,
+            registered_profile_id,
+            req,
+            now_us,
+        );
         return (status, false, None, confirm_deferred);
     }
 
@@ -317,8 +267,8 @@ pub(crate) fn handle_send_af_data(
                 Err(status) => return (status, false, None, false),
             }
         }
-        // Broadcast
-        0x0F => {
+        // Broadcast (mode 0x0F, or mode 0x02 with broadcast short addr >= 0xFFF8)
+        0x0F | 0x02 if req.dst_addr_mode == 0x0F || dst_short >= 0xFFF8 => {
             let nwk_dst = if dst_short >= 0xFFF8 {
                 dst_short
             } else {
@@ -359,44 +309,9 @@ pub(crate) fn handle_send_af_data(
                 Err(status) => return (status, false, None, false),
             }
         }
-        // Short unicast (or broadcast if dst_short >= 0xFFF8) or IEEE unicast (0x03)
+        // Short unicast (0x02 with dst_short < 0xFFF8) or IEEE unicast (0x03)
         0x02 | 0x03 => {
-            if dst_short >= 0xFFF8 && req.dst_addr_mode == 0x02 {
-                let aps_counter = host.alloc_aps_counter();
-                let aps = ApsHeader {
-                    frame_type: ApsFrameType::Data,
-                    delivery_mode: ApsDeliveryMode::Broadcast,
-                    ack_format: false,
-                    security: false,
-                    ack_request: false,
-                    extended_header: false,
-                    dst_endpoint: Some(req.dst_endpoint),
-                    group_id: None,
-                    cluster_id: Some(req.cluster_id),
-                    profile_id: Some(profile_id),
-                    src_endpoint: Some(effective_src_ep),
-                    aps_counter,
-                    ext_hdr: None,
-                };
-                match enqueue_af_broadcast_or_groupcast(
-                    host,
-                    dst_short,
-                    aps,
-                    aps_counter,
-                    req,
-                    spinel_tx,
-                    evicted_confirms,
-                    pending_spinel_tx,
-                    pending_non_ack_af_confirms,
-                    use_ot_stream_raw_meta,
-                    interpan_active,
-                    &mut confirm_deferred,
-                    now_us,
-                ) {
-                    Ok(ok) => ok,
-                    Err(status) => return (status, false, None, false),
-                }
-            } else {
+            {
                 let skip_routing = (req.options & AF_OPT_SKIP_ROUTING) != 0;
                 // Seed any caller-provided source route (AF_DATA_REQUEST_SRC_RTG) into
                 // ZigbeeHost's source route cache and fall through into StormShaper so
@@ -638,6 +553,17 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
         emit_for_ep(dst_endpoint);
         return;
     }
+    emit_af_groupcast_incoming_into(server, group_id, cluster_id, emit_for_ep);
+}
+
+#[cold]
+#[inline(never)]
+fn emit_af_groupcast_incoming_into<N: NvStore>(
+    server: &ZnpServer<N>,
+    group_id: u16,
+    cluster_id: u16,
+    mut emit_for_ep: impl FnMut(u8),
+) {
     let mut target_eps = [0u8; 64];
     let mut target_eps_len = 0usize;
     for &(ep, gid, _) in server.groups() {
@@ -662,6 +588,87 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
     }
 }
 
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn handle_send_af_interpan(
+    host: &mut ZigbeeHost,
+    spinel_tx: &mut FrameQueue,
+    evicted_confirms: &mut Vec<(u8, u8, u8)>,
+    pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
+    use_ot_stream_raw_meta: bool,
+    interpan_channel: Option<u8>,
+    registered_profile_id: Option<u16>,
+    req: AfSendRequestRef<'_>,
+    now_us: u64,
+) -> (u8, bool) {
+    let dst_pan_id = if req.dst_pan_id == 0 {
+        MAC_BROADCAST_ADDR
+    } else {
+        req.dst_pan_id
+    };
+    let profile_id = if req.cluster_id == CLUSTER_TOUCHLINK {
+        PROFILE_ZLL
+    } else {
+        registered_profile_id.unwrap_or(PROFILE_HA)
+    };
+    // Gate 1-1: Fail fast with BufferFull when all 15 tracked Spinel TIDs are in flight
+    // so Inter-PAN TX never wraps or evicts an in-flight intra-PAN TID.
+    if use_ot_stream_raw_meta && pending_spinel_tx.len() >= 15 {
+        return (ZnpStatus::BufferFull.as_u8(), false);
+    }
+    let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
+    let (interpan_mode, interpan_addr) = if req.dst_addr_mode == 0x0F {
+        (0x02, [0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
+    } else {
+        (req.dst_addr_mode, req.dst_addr)
+    };
+    match host.build_interpan_spinel_into(
+        dst_pan_id,
+        interpan_mode,
+        interpan_addr,
+        req.cluster_id,
+        profile_id,
+        req.data,
+        &mut spinel_buf,
+    ) {
+        Ok(len) => {
+            let occupied = occupied_tid_mask(pending_spinel_tx);
+            let tid = push_spinel_tx_with_channel_into(
+                spinel_tx,
+                use_ot_stream_raw_meta,
+                interpan_channel.unwrap_or(host.config().channel),
+                occupied,
+                true,
+                &spinel_buf[..len],
+            );
+            let deferred = if use_ot_stream_raw_meta {
+                if let Some(tid) = tid {
+                    // MM7-2: `unicast_dst = None` for Inter-PAN TX so foreign-PAN
+                    // Touchlink NO_ACK never touches own-PAN routing.
+                    let _ = record_pending_spinel_tx_into(
+                        pending_spinel_tx,
+                        evicted_confirms,
+                        PendingSpinelTxConfirm {
+                            enqueued_at_us: now_us,
+                            unicast_dst: None,
+                            af_confirm: Some((req.src_endpoint, req.trans_id)),
+                            tid,
+                        },
+                    );
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            (ZnpStatus::Success.as_u8(), deferred)
+        }
+        Err(_) => (ZnpStatus::BufferFull.as_u8(), false),
+    }
+}
+
 /// Shared APS broadcast / groupcast encoder and `StormShaper` enqueue helper for
 /// `AF_DATA_REQUEST*` modes `0x01`, `0x0F`, and `0x02` (`dst_short >= 0xFFF8`).
 #[allow(clippy::too_many_arguments)]
@@ -673,23 +680,25 @@ fn enqueue_af_broadcast_or_groupcast(
     req: AfSendRequestRef<'_>,
     spinel_tx: &mut FrameQueue,
     evicted_confirms: &mut Vec<(u8, u8, u8)>,
-    pending_spinel_tx: &mut Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
     interpan_active: bool,
     confirm_deferred: &mut bool,
     now_us: u64,
 ) -> Result<bool, u8> {
-    let mut aps_buf = [0u8; MAX_PSDU_LEN];
-    let Ok(hdr_len) = aps.try_encode_into(&mut aps_buf) else {
+    let mut hdr_buf = [0u8; 16];
+    let Ok(hdr_len) = aps.try_encode_into(&mut hdr_buf) else {
         return Err(ZnpStatus::InvalidParam.as_u8());
     };
     let total = hdr_len + req.data.len();
     if total > MAX_PSDU_LEN - 37 {
         return Err(ZnpStatus::InvalidParam.as_u8());
     }
-    aps_buf[hdr_len..total].copy_from_slice(req.data);
-    let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_buf[..total].to_vec());
+    let mut aps_frame = Vec::with_capacity(total);
+    aps_frame.extend_from_slice(&hdr_buf[..hdr_len]);
+    aps_frame.extend_from_slice(req.data);
+    let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_frame);
     if ok && use_ot_stream_raw_meta {
         push_pending_non_ack_af_confirm(
             pending_non_ack_af_confirms,

@@ -351,8 +351,7 @@ impl ZigbeeHost {
             || self
                 .devices
                 .get(&device_ieee)
-                .and_then(|r| r.link_key)
-                .is_some()
+                .is_some_and(|r| r.link_key.is_some())
     }
 
     pub(in crate::host) fn stage_pending_tclk(
@@ -548,8 +547,7 @@ impl ZigbeeHost {
     pub fn has_verified_tclk(&self, device_ieee: u64) -> bool {
         self.devices
             .get(&device_ieee)
-            .and_then(|r| r.link_key)
-            .is_some()
+            .is_some_and(|r| r.link_key.is_some())
     }
 
     /// Return the initial join link key for `device_ieee`: its registered install-code key
@@ -781,7 +779,9 @@ impl ZigbeeHost {
                     let displaced_other = existing_ieee.is_some_and(|e| e != cmd.src_ieee);
                     let blocked_by_tclk_collision = displaced_other
                         && existing_ieee.is_some_and(|ieee| {
-                            self.devices.get(&ieee).and_then(|r| r.link_key).is_some()
+                            self.devices
+                                .get(&ieee)
+                                .is_some_and(|r| r.link_key.is_some())
                         });
                     if !blocked_by_tclk_collision {
                         let preserved_route =

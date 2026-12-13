@@ -218,7 +218,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) gp_commissioning_exit_on_pairing: bool,
     pub(crate) gp_unverified_dedup: Vec<(GpAppId, u64, u8, u32, u64)>,
     pending_af_confirms: Vec<PendingAfConfirm>,
-    pending_spinel_tx: Vec<(u8, PendingSpinelTxConfirm)>,
+    pending_spinel_tx: Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: Vec<PendingNonAckAfConfirm>,
 }
 
@@ -436,13 +436,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
         }
 
+        let mut flushed_spinel = false;
         if !self.check_or_retry_fc_persist_blocked(now_us) {
             if let Some(due_us) = self.boot_mtorr_due_us {
                 if now_us >= due_us {
                     self.try_enqueue_boot_mtorr();
                 }
             }
-            self.flush_host_spinel(now_us);
+            flushed_spinel = self.flush_host_spinel(now_us);
             let addr_table_dirty = self
                 .host
                 .as_deref_mut()
@@ -452,7 +453,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.snapshot_dirty = true;
             }
         }
-        self.drain_canceled_aps_confirms_to_af_confirms();
+        if !flushed_spinel {
+            self.drain_canceled_aps_confirms_to_af_confirms();
+        }
         self.expire_pending_af_confirms(now_us);
         self.expire_pending_spinel_tx(now_us);
         self.maybe_persist_host_fc(now_us);
@@ -474,7 +477,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.decoder.reset();
         self.znp_tx.clear();
         self.pending_af_confirms.clear();
-        for (_, entry) in &mut self.pending_spinel_tx {
+        for entry in &mut self.pending_spinel_tx {
             entry.af_confirm = None;
         }
         self.pending_non_ack_af_confirms.clear();
@@ -497,6 +500,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.znp_tx.drain_with(f);
     }
 
+    #[cfg(feature = "ffi")]
+    pub(crate) fn clear_znp_tx(&mut self) {
+        self.znp_tx.clear();
+    }
+
     /// Drain all queued outbound Spinel `IID 1` frames (ready to send to MG24 RCP).
     pub fn drain_spinel_tx(&mut self) -> Vec<Vec<u8>> {
         self.spinel_tx.drain_to_vecs()
@@ -505,6 +513,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// Drain all queued outbound Spinel `IID 1` frames through `f`, preserving queue capacity.
     pub fn drain_spinel_tx_with(&mut self, f: impl FnMut(&[u8])) {
         self.spinel_tx.drain_with(f);
+    }
+
+    #[cfg(feature = "ffi")]
+    pub(crate) fn clear_spinel_tx(&mut self) {
+        self.spinel_tx.clear();
     }
 
     pub(crate) fn push_znp_frame(&mut self, frame: &MtFrame) {
@@ -545,6 +558,20 @@ pub(crate) fn push_znp_frame_ref_into(znp_tx: &mut FrameQueue, frame: MtFrameRef
     znp_tx.push_with(frame.encoded_len(), |buf| frame.encode_into(buf).ok());
 }
 
+#[inline(never)]
+fn finalize_znp_frame(buf: &mut [u8], cmd0: u8, cmd1: u8, payload_len: usize) -> usize {
+    buf[0] = zigbee_znp::frame::SOF;
+    buf[1] = payload_len as u8;
+    buf[2] = cmd0;
+    buf[3] = cmd1;
+    let mut fcs = buf[1] ^ cmd0 ^ cmd1;
+    for &b in &buf[4..4 + payload_len] {
+        fcs ^= b;
+    }
+    buf[4 + payload_len] = fcs;
+    5 + payload_len
+}
+
 pub(crate) fn push_znp_frame_with_into(
     znp_tx: &mut FrameQueue,
     cmd_type: MtCmdType,
@@ -560,15 +587,6 @@ pub(crate) fn push_znp_frame_with_into(
         if payload_len > max_p {
             return None;
         }
-        buf[0] = zigbee_znp::frame::SOF;
-        buf[1] = payload_len as u8;
-        buf[2] = cmd0;
-        buf[3] = cmd1;
-        let mut fcs = buf[1] ^ buf[2] ^ buf[3];
-        for &b in &buf[4..4 + payload_len] {
-            fcs ^= b;
-        }
-        buf[4 + payload_len] = fcs;
-        Some(5 + payload_len)
+        Some(finalize_znp_frame(buf, cmd0, cmd1, payload_len))
     });
 }

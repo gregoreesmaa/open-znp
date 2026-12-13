@@ -2,8 +2,7 @@
 //! `Mgmt_Lqi` and `Mgmt_Rtg` (with `Mgmt_Leave` / `Mgmt_Permit_Joining` / `Mgmt_NWK_Update`
 //! handled via the coordinator ZDO/host APIs).
 
-use ieee802154_core::frame::FrameType;
-
+use super::zdo_reply_result;
 use crate::aps_zcl::{
     parse_mgmt_lqi_req, parse_mgmt_rtg_req, MgmtLqiNeighborEntry, MgmtLqiRsp, MgmtRtgEntry,
     MgmtRtgRsp, MGMT_LQI_MAX_ENTRIES_PER_RSP, MGMT_RTG_MAX_ENTRIES_PER_RSP, ZDO_MGMT_LQI_REQ,
@@ -13,6 +12,8 @@ use crate::host::{HostError, HostEvent, RxApsMeta, RxContext, ZigbeeHost};
 use crate::nwk::DeviceType;
 
 impl ZigbeeHost {
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_zdo_mgmt_lqi_req(
         &mut self,
         aps_payload: &[u8],
@@ -97,20 +98,11 @@ impl ZigbeeHost {
                     buf,
                 )
             });
-        return Ok(Some((
-            if replied {
-                HostEvent::ZdoRequestReplied {
-                    src_addr,
-                    cluster_id: ZDO_MGMT_LQI_REQ,
-                    tsn,
-                }
-            } else {
-                HostEvent::IgnoredMacFrame(FrameType::Data)
-            },
-            None,
-        )));
+        zdo_reply_result(replied, src_addr, ZDO_MGMT_LQI_REQ, tsn)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_zdo_mgmt_rtg_req(
         &mut self,
         aps_payload: &[u8],
@@ -150,17 +142,6 @@ impl ZigbeeHost {
                     buf,
                 )
             });
-        return Ok(Some((
-            if replied {
-                HostEvent::ZdoRequestReplied {
-                    src_addr,
-                    cluster_id: ZDO_MGMT_RTG_REQ,
-                    tsn,
-                }
-            } else {
-                HostEvent::IgnoredMacFrame(FrameType::Data)
-            },
-            None,
-        )));
+        zdo_reply_result(replied, src_addr, ZDO_MGMT_RTG_REQ, tsn)
     }
 }

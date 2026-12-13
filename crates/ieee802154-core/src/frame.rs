@@ -230,23 +230,15 @@ impl FrameControl {
     }
 }
 
-/// Bit index (`0..64`) into [`DST_PAN_MASK`] / [`SRC_PAN_MASK`] for branchless PAN ID lookup.
+/// Bit index (`0..32`) into [`DST_PAN_MASKS`] / [`SRC_PAN_MASKS`] for branchless 32-bit PAN ID lookup.
 #[inline(always)]
-const fn pan_id_bit_index(
-    is_2015: bool,
-    dst: AddrMode,
-    src: AddrMode,
-    pan_id_compression: bool,
-) -> u32 {
-    ((is_2015 as u32) << 5)
-        | ((dst as u32) << 3)
-        | ((src as u32) << 1)
-        | (pan_id_compression as u32)
+const fn pan_id_bit_index(dst: AddrMode, src: AddrMode, pan_id_compression: bool) -> u32 {
+    ((dst as u32) << 3) | ((src as u32) << 1) | (pan_id_compression as u32)
 }
 
-const fn build_pan_id_masks() -> (u64, u64) {
-    let mut dst_mask = 0u64;
-    let mut src_mask = 0u64;
+const fn build_pan_id_masks() -> ([u32; 2], [u32; 2]) {
+    let mut dst_masks = [0u32; 2];
+    let mut src_masks = [0u32; 2];
     let modes = [AddrMode::None, AddrMode::Short, AddrMode::Extended];
     let mut d_i = 0;
     while d_i < 3 {
@@ -257,22 +249,22 @@ const fn build_pan_id_masks() -> (u64, u64) {
             let mut c_i = 0;
             while c_i < 2 {
                 let comp = c_i != 0;
-                // Legacy 2003/2006 (is_2015 = false)
+                let idx = pan_id_bit_index(dst, src, comp);
+                // Legacy 2003/2006 (index 0)
                 let (d_leg, s_leg) = match (dst, src) {
                     (AddrMode::None, AddrMode::None) => (false, false),
                     (AddrMode::None, _) => (false, true),
                     (_, AddrMode::None) => (true, false),
                     (_, _) => (true, !comp),
                 };
-                let idx_leg = pan_id_bit_index(false, dst, src, comp);
                 if d_leg {
-                    dst_mask |= 1u64 << idx_leg;
+                    dst_masks[0] |= 1u32 << idx;
                 }
                 if s_leg {
-                    src_mask |= 1u64 << idx_leg;
+                    src_masks[0] |= 1u32 << idx;
                 }
 
-                // IEEE 802.15.4-2015 Table 7-2 (is_2015 = true)
+                // IEEE 802.15.4-2015 Table 7-2 (index 1)
                 let (d_15, s_15) = match (dst, src, comp) {
                     (AddrMode::None, AddrMode::None, false) => (false, false),
                     (AddrMode::None, AddrMode::None, true) => (true, false),
@@ -289,12 +281,11 @@ const fn build_pan_id_masks() -> (u64, u64) {
                     | (AddrMode::Short, AddrMode::Extended, true)
                     | (AddrMode::Extended, AddrMode::Short, true) => (true, false),
                 };
-                let idx_15 = pan_id_bit_index(true, dst, src, comp);
                 if d_15 {
-                    dst_mask |= 1u64 << idx_15;
+                    dst_masks[1] |= 1u32 << idx;
                 }
                 if s_15 {
-                    src_mask |= 1u64 << idx_15;
+                    src_masks[1] |= 1u32 << idx;
                 }
 
                 c_i += 1;
@@ -303,26 +294,22 @@ const fn build_pan_id_masks() -> (u64, u64) {
         }
         d_i += 1;
     }
-    (dst_mask, src_mask)
+    (dst_masks, src_masks)
 }
 
-const PAN_ID_MASKS: (u64, u64) = build_pan_id_masks();
-const DST_PAN_MASK: u64 = PAN_ID_MASKS.0;
-const SRC_PAN_MASK: u64 = PAN_ID_MASKS.1;
+const PAN_ID_MASKS: ([u32; 2], [u32; 2]) = build_pan_id_masks();
+const DST_PAN_MASKS: [u32; 2] = PAN_ID_MASKS.0;
+const SRC_PAN_MASKS: [u32; 2] = PAN_ID_MASKS.1;
 
 /// Determine `(dst_pan_present, src_pan_present)` according to IEEE 802.15.4-2015
 /// Table 7-2 (for `FrameVersion::Ieee2015`) or legacy 2003/2006 rules.
 #[inline(always)]
 pub const fn pan_id_presence(fcf: &FrameControl) -> (bool, bool) {
-    let idx = pan_id_bit_index(
-        matches!(fcf.frame_version, FrameVersion::Ieee2015),
-        fcf.dst_addr_mode,
-        fcf.src_addr_mode,
-        fcf.pan_id_compression,
-    );
+    let ver = matches!(fcf.frame_version, FrameVersion::Ieee2015) as usize;
+    let idx = pan_id_bit_index(fcf.dst_addr_mode, fcf.src_addr_mode, fcf.pan_id_compression);
     (
-        ((DST_PAN_MASK >> idx) & 1) != 0,
-        ((SRC_PAN_MASK >> idx) & 1) != 0,
+        ((DST_PAN_MASKS[ver] >> idx) & 1) != 0,
+        ((SRC_PAN_MASKS[ver] >> idx) & 1) != 0,
     )
 }
 
@@ -335,11 +322,12 @@ pub const fn compute_pan_id_compression(
     dst_pan_present: bool,
     src_pan_present: bool,
 ) -> Result<bool, FrameError> {
-    let idx0 = pan_id_bit_index(matches!(version, FrameVersion::Ieee2015), dst, src, false);
-    let d_pair = (DST_PAN_MASK >> idx0) & 3;
-    let s_pair = (SRC_PAN_MASK >> idx0) & 3;
-    let want_d = dst_pan_present as u64;
-    let want_s = src_pan_present as u64;
+    let ver = matches!(version, FrameVersion::Ieee2015) as usize;
+    let idx0 = pan_id_bit_index(dst, src, false);
+    let d_pair = (DST_PAN_MASKS[ver] >> idx0) & 3;
+    let s_pair = (SRC_PAN_MASKS[ver] >> idx0) & 3;
+    let want_d = dst_pan_present as u32;
+    let want_s = src_pan_present as u32;
     if (d_pair & 1) == want_d && (s_pair & 1) == want_s {
         Ok(false)
     } else if (d_pair >> 1) == want_d && (s_pair >> 1) == want_s {
@@ -525,41 +513,54 @@ impl AuxSecurityHeader {
             | ((self.asn_in_nonce as u8) << 6);
 
         let total = self.encoded_len();
-        if out.len() < total {
+        let Some(buf) = out.get_mut(..total) else {
             return Err(FrameError::BufferTooSmall);
-        }
+        };
 
-        let mut pos = 0;
-        out[pos] = sc;
-        pos += 1;
+        let Some((slot, mut rem)) = buf.split_first_mut() else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        *slot = sc;
         if let Some(fc) = self.frame_counter {
-            out[pos..pos + 4].copy_from_slice(&fc.to_le_bytes());
-            pos += 4;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<4>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = fc.to_le_bytes();
+            rem = rest;
         }
         match self.key_id {
             KeyIdentifier::Implicit => {}
             KeyIdentifier::KeyIndex(idx) => {
-                out[pos] = idx;
-                pos += 1;
+                let Some((slot, _)) = rem.split_first_mut() else {
+                    return Err(FrameError::BufferTooSmall);
+                };
+                *slot = idx;
             }
             KeyIdentifier::KeySource4Index {
                 key_source,
                 key_index,
             } => {
-                out[pos..pos + 4].copy_from_slice(&key_source);
-                out[pos + 4] = key_index;
-                pos += 5;
+                let Some((dst, _)) = rem.split_first_chunk_mut::<5>() else {
+                    return Err(FrameError::BufferTooSmall);
+                };
+                dst[0] = key_source[0];
+                dst[1] = key_source[1];
+                dst[2] = key_source[2];
+                dst[3] = key_source[3];
+                dst[4] = key_index;
             }
             KeyIdentifier::KeySource8Index {
                 key_source,
                 key_index,
             } => {
-                out[pos..pos + 8].copy_from_slice(&key_source);
-                out[pos + 8] = key_index;
-                pos += 9;
+                let Some((dst, _)) = rem.split_first_chunk_mut::<9>() else {
+                    return Err(FrameError::BufferTooSmall);
+                };
+                dst[..8].copy_from_slice(&key_source);
+                dst[8] = key_index;
             }
         }
-        Ok(pos)
+        Ok(total)
     }
 }
 
@@ -584,43 +585,43 @@ pub enum HeaderIe<'a> {
 pub fn encode_header_ie(ie: HeaderIe<'_>, out: &mut [u8]) -> Result<usize, FrameError> {
     match ie {
         HeaderIe::Csl(csl) => {
-            if out.len() < 6 {
+            let Some(dst) = out.first_chunk_mut::<6>() else {
                 return Err(FrameError::BufferTooSmall);
-            }
-            let desc: u16 = 4 | ((IE_ID_CSL as u16) << 7);
-            out[0..2].copy_from_slice(&desc.to_le_bytes());
-            out[2..4].copy_from_slice(&csl.csl_phase.to_le_bytes());
-            out[4..6].copy_from_slice(&csl.csl_period.to_le_bytes());
+            };
+            let desc = (4u16 | ((IE_ID_CSL as u16) << 7)).to_le_bytes();
+            let phase = csl.csl_phase.to_le_bytes();
+            let period = csl.csl_period.to_le_bytes();
+            *dst = [desc[0], desc[1], phase[0], phase[1], period[0], period[1]];
             Ok(6)
         }
         HeaderIe::HeaderTermination1 => {
-            if out.len() < 2 {
+            let Some(dst) = out.first_chunk_mut::<2>() else {
                 return Err(FrameError::BufferTooSmall);
-            }
-            let desc: u16 = (IE_ID_HEADER_TERM_1 as u16) << 7;
-            out[0..2].copy_from_slice(&desc.to_le_bytes());
+            };
+            *dst = ((IE_ID_HEADER_TERM_1 as u16) << 7).to_le_bytes();
             Ok(2)
         }
         HeaderIe::HeaderTermination2 => {
-            if out.len() < 2 {
+            let Some(dst) = out.first_chunk_mut::<2>() else {
                 return Err(FrameError::BufferTooSmall);
-            }
-            let desc: u16 = (IE_ID_HEADER_TERM_2 as u16) << 7;
-            out[0..2].copy_from_slice(&desc.to_le_bytes());
+            };
+            *dst = ((IE_ID_HEADER_TERM_2 as u16) << 7).to_le_bytes();
             Ok(2)
         }
         HeaderIe::Unknown { element_id, data } => {
             if data.len() > 127 {
                 return Err(FrameError::InvalidIe);
             }
-            let total = 2 + data.len();
-            if out.len() < total {
+            let Some((hdr, rest)) = out.split_first_chunk_mut::<2>() else {
                 return Err(FrameError::BufferTooSmall);
-            }
+            };
+            let Some((dst, _)) = rest.split_at_mut_checked(data.len()) else {
+                return Err(FrameError::BufferTooSmall);
+            };
             let desc: u16 = (data.len() as u16) | ((element_id as u16) << 7);
-            out[0..2].copy_from_slice(&desc.to_le_bytes());
-            out[2..total].copy_from_slice(data);
-            Ok(total)
+            *hdr = desc.to_le_bytes();
+            dst.copy_from_slice(data);
+            Ok(2 + data.len())
         }
     }
 }
@@ -796,32 +797,29 @@ pub fn parse_frame_without_fcs_check(bytes: &[u8]) -> Result<ParsedFrame<'_>, Fr
 
 fn parse_frame_body(body: &[u8], fcs: u16) -> Result<ParsedFrame<'_>, FrameError> {
     let prefix = parse_header_prefix_unchecked_len(body)?;
-    let mut pos = prefix.header_len;
+    let mut rem = body.get(prefix.header_len..).ok_or(FrameError::TooShort)?;
 
     let aux_security = if prefix.fcf.security_enabled {
         if prefix.fcf.frame_version == FrameVersion::Ieee2003 {
             return Err(FrameError::InvalidSecurityHeader);
         }
-        let (aux, consumed) =
-            AuxSecurityHeader::parse_for_version(&body[pos..], prefix.fcf.frame_version)?;
-        pos += consumed;
+        let (aux, consumed) = AuxSecurityHeader::parse_for_version(rem, prefix.fcf.frame_version)?;
+        rem = rem.get(consumed..).ok_or(FrameError::TooShort)?;
         Some(aux)
     } else {
         None
     };
 
     let mic_len = aux_security.map_or(0, |a| a.sec_level.mic_len());
-    if body.len() < pos + mic_len {
+    let Some(after_aux_len) = rem.len().checked_sub(mic_len) else {
         return Err(FrameError::TooShort);
-    }
-    let payload_end = body.len() - mic_len;
-    let mic = &body[payload_end..];
+    };
+    let (mut ie_rem, mic) = rem.split_at(after_aux_len);
 
     let mut csl_ie = None;
     let mut has_payload_ies = false;
 
     if prefix.fcf.frame_version == FrameVersion::Ieee2015 && prefix.fcf.ie_present {
-        let mut ie_rem = &body[pos..payload_end];
         while !ie_rem.is_empty() {
             let Some((desc_bytes, after_desc)) = ie_rem.split_first_chunk::<2>() else {
                 return Err(FrameError::InvalidIe);
@@ -863,11 +861,10 @@ fn parse_frame_body(body: &[u8], fcs: u16) -> Result<ParsedFrame<'_>, FrameError
                 _ => {}
             }
         }
-        pos = payload_end - ie_rem.len();
     }
 
-    let mhr_len = pos;
-    let payload = &body[mhr_len..payload_end];
+    let payload = ie_rem;
+    let mhr_len = body.len() - mic_len - payload.len();
 
     Ok(ParsedFrame {
         prefix,
@@ -1007,68 +1004,96 @@ pub fn build_frame(frame: &FrameBuilder<'_>, out: &mut [u8]) -> Result<usize, Fr
     if total > MAX_PSDU_LEN {
         return Err(FrameError::TooLong);
     }
-    if out.len() < total {
+    let Some(out) = out.get_mut(..total) else {
         return Err(FrameError::BufferTooSmall);
-    }
-    let out = &mut out[..total];
+    };
+    let Some((body, fcs_dst)) = out.split_last_chunk_mut::<2>() else {
+        return Err(FrameError::BufferTooSmall);
+    };
 
-    let mut pos = 0;
-    out[pos..pos + 2].copy_from_slice(&frame.fcf.to_u16().to_le_bytes());
-    pos += 2;
+    let Some((dst, mut rem)) = body.split_first_chunk_mut::<2>() else {
+        return Err(FrameError::BufferTooSmall);
+    };
+    *dst = frame.fcf.to_u16().to_le_bytes();
 
     if let Some(seq) = seq {
-        out[pos] = seq;
-        pos += 1;
+        let Some((slot, rest)) = rem.split_first_mut() else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        *slot = seq;
+        rem = rest;
     }
 
     if let Some(pan) = dst_pan {
-        out[pos..pos + 2].copy_from_slice(&pan.to_le_bytes());
-        pos += 2;
+        let Some((dst, rest)) = rem.split_first_chunk_mut::<2>() else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        *dst = pan.to_le_bytes();
+        rem = rest;
     }
 
     match frame.dst_addr {
         Addr::None => {}
         Addr::Short(a) => {
-            out[pos..pos + 2].copy_from_slice(&a.to_le_bytes());
-            pos += 2;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<2>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = a.to_le_bytes();
+            rem = rest;
         }
         Addr::Extended(a) => {
-            out[pos..pos + 8].copy_from_slice(&a.to_le_bytes());
-            pos += 8;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<8>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = a.to_le_bytes();
+            rem = rest;
         }
     }
 
     if let Some(pan) = src_pan {
-        out[pos..pos + 2].copy_from_slice(&pan.to_le_bytes());
-        pos += 2;
+        let Some((dst, rest)) = rem.split_first_chunk_mut::<2>() else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        *dst = pan.to_le_bytes();
+        rem = rest;
     }
 
     match frame.src_addr {
         Addr::None => {}
         Addr::Short(a) => {
-            out[pos..pos + 2].copy_from_slice(&a.to_le_bytes());
-            pos += 2;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<2>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = a.to_le_bytes();
+            rem = rest;
         }
         Addr::Extended(a) => {
-            out[pos..pos + 8].copy_from_slice(&a.to_le_bytes());
-            pos += 8;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<8>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = a.to_le_bytes();
+            rem = rest;
         }
     }
 
     if let Some(aux) = aux {
-        pos += aux.encode(&mut out[pos..])?;
+        let n = aux.encode(rem)?;
+        rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
     }
 
     if frame.fcf.ie_present {
         for &ie in frame.header_ies {
-            pos += encode_header_ie(ie, &mut out[pos..])?;
+            let n = encode_header_ie(ie, rem)?;
+            rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
         }
     }
-    out[pos..pos + frame.payload.len()].copy_from_slice(frame.payload);
+    let Some((dst, _)) = rem.split_at_mut_checked(frame.payload.len()) else {
+        return Err(FrameError::BufferTooSmall);
+    };
+    dst.copy_from_slice(frame.payload);
 
-    let (body, fcs_dst) = out.split_at_mut(total - 2);
     let fcs = ieee802154_fcs(body);
-    fcs_dst.copy_from_slice(&fcs.to_le_bytes());
+    *fcs_dst = fcs.to_le_bytes();
 
     Ok(total)
 }
@@ -1197,7 +1222,7 @@ pub fn build_enh_ack_with_cipher<S: Copy + Into<Option<u8>>>(
     aes: Option<&Aes128>,
     out: &mut [u8],
 ) -> Result<usize, FrameError> {
-    build_enh_ack_with_backend(params, aes, out)
+    build_enh_ack_with_backend(params, aes.map(Aes128::inner_cipher), out)
 }
 
 /// Cold-outlined fallback that expands `key` on demand so the ~192-byte expanded
@@ -1356,56 +1381,82 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
         return Err(FrameError::TooLong);
     }
 
-    if out.len() < total_len {
+    let Some(out) = out.get_mut(..total_len) else {
         return Err(FrameError::BufferTooSmall);
-    }
-    let out = &mut out[..total_len];
+    };
+    let Some((body, fcs_dst)) = out.split_last_chunk_mut::<2>() else {
+        return Err(FrameError::BufferTooSmall);
+    };
 
     // Build MHR (FCF + optional Seq + optional DstPAN + DstAddr + AuxSec + Header IEs)
-    let mut pos = 0;
-    out[0..2].copy_from_slice(&fcf.to_u16().to_le_bytes());
-    pos += 2;
+    let Some((dst, mut rem)) = body.split_first_chunk_mut::<2>() else {
+        return Err(FrameError::BufferTooSmall);
+    };
+    *dst = fcf.to_u16().to_le_bytes();
+
     if let Some(seq) = seq_num {
-        out[pos] = seq;
-        pos += 1;
+        let Some((slot, rest)) = rem.split_first_mut() else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        *slot = seq;
+        rem = rest;
     }
 
     if let Some(pan) = dst_pan_id {
-        out[pos..pos + 2].copy_from_slice(&pan.to_le_bytes());
-        pos += 2;
+        let Some((dst, rest)) = rem.split_first_chunk_mut::<2>() else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        *dst = pan.to_le_bytes();
+        rem = rest;
     }
 
     match dst_addr {
         Addr::None => {}
         Addr::Short(a) => {
-            out[pos..pos + 2].copy_from_slice(&a.to_le_bytes());
-            pos += 2;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<2>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = a.to_le_bytes();
+            rem = rest;
         }
         Addr::Extended(a) => {
-            out[pos..pos + 8].copy_from_slice(&a.to_le_bytes());
-            pos += 8;
+            let Some((dst, rest)) = rem.split_first_chunk_mut::<8>() else {
+                return Err(FrameError::BufferTooSmall);
+            };
+            *dst = a.to_le_bytes();
+            rem = rest;
         }
     }
 
     if let Some((_, aux, _)) = security {
-        pos += aux.encode(&mut out[pos..])?;
+        let n = aux.encode(rem)?;
+        rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
     }
 
     if let Some(csl) = csl_ie {
-        pos += encode_header_ie(HeaderIe::Csl(csl), &mut out[pos..])?;
+        let n = encode_header_ie(HeaderIe::Csl(csl), rem)?;
+        rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
         if !payload.is_empty() {
-            pos += encode_header_ie(HeaderIe::HeaderTermination2, &mut out[pos..])?;
+            let n = encode_header_ie(HeaderIe::HeaderTermination2, rem)?;
+            rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
         }
     }
 
     if !payload.is_empty() {
-        out[pos..pos + payload.len()].copy_from_slice(payload);
+        let Some((dst, _)) = rem.split_at_mut_checked(payload.len()) else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        dst.copy_from_slice(payload);
     }
 
     if let (Some((source_ext_addr, aux, key_opt)), Some(fc)) = (security, sec_fc) {
         let nonce = build_nonce(source_ext_addr, fc, aux.sec_level);
-        let (aad_slice, rest) = out.split_at_mut(mhr_len);
-        let (payload_slice, after_payload) = rest.split_at_mut(payload.len());
+        let Some((aad_slice, rest)) = body.split_at_mut_checked(mhr_len) else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        let Some((payload_slice, mic_slice)) = rest.split_at_mut_checked(payload.len()) else {
+            return Err(FrameError::BufferTooSmall);
+        };
         if let Some(cipher) = aes {
             ccm_star_encrypt_with_backend(
                 cipher,
@@ -1413,7 +1464,7 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
                 aad_slice,
                 payload_slice,
                 aux.sec_level,
-                &mut after_payload[..mic_len],
+                mic_slice,
             )?;
         } else if let Some(key) = key_opt {
             ccm_star_encrypt_from_key_cold::<C>(
@@ -1422,19 +1473,18 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
                 aad_slice,
                 payload_slice,
                 aux.sec_level,
-                &mut after_payload[..mic_len],
+                mic_slice,
             )?;
         } else {
             return Err(FrameError::InvalidSecurityHeader);
         }
     }
 
-    let (body, fcs_dst) = out.split_at_mut(total_len - 2);
     if skip_fcs {
-        fcs_dst.copy_from_slice(&[0, 0]);
+        *fcs_dst = [0, 0];
     } else {
         let fcs = ieee802154_fcs(body);
-        fcs_dst.copy_from_slice(&fcs.to_le_bytes());
+        *fcs_dst = fcs.to_le_bytes();
     }
 
     Ok(total_len)

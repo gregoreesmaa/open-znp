@@ -115,9 +115,14 @@ pub const fn crc16_ccitt_update_slice(mut crc: u16, mut data: &[u8]) -> u16 {
         crc = hi ^ (CRC16_SLICE8[3][d0 as usize] ^ CRC16_SLICE8[2][d1 as usize]);
         data = rest;
     }
-    while let [b, rest @ ..] = data {
-        crc = crc16_ccitt_update(crc, *b);
+    if let [b0, b1, rest @ ..] = data {
+        let d0 = (crc as u8) ^ *b0;
+        let d1 = ((crc >> 8) as u8) ^ *b1;
+        crc = CRC16_SLICE8[1][d0 as usize] ^ CRC16_SLICE8[0][d1 as usize];
         data = rest;
+    }
+    if let [b] = data {
+        crc = crc16_ccitt_update(crc, *b);
     }
     crc
 }
@@ -125,7 +130,6 @@ pub const fn crc16_ccitt_update_slice(mut crc: u16, mut data: &[u8]) -> u16 {
 /// Update a running reflected CRC-16-CCITT (poly `0x8408`) over a byte slice
 /// using the compact 512-byte lookup table (`small-crc` feature).
 #[cfg(feature = "small-crc")]
-#[inline]
 pub const fn crc16_ccitt_update_slice(mut crc: u16, mut data: &[u8]) -> u16 {
     while let [b, rest @ ..] = data {
         crc = crc16_ccitt_update(crc, *b);

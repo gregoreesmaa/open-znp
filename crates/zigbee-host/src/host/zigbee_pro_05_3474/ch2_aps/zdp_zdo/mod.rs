@@ -23,6 +23,27 @@ use crate::aps_zcl::{
 use crate::host::{HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR};
 use crate::nwk::{DeviceType, NwkHeader};
 
+#[inline]
+pub(super) fn zdo_reply_result(
+    replied: bool,
+    src_addr: u16,
+    cluster_id: u16,
+    tsn: u8,
+) -> Result<Option<(HostEvent, Option<RxApsMeta>)>, HostError> {
+    Ok(Some((
+        if replied {
+            HostEvent::ZdoRequestReplied {
+                src_addr,
+                cluster_id,
+                tsn,
+            }
+        } else {
+            HostEvent::IgnoredMacFrame(FrameType::Data)
+        },
+        None,
+    )))
+}
+
 impl ZigbeeHost {
     #[inline]
     pub(in crate::host) fn build_zdo_reply_spinel(
@@ -71,6 +92,7 @@ impl ZigbeeHost {
         )
     }
 
+    #[cold]
     #[inline(never)]
     fn build_zdo_reply_spinel_inner(
         &mut self,
@@ -149,6 +171,7 @@ impl ZigbeeHost {
         }
     }
 
+    #[cold]
     #[inline(never)]
     pub(in crate::host) fn collect_assoc_dev_page(
         &self,
@@ -182,6 +205,8 @@ impl ZigbeeHost {
     /// Dispatch a ZDO (`PROFILE_ZDO`) APS Data payload (`05-3474-23` §2.4–2.5).
     /// Returns `Ok(Some(...))` if handled by the coordinator ZDO server, or `Ok(None)`
     /// to fall through to generic `HostEvent::ApsData` delivery.
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn dispatch_zdo_data_payload(
         &mut self,
@@ -323,18 +348,7 @@ impl ZigbeeHost {
                         Ok(rsp_len)
                     },
                 );
-                return Ok(Some((
-                    if replied {
-                        HostEvent::ZdoRequestReplied {
-                            src_addr,
-                            cluster_id,
-                            tsn,
-                        }
-                    } else {
-                        HostEvent::IgnoredMacFrame(FrameType::Data)
-                    },
-                    None,
-                )));
+                return zdo_reply_result(replied, src_addr, cluster_id, tsn);
             }
             Some(cluster_id) if !is_broadcast && cluster_id < 0x8000 && !aps_payload.is_empty() => {
                 let tsn = aps_payload[0];
@@ -352,18 +366,7 @@ impl ZigbeeHost {
                         Ok(2)
                     },
                 );
-                return Ok(Some((
-                    if replied {
-                        HostEvent::ZdoRequestReplied {
-                            src_addr,
-                            cluster_id,
-                            tsn,
-                        }
-                    } else {
-                        HostEvent::IgnoredMacFrame(FrameType::Data)
-                    },
-                    None,
-                )));
+                return zdo_reply_result(replied, src_addr, cluster_id, tsn);
             }
             _ => {}
         }

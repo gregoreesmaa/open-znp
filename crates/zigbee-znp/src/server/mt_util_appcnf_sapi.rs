@@ -46,7 +46,7 @@ impl<N: NvStore> ZnpServer<N> {
             util_cmd::GET_NV_INFO => {
                 let _ = self.reconcile_extaddr();
                 let _ = self.reconcile_nwk_cfg();
-                let mut sec_buf = [0u8; 1];
+                let mut sec_buf = [0u8; 2];
                 let security_level = match self.nv.get_into(
                     NV_SYS_ID_OSAL,
                     NV_SECURITY_LEVEL,
@@ -56,7 +56,7 @@ impl<N: NvStore> ZnpServer<N> {
                     Some(n) if n >= 1 => sec_buf[0],
                     _ => DEFAULT_SECURITY_LEVEL,
                 };
-                let mut payload = Zeroizing::new([0u8; 32]);
+                let mut payload = Zeroizing::new([0u8; 33]);
                 payload[0] = ZnpStatus::Success.as_u8();
                 payload[1..9].copy_from_slice(&self.ieee_addr);
                 payload[9..13].copy_from_slice(&self.primary_channel_mask.to_le_bytes());
@@ -66,7 +66,7 @@ impl<N: NvStore> ZnpServer<N> {
                     NV_SYS_ID_OSAL,
                     NV_PRECFGKEY,
                     NV_OSAL_SUB_ID,
-                    &mut payload[16..32],
+                    &mut payload[16..33],
                 ) != Some(16)
                 {
                     payload[0] |= 1 << 4;
@@ -75,51 +75,34 @@ impl<N: NvStore> ZnpServer<N> {
                 on_response(MtFrameRef::srsp(
                     MtSubsys::Util,
                     util_cmd::GET_NV_INFO,
-                    &payload[..],
+                    &payload[..32],
                 ));
             }
-            util_cmd::LED_CONTROL => match UtilLedControlReq::decode(frame.payload) {
-                Ok(_) => {
-                    emit_status_srsp(
-                        MtSubsys::Util,
-                        util_cmd::LED_CONTROL,
-                        ZnpStatus::Success.as_u8(),
-                        on_response,
-                    );
-                }
-                Err(_) => {
-                    emit_status_srsp(
-                        MtSubsys::Util,
-                        util_cmd::LED_CONTROL,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
-                }
-            },
-            util_cmd::ASSOC_FIND_DEVICE => match UtilAssocFindDeviceReq::decode(frame.payload) {
-                Ok(req) => {
-                    let idx = usize::from(req.number);
-                    let rsp = if let Some(&short_addr) = self.assoc_devices.get(idx) {
-                        self.build_assoc_device_rsp(short_addr, idx as u16, lookup_assoc)
-                    } else {
-                        UtilAssocFindDeviceRsp::not_found()
-                    };
-                    let payload = rsp.to_payload();
-                    on_response(MtFrameRef::srsp(
-                        MtSubsys::Util,
-                        util_cmd::ASSOC_FIND_DEVICE,
-                        &payload,
-                    ));
-                }
-                Err(_) => {
-                    let payload = UtilAssocFindDeviceRsp::not_found().to_payload();
-                    on_response(MtFrameRef::srsp(
-                        MtSubsys::Util,
-                        util_cmd::ASSOC_FIND_DEVICE,
-                        &payload,
-                    ));
-                }
-            },
+            util_cmd::LED_CONTROL => {
+                let status = if UtilLedControlReq::decode(frame.payload).is_ok() {
+                    ZnpStatus::Success.as_u8()
+                } else {
+                    ZnpStatus::InvalidParam.as_u8()
+                };
+                emit_status_srsp(MtSubsys::Util, util_cmd::LED_CONTROL, status, on_response);
+            }
+            util_cmd::ASSOC_FIND_DEVICE => {
+                let rsp = UtilAssocFindDeviceReq::decode(frame.payload)
+                    .ok()
+                    .and_then(|req| {
+                        let idx = usize::from(req.number);
+                        self.assoc_devices.get(idx).map(|&short_addr| {
+                            self.build_assoc_device_rsp(short_addr, idx as u16, lookup_assoc)
+                        })
+                    })
+                    .unwrap_or_else(UtilAssocFindDeviceRsp::not_found);
+                let payload = rsp.to_payload();
+                on_response(MtFrameRef::srsp(
+                    MtSubsys::Util,
+                    util_cmd::ASSOC_FIND_DEVICE,
+                    &payload,
+                ));
+            }
             util_cmd::ASSOC_GET_WITH_ADDRESS => {
                 // Request payload: extaddr(8 LE) + nwkaddr(2 LE) = 10 bytes.
                 // Response payload: 28-byte associated_devices_t struct (same layout as ASSOC_FIND_DEVICE).
@@ -132,9 +115,7 @@ impl<N: NvStore> ZnpServer<N> {
                             .then_some(req_nwk);
                     let short = if ext != [0u8; 8] {
                         let ext_u64 = u64::from_le_bytes(ext);
-                        self.addr_mgr
-                            .get(&ext_u64)
-                            .copied()
+                        self.addr_mgr_get(ext_u64)
                             .or_else(|| lookup_short(ext_u64))
                             .or(fallback_nwk)
                     } else {
@@ -165,34 +146,22 @@ impl<N: NvStore> ZnpServer<N> {
             }
             util_cmd::ADDRMGR_EXT_ADDR_LOOKUP => {
                 let _ = self.reconcile_extaddr();
-                match UtilAddrMgrExtAddrLookupReq::decode(frame.payload) {
+                let short = match UtilAddrMgrExtAddrLookupReq::decode(frame.payload) {
+                    Ok(req) if req.ext_addr == self.ieee_addr => self.short_addr,
                     Ok(req) => {
-                        let short = if req.ext_addr == self.ieee_addr {
-                            self.short_addr
-                        } else {
-                            let ext_u64 = u64::from_le_bytes(req.ext_addr);
-                            self.addr_mgr
-                                .get(&ext_u64)
-                                .copied()
-                                .or_else(|| lookup_short(ext_u64))
-                                .unwrap_or(0xFFFE)
-                        };
-                        let bytes = short.to_le_bytes();
-                        on_response(MtFrameRef::srsp(
-                            MtSubsys::Util,
-                            util_cmd::ADDRMGR_EXT_ADDR_LOOKUP,
-                            &bytes,
-                        ));
+                        let ext_u64 = u64::from_le_bytes(req.ext_addr);
+                        self.addr_mgr_get(ext_u64)
+                            .or_else(|| lookup_short(ext_u64))
+                            .unwrap_or(0xFFFE)
                     }
-                    Err(_) => {
-                        let bytes = 0xFFFEu16.to_le_bytes();
-                        on_response(MtFrameRef::srsp(
-                            MtSubsys::Util,
-                            util_cmd::ADDRMGR_EXT_ADDR_LOOKUP,
-                            &bytes,
-                        ));
-                    }
-                }
+                    Err(_) => 0xFFFE,
+                };
+                let bytes = short.to_le_bytes();
+                on_response(MtFrameRef::srsp(
+                    MtSubsys::Util,
+                    util_cmd::ADDRMGR_EXT_ADDR_LOOKUP,
+                    &bytes,
+                ));
             }
             _ => {
                 if frame.cmd_type == MtCmdType::Sreq {
@@ -237,38 +206,35 @@ impl<N: NvStore> ZnpServer<N> {
         on_action: &mut dyn FnMut(ZnpActionRef<'_>),
     ) {
         match frame.cmd1 {
-            app_cnf_cmd::BDB_SET_CHANNEL => match AppCnfBdbSetChannelReq::decode(frame.payload) {
-                Ok(req) => {
-                    let status = if req.is_primary {
-                        if self.set_osal_if_changed(NV_CHANLIST, &req.channel_mask.to_le_bytes()) {
-                            self.primary_channel_mask = req.channel_mask;
-                            if let Some(ch) = first_channel_from_mask(req.channel_mask) {
-                                self.channel = ch;
+            app_cnf_cmd::BDB_SET_CHANNEL => {
+                let status = match AppCnfBdbSetChannelReq::decode(frame.payload) {
+                    Ok(req) => {
+                        if req.is_primary {
+                            if self
+                                .set_osal_if_changed(NV_CHANLIST, &req.channel_mask.to_le_bytes())
+                            {
+                                self.primary_channel_mask = req.channel_mask;
+                                if let Some(ch) = first_channel_from_mask(req.channel_mask) {
+                                    self.channel = ch;
+                                }
+                                ZnpStatus::Success
+                            } else {
+                                ZnpStatus::NvOperFailed
                             }
-                            ZnpStatus::Success
                         } else {
-                            ZnpStatus::NvOperFailed
+                            self.secondary_channel_mask = req.channel_mask;
+                            ZnpStatus::Success
                         }
-                    } else {
-                        self.secondary_channel_mask = req.channel_mask;
-                        ZnpStatus::Success
-                    };
-                    emit_status_srsp(
-                        MtSubsys::AppCnf,
-                        app_cnf_cmd::BDB_SET_CHANNEL,
-                        status.as_u8(),
-                        on_response,
-                    );
-                }
-                Err(_) => {
-                    emit_status_srsp(
-                        MtSubsys::AppCnf,
-                        app_cnf_cmd::BDB_SET_CHANNEL,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
-                }
-            },
+                    }
+                    Err(_) => ZnpStatus::InvalidParam,
+                };
+                emit_status_srsp(
+                    MtSubsys::AppCnf,
+                    app_cnf_cmd::BDB_SET_CHANNEL,
+                    status.as_u8(),
+                    on_response,
+                );
+            }
             app_cnf_cmd::BDB_START_COMMISSIONING => {
                 match AppCnfBdbStartCommissioningReq::decode(frame.payload) {
                     Ok(req) => {
@@ -302,7 +268,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
             app_cnf_cmd::BDB_ADD_INSTALLCODE => {
-                if frame.payload.len() >= 10 {
+                let parsed = if frame.payload.len() >= 10 {
                     let format = frame.payload[0];
                     let mut ieee_addr = [0u8; 8];
                     ieee_addr.copy_from_slice(&frame.payload[1..9]);
@@ -312,33 +278,27 @@ impl<N: NvStore> ZnpServer<N> {
                         let expected_crc = u16::from_le_bytes([crc_bytes[0], crc_bytes[1]]);
                         zigbee_install_code_crc16(body) == expected_crc
                     }) || (format == 0x02 && code.len() == 16);
-                    if valid {
-                        emit_status_srsp(
-                            MtSubsys::AppCnf,
-                            app_cnf_cmd::BDB_ADD_INSTALLCODE,
-                            ZnpStatus::Success.as_u8(),
-                            on_response,
-                        );
-                        on_action(ZnpActionRef::AddInstallCode {
-                            format,
-                            ieee_addr,
-                            code,
-                        });
-                    } else {
-                        emit_status_srsp(
-                            MtSubsys::AppCnf,
-                            app_cnf_cmd::BDB_ADD_INSTALLCODE,
-                            ZnpStatus::InvalidParam.as_u8(),
-                            on_response,
-                        );
-                    }
+                    valid.then_some((format, ieee_addr, code))
                 } else {
-                    emit_status_srsp(
-                        MtSubsys::AppCnf,
-                        app_cnf_cmd::BDB_ADD_INSTALLCODE,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
+                    None
+                };
+                let status = if parsed.is_some() {
+                    ZnpStatus::Success.as_u8()
+                } else {
+                    ZnpStatus::InvalidParam.as_u8()
+                };
+                emit_status_srsp(
+                    MtSubsys::AppCnf,
+                    app_cnf_cmd::BDB_ADD_INSTALLCODE,
+                    status,
+                    on_response,
+                );
+                if let Some((format, ieee_addr, code)) = parsed {
+                    on_action(ZnpActionRef::AddInstallCode {
+                        format,
+                        ieee_addr,
+                        code,
+                    });
                 }
             }
             app_cnf_cmd::BDB_SET_JOIN_USES_INSTALL_CODE_KEY => {
@@ -457,39 +417,29 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             },
             sapi_cmd::WRITE_CONFIGURATION => {
-                if frame.payload.len() >= 2 {
+                let status = if frame.payload.len() >= 2 {
                     let config_id = frame.payload[0];
                     let len = usize::from(frame.payload[1]);
                     if let Some(value) = frame.payload.get(2..2 + len) {
                         let id = u16::from(config_id);
-                        let status = if self.set_osal_if_changed(id, value) {
+                        if self.set_osal_if_changed(id, value) {
                             self.sync_from_osal_nv(id, value);
                             ZnpStatus::Success.as_u8()
                         } else {
                             ZnpStatus::NvOperFailed.as_u8()
-                        };
-                        emit_status_srsp(
-                            MtSubsys::Sapi,
-                            sapi_cmd::WRITE_CONFIGURATION,
-                            status,
-                            on_response,
-                        );
+                        }
                     } else {
-                        emit_status_srsp(
-                            MtSubsys::Sapi,
-                            sapi_cmd::WRITE_CONFIGURATION,
-                            ZnpStatus::InvalidParam.as_u8(),
-                            on_response,
-                        );
+                        ZnpStatus::InvalidParam.as_u8()
                     }
                 } else {
-                    emit_status_srsp(
-                        MtSubsys::Sapi,
-                        sapi_cmd::WRITE_CONFIGURATION,
-                        ZnpStatus::InvalidParam.as_u8(),
-                        on_response,
-                    );
-                }
+                    ZnpStatus::InvalidParam.as_u8()
+                };
+                emit_status_srsp(
+                    MtSubsys::Sapi,
+                    sapi_cmd::WRITE_CONFIGURATION,
+                    status,
+                    on_response,
+                );
             }
             _ => {
                 if frame.cmd_type == MtCmdType::Sreq {
@@ -502,6 +452,8 @@ impl<N: NvStore> ZnpServer<N> {
 
 /// Zigbee 3.0 BDB (`13-0402` §10.1.1) install code CRC-16-X25
 /// (reflected polynomial `0x8408`, init `0xFFFF`, final XOR `0xFFFF`).
+#[cold]
+#[inline(never)]
 fn zigbee_install_code_crc16(data: &[u8]) -> u16 {
     let mut crc: u16 = 0xFFFF;
     for &byte in data {

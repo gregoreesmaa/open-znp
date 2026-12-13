@@ -97,6 +97,7 @@ impl<N: NvStore> ZnpServer<N> {
 
     /// Slow path for [`Self::read_nv_slice_into`] when `offset + take` exceeds
     /// the inline stack buffer.
+    #[cold]
     #[inline(never)]
     fn read_nv_slice_slow_into(
         &self,
@@ -285,11 +286,11 @@ impl<N: NvStore> ZnpServer<N> {
             };
             let cur_len = existing_len.or(default_len).unwrap_or(0);
             if cur_len <= 256 {
-                let mut stack_buf = Zeroizing::new([0u8; 256]);
+                let mut stack_buf = Zeroizing::new([0u8; 257]);
                 let populated_len = if existing_len.is_some() {
                     let Some(n) =
                         self.nv
-                            .get_into(sys_id, item_id, sub_id, &mut stack_buf[..cur_len])
+                            .get_into(sys_id, item_id, sub_id, &mut stack_buf[..cur_len + 1])
                     else {
                         return ZnpStatus::NvOperFailed.as_u8();
                     };
@@ -324,6 +325,22 @@ impl<N: NvStore> ZnpServer<N> {
                 return ZnpStatus::Success.as_u8();
             }
         }
+        self.write_nv_slice_slow(sys_id, item_id, sub_id, offset, end, chunk, existing_len)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cold]
+    #[inline(never)]
+    fn write_nv_slice_slow(
+        &mut self,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        offset: usize,
+        end: usize,
+        chunk: &[u8],
+        existing_len: Option<usize>,
+    ) -> u8 {
         let existing = self.nv.get(sys_id, item_id, sub_id);
         let mut data = match existing {
             Some(mut d) => {
@@ -419,29 +436,27 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     pub(super) fn read_configured_network_key(&self) -> Option<Zeroizing<[u8; 16]>> {
-        let mut key_buf = Zeroizing::new([0u8; 16]);
-        if let Some(16) = self.nv.get_into(
-            NV_SYS_ID_OSAL,
-            NV_PRECFGKEY,
-            NV_OSAL_SUB_ID,
-            &mut key_buf[..],
-        ) {
-            if *key_buf != [0u8; 16] {
-                return Some(key_buf);
-            }
+        let mut buf = Zeroizing::new([0u8; 18]);
+        if self
+            .nv
+            .get_into(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID, &mut buf[..17])
+            == Some(16)
+            && buf[..16] != [0u8; 16]
+        {
+            let mut key = Zeroizing::new([0u8; 16]);
+            key.copy_from_slice(&buf[..16]);
+            return Some(key);
         }
-        let mut active_buf = Zeroizing::new([0u8; 17]);
         if let Some(len) = self.nv.get_into(
             NV_SYS_ID_OSAL,
             NV_NWK_ACTIVE_KEY_INFO,
             NV_OSAL_SUB_ID,
-            &mut active_buf[..],
+            &mut buf[..18],
         ) {
-            if len >= 17 {
-                key_buf.copy_from_slice(&active_buf[1..17]);
-                if *key_buf != [0u8; 16] {
-                    return Some(key_buf);
-                }
+            if len >= 17 && buf[1..17] != [0u8; 16] {
+                let mut key = Zeroizing::new([0u8; 16]);
+                key.copy_from_slice(&buf[1..17]);
+                return Some(key);
             }
         }
         None
