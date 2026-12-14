@@ -2323,23 +2323,38 @@ fn swra198_3_2_1_2_af_data_request_options_bitmask_and_radius_preserved() {
             }
             .to_frame(),
         );
-        if (options & 0x40) != 0 {
-            assert_eq!(
-                out.responses[0].payload,
-                vec![ZnpStatus::ApsSecurityFail.as_u8()]
-            );
-            assert!(out.actions.is_empty());
-        } else {
-            assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-            match &out.actions[0] {
-                ZnpAction::SendAfData(req) => {
-                    assert_eq!(req.options, options);
-                    assert_eq!(req.radius, radius);
-                }
-                other => panic!("unexpected action: {other:?}"),
+        // ZH-9: Bare `ZnpServer` delegates unicast `AF_OPT_EN_SECURITY (0x40)` to `ZigbeeHost` /
+        // `ZigbeeNcp` for per-device TCLK verification, preserving all option bits & radius.
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        match &out.actions[0] {
+            ZnpAction::SendAfData(req) => {
+                assert_eq!(req.options, options);
+                assert_eq!(req.radius, radius);
             }
+            other => panic!("unexpected action: {other:?}"),
         }
     }
+
+    // Broadcast with `AF_OPT_EN_SECURITY (0x40)` is still rejected synchronously by `ZnpServer`.
+    let bcast_out = wire_dispatch(
+        &mut server,
+        AfDataRequest {
+            dst_addr: 0xFFFC,
+            dst_endpoint: 2,
+            src_endpoint: 1,
+            cluster_id: 0x0008,
+            trans_id: 10,
+            options: 0x40,
+            radius: 30,
+            data: vec![0x01, 0x02],
+        }
+        .to_frame(),
+    );
+    assert_eq!(
+        bcast_out.responses[0].payload,
+        vec![ZnpStatus::ApsSecurityFail.as_u8()]
+    );
+    assert!(bcast_out.actions.is_empty());
 }
 
 #[test]

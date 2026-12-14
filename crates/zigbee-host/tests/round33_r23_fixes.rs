@@ -656,9 +656,10 @@ fn r23_bb3_2_enqueue_indirect_tx_evicts_denied_known_device_at_max_capacity() {
     );
 }
 
-/// BB4-1 + BB11-2: Strict §3.6.6 `IncomingBtt::record` MUST drop (>6th) broadcasts from one
-/// source within 9s instead of self-evicting unexpired BTRs (preventing broadcast storm loops),
-/// while still accepting broadcasts from other sources.
+/// BB4-1 + BB11-2 + ZH-3: `IncomingBtt::record` accepts rapid unique bursts (>6, up to
+/// `MAX_INCOMING_BTT_TRUSTED_PER_SRC = 16`, evicting oldest same-src beyond 16) from trusted
+/// remotes without silently dropping presses or starving other sources, while keeping untrusted
+/// senders strictly capped at `MAX_INCOMING_BTT_PER_SRC = 6` with no self-eviction.
 #[test]
 fn r23_bb4_1_bb11_2_incoming_btt_strict_per_src_quota_no_self_eviction() {
     let mut host = make_host();
@@ -671,8 +672,9 @@ fn r23_bb4_1_bb11_2_incoming_btt_strict_per_src_quota_no_self_eviction() {
 
     let aps = ApsHeader::unicast_ha(1, 1, CLUSTER_ON_OFF, 1, false).encode();
 
-    // First 6 broadcasts from r1 (seq 1..=6) are accepted.
-    for seq in 1u8..=6 {
+    // First 16 unique broadcasts from trusted r1 (seq 1..=16, exceeding the old 6-entry cap)
+    // are ALL accepted without silent drop.
+    for seq in 1u8..=16 {
         let rx = build_secured_nwk_rx_ex(
             Addr::Short(r1_short),
             Addr::Short(0xFFFF),
@@ -692,35 +694,12 @@ fn r23_bb4_1_bb11_2_incoming_btt_strict_per_src_quota_no_self_eviction() {
             .unwrap();
         assert!(
             !matches!(ev, HostEvent::IgnoredMacFrame(_)),
-            "seq={seq} within quota must be accepted, got {ev:?}"
+            "trusted seq={seq} within 16-entry trusted cap must be accepted, got {ev:?}"
         );
     }
 
-    // 7th broadcast from r1 within 9s MUST be dropped (not self-evict seq=1!).
-    let rx7 = build_secured_nwk_rx_ex(
-        Addr::Short(r1_short),
-        Addr::Short(0xFFFF),
-        r1_short,
-        NWK_BROADCAST_RX_ON_IDLE,
-        r1_ieee,
-        None,
-        NwkFrameType::Data,
-        false,
-        3,
-        7,
-        7,
-        &aps,
-    );
-    assert!(
-        matches!(
-            host.handle_spinel_rx(&rx7, 11_000).unwrap(),
-            HostEvent::IgnoredMacFrame(_)
-        ),
-        "7th broadcast from same source within 9s must be dropped"
-    );
-
-    // Re-receiving seq=1 (with higher NWK FC) MUST STILL be dropped as duplicate (not re-accepted!).
-    let rx1_again = build_secured_nwk_rx_ex(
+    // Re-receiving seq=1 (with higher NWK FC) while at 16 entries MUST be dropped as duplicate.
+    let rx1_dup = build_secured_nwk_rx_ex(
         Addr::Short(r1_short),
         Addr::Short(0xFFFF),
         r1_short,
@@ -731,18 +710,91 @@ fn r23_bb4_1_bb11_2_incoming_btt_strict_per_src_quota_no_self_eviction() {
         false,
         3,
         1,
-        8,
+        17,
         &aps,
     );
     assert!(
         matches!(
-            host.handle_spinel_rx(&rx1_again, 11_500).unwrap(),
+            host.handle_spinel_rx(&rx1_dup, 12_000).unwrap(),
             HostEvent::IgnoredMacFrame(_)
         ),
-        "seq=1 must still be in BTT (not evicted by 7th broadcast)"
+        "duplicate seq=1 must still be in BTT at 16 entries"
     );
 
-    // Another source r2 is still accepted!
+    // 17th unique broadcast from trusted r1 evicts oldest for r1 (seq=1) and is accepted,
+    // capping r1's BTT footprint at 16 while preserving dedup for seq=2..=17.
+    let rx17 = build_secured_nwk_rx_ex(
+        Addr::Short(r1_short),
+        Addr::Short(0xFFFF),
+        r1_short,
+        NWK_BROADCAST_RX_ON_IDLE,
+        r1_ieee,
+        None,
+        NwkFrameType::Data,
+        false,
+        3,
+        17,
+        18,
+        &aps,
+    );
+    assert!(
+        !matches!(
+            host.handle_spinel_rx(&rx17, 12_100).unwrap(),
+            HostEvent::IgnoredMacFrame(_)
+        ),
+        "17th unique broadcast from trusted r1 must evict oldest for r1 and be accepted"
+    );
+
+    // Recent seq=2 MUST still be deduplicated (only seq=1 was evicted).
+    let rx2_dup = build_secured_nwk_rx_ex(
+        Addr::Short(r1_short),
+        Addr::Short(0xFFFF),
+        r1_short,
+        NWK_BROADCAST_RX_ON_IDLE,
+        r1_ieee,
+        None,
+        NwkFrameType::Data,
+        false,
+        3,
+        2,
+        19,
+        &aps,
+    );
+    assert!(
+        matches!(
+            host.handle_spinel_rx(&rx2_dup, 12_200).unwrap(),
+            HostEvent::IgnoredMacFrame(_)
+        ),
+        "seq=2 must remain deduplicated in BTT after 17th broadcast evicted seq=1"
+    );
+
+    // Untrusted sender (unknown/unbound IEEE with Permit-Join open) targeting r1_short
+    // (already >= 6 entries) MUST be strictly dropped (capped at 6, never self-evicting).
+    host.permit_join(60, 12_250);
+    let untrusted_ieee: u64 = 0x0015_8D00_DEAD_4401;
+    let rx_untrusted = build_secured_nwk_rx_ex(
+        Addr::Short(r1_short),
+        Addr::Short(0xFFFF),
+        r1_short,
+        NWK_BROADCAST_RX_ON_IDLE,
+        untrusted_ieee,
+        None,
+        NwkFrameType::Data,
+        false,
+        3,
+        99,
+        1,
+        &aps,
+    );
+    assert!(
+        matches!(
+            host.handle_spinel_rx(&rx_untrusted, 12_300).unwrap(),
+            HostEvent::IgnoredMacFrame(_)
+        ),
+        "untrusted broadcast on src with >=6 entries must be strictly dropped"
+    );
+
+    // Another trusted source r2 is still accepted!
     let rx_r2 = build_secured_nwk_rx_ex(
         Addr::Short(r2_short),
         Addr::Short(0xFFFF),
@@ -758,7 +810,7 @@ fn r23_bb4_1_bb11_2_incoming_btt_strict_per_src_quota_no_self_eviction() {
         &aps,
     );
     assert!(!matches!(
-        host.handle_spinel_rx(&rx_r2, 12_000).unwrap(),
+        host.handle_spinel_rx(&rx_r2, 12_400).unwrap(),
         HostEvent::IgnoredMacFrame(_)
     ));
 }

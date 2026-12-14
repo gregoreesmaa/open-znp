@@ -44,8 +44,7 @@ use zigbee_host::{
     ZigbeeHost, ZigbeeHostConfig, ZigbeeKeyType, CLUSTER_ON_OFF, MAC_ASSOC_STATUS_SUCCESS,
     MAC_CMD_DATA_REQUEST, MAC_TRANSACTION_PERSISTENCE_TIME_US, NWK_CMD_END_DEVICE_TIMEOUT_RSP,
     NWK_CMD_LEAVE, NWK_CMD_NETWORK_STATUS, NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_REPLY,
-    NWK_CMD_ROUTE_REQUEST, NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LINK_FAILURE,
-    NWK_STATUS_SOURCE_ROUTE_FAILURE, PROFILE_HA,
+    NWK_CMD_ROUTE_REQUEST, NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LINK_FAILURE, PROFILE_HA,
 };
 
 const TEST_PAN_ID: u16 = 0x1A62;
@@ -329,7 +328,7 @@ impl VirtualMesh {
         );
     }
 
-    fn send_link_status(&mut self, router_short: u16, entries: &[LinkStatusEntry]) {
+    fn send_link_status(&mut self, router_short: u16, entries: &[LinkStatusEntry]) -> Vec<Vec<u8>> {
         let node = self.nodes.get_mut(&router_short).expect("router exists");
         let fc = node.next_fc();
         let seq = node.next_nwk_seq();
@@ -352,7 +351,7 @@ impl VirtualMesh {
         let aux = NwkAuxSecHeader::network_key(fc, ieee, 0);
         let enc = encrypt_nwk_frame(&hdr, &aux, &payload, &TEST_NWK_KEY).expect("LS encrypts");
         let frame = wrap_mac_data_spinel(0xFFFF, router_short, false, mac_seq, &enc);
-        let (ev, _) = self.rx_and_tick(&frame);
+        let (ev, tx) = self.rx_and_tick(&frame);
         assert_eq!(
             ev,
             HostEvent::NwkCommand {
@@ -360,6 +359,7 @@ impl VirtualMesh {
                 cmd_id: zigbee_host::nwk::NWK_CMD_LINK_STATUS,
             }
         );
+        tx
     }
 
     fn join_direct_sed(&mut self, short: u16, ieee: u64) {
@@ -997,9 +997,10 @@ fn area1_single_router_gt6_originators_untrusted_flood_and_sed_0xffff_buffering(
         );
     }
 
-    // 2. Same originator 0x3001 sending 5 more broadcasts (total 6 = MAX_INCOMING_BTT_PER_SRC)
-    //    succeeds, and the 7th within 9 s is capped!
-    for seq in 2..=6u8 {
+    // 2. Same originator 0x3001 relayed via trusted router R1 sending 15 more broadcasts
+    //    (total 16 = MAX_INCOMING_BTT_TRUSTED_PER_SRC, >6 rapid unique presses) ALL succeed,
+    //    while replaying seq=1 is still deduplicated (still retained within the 16-entry window).
+    for seq in 2..=16u8 {
         let fc = mesh.nodes.get_mut(&r1.0).unwrap().next_fc();
         let aps = sample_aps_zcl_report(seq + 20, seq + 20);
         let frame = build_incoming_nwk_data_spinel(
@@ -1026,27 +1027,27 @@ fn area1_single_router_gt6_originators_untrusted_flood_and_sed_0xffff_buffering(
                     ..
                 }
             ),
-            "broadcast #{seq} from 0x3001 within cap 6 must succeed"
+            "trusted broadcast #{seq} from 0x3001 within cap 16 must succeed"
         );
     }
-    let fc_7th = mesh.nodes.get_mut(&r1.0).unwrap().next_fc();
-    let frame_7th = build_incoming_nwk_data_spinel(
+    let fc_dup = mesh.nodes.get_mut(&r1.0).unwrap().next_fc();
+    let frame_dup = build_incoming_nwk_data_spinel(
         0xFFFF,
         r1.0,
         NWK_BROADCAST_RX_ON_IDLE,
         0x3001,
         r1.1,
         2,
-        7,
-        fc_7th,
+        1,
+        fc_dup,
         false,
         &sample_aps_zcl_report(30, 30),
     );
-    let ev_7th = mesh.rx(&frame_7th).unwrap();
+    let ev_dup = mesh.rx(&frame_dup).unwrap();
     assert_eq!(
-        ev_7th,
+        ev_dup,
         HostEvent::IgnoredMacFrame(FrameType::Data),
-        "7th concurrent broadcast from same originator 0x3001 within 9 s must be capped"
+        "duplicate seq=1 from 0x3001 within 16-entry trusted BTT window must be dropped"
     );
 
     // 3. Untrusted flood (unknown/unbound aux_ieee while Permit-Join is open) MUST NEVER evict
@@ -1222,15 +1223,13 @@ fn area2_asymmetric_diamond_failover_mtorr_cooldown_and_30min_expiry() {
     );
 
     // R1 degrades to outgoing_cost == 0 (Link Status omits Coord).
+    // ZH-5: Asymmetric Link Status immediately fails over from R1 to healthy R2!
     mesh.send_link_status(r1.0, &[]);
     assert_eq!(
         mesh.host.neighbors().get(r1.0).map(|n| n.outgoing_cost),
         Some(0),
         "R1 outgoing_cost must drop to 0"
     );
-
-    // Trigger MAC NO_ACK on Target -> immediate failover from asymmetric R1 to healthy R2!
-    mesh.host.handle_mac_no_ack_for_dst(target, mesh.now_us);
     assert_eq!(
         mesh.host.source_routes().get_relays(target),
         Some(&[r3, r2.0][..]),
@@ -1247,22 +1246,18 @@ fn area2_asymmetric_diamond_failover_mtorr_cooldown_and_30min_expiry() {
         "Route Record via asymmetric R1 must NOT overwrite healthy primary [R3, R2]"
     );
 
-    // Now sever R2 as well: degrade R2 and report SOURCE_ROUTE_FAILURE on Target.
-    mesh.send_link_status(r2.0, &[]);
-    // Drain any Link Status / pending TX before testing failover MTORR.
+    // Now sever R2 as well: Link Status with outgoing_cost == 0 immediately prunes
+    // the asymmetric backup via R1, invalidates all routes for Target, and emits a
+    // failover MTORR (ZH-5).
     let _ = mesh.advance_and_tick(1_000_000);
-    // Exhaust primary [R3, R2] and backup [R3, R1] via Network Status(SOURCE_ROUTE_FAILURE).
-    let (_, tx1) = mesh.send_network_status(r2.0, NWK_STATUS_SOURCE_ROUTE_FAILURE, Some(target));
-    // First failure fails over to backup [R3, R1]; second exhausts all routes -> triggers failover MTORR!
-    let (_, tx2) = mesh.send_network_status(r2.0, NWK_STATUS_SOURCE_ROUTE_FAILURE, Some(target));
-    let combined: Vec<Vec<u8>> = tx1.into_iter().chain(tx2).collect();
+    let tx_sever = mesh.send_link_status(r2.0, &[]);
     let mtorr_t0 = mesh.now_us;
     assert_eq!(
         mesh.host.source_routes().get_relays(target),
         None,
         "all routes for Target must be invalidated after severing both R1 and R2"
     );
-    let mtorrs: Vec<_> = extract_decoded_nwk_tx(&combined)
+    let mtorrs: Vec<_> = extract_decoded_nwk_tx(&tx_sever)
         .into_iter()
         .filter(|f| f.nwk_payload.first() == Some(&NWK_CMD_ROUTE_REQUEST))
         .collect();

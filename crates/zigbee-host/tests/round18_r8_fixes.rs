@@ -477,12 +477,11 @@ fn h5_1_stale_short_device_left_does_not_clobber_other_devices_aps_frag_slot() {
         2,
         &upd_aps,
     );
+    // ZH-6: Update-Device(DeviceLeft) carrying a stale/wrong short address (`victim_short != other_short`)
+    // is ignored (`IgnoredMacFrame`), leaving both `other_ieee` and `victim`'s APS frag slot intact.
     assert!(matches!(
         host.handle_spinel_rx(&upd_rx, 2_000).unwrap(),
-        HostEvent::DeviceLeft {
-            ieee: 0x0015_8D00_0008_0002,
-            ..
-        }
+        HostEvent::IgnoredMacFrame(_)
     ));
 
     // Victim sends block 1 of its fragmented APS frame -> reassembly MUST still succeed!

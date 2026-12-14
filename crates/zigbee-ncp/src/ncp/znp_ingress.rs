@@ -19,8 +19,9 @@ use zigbee_znp::nv::{
     NV_SYS_ID_ZSTACK,
 };
 use zigbee_znp::{
-    af_cmd, app_cnf_cmd, bdb_notif_mode, gp_cmd, sys_cmd, zdo_cmd, MtCmdType, MtFrameRef, MtSubsys,
-    NvStore, SysNvKeyReq, SysNvReadReq, SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq,
+    af_cmd, app_cnf_cmd, bdb_notif_mode, gp_cmd, sys_cmd, zdo_cmd, AfDataRequestExtRef,
+    AfDataRequestRef, AfDataRequestSrcRtgRef, MtCmdType, MtFrameRef, MtSubsys, NvStore,
+    SysNvKeyReq, SysNvReadReq, SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq,
     UtilAssocFindDeviceRsp, ZnpActionRef, ZnpStatus, MAX_PAYLOAD_LEN,
 };
 
@@ -206,6 +207,24 @@ impl<N: NvStore> ZigbeeNcp<N> {
             // Authoritative deterministic live NV overlays when `self.host.is_some()` (or lazily
             // from `NV_ITEM_HOST_SNAPSHOT` pre-start for `load_network_info(load_devices=True)`).
             if frame.subsys == MtSubsys::Sys && self.try_handle_live_nv_overlay(frame) {
+                return;
+            }
+
+            // ZH-9: Fail closed synchronously at SRSP with `ApsSecurityFail (0xAD)` when
+            // `AF_OPT_EN_SECURITY (0x40)` targets a unicast destination without a verified TCLK.
+            // Non-unicast / Inter-PAN / coordinator-self / malformed frames fall through to `ZnpServer`.
+            if frame.cmd_type == MtCmdType::Sreq
+                && frame.subsys == MtSubsys::Af
+                && self.af_unicast_security_missing_tclk(frame)
+            {
+                push_znp_frame_ref_into(
+                    &mut self.znp_tx,
+                    MtFrameRef::srsp(
+                        MtSubsys::Af,
+                        frame.cmd1,
+                        &[ZnpStatus::ApsSecurityFail.as_u8()],
+                    ),
+                );
                 return;
             }
 
@@ -948,6 +967,53 @@ impl<N: NvStore> ZigbeeNcp<N> {
             );
         }
         self.snapshot_dirty = true;
+    }
+
+    /// Returns `true` when an `AF_DATA_REQUEST*` SREQ requests `AF_OPT_EN_SECURITY (0x40)`
+    /// for a unicast destination that lacks a verified Trust Center Link Key, so the NCP can
+    /// fail closed synchronously at SRSP with `ApsSecurityFail (0xAD)`.
+    fn af_unicast_security_missing_tclk(&self, frame: MtFrameRef<'_>) -> bool {
+        const AF_OPT_EN_SECURITY: u8 = 0x40;
+        let check_short = |dst_short: u16| -> bool {
+            if dst_short == COORD_SHORT_ADDR || dst_short >= 0xFFF8 {
+                return false;
+            }
+            self.host
+                .as_ref()
+                .is_none_or(|h| !h.has_verified_link_key_short(dst_short))
+        };
+        match frame.cmd1 {
+            af_cmd::DATA_REQUEST => AfDataRequestRef::decode(frame.payload).is_ok_and(|req| {
+                (req.options & AF_OPT_EN_SECURITY) != 0 && check_short(req.dst_addr)
+            }),
+            af_cmd::DATA_REQUEST_EXT => {
+                AfDataRequestExtRef::decode(frame.payload).is_ok_and(|req| {
+                    if (req.options & AF_OPT_EN_SECURITY) == 0 {
+                        return false;
+                    }
+                    match req.dst_addr_mode {
+                        0x02 => {
+                            let dst_short = u16::from_le_bytes([req.dst_addr[0], req.dst_addr[1]]);
+                            check_short(dst_short)
+                        }
+                        0x03 => {
+                            let dst_ieee = u64::from_le_bytes(req.dst_addr);
+                            self.host.as_ref().is_none_or(|h| {
+                                !h.ieee_to_short(dst_ieee).is_some_and(|s| {
+                                    s != COORD_SHORT_ADDR && h.has_verified_link_key_short(s)
+                                })
+                            })
+                        }
+                        _ => false,
+                    }
+                })
+            }
+            af_cmd::DATA_REQUEST_SRC_RTG => AfDataRequestSrcRtgRef::decode(frame.payload)
+                .is_ok_and(|req| {
+                    (req.options & AF_OPT_EN_SECURITY) != 0 && check_short(req.dst_addr)
+                }),
+            _ => false,
+        }
     }
 
     /// Cold non-inlined handler for live `SYS_NV_*` / `SYS_OSAL_NV_*` overlays when

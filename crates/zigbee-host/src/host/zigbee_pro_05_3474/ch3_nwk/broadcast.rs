@@ -26,9 +26,19 @@ use crate::storm_shaper::{BroadcastTx, BTT_WINDOW_US};
 /// Maximum concurrent entries in the incoming Broadcast Transaction Table (`05-3474-23` Table 3-81).
 pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 64;
 
-/// Maximum concurrent incoming BTT entries held by a single `src_addr` (`6`), preventing one
-/// noisy or compromised sender from exhausting all 32 BTT slots and blackholing other sources.
+/// Maximum concurrent incoming BTT entries held by a single untrusted `src_addr` (`6`), preventing
+/// one noisy or spoofed untrusted sender from exhausting BTT slots.
 pub(in crate::host) const MAX_INCOMING_BTT_PER_SRC: usize = 6;
+
+/// Maximum concurrent incoming BTT entries retained per trusted `src_addr` (`16`).
+///
+/// Rapidly-pressed trusted remotes (e.g., IKEA RODRET / Symfonisk dimmers sending >6 APS
+/// groupcasts/broadcasts within the 9 s `BTT_WINDOW_US`) must not be silently dropped at 6.
+/// Retaining up to 16 unique `(src_addr, seq_num)` entries preserves 9 s duplicate detection
+/// across rapid bursts while bounding any single sender to at most 16/64 BTT slots; beyond 16
+/// in 9 s, the oldest entry for that same `src_addr` is evicted so new unique presses are
+/// always accepted without starving other senders.
+pub(in crate::host) const MAX_INCOMING_BTT_TRUSTED_PER_SRC: usize = 16;
 
 /// Maximum concurrent incoming BTT entries held by untrusted (unknown & unbound) senders while
 /// Permit-Join is open (`4`), preventing fabricated `aux.source_ieee` floods from exhausting BTT.
@@ -74,6 +84,7 @@ impl IncomingBtt {
         let mut src_count = 0usize;
         let mut untrusted_count = 0usize;
         let mut oldest_untrusted_src: Option<(usize, u64)> = None;
+        let mut oldest_src: Option<(usize, u64)> = None;
         let mut oldest_untrusted_any: Option<(usize, u64)> = None;
 
         // Single-pass expiry compaction + duplicate detection + per-src/untrusted accounting
@@ -94,6 +105,9 @@ impl IncomingBtt {
                     duplicate = true;
                 }
                 src_count += 1;
+                if oldest_src.is_none_or(|(_, ts)| e.inserted_at_us < ts) {
+                    oldest_src = Some((idx, e.inserted_at_us));
+                }
                 if !e.trusted && oldest_untrusted_src.is_none_or(|(_, ts)| e.inserted_at_us < ts) {
                     oldest_untrusted_src = Some((idx, e.inserted_at_us));
                 }
@@ -109,26 +123,33 @@ impl IncomingBtt {
         if duplicate {
             return false;
         }
-        if src_count >= MAX_INCOMING_BTT_PER_SRC {
-            if !trusted {
-                return false;
-            }
-            let Some((idx, _)) = oldest_untrusted_src else {
-                return false;
-            };
-            self.entries.remove(idx);
-        }
         if !trusted {
-            if untrusted_count >= MAX_INCOMING_BTT_UNTRUSTED
+            if src_count >= MAX_INCOMING_BTT_PER_SRC
+                || untrusted_count >= MAX_INCOMING_BTT_UNTRUSTED
                 || self.entries.len() >= MAX_INCOMING_BTT_ENTRIES
             {
                 return false;
             }
-        } else if self.entries.len() >= MAX_INCOMING_BTT_ENTRIES {
-            let Some((idx, _)) = oldest_untrusted_any else {
-                return false;
+        } else {
+            // Reclaim any untrusted slot on this `src_addr` once above `MAX_INCOMING_BTT_PER_SRC`,
+            // and evict the oldest entry for this same `src_addr` once at `MAX_INCOMING_BTT_TRUSTED_PER_SRC`
+            // so rapid trusted remote presses (>6 in 9 s) are never silently dropped while keeping
+            // each sender's BTT footprint strictly bounded.
+            let evict_idx = if src_count >= MAX_INCOMING_BTT_TRUSTED_PER_SRC {
+                oldest_untrusted_src.or(oldest_src).map(|(idx, _)| idx)
+            } else if src_count >= MAX_INCOMING_BTT_PER_SRC {
+                oldest_untrusted_src.map(|(idx, _)| idx)
+            } else {
+                None
             };
-            self.entries.remove(idx);
+            if let Some(idx) = evict_idx {
+                self.entries.remove(idx);
+            } else if self.entries.len() >= MAX_INCOMING_BTT_ENTRIES {
+                let Some((idx, _)) = oldest_untrusted_any else {
+                    return false;
+                };
+                self.entries.remove(idx);
+            }
         }
         self.entries.push(IncomingBttEntry {
             src_addr,
@@ -484,5 +505,74 @@ impl ZigbeeHost {
                 d.expected_relayers.retain(|&s| s != relayer_short);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zh3_trusted_sender_rapid_presses_beyond_6_accepted_with_dedup_and_bounded_footprint() {
+        let mut btt = IncomingBtt::new();
+        let src = 0x1234;
+        let ieee = 0x0015_8D00_0000_1234;
+
+        // 1..=16 rapid unique presses within 9 s are all accepted.
+        for seq in 1u8..=MAX_INCOMING_BTT_TRUSTED_PER_SRC as u8 {
+            assert!(
+                btt.record(src, ieee, seq, true, 1_000 + u64::from(seq) * 10_000),
+                "trusted unique seq={seq} must be accepted"
+            );
+        }
+        assert_eq!(btt.entries.len(), MAX_INCOMING_BTT_TRUSTED_PER_SRC);
+
+        // Duplicates of any active seq in 1..=16 are still rejected.
+        for seq in 1u8..=MAX_INCOMING_BTT_TRUSTED_PER_SRC as u8 {
+            assert!(
+                !btt.record(src, ieee, seq, true, 500_000),
+                "duplicate trusted seq={seq} within 9 s must be rejected"
+            );
+        }
+
+        // Presses 17..=24 are also accepted by evicting the oldest entry for the same src,
+        // keeping footprint strictly bounded at MAX_INCOMING_BTT_TRUSTED_PER_SRC (16).
+        for seq in (MAX_INCOMING_BTT_TRUSTED_PER_SRC as u8 + 1)..=24 {
+            assert!(
+                btt.record(src, ieee, seq, true, 1_000_000 + u64::from(seq) * 10_000),
+                "trusted unique seq={seq} beyond 16 must evict oldest for same src and be accepted"
+            );
+            assert_eq!(btt.entries.len(), MAX_INCOMING_BTT_TRUSTED_PER_SRC);
+        }
+
+        // Most recent 16 sequences (9..=24) remain deduplicated.
+        for seq in 9u8..=24 {
+            assert!(
+                !btt.record(src, ieee, seq, true, 2_000_000),
+                "recent trusted seq={seq} must remain deduplicated"
+            );
+        }
+
+        // Another trusted sender is never starved.
+        assert!(btt.record(0x5678, 0x0015_8D00_0000_5678, 1, true, 2_000_000));
+    }
+
+    #[test]
+    fn zh3_untrusted_sender_remains_strictly_capped() {
+        let mut btt = IncomingBtt::new();
+        let src = 0x2222;
+        let trusted_ieee = 0x0015_8D00_0000_2222;
+        let untrusted_ieee = 0x0015_8D00_DEAD_2222;
+
+        // 4 trusted entries on src, then untrusted can only fill up to MAX_INCOMING_BTT_PER_SRC (6).
+        for seq in 1u8..=4 {
+            assert!(btt.record(src, trusted_ieee, seq, true, 1_000 + u64::from(seq) * 100));
+        }
+        assert!(btt.record(src, untrusted_ieee, 10, false, 2_000));
+        assert!(btt.record(src, untrusted_ieee, 11, false, 2_100));
+        assert!(
+            !btt.record(src, untrusted_ieee, 12, false, 2_200),
+            "untrusted sender must still be capped at MAX_INCOMING_BTT_PER_SRC"
+        );
     }
 }

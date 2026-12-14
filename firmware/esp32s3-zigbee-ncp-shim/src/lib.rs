@@ -2,8 +2,28 @@
 //!
 //! Produces `libzigbee_ncp.a` for linking into the ZBT-2 ESP32-S3 bridge
 //! firmware (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y`), forwarding Rust global
-//! allocations to ESP-IDF's libc `malloc`/`free`/`realloc` and aborts to
-//! ESP-IDF `abort()`.
+//! allocations to ESP-IDF's libc `malloc`/`free`/`realloc`, aborts to
+//! ESP-IDF `abort()`, and AES-128-ECB block encryption (via
+//! `ieee802154-core/esp32s3-hw-aes`) to the ESP32-S3 hardware AES peripheral.
+//!
+//! # Required C symbols provided by ESP-IDF firmware
+//!
+//! In addition to libc `malloc`, `memalign`, `free`, `realloc`, and `abort`,
+//! the firmware must link the following two ESP32-S3 hardware AES-128-ECB
+//! functions (e.g. in `zigbee_ncp_task.c`):
+//!
+//! ```c
+//! void esp32s3_hw_aes128_ecb_encrypt(
+//!     const uint8_t key[16],
+//!     const uint8_t input[16],
+//!     uint8_t output[16]);
+//!
+//! void esp32s3_hw_aes128_ecb_encrypt_blocks(
+//!     const uint8_t key[16],
+//!     const uint8_t *in_blocks,
+//!     uint8_t *out_blocks,
+//!     size_t num_blocks);
+//! ```
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]

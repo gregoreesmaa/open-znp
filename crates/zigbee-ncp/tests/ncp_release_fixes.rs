@@ -224,7 +224,7 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 9,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: build_zcl_on_off(9, OnOffCmd::On),
     };
@@ -551,7 +551,7 @@ fn snapshot_persists_to_nv_and_restores_across_cold_reboot_with_fc_jump() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 77,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: build_zcl_on_off(77, OnOffCmd::On),
     };
@@ -578,7 +578,7 @@ fn snapshot_persists_to_nv_and_restores_across_cold_reboot_with_fc_jump() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 78,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: build_zcl_on_off(78, OnOffCmd::Off),
     };
@@ -621,7 +621,7 @@ fn storm_shaper_coalesces_group_registered_zcl_on_off_via_add_group() {
             src_endpoint: 1,
             cluster_id: CLUSTER_GROUPS,
             trans_id: (i as u8) + 1,
-            options: 0x30,
+            options: 0x10,
             radius: 30,
             data: build_zcl_add_group((i as u8) + 1, 0x1001, "Living"),
         };
@@ -644,7 +644,7 @@ fn storm_shaper_coalesces_group_registered_zcl_on_off_via_add_group() {
             src_endpoint: 1,
             cluster_id: CLUSTER_ON_OFF,
             trans_id: 10 + (i as u8),
-            options: 0x20,
+            options: 0x00,
             radius: 30,
             data: build_zcl_on_off(10 + (i as u8), OnOffCmd::Off),
         };

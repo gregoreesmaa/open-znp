@@ -1040,12 +1040,23 @@ fn r1_s10_1_prev_nwk_key_replay_protection_and_same_seq_rejection() {
         Err(HostError::Nwk(NwkError::ReplayDetected))
     );
 
-    // S11 #4: restore_snapshot() clears prev_network_key and prev_nwk_incoming_fc so stale
-    // pre-snapshot rotation keys cannot be used to decrypt frames after restore.
+    // ZH-1: Same-network / same-active-key restore_snapshot() preserves prev_network_key AND
+    // prev_nwk_incoming_fc so cold-rebooted coordinators still decrypt in-flight frames while
+    // rejecting replays (FC <= 41).
     let snap = host.export_snapshot();
     host.restore_snapshot(&snap);
     assert_eq!(
         host.handle_spinel_rx(&make_report(6, &TEST_NWK_KEY, 0, 41), 3_000),
+        Err(HostError::Nwk(NwkError::ReplayDetected))
+    );
+
+    // S11 #4: Restoring a snapshot with a different active key clears prev_network_key so stale
+    // pre-snapshot rotation keys cannot be used to decrypt frames after restore.
+    let mut other_snap = snap;
+    other_snap.network_key = [0x99u8; 16];
+    host.restore_snapshot(&other_snap);
+    assert_eq!(
+        host.handle_spinel_rx(&make_report(7, &TEST_NWK_KEY, 0, 42), 3_100),
         Err(HostError::Nwk(NwkError::Crypto(CcmError::AuthFailed)))
     );
 }

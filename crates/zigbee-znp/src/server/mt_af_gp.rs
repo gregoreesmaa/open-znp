@@ -31,10 +31,18 @@ impl<N: NvStore> ZnpServer<N> {
         if !matches!(dst_addr_mode, 0x01 | 0x02 | 0x03 | 0x0F) {
             return Err(ZnpStatus::InvalidParam);
         }
-        if (options & AF_OPT_EN_SECURITY) != 0 {
-            return Err(ZnpStatus::ApsSecurityFail);
-        }
         let is_interpan = dst_endpoint == 0xFE || (dst_pan_id != 0 && dst_pan_id != self.pan_id);
+        if (options & AF_OPT_EN_SECURITY) != 0 {
+            // ZH-9: APS security (`AF_OPT_EN_SECURITY = 0x40`) is unicast-only and intra-PAN only.
+            // Fail closed synchronously for non-unicast / Inter-PAN / coordinator-self destinations;
+            // unicast targets proceed to `ZigbeeHost` to verify per-device TCLK availability.
+            let is_unicast = !is_interpan
+                && (dst_addr_mode == 0x03
+                    || (dst_addr_mode == 0x02 && dst_short != 0x0000 && dst_short < 0xFFF8));
+            if !is_unicast {
+                return Err(ZnpStatus::ApsSecurityFail);
+            }
+        }
         if !is_interpan && matches!(dst_addr_mode, 0x02 | 0x0F) {
             if dst_short == 0xFFFE || (0xFFF8..=0xFFFA).contains(&dst_short) {
                 return Err(ZnpStatus::InvalidParam);

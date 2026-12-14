@@ -3,18 +3,21 @@
 
 use alloc::vec::Vec;
 
+use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, SecurityLevel};
 use ieee802154_core::frame::{Addr, FrameError, MAX_PSDU_LEN};
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::aps_zcl::{ApsDeliveryMode, ApsFrameType, ApsHeader, ApsZclError};
 use crate::host::bdb_13_0402::sec10_tclk::DIAG_DEV_LEAVE;
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR, MAC_BROADCAST_ADDR,
-    PENDING_REJOIN_SLEEPY_TTL_US,
+    MAX_IMMEDIATE_TX, PENDING_REJOIN_SLEEPY_TTL_US,
 };
 use crate::nwk::{
-    build_leave_cmd, build_network_update_cmd, encrypt_nwk_frame_into,
+    build_leave_cmd, build_network_update_cmd, build_zigbee_nonce, encrypt_nwk_frame_into,
     encrypt_nwk_frame_with_relays_parts_into, parse_leave_cmd, LeaveCmd, NetworkUpdateCmd,
-    NwkAuxSecHeader, NwkDiscoverRoute, NwkFrameControl, NwkHeader, NWK_BROADCAST_ALL,
-    NWK_CMD_LEAVE, NWK_UPDATE_TYPE_PAN_ID_UPDATE,
+    NwkAuxSecHeader, NwkDiscoverRoute, NwkError, NwkFrameControl, NwkHeader, ZigbeeKeyType,
+    NWK_BROADCAST_ALL, NWK_CMD_LEAVE, NWK_UPDATE_TYPE_PAN_ID_UPDATE,
 };
 
 impl ZigbeeHost {
@@ -214,6 +217,32 @@ impl ZigbeeHost {
         aps_payload: &[u8],
         out: &mut [u8],
     ) -> Result<usize, HostError> {
+        self.build_encrypted_nwk_data_spinel_with_ieee_radius_inner(
+            nwk_dst,
+            dst_ieee,
+            src_ieee,
+            is_unicast,
+            force_direct,
+            relay_override,
+            30,
+            aps_payload,
+            out,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_encrypted_nwk_data_spinel_with_ieee_radius_inner(
+        &mut self,
+        nwk_dst: u16,
+        dst_ieee: Option<u64>,
+        src_ieee: Option<u64>,
+        is_unicast: bool,
+        force_direct: bool,
+        relay_override: Option<&[u16]>,
+        radius: u8,
+        aps_payload: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, HostError> {
         let nwk_seq = self.alloc_nwk_seq();
         let nwk_fc = self.alloc_nwk_frame_counter()?;
 
@@ -246,7 +275,7 @@ impl ZigbeeHost {
             frame_ctrl: nwk_fcf,
             dst_addr: nwk_dst,
             src_addr: COORDINATOR_SHORT_ADDR,
-            radius: 30,
+            radius: if radius == 0 { 30 } else { radius },
             seq_num: nwk_seq,
             dst_ieee,
             src_ieee,
@@ -449,5 +478,164 @@ impl ZigbeeHost {
         let mut out = [0u8; MAX_PSDU_LEN + 8];
         let len = self.build_broadcast_spinel_into(&bcast, now_us, false, &mut out)?;
         Ok(out[..len].to_vec())
+    }
+
+    /// Return `true` if `dst_short` resolves to a known device with a verified Trust Center Link
+    /// Key (`DeviceRecord::link_key.is_some()`).
+    #[inline]
+    pub fn has_verified_link_key_short(&self, dst_short: u16) -> bool {
+        self.short_to_ieee
+            .get(&dst_short)
+            .and_then(|ieee| self.devices.get(ieee))
+            .is_some_and(|rec| rec.link_key.is_some())
+    }
+
+    /// Encrypt and enqueue an APS-secured unicast data frame (`AF_OPT_EN_SECURITY = 0x40`,
+    /// Zigbee PRO `05-3474-23` §4.4.1) using the destination device's verified TCLK (`DataKey`)
+    /// and the coordinator's monotonic `aps_frame_counter`.
+    ///
+    /// Fails closed before consuming any frame counter if:
+    /// - `dst_short` is not a unicast non-coordinator address (`0x0001..=0xFFF7`),
+    /// - no verified TCLK exists for `dst_short`,
+    /// - `aps_frame_counter` or `nwk_frame_counter` is exhausted (`u32::MAX`),
+    /// - `payload` + APS security overhead (13-byte extended-nonce aux header + 4-byte MIC)
+    ///   exceeds the unicast payload MTU, or
+    /// - the immediate / indirect TX queue is full.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_aps_encrypted_unicast(
+        &mut self,
+        dst_short: u16,
+        dst_ep: u8,
+        src_ep: u8,
+        cluster_id: u16,
+        profile_id: u16,
+        ack_request: bool,
+        skip_routing: bool,
+        radius: u8,
+        payload: &[u8],
+        now_us: u64,
+    ) -> Result<u8, HostError> {
+        const APS_SEC_OVERHEAD: usize = 13 + 4; // extended-nonce aux header (13) + MIC-32 (4)
+
+        if dst_short == COORDINATOR_SHORT_ADDR || dst_short >= 0xFFF8 {
+            return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
+        }
+        let Some(dst_ieee) = self.short_to_ieee.get(&dst_short).copied() else {
+            return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
+        };
+        let Some(tclk) = self
+            .devices
+            .get(&dst_ieee)
+            .and_then(|rec| rec.link_key)
+            .map(Zeroizing::new)
+        else {
+            return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
+        };
+        if self.aps_frame_counter == u32::MAX || self.nwk_frame_counter == u32::MAX {
+            return Err(HostError::ApsZcl(ApsZclError::Nwk(
+                NwkError::FrameCounterExhausted,
+            )));
+        }
+        let max_plain = self.max_unicast_payload_len_with_options(dst_short, skip_routing);
+        if payload.len().saturating_add(APS_SEC_OVERHEAD) > max_plain
+            || payload.len() > MAX_PSDU_LEN
+        {
+            return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
+        }
+        let is_sleepy = self.is_sleepy_reply_target(dst_short, now_us);
+        if !is_sleepy && self.immediate_tx.len() >= MAX_IMMEDIATE_TX {
+            return Err(HostError::Frame(FrameError::BufferTooSmall));
+        }
+
+        let aps_fc = self.alloc_aps_frame_counter()?;
+        let aps_counter = self.alloc_aps_counter();
+        let aps_hdr = ApsHeader {
+            frame_type: ApsFrameType::Data,
+            delivery_mode: ApsDeliveryMode::Unicast,
+            ack_format: false,
+            security: true,
+            ack_request,
+            extended_header: false,
+            dst_endpoint: Some(dst_ep),
+            group_id: None,
+            cluster_id: Some(cluster_id),
+            profile_id: Some(profile_id),
+            src_endpoint: Some(src_ep),
+            aps_counter,
+            ext_hdr: None,
+        };
+        let aux = NwkAuxSecHeader {
+            key_type: ZigbeeKeyType::DataKey,
+            extended_nonce: true,
+            sec_ctrl_upper: 0,
+            frame_counter: aps_fc,
+            source_ieee: Some(self.config.ext_addr),
+            key_seq_num: None,
+        };
+        let mut aad = [0u8; 24];
+        let aps_hdr_len = aps_hdr.try_encode_into(&mut aad)?;
+        let aux_len = aux.try_encode_into(aux.sec_ctrl_crypto(), &mut aad[aps_hdr_len..])?;
+        let aad_len = aps_hdr_len + aux_len;
+        let total_aps_len = aad_len
+            .checked_add(payload.len())
+            .and_then(|n| n.checked_add(4))
+            .ok_or(HostError::ApsZcl(ApsZclError::BufferTooSmall))?;
+        if total_aps_len > MAX_PSDU_LEN {
+            return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
+        }
+
+        let mut pt_buf = Zeroizing::new([0u8; MAX_PSDU_LEN]);
+        pt_buf[..payload.len()].copy_from_slice(payload);
+        let nonce = build_zigbee_nonce(self.config.ext_addr, aps_fc, aux.sec_ctrl_crypto());
+        let cipher = Aes128::new(&tclk);
+        let mut mic = [0u8; 4];
+        ccm_star_encrypt_with_cipher(
+            &cipher,
+            &nonce,
+            &aad[..aad_len],
+            &mut pt_buf[..payload.len()],
+            SecurityLevel::EncMic32,
+            &mut mic,
+        )
+        .map_err(|e| HostError::ApsZcl(ApsZclError::Crypto(e)))?;
+
+        let mut aps_buf = [0u8; MAX_PSDU_LEN];
+        aps_buf[..aps_hdr_len].copy_from_slice(&aad[..aps_hdr_len]);
+        aps_buf[aps_hdr_len] = aux.sec_ctrl_wire();
+        aps_buf[aps_hdr_len + 1..aad_len].copy_from_slice(&aad[aps_hdr_len + 1..aad_len]);
+        aps_buf[aad_len..aad_len + payload.len()].copy_from_slice(&pt_buf[..payload.len()]);
+        aps_buf[aad_len + payload.len()..total_aps_len].copy_from_slice(&mic);
+        pt_buf.zeroize();
+
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        let len = self.build_encrypted_nwk_data_spinel_with_ieee_radius_inner(
+            dst_short,
+            None,
+            None,
+            true,
+            skip_routing,
+            None,
+            radius,
+            &aps_buf[..total_aps_len],
+            &mut spinel_buf,
+        )?;
+        if is_sleepy && len > 3 {
+            let was_empty = self.indirect_tx_len(dst_ieee) == 0;
+            let enqueued = self.enqueue_indirect_tx_inner(
+                dst_ieee,
+                spinel_buf[3..len].to_vec(),
+                now_us,
+                Some(aps_counter),
+            );
+            if !enqueued {
+                return Err(HostError::Frame(FrameError::BufferTooSmall));
+            }
+            if was_empty {
+                self.push_src_match_insert_immediate(dst_ieee);
+            }
+        } else {
+            self.push_immediate_tx_slice(&spinel_buf[..len]);
+        }
+        Ok(aps_counter)
     }
 }

@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use ieee802154_core::aes_ccm::Aes128;
+use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use super::{
@@ -385,6 +386,19 @@ impl ZigbeeHost {
     /// Applies a [`SNAPSHOT_FC_SAFETY_JUMP`] (`+1024`) offset to restored outgoing NWK/APS frame
     /// counters to prevent AES-CCM* nonce reuse after a crash, and never regresses any counter.
     pub fn restore_snapshot(&mut self, snap: &CoordinatorSnapshot) {
+        let same_network = self.config.pan_id == snap.pan_id
+            && self.config.extended_pan_id == snap.extended_pan_id
+            && self.config.ext_addr == snap.ext_addr;
+        let same_active_key = bool::from(self.config.network_key.ct_eq(&snap.network_key));
+        let keep_prev_key = same_network
+            && same_active_key
+            && self
+                .prev_network_key
+                .as_deref()
+                .is_some_and(|(prev_seq, prev_key, _)| {
+                    *prev_seq != snap.network_key_seq_num
+                        && !bool::from(prev_key.ct_eq(&snap.network_key))
+                });
         self.config.pan_id = snap.pan_id;
         self.config.extended_pan_id = snap.extended_pan_id;
         self.config.ext_addr = snap.ext_addr;
@@ -393,7 +407,9 @@ impl ZigbeeHost {
         self.config.network_key = snap.network_key;
         self.config.network_key_seq_num = snap.network_key_seq_num;
         self.nwk_cipher = Aes128::new(&self.config.network_key);
-        self.clear_previous_network_key();
+        if !keep_prev_key {
+            self.clear_previous_network_key();
+        }
         self.pending_tclk_keys.clear();
         self.pending_join_timeouts.clear();
         self.pending_tclk_cmd_retries.clear();
@@ -476,5 +492,79 @@ impl ZigbeeHost {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::ZigbeeHostConfig;
+
+    const PAN_ID: u16 = 0x1A62;
+    const COORD_IEEE: u64 = 0x0012_4B00_1234_5678;
+    const KEY_0: [u8; 16] = [0x11u8; 16];
+    const KEY_1: [u8; 16] = [0x22u8; 16];
+
+    #[test]
+    fn restore_snapshot_preserves_prev_network_key_for_same_network_and_active_key() {
+        let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, 15);
+        cfg.network_key_seq_num = 1;
+        let mut host = ZigbeeHost::new(cfg);
+        let snap = host.export_snapshot();
+
+        host.set_previous_network_key(0, KEY_0);
+        assert!(host.prev_network_key.is_some());
+
+        host.restore_snapshot(&snap);
+
+        let (prev_seq, prev_key, _) = host
+            .prev_network_key
+            .as_deref()
+            .expect("prev_network_key must survive same-network/same-key restore_snapshot");
+        assert_eq!(*prev_seq, 0);
+        assert_eq!(**prev_key, KEY_0);
+    }
+
+    #[test]
+    fn restore_snapshot_clears_prev_network_key_when_active_key_seq_or_network_differs() {
+        let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        cfg.network_key_seq_num = 0;
+        let mut host = ZigbeeHost::new(cfg);
+        let snap_k0 = host.export_snapshot();
+
+        // Rotate K0 -> K1 (prev = K0, seq 0), then restore snap_k0 (different active key).
+        host.rotate_network_key(KEY_1, 1).unwrap();
+        assert!(host.prev_network_key.is_some());
+        host.restore_snapshot(&snap_k0);
+        assert!(
+            host.prev_network_key.is_none(),
+            "restore_snapshot with different active key must clear prev_network_key"
+        );
+
+        // Same active key, but snapshot has different PAN ID -> must clear prev_network_key.
+        let mut cfg1 = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, 15);
+        cfg1.network_key_seq_num = 1;
+        let mut host2 = ZigbeeHost::new(cfg1);
+        let mut snap_other_pan = host2.export_snapshot();
+        snap_other_pan.pan_id = PAN_ID.wrapping_add(1);
+        host2.set_previous_network_key(0, KEY_0);
+        host2.restore_snapshot(&snap_other_pan);
+        assert!(
+            host2.prev_network_key.is_none(),
+            "restore_snapshot with different PAN ID must clear prev_network_key"
+        );
+
+        // Same network & key, but snapshot seq collides with prev_seq -> must clear prev_network_key.
+        let mut cfg2 = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, 15);
+        cfg2.network_key_seq_num = 1;
+        let mut host3 = ZigbeeHost::new(cfg2);
+        let mut snap_same_seq = host3.export_snapshot();
+        snap_same_seq.network_key_seq_num = 0;
+        host3.set_previous_network_key(0, KEY_0);
+        host3.restore_snapshot(&snap_same_seq);
+        assert!(
+            host3.prev_network_key.is_none(),
+            "restore_snapshot whose seq matches prev_seq must clear prev_network_key"
+        );
     }
 }

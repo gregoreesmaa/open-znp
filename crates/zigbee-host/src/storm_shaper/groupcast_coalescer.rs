@@ -4,15 +4,16 @@
 use alloc::vec::Vec;
 
 use crate::aps_zcl::{
-    build_zcl_on_off, OnOffCmd, ZclHeader, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL,
-    CLUSTER_ON_OFF, PROFILE_HA, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
+    OnOffCmd, ZclHeader, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA,
+    ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
 use crate::fxhash::insertion_sort_by_key;
 
 use super::types::{
     record_superseded_bcast_confirm, remove_sorted_in_place, BroadcastClass,
     CoalescedGroupcastPayload, CoalescedZclCmd, ColorSubKind, GroupcastKind, GroupcastSemantics,
-    PendingVerification, QueuedGroupcast, DEFAULT_VERIFICATION_TIMEOUT_US, MAX_KNOWN_LIGHT_STATES,
+    InlinePayload, PendingVerification, QueuedGroupcast, DEFAULT_VERIFICATION_TIMEOUT_US,
+    MAX_KNOWN_LIGHT_STATES,
 };
 use super::StormShaper;
 
@@ -203,7 +204,7 @@ impl StormShaper {
                 } else {
                     OnOffCmd::Off
                 };
-                let zcl = build_zcl_on_off(tsn, cmd);
+                let zcl = Self::encode_zcl_on_off_inline(tsn, cmd);
                 if self.enqueue_unicast(short_addr, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, zcl) {
                     self.stats.verification_retries_enqueued += 1;
                 }
@@ -524,7 +525,7 @@ impl StormShaper {
             }
             let tsn = self.alloc_zcl_tsn();
             let cmd = if on { OnOffCmd::On } else { OnOffCmd::Off };
-            let zcl = build_zcl_on_off(tsn, cmd);
+            let zcl = Self::encode_zcl_on_off_inline(tsn, cmd);
             return self.enqueue_unicast(short_addr, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, zcl);
         }
         if !on {
@@ -569,16 +570,26 @@ impl StormShaper {
         true
     }
 
-    /// Encode a cluster-specific ZCL command (`disable_default_response = true` per ZCL §2.5.12.2).
-    fn encode_coalesced_zcl(&mut self, cmd: &CoalescedZclCmd) -> Vec<u8> {
+    /// Encode a ZCL `OnOff` (`0x0006`) command directly into an inline payload without heap allocation.
+    #[inline]
+    fn encode_zcl_on_off_inline(tsn: u8, cmd: OnOffCmd) -> InlinePayload {
+        let mut hdr = [0u8; 5];
+        let len = ZclHeader::cluster_cmd(tsn, cmd as u8).encode_into(&mut hdr);
+        InlinePayload::from_slice(&hdr[..len])
+    }
+
+    /// Encode a cluster-specific ZCL command (`disable_default_response = true` per ZCL §2.5.12.2)
+    /// directly into an inline payload without heap allocation.
+    fn encode_coalesced_zcl(&mut self, cmd: &CoalescedZclCmd) -> InlinePayload {
         let tsn = self.alloc_zcl_tsn();
         let body = cmd.payload_slice();
         let mut hdr = [0u8; 5];
         let hdr_len = ZclHeader::cluster_cmd(tsn, cmd.cmd_id).encode_into(&mut hdr);
-        let mut out = Vec::with_capacity(hdr_len + body.len());
-        out.extend_from_slice(&hdr[..hdr_len]);
-        out.extend_from_slice(body);
-        out
+        let mut buf = [0u8; 13];
+        let total = hdr_len + body.len();
+        buf[..hdr_len].copy_from_slice(&hdr[..hdr_len]);
+        buf[hdr_len..total].copy_from_slice(body);
+        InlinePayload::from_slice(&buf[..total])
     }
 
     fn invalidate_state_for_level_with_on_off(&mut self, short_addr: u16, cmd: &CoalescedZclCmd) {
@@ -1797,7 +1808,7 @@ impl StormShaper {
                 } else {
                     OnOffCmd::Off
                 };
-                let zcl = build_zcl_on_off(tsn, cmd);
+                let zcl = Self::encode_zcl_on_off_inline(tsn, cmd);
                 let _ = self.enqueue_unicast(addr, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, zcl);
             }
         }

@@ -230,7 +230,7 @@ fn twenty_bulb_af_burst_yields_confirms_and_monotonic_nwk_frame_counters() {
             src_endpoint: 1,
             cluster_id: CLUSTER_ON_OFF,
             trans_id,
-            options: 0x20, // discover route (no AF_ACK_REQUEST -> immediate confirm)
+            options: 0x00, // no AF_ACK_REQUEST -> immediate confirm
             radius: 30,
             data: zcl,
         };
@@ -658,7 +658,7 @@ fn sustained_mixed_spinel_rx_and_znp_tx_churn_200_iterations() {
                     src_endpoint: 1,
                     cluster_id: CLUSTER_ON_OFF,
                     trans_id,
-                    options: 0x20, // discover route (no AF_ACK_REQUEST -> immediate confirm)
+                    options: 0x00, // no AF_ACK_REQUEST -> immediate confirm
                     radius: 30,
                     data: build_zcl_on_off(trans_id, OnOffCmd::Toggle),
                 };

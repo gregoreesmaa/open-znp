@@ -65,22 +65,24 @@ impl ZigbeeHost {
                     .devices
                     .get(&upd.device_ieee)
                     .is_some_and(|r| r.link_key.is_some());
+                // ZH-6: Validate `wrong_short || wrong_parent` for both verified-TCLK and
+                // non-TCLK (HA 1.2) devices so a stale `Update-Device(DeviceLeft)` from an
+                // old parent after roaming cannot evict an actively working sensor.
+                let wrong_short = known_short.is_some_and(|ks| ks != upd.device_short);
+                let owns_short = self
+                    .short_to_ieee
+                    .get(&upd.device_short)
+                    .is_none_or(|&e| e == upd.device_ieee);
+                let route_short = known_short.or_else(|| owns_short.then_some(upd.device_short));
+                let wrong_parent = route_short.is_some_and(|s| {
+                    self.source_routes
+                        .get_relays(s)
+                        .is_some_and(|r| r.first() != Some(&parent_short))
+                });
+                if wrong_short || wrong_parent {
+                    return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
+                }
                 if child_has_verified_tclk {
-                    let wrong_short = known_short.is_some_and(|ks| ks != upd.device_short);
-                    let owns_short = self
-                        .short_to_ieee
-                        .get(&upd.device_short)
-                        .is_none_or(|&e| e == upd.device_ieee);
-                    let route_short =
-                        known_short.or_else(|| owns_short.then_some(upd.device_short));
-                    let wrong_parent = route_short.is_some_and(|s| {
-                        self.source_routes
-                            .get_relays(s)
-                            .is_some_and(|r| r.first() != Some(&parent_short))
-                    });
-                    if wrong_short || wrong_parent {
-                        return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
-                    }
                     // Z11-3: Preserve verified TCLK on third-party Update-Device(DeviceLeft),
                     // clearing only transient routing/neighbor/indirect state (matching NWK Leave),
                     // without clobbering a reassigned short address owned by another IEEE.
@@ -622,5 +624,135 @@ impl ZigbeeHost {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::ZigbeeHostConfig;
+
+    #[test]
+    fn zh6_stale_device_left_from_old_parent_ignored_for_non_tclk_ha12_sensor() {
+        let cfg = ZigbeeHostConfig::new(0x1A62, 0x0012_4B00_0000_0001, [0x11; 16], 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        let router_a_short = 0x1001u16;
+        let router_a_ieee = 0x0015_8D00_AA01_0001u64;
+        let router_b_short = 0x1002u16;
+        let router_b_ieee = 0x0015_8D00_BB02_0002u64;
+        let sensor_short = 0x2345u16;
+        let sensor_ieee = 0x0015_8D00_5E50_0001u64;
+
+        // Register both routers and an HA 1.2 (non-TCLK, `link_key == None`) sleepy sensor.
+        host.import_backup_device(router_a_short, router_a_ieee, None);
+        host.import_backup_device(router_b_short, router_b_ieee, None);
+        host.import_backup_device(sensor_short, sensor_ieee, None);
+        assert!(host
+            .devices
+            .get(&sensor_ieee)
+            .is_none_or(|r| r.link_key.is_none()));
+
+        // Sensor initially attached to Router A, then roams to Router B via StandardSecuredRejoin.
+        let t0 = 1_000_000u64;
+        host.seed_fallback_source_route_from_parent(router_a_short, sensor_short, t0);
+        assert_eq!(
+            host.source_routes.get_relays(sensor_short),
+            Some(&[router_a_short][..])
+        );
+
+        let rejoin_ev = host
+            .handle_update_device(
+                router_b_short,
+                UpdateDeviceCommand {
+                    device_ieee: sensor_ieee,
+                    device_short: sensor_short,
+                    status: UpdateDeviceStatus::StandardSecuredRejoin,
+                },
+                t0 + 10_000_000,
+            )
+            .unwrap();
+        assert!(matches!(
+            rejoin_ev,
+            HostEvent::UpdateDevice {
+                parent_short,
+                cmd: UpdateDeviceCommand {
+                    device_ieee,
+                    device_short,
+                    status: UpdateDeviceStatus::StandardSecuredRejoin,
+                },
+            } if parent_short == router_b_short
+                && device_ieee == sensor_ieee
+                && device_short == sensor_short
+        ));
+        assert_eq!(
+            host.source_routes.get_relays(sensor_short),
+            Some(&[router_b_short][..])
+        );
+
+        // Minutes later, Router A ages out the stale child and sends Update-Device(DeviceLeft).
+        // ZH-6: Must be ignored (`wrong_parent`), leaving sensor state intact.
+        let stale_parent_ev = host
+            .handle_update_device(
+                router_a_short,
+                UpdateDeviceCommand {
+                    device_ieee: sensor_ieee,
+                    device_short: sensor_short,
+                    status: UpdateDeviceStatus::DeviceLeft,
+                },
+                t0 + 300_000_000,
+            )
+            .unwrap();
+        assert_eq!(stale_parent_ev, HostEvent::IgnoredMacFrame(FrameType::Data));
+        assert_eq!(host.ieee_to_short(sensor_ieee), Some(sensor_short));
+        assert_eq!(host.short_to_ieee.get(&sensor_short), Some(&sensor_ieee));
+        assert_eq!(
+            host.source_routes.get_relays(sensor_short),
+            Some(&[router_b_short][..])
+        );
+
+        // A stale/wrong short address (even from Router B) must also be ignored (`wrong_short`).
+        let wrong_short_ev = host
+            .handle_update_device(
+                router_b_short,
+                UpdateDeviceCommand {
+                    device_ieee: sensor_ieee,
+                    device_short: 0x9999,
+                    status: UpdateDeviceStatus::DeviceLeft,
+                },
+                t0 + 310_000_000,
+            )
+            .unwrap();
+        assert_eq!(wrong_short_ev, HostEvent::IgnoredMacFrame(FrameType::Data));
+        assert_eq!(host.ieee_to_short(sensor_ieee), Some(sensor_short));
+        assert_eq!(
+            host.source_routes.get_relays(sensor_short),
+            Some(&[router_b_short][..])
+        );
+
+        // A genuine Update-Device(DeviceLeft) from the actual current parent (Router B)
+        // with the matching short address still purges cleanly and emits DeviceLeft.
+        let real_leave_ev = host
+            .handle_update_device(
+                router_b_short,
+                UpdateDeviceCommand {
+                    device_ieee: sensor_ieee,
+                    device_short: sensor_short,
+                    status: UpdateDeviceStatus::DeviceLeft,
+                },
+                t0 + 320_000_000,
+            )
+            .unwrap();
+        assert_eq!(
+            real_leave_ev,
+            HostEvent::DeviceLeft {
+                short_addr: sensor_short,
+                ieee: sensor_ieee,
+                rejoin: false,
+            }
+        );
+        assert_eq!(host.ieee_to_short(sensor_ieee), None);
+        assert_eq!(host.short_to_ieee.get(&sensor_short), None);
+        assert_eq!(host.source_routes.get_relays(sensor_short), None);
     }
 }

@@ -304,43 +304,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
         host.set_link_status_jitter_us(LINK_STATUS_JITTER_US);
         host.set_join_uses_install_code_key(self.server.join_uses_install_code_key());
 
-        // Load NV_NWK_ALTERN_KEY_INFO (0x003B) if present and distinct from the active key
-        // so frames encrypted under a pre-rotation alternate key still decrypt during key rollover.
-        match self
-            .server
-            .nv()
-            .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID)
-        {
-            Err(()) => {
-                self.snapshot_write_blocked = true;
-            }
-            Ok(None) => {}
-            Ok(Some(_)) => {
-                let mut alt_buf = Zeroizing::new([0u8; 17]);
-                match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_NWK_ALTERN_KEY_INFO,
-                    NV_OSAL_SUB_ID,
-                    &mut alt_buf[..],
-                ) {
-                    Some(n) if n >= 17 => {
-                        let alt_seq = alt_buf[0];
-                        let mut alt_key = Zeroizing::new([0u8; 16]);
-                        alt_key.copy_from_slice(&alt_buf[1..17]);
-                        if *alt_key != [0u8; 16]
-                            && (alt_seq != network_key_seq_num || !bool::from(alt_key.ct_eq(&*key)))
-                        {
-                            host.set_previous_network_key(alt_seq, *alt_key);
-                        }
-                    }
-                    Some(_) => {}
-                    None => {
-                        self.snapshot_write_blocked = true;
-                    }
-                }
-            }
-        }
-
         // Restore persisted devices, link keys, and frame counters (ZigbeeHost::restore_snapshot
         // applies the +1024 FC safety jump) when resuming the same network.
         let mut restored = false;
@@ -503,6 +466,47 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     host.raise_nwk_frame_counter(
                         snap.outgoing_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
                     );
+                }
+            }
+        }
+
+        // Load NV_NWK_ALTERN_KEY_INFO (0x003B) after `restore_snapshot` so the alternate key is
+        // validated against the final resolved active key/sequence number (including u8 wraparound
+        // reconciliation) and is never wiped by a snapshot restore.
+        let active_key_seq = host.config().network_key_seq_num;
+        let active_key = Zeroizing::new(host.config().network_key);
+        match self
+            .server
+            .nv()
+            .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID)
+        {
+            Err(()) => {
+                self.snapshot_write_blocked = true;
+            }
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                let mut alt_buf = Zeroizing::new([0u8; 17]);
+                match self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_NWK_ALTERN_KEY_INFO,
+                    NV_OSAL_SUB_ID,
+                    &mut alt_buf[..],
+                ) {
+                    Some(n) if n >= 17 => {
+                        let alt_seq = alt_buf[0];
+                        let mut alt_key = Zeroizing::new([0u8; 16]);
+                        alt_key.copy_from_slice(&alt_buf[1..17]);
+                        if *alt_key != [0u8; 16]
+                            && alt_seq != active_key_seq
+                            && !bool::from(alt_key.ct_eq(&*active_key))
+                        {
+                            host.set_previous_network_key(alt_seq, *alt_key);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.snapshot_write_blocked = true;
+                    }
                 }
             }
         }
@@ -1230,4 +1234,265 @@ impl<N: NvStore> ZigbeeNcp<N> {
 pub(crate) fn first_channel_from_mask(mask: u32) -> Option<u8> {
     let valid = mask & 0x07FF_F800;
     (valid != 0).then(|| valid.trailing_zeros() as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use ieee802154_core::frame::{
+        build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
+        MAX_PSDU_LEN,
+    };
+    use ieee802154_core::spinel::{encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader};
+    use zigbee_host::{
+        encode_snapshot, encrypt_nwk_frame, ApsDeliveryMode, ApsFrameType, ApsHeader, HostEvent,
+        NwkAuxSecHeader, NwkFrameControl, NwkHeader,
+    };
+    use zigbee_znp::InMemoryNvStore;
+
+    use super::*;
+
+    const COORD_IEEE: u64 = 0x0012_4B00_CAFE_0001;
+    const PAN_ID: u16 = 0x1A62;
+    const CHANNEL: u8 = 15;
+    const DEV_SHORT: u16 = 0x2345;
+    const DEV_IEEE: u64 = 0x0015_8D00_0001_2345;
+    const KEY_0: [u8; 16] = [0x11u8; 16];
+    const KEY_1: [u8; 16] = [0x22u8; 16];
+
+    fn build_encrypted_zcl_spinel(
+        src_short: u16,
+        src_ieee: u64,
+        nwk_key: &[u8; 16],
+        key_seq: u8,
+        nwk_fc: u32,
+        nwk_seq: u8,
+    ) -> Vec<u8> {
+        let aps = ApsHeader {
+            frame_type: ApsFrameType::Data,
+            delivery_mode: ApsDeliveryMode::Unicast,
+            ack_format: false,
+            security: false,
+            ack_request: false,
+            extended_header: false,
+            dst_endpoint: Some(1),
+            group_id: None,
+            cluster_id: Some(0x0006),
+            profile_id: Some(0x0104),
+            src_endpoint: Some(1),
+            aps_counter: nwk_seq,
+            ext_hdr: None,
+        };
+        let mut aps_bytes = aps.encode();
+        // Minimal ZCL On/Off report-like payload (frame_ctrl=0x18, tsn=1, cmd=0x0A).
+        aps_bytes.extend_from_slice(&[0x18, 0x01, 0x0A, 0x00, 0x00, 0x10, 0x01]);
+
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl::data_secured(),
+            dst_addr: COORD_SHORT_ADDR,
+            src_addr: src_short,
+            radius: 5,
+            seq_num: nwk_seq,
+            dst_ieee: None,
+            src_ieee: None,
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(nwk_fc, src_ieee, key_seq);
+        let nwk_buf = encrypt_nwk_frame(&nwk_hdr, &aux, &aps_bytes, nwk_key).expect("encrypt nwk");
+
+        let mac = FrameBuilder {
+            fcf: FrameControl {
+                frame_type: FrameType::Data,
+                security_enabled: false,
+                frame_pending: false,
+                ack_request: false,
+                pan_id_compression: true,
+                seq_num_suppression: false,
+                ie_present: false,
+                dst_addr_mode: AddrMode::Short,
+                frame_version: FrameVersion::Ieee2003,
+                src_addr_mode: AddrMode::Short,
+            },
+            seq_num: Some(nwk_seq),
+            dst_pan_id: Some(PAN_ID),
+            dst_addr: Addr::Short(COORD_SHORT_ADDR),
+            src_pan_id: None,
+            src_addr: Addr::Short(src_short),
+            aux_security: None,
+            header_ies: &[],
+            payload: &nwk_buf,
+        };
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let len = build_frame(&mac, &mut psdu).expect("build mac");
+
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &psdu[..len],
+        };
+        let mut out = vec![0u8; len + 16];
+        let n = encode_spinel_frame(&sp, &mut out).expect("encode spinel");
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn nv_altern_key_preserved_across_snapshot_restore_and_decrypts_prev_key_frames() {
+        // Prepare a persisted CoordinatorSnapshot with active KEY_1 (seq 1) and paired device.
+        let mut seed_cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, CHANNEL);
+        seed_cfg.network_key_seq_num = 1;
+        let mut seed_host = ZigbeeHost::new(seed_cfg);
+        seed_host.import_backup_device(DEV_SHORT, DEV_IEEE, None);
+        let snap_bytes = encode_snapshot(&seed_host.export_snapshot());
+
+        let mut nv = InMemoryNvStore::new();
+        nv.set(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT,
+            &snap_bytes,
+        );
+        let mut active_info = [0u8; 17];
+        active_info[0] = 1;
+        active_info[1..17].copy_from_slice(&KEY_1);
+        nv.set(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ACTIVE_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &active_info,
+        );
+        let mut altern_info = [0u8; 17];
+        altern_info[0] = 0;
+        altern_info[1..17].copy_from_slice(&KEY_0);
+        nv.set(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ALTERN_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &altern_info,
+        );
+
+        let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, None);
+        ncp.handle_form_network(
+            1u32 << CHANNEL,
+            PAN_ID,
+            COORD_IEEE.to_le_bytes(),
+            None,
+            1_000,
+        );
+
+        let host = ncp.host_mut().expect("host formed");
+        assert_eq!(
+            host.ieee_to_short(DEV_IEEE),
+            Some(DEV_SHORT),
+            "snapshot must have been restored"
+        );
+
+        // Frame encrypted under previous key (KEY_0, seq 0) must still decrypt after reboot.
+        let prev_frame = build_encrypted_zcl_spinel(DEV_SHORT, DEV_IEEE, &KEY_0, 0, 10, 1);
+        let ev_prev = host
+            .handle_spinel_rx(&prev_frame, 2_000)
+            .expect("frame encrypted under prev_network_key (KEY_0, seq 0) must decrypt after restore_snapshot");
+        assert!(
+            matches!(
+                ev_prev,
+                HostEvent::ZclFrame {
+                    src_addr: DEV_SHORT,
+                    cluster_id: 0x0006,
+                    ..
+                } | HostEvent::AttributeReports {
+                    src_addr: DEV_SHORT,
+                    cluster_id: 0x0006,
+                    ..
+                }
+            ),
+            "expected decrypted ZclFrame/AttributeReports event under prev key, got {ev_prev:?}"
+        );
+
+        // Frame encrypted under active key (KEY_1, seq 1) must also decrypt cleanly.
+        let active_frame = build_encrypted_zcl_spinel(DEV_SHORT, DEV_IEEE, &KEY_1, 1, 1, 2);
+        let ev_active = host
+            .handle_spinel_rx(&active_frame, 3_000)
+            .expect("frame encrypted under active key (KEY_1, seq 1) must decrypt");
+        assert!(
+            matches!(
+                ev_active,
+                HostEvent::ZclFrame {
+                    src_addr: DEV_SHORT,
+                    cluster_id: 0x0006,
+                    ..
+                } | HostEvent::AttributeReports {
+                    src_addr: DEV_SHORT,
+                    cluster_id: 0x0006,
+                    ..
+                }
+            ),
+            "expected decrypted ZclFrame/AttributeReports event under active key, got {ev_active:?}"
+        );
+    }
+
+    #[test]
+    fn nv_altern_key_preserved_across_wraparound_255_to_0_snapshot_restore() {
+        // Mid-transition crash: snapshot has KEY_1 (seq 0), NV_PRECFGKEY has KEY_1,
+        // legacy NV_NWKKEY still has old seq 255, and NV_NWK_ALTERN_KEY_INFO has (255, KEY_0).
+        let mut seed_cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, CHANNEL);
+        seed_cfg.network_key_seq_num = 0;
+        let mut seed_host = ZigbeeHost::new(seed_cfg);
+        seed_host.import_backup_device(DEV_SHORT, DEV_IEEE, None);
+        let snap_bytes = encode_snapshot(&seed_host.export_snapshot());
+
+        let mut nv = InMemoryNvStore::new();
+        nv.set(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT,
+            &snap_bytes,
+        );
+        nv.set(NV_SYS_ID_OSAL, NV_PRECFGKEY, NV_OSAL_SUB_ID, &KEY_1);
+        let mut legacy_nwkkey = [0u8; 21];
+        legacy_nwkkey[0] = 255;
+        legacy_nwkkey[1..17].copy_from_slice(&KEY_0);
+        nv.set(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &legacy_nwkkey);
+        let mut altern_info = [0u8; 17];
+        altern_info[0] = 255;
+        altern_info[1..17].copy_from_slice(&KEY_0);
+        nv.set(
+            NV_SYS_ID_OSAL,
+            NV_NWK_ALTERN_KEY_INFO,
+            NV_OSAL_SUB_ID,
+            &altern_info,
+        );
+
+        let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, None);
+        ncp.handle_form_network(
+            1u32 << CHANNEL,
+            PAN_ID,
+            COORD_IEEE.to_le_bytes(),
+            None,
+            1_000,
+        );
+
+        let host = ncp.host_mut().expect("host formed");
+        assert_eq!(host.config().network_key_seq_num, 0);
+
+        let prev_frame = build_encrypted_zcl_spinel(DEV_SHORT, DEV_IEEE, &KEY_0, 255, 42, 3);
+        let ev_prev = host
+            .handle_spinel_rx(&prev_frame, 2_000)
+            .expect("prev key (seq 255) must decrypt after 255->0 wraparound snapshot restore");
+        assert!(matches!(
+            ev_prev,
+            HostEvent::ZclFrame {
+                src_addr: DEV_SHORT,
+                cluster_id: 0x0006,
+                ..
+            } | HostEvent::AttributeReports {
+                src_addr: DEV_SHORT,
+                cluster_id: 0x0006,
+                ..
+            }
+        ));
+    }
 }

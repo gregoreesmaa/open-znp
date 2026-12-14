@@ -44,6 +44,15 @@ Test matrix:
   T16: D9 skip_bootloader (256x0xEF + SYS.Ping < 0.5s), SYS.ResetReq + immediate close
        FC persistence, AF_INTER_PAN_CTL(Set, 25) + partial MT frame + abrupt TCP drop
        restoring home Ch 15, 5x watchdog_feed() < 0.5s during concurrent burst
+  T17: SUPPRESS_ROUTE_DISC_NETWORK (0x20) -> immediate NWK_NO_ROUTE (0xCD) with zero RF
+       retries + AF.DataRequestSrcRtg(Relays=[]) bypasses 0xCD and transmits OTA cleanly
+  T18: AF.DataRequest with ENABLE_SECURITY (0x40) -> synchronous ApsSecurityFail (0xAD)
+       and zero OTA TX without TCLK; Success SRSP + APS-encrypted frame (FCF security=1)
+       on the air with verified TCLK
+  T19: 10 rapid unique-seq IKEA RODRET APS Groupcast presses (< 2s) all arrive at
+       zigpy-znp without silent drops beyond #6 + 11th duplicate NWK seq deduplicated
+  T20: NWK_CMD_NETWORK_REPORT (0x09, PAN ID conflict) -> encrypted broadcast
+       NWK_CMD_NETWORK_UPDATE (0x0A) with fresh non-colliding PAN ID
 """
 
 from __future__ import annotations
@@ -788,6 +797,10 @@ async def test_t5_multi_manufacturer_device_migration_and_persistence(tmp_path: 
             for p in all_peers:
                 await h.rcp.inject_device_annce(p)
                 await asyncio.sleep(0.1)
+            # Parent router (INSPELNING) reports a Route Record for sleepy EndDevice RODRET
+            # so ZHA's default SUPPRESS_ROUTE_DISC_NETWORK (0x30) requests have a valid route.
+            await h.rcp.inject_nwk_route_record(ikea_rodret, [ikea_plug.short_addr])
+            await asyncio.sleep(0.1)
 
             # Wait for full zigpy ZDO + Basic interview on all 4 devices
             z_aqara = await _wait_device_initialized(app, zigpy_t.EUI64.convert(f"{aqara_dev.ieee:016x}"))
@@ -1697,6 +1710,38 @@ async def test_t11_d4_dual_client_transmit_options_and_security_guards(tmp_path:
         try:
             h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
 
+            # ZH-9: SUPPRESS_ROUTE_DISC_NETWORK (0x20) to an unrouted target fast-fails with NWK_NO_ROUTE (0xCD).
+            cnf_noroute_fut = app._znp.wait_for_response(
+                c.AF.DataConfirm.Callback(partial=True, TSN=0x30)
+            )
+            srsp_nr = await app._znp.request(
+                c.AF.DataRequestExt.Req(
+                    DstAddrModeAddress=t.AddrModeAddress(
+                        mode=t.AddrMode.NWK,
+                        address=t.NWK(target.short_addr),
+                    ),
+                    DstEndpoint=1,
+                    DstPanId=0x0000,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x30,
+                    Options=(
+                        c.af.TransmitOptions.ACK_REQUEST
+                        | c.af.TransmitOptions.SUPPRESS_ROUTE_DISC_NETWORK
+                    ),
+                    Radius=0,
+                    Data=b"\x11\x30\x01",
+                )
+            )
+            assert srsp_nr.Status == t.Status.SUCCESS
+            cnf_nr = await asyncio.wait_for(cnf_noroute_fut, timeout=3.0)
+            assert cnf_nr.Status == t.Status.NWK_NO_ROUTE
+
+            # Seed 0-hop source route for target via Route Record (without triggering
+            # a Device_annce background interview) so 0x30 transmits cleanly.
+            await h.rcp.inject_nwk_route_record(target, [])
+            await asyncio.sleep(0.1)
+
             h.rcp.tx_frames.clear()
             cnf_fut = app._znp.wait_for_response(c.AF.DataConfirm.Callback(partial=True, TSN=0x31))
             srsp = await app._znp.request(
@@ -2471,5 +2516,444 @@ async def test_t16_d9_skip_bootloader_unclean_disconnect_interpan_and_watchdog(
             wd_elapsed = time.monotonic() - t_wd
             await burst_task
             assert wd_elapsed < 0.5, f"5x watchdog_feed() during burst took {wd_elapsed:.3f}s"
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T17: SUPPRESS_ROUTE_DISC_NETWORK (0x20) -> NWK_NO_ROUTE (0xCD) + SrcRtg([]) bypass
+# ---------------------------------------------------------------------------
+
+
+async def test_t17_suppress_route_disc_nwk_no_route_and_src_rtg_bypass(
+    tmp_path: Path,
+) -> None:
+    nv_file = tmp_path / "t17_nv.bin"
+    db_path = tmp_path / "t17_zigbee.db"
+
+    target = VirtualZigbeeDevice(
+        short_addr=0x8001,
+        ieee=0x0015_8D00_0080_0001,
+        manufacturer="LUMI",
+        model="lumi.plug.t17",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(target)
+
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+
+            # 1. AF.DataRequestExt with SUPPRESS_ROUTE_DISC_NETWORK (0x20) to an unrouted
+            #    destination -> immediate NWK_NO_ROUTE (0xCD) confirm and zero RF TX/retries.
+            h.rcp.tx_frames.clear()
+            t0 = time.monotonic()
+            cnf_fut = app._znp.wait_for_response(
+                c.AF.DataConfirm.Callback(partial=True, TSN=0x17)
+            )
+            srsp = await app._znp.request(
+                c.AF.DataRequestExt.Req(
+                    DstAddrModeAddress=t.AddrModeAddress(
+                        mode=t.AddrMode.NWK,
+                        address=t.NWK(target.short_addr),
+                    ),
+                    DstEndpoint=1,
+                    DstPanId=0x0000,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x17,
+                    Options=c.af.TransmitOptions.SUPPRESS_ROUTE_DISC_NETWORK,
+                    Radius=30,
+                    Data=b"\x11\x17\x01",
+                )
+            )
+            assert srsp.Status == t.Status.SUCCESS
+            cnf = await asyncio.wait_for(cnf_fut, timeout=2.0)
+            elapsed = time.monotonic() - t0
+            assert cnf.Status == t.Status.NWK_NO_ROUTE
+            assert elapsed < 1.0, f"Expected immediate NWK_NO_ROUTE, took {elapsed:.3f}s"
+
+            await asyncio.sleep(0.15)
+            assert not any(
+                (f.get("nwk") or {}).get("dst_addr") == target.short_addr
+                or (f.get("mac") or {}).get("dst_addr") == target.short_addr
+                for f in h.rcp.tx_frames
+            ), f"Expected zero RF transmissions to unrouted target, got {h.rcp.tx_frames}"
+
+            # 2. AF.DataRequestSrcRtg (Relays=[]) to the same unrouted destination bypasses
+            #    0xCD and transmits OTA cleanly.
+            h.rcp.tx_frames.clear()
+            cnf_src_fut = app._znp.wait_for_response(
+                c.AF.DataConfirm.Callback(partial=True, TSN=0x18)
+            )
+            srsp_src = await app._znp.request(
+                c.AF.DataRequestSrcRtg.Req(
+                    DstAddr=target.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x18,
+                    Options=(
+                        c.af.TransmitOptions.ACK_REQUEST
+                        | c.af.TransmitOptions.SUPPRESS_ROUTE_DISC_NETWORK
+                    ),
+                    Radius=30,
+                    SourceRoute=[],
+                    Data=b"\x11\x18\x01",
+                )
+            )
+            assert srsp_src.Status == t.Status.SUCCESS
+            cnf_src = await asyncio.wait_for(cnf_src_fut, timeout=3.0)
+            assert cnf_src.Status == t.Status.SUCCESS
+
+            ota_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("aps") or {}).get("payload") == b"\x11\x18\x01",
+            )
+            assert ota_frame["mac"]["dst_addr"] == target.short_addr
+            assert ota_frame["nwk"]["dst_addr"] == target.short_addr
+            assert ota_frame["nwk"]["source_route"] is None
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T18: AF.DataRequest ENABLE_SECURITY (0x40) with and without verified TCLK
+# ---------------------------------------------------------------------------
+
+
+async def test_t18_af_opt_en_security_with_and_without_tclk(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t18_nv.bin"
+    db_path_1 = tmp_path / "t18_1.db"
+    db_path_2 = tmp_path / "t18_2.db"
+
+    nwk_key_hex = "6162636465666768696a6b6c6d6e6f70"
+    tclk_hex = "102030405060708090a0b0c0d0e0f001"
+
+    no_tclk_dev = VirtualZigbeeDevice(
+        short_addr=0x8101,
+        ieee=0x0015_8D00_0081_0001,
+        manufacturer="LUMI",
+        model="lumi.plug.no_tclk",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    tclk_dev = VirtualZigbeeDevice(
+        short_addr=0x8102,
+        ieee=0x0015_8D00_0081_0002,
+        manufacturer="LUMI",
+        model="lumi.plug.with_tclk",
+        logical_type=1,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    backup_dict = {
+        "metadata": {
+            "format": "zigpy/open-coordinator-backup",
+            "version": 1,
+            "source": "zigpy-znp-test",
+            "internal": {"date": "2026-12-14T00:00:00.000Z"},
+        },
+        "stack_specific": {"zstack": {}},
+        "coordinator_ieee": COORDINATOR_IEEE_HEX,
+        "pan_id": "8182",
+        "extended_pan_id": "8182838485868788",
+        "nwk_update_id": 1,
+        "security_level": 5,
+        "channel": 15,
+        "channel_mask": [15],
+        "network_key": {
+            "key": nwk_key_hex,
+            "sequence_number": 0,
+            "frame_counter": 1000,
+        },
+        "devices": [
+            {
+                "nwk_address": f"{tclk_dev.short_addr:04x}",
+                "ieee_address": f"{tclk_dev.ieee:016x}",
+                "is_child": False,
+                "link_key": {
+                    "key": tclk_hex,
+                    "tx_counter": 5,
+                    "rx_counter": 5,
+                },
+            },
+        ],
+    }
+    backup = zigpy.backups.NetworkBackup.from_open_coordinator_json(backup_dict)
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(no_tclk_dev)
+        h.rcp.add_peer(tclk_dev)
+
+        # Pre-configure network + verified TCLK for tclk_dev via backup restore
+        app1 = ControllerApplication(make_zigpy_config(h.znp_port, db_path_1))
+        await app1.startup(auto_form=True)
+        try:
+            await app1.backups.restore_backup(backup)
+        finally:
+            await app1.shutdown()
+
+        await h.restart()
+
+        app2 = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path_2),
+            auto_form=False,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app2.state.network_info.network_key.key))
+
+            # 1. Device with NO TCLK -> synchronous ApsSecurityFail (0xAD) SRSP + zero OTA TX
+            h.rcp.tx_frames.clear()
+            srsp_fail = await app2._znp.request(
+                c.AF.DataRequest.Req(
+                    DstAddr=no_tclk_dev.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x21,
+                    Options=c.af.TransmitOptions.ENABLE_SECURITY,
+                    Radius=30,
+                    Data=b"\x11\x21\x01",
+                )
+            )
+            assert int(srsp_fail.Status) == 0xAD, (
+                f"Expected ApsSecurityFail (0xAD), got {srsp_fail.Status!r} ({int(srsp_fail.Status):#x})"
+            )
+            await asyncio.sleep(0.15)
+            assert not any(
+                (f.get("nwk") or {}).get("dst_addr") == no_tclk_dev.short_addr
+                for f in h.rcp.tx_frames
+            ), "Expected zero OTA TX when ENABLE_SECURITY fails closed without TCLK"
+
+            # 2. Device WITH verified TCLK -> Success SRSP + APS-encrypted frame (FCF security=1) OTA
+            h.rcp.tx_frames.clear()
+            cnf_ok_fut = app2._znp.wait_for_response(
+                c.AF.DataConfirm.Callback(partial=True, TSN=0x22)
+            )
+            srsp_ok = await app2._znp.request(
+                c.AF.DataRequest.Req(
+                    DstAddr=tclk_dev.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x22,
+                    Options=c.af.TransmitOptions.ENABLE_SECURITY,
+                    Radius=30,
+                    Data=b"\x11\x22\x01",
+                )
+            )
+            assert srsp_ok.Status == t.Status.SUCCESS
+            cnf_ok = await asyncio.wait_for(cnf_ok_fut, timeout=3.0)
+            assert cnf_ok.Status == t.Status.SUCCESS
+
+            enc_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("dst_addr") == tclk_dev.short_addr
+                and (f.get("aps") or {}).get("cluster_id") == 0x0006,
+            )
+            assert enc_frame["aps"]["security"] is True, (
+                f"Expected APS FCF security bit = 1, got aps={enc_frame['aps']}"
+            )
+            assert enc_frame["aps"]["payload"] != b"\x11\x22\x01"
+            assert len(enc_frame["aps"]["payload"]) >= 5 + 3 + 4  # APS aux hdr + ciphertext + MIC-32
+        finally:
+            await app2.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T19: Rapid Trusted IKEA RODRET Groupcast Burst (> 6) + Duplicate NWK Seq Dedup
+# ---------------------------------------------------------------------------
+
+
+async def test_t19_rapid_trusted_rodret_groupcast_burst_gt6(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t19_nv.bin"
+    db_path = tmp_path / "t19_zigbee.db"
+
+    parent_router = VirtualZigbeeDevice(
+        short_addr=0x8200,
+        ieee=0x9035_EAFF_FE82_0000,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING Smart plug",
+        logical_type=1,
+        rx_on_when_idle=True,
+        manufacturer_code=0x117C,
+        endpoints={
+            1: EndpointDescriptor(
+                endpoint=1,
+                profile_id=0x0104,
+                device_id=0x010A,
+                in_clusters=[0x0000, 0x0006],
+            ),
+        },
+    )
+    rodret = VirtualZigbeeDevice(
+        short_addr=0x8201,
+        ieee=0x9035_EAFF_FE82_0001,
+        manufacturer="IKEA of Sweden",
+        model="RODRET wireless dimmer",
+        logical_type=2,
+        rx_on_when_idle=False,
+        parent_short=parent_router.short_addr,
+        manufacturer_code=0x117C,
+        endpoints={
+            1: EndpointDescriptor(
+                endpoint=1,
+                profile_id=0x0104,
+                device_id=0x0820,
+                in_clusters=[0x0000, 0x0001, 0x0003],
+                out_clusters=[0x0003, 0x0006, 0x0008],
+            ),
+        },
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(parent_router)
+        h.rcp.add_peer(rodret)
+
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+
+            # Establish trusted device in NCP & zigpy
+            await h.rcp.inject_device_annce(parent_router)
+            await asyncio.sleep(0.05)
+            await h.rcp.inject_device_annce(rodret)
+            await asyncio.sleep(0.05)
+            await h.rcp.inject_nwk_route_record(rodret, [parent_router.short_addr])
+            await _wait_device_initialized(app, zigpy_t.EUI64.convert(f"{rodret.ieee:016x}"))
+
+            received_group_tsns: list[int] = []
+            orig_packet_received = app.packet_received
+
+            def spy_packet_received(packet: zigpy_t.ZigbeePacket) -> None:
+                if (
+                    packet.dst.addr_mode == zigpy_t.AddrMode.Group
+                    and packet.dst.address == 0x4321
+                    and packet.cluster_id == 0x0006
+                ):
+                    raw = bytes(packet.data.serialize())
+                    if len(raw) >= 2:
+                        received_group_tsns.append(raw[1])
+                orig_packet_received(packet)
+
+            app.packet_received = spy_packet_received  # type: ignore[method-assign]
+
+            # Inject 10 rapid unique-seq APS Groupcast button presses within < 2s
+            t_start = time.monotonic()
+            last_nwk_seq = 0
+            expected_tsns = [0x10 + i for i in range(10)]
+            for idx, zcl_tsn in enumerate(expected_tsns):
+                cmd_id = 0x01 if (idx % 2 == 0) else 0x00
+                last_nwk_seq = await h.rcp.inject_aps_groupcast(
+                    dev=rodret,
+                    group_id=0x4321,
+                    src_ep=1,
+                    cluster_id=0x0006,
+                    zcl_payload=bytes([0x01, zcl_tsn, cmd_id]),
+                )
+                await asyncio.sleep(0.03)
+            burst_elapsed = time.monotonic() - t_start
+            assert burst_elapsed < 2.0, f"Burst injection took {burst_elapsed:.3f}s"
+
+            deadline = asyncio.get_running_loop().time() + 3.0
+            while asyncio.get_running_loop().time() < deadline and len(received_group_tsns) < 10:
+                await asyncio.sleep(0.02)
+
+            assert received_group_tsns == expected_tsns, (
+                f"Expected all 10 groupcast presses {expected_tsns}, got {received_group_tsns}"
+            )
+
+            # Inject an 11th frame with a duplicate NWK seq (same as press #10, fresh NWK FC & ZCL TSN)
+            dup_tsn = 0xEE
+            await h.rcp.inject_aps_groupcast(
+                dev=rodret,
+                group_id=0x4321,
+                src_ep=1,
+                cluster_id=0x0006,
+                zcl_payload=bytes([0x01, dup_tsn, 0x02]),
+                nwk_seq=last_nwk_seq,
+            )
+            await asyncio.sleep(0.35)
+            assert dup_tsn not in received_group_tsns, (
+                f"Duplicate NWK seq ({last_nwk_seq}) was NOT deduplicated: {received_group_tsns}"
+            )
+            assert len(received_group_tsns) == 10
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T20: NWK_CMD_NETWORK_REPORT (0x09, PAN ID conflict) -> NWK_CMD_NETWORK_UPDATE (0x0A)
+# ---------------------------------------------------------------------------
+
+
+async def test_t20_pan_id_conflict_network_update_broadcast(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t20_nv.bin"
+    db_path = tmp_path / "t20_zigbee.db"
+
+    reporter = VirtualZigbeeDevice(
+        short_addr=0x8301,
+        ieee=0x0015_8D00_0083_0001,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING reporter",
+        logical_type=1,
+        rx_on_when_idle=True,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(reporter)
+
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            net = app.state.network_info
+            h.rcp.set_network_key(bytes(net.network_key.key))
+
+            old_pan_id = int(net.pan_id)
+            epid_int = int(str(net.extended_pan_id).replace(":", ""), 16)
+
+            h.rcp.tx_frames.clear()
+            await h.rcp.inject_nwk_network_report(
+                src_dev=reporter,
+                epid=epid_int,
+                pan_ids=[old_pan_id],
+            )
+
+            upd_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("frame_type") == 1
+                and (f.get("nwk") or {}).get("security") is True
+                and ((f.get("nwk") or {}).get("dst_addr") or 0) >= 0xFFF8
+                and (f.get("nwk") or {}).get("payload", b"")[:1] == b"\x0a",
+                timeout=5.0,
+            )
+
+            payload = upd_frame["nwk"]["payload"]
+            assert len(payload) >= 13, f"Truncated NWK_CMD_NETWORK_UPDATE payload: {payload.hex()}"
+            cmd_id, cmd_opt, upd_epid, _upd_id, new_pan_id = struct.unpack_from("<BBQBH", payload, 0)
+            assert cmd_id == 0x0A
+            assert (cmd_opt >> 5) == 0x00  # PAN Identifier Update
+            assert (cmd_opt & 0x1F) == 1
+            assert upd_epid == epid_int
+            assert new_pan_id not in (0x0000, 0xFFFF, old_pan_id), (
+                f"Expected fresh non-colliding PAN ID (old={old_pan_id:#06x}), got {new_pan_id:#06x}"
+            )
         finally:
             await app.shutdown()

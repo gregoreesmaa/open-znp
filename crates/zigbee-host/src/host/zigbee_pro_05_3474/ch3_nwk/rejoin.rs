@@ -466,18 +466,15 @@ impl ZigbeeHost {
                         .get(assigned_short)
                         .is_some_and(|_| !self.sleepy_neighbors.contains(&assigned_short));
                     let effective_sleepy_rejoin = sleepy_rejoin && !is_awake_direct_neighbor;
-                    if has_unique_key || (is_known && permit_open) {
+                    // ZH-1: Whenever `Transport-Key(NWK)` is legitimately issued to an already-known
+                    // device (verified TCLK or HA 1.2 permitted by `allow_rejoins_with_well_known_key`),
+                    // arm `allow_fc_reset = true` so its first post-TC-rejoin NWK-authenticated
+                    // `Device_annce` or `End_Device_Timeout_Req` can re-anchor `incoming_nwk_fc` once.
+                    if is_known {
                         self.record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
                             device_ieee,
                             now_us,
                             true,
-                            effective_sleepy_rejoin,
-                        );
-                    } else if is_known {
-                        self.record_pending_tc_rejoin_fc_reset_with_policy_and_sleepy(
-                            device_ieee,
-                            now_us,
-                            false,
                             effective_sleepy_rejoin,
                         );
                     }
@@ -857,5 +854,492 @@ impl ZigbeeHost {
                     && existing.is_some_and(|e| e.is_sleepy_direct_rejoin),
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aps_zcl::{
+        ApsDeliveryMode, ApsHeader, DeviceAnnce, CLUSTER_ON_OFF, ZDO_DEVICE_ANNCE,
+    };
+    use crate::host::ZigbeeHostConfig;
+    use crate::nwk::{
+        build_end_device_timeout_req_cmd, build_rejoin_request_cmd, encrypt_nwk_frame,
+        EndDeviceTimeoutReqCmd, NwkDiscoverRoute, NwkFrameControl, NwkFrameType, RejoinRequestCmd,
+        NWK_BROADCAST_RX_ON_IDLE,
+    };
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use ieee802154_core::frame::{
+        build_frame, AddrMode, FrameBuilder, FrameControl, FrameVersion, MAX_PSDU_LEN,
+    };
+    use ieee802154_core::spinel::{
+        encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
+    };
+
+    const TEST_PAN_ID: u16 = 0x1A62;
+    const TEST_COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
+    const TEST_NWK_KEY: [u8; 16] = [0x42; 16];
+    const TEST_CHANNEL: u8 = 15;
+
+    fn wrap_psdu_spinel(psdu: &[u8]) -> Vec<u8> {
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: psdu,
+        };
+        let mut out = vec![0u8; psdu.len() + 16];
+        let len = encode_spinel_frame(&sp, &mut out).unwrap();
+        out.truncate(len);
+        out
+    }
+
+    fn build_unsecured_rejoin_spinel(
+        src_short: u16,
+        src_ieee: u64,
+        capability: u8,
+        mac_seq: u8,
+    ) -> Vec<u8> {
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl {
+                frame_type: NwkFrameType::Command,
+                protocol_version: 2,
+                discover_route: NwkDiscoverRoute::Suppress,
+                multicast: false,
+                security: false,
+                source_route: false,
+                dst_ieee: false,
+                src_ieee: true,
+                end_device_initiator: false,
+            },
+            dst_addr: COORDINATOR_SHORT_ADDR,
+            src_addr: src_short,
+            radius: 1,
+            seq_num: mac_seq,
+            dst_ieee: None,
+            src_ieee: Some(src_ieee),
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let mut nwk_bytes = nwk_hdr.encode();
+        nwk_bytes.extend_from_slice(&build_rejoin_request_cmd(&RejoinRequestCmd { capability }));
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let psdu_len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::Data,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: true,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(mac_seq),
+                dst_pan_id: Some(TEST_PAN_ID),
+                dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                src_pan_id: None,
+                src_addr: Addr::Short(src_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &nwk_bytes,
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        wrap_psdu_spinel(&psdu[..psdu_len])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_secured_nwk_spinel(
+        mac_dst: u16,
+        src_short: u16,
+        nwk_dst: u16,
+        src_ieee: u64,
+        frame_type: NwkFrameType,
+        nwk_fc: u32,
+        seq: u8,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl {
+                frame_type,
+                protocol_version: 2,
+                discover_route: NwkDiscoverRoute::Suppress,
+                multicast: false,
+                security: true,
+                source_route: false,
+                dst_ieee: false,
+                src_ieee: true,
+                end_device_initiator: false,
+            },
+            dst_addr: nwk_dst,
+            src_addr: src_short,
+            radius: 30,
+            seq_num: seq,
+            dst_ieee: None,
+            src_ieee: Some(src_ieee),
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(nwk_fc, src_ieee, 0);
+        let nwk_bytes = encrypt_nwk_frame(&nwk_hdr, &aux, payload, &TEST_NWK_KEY).unwrap();
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let psdu_len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::Data,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: mac_dst != MAC_BROADCAST_ADDR,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(seq),
+                dst_pan_id: Some(TEST_PAN_ID),
+                dst_addr: Addr::Short(mac_dst),
+                src_pan_id: None,
+                src_addr: Addr::Short(src_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &nwk_bytes,
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        wrap_psdu_spinel(&psdu[..psdu_len])
+    }
+
+    fn build_zcl_report_aps(aps_counter: u8, zcl_seq: u8) -> Vec<u8> {
+        let mut aps = ApsHeader::unicast_ha(1, 1, CLUSTER_ON_OFF, aps_counter, false).encode();
+        aps.extend_from_slice(&[0x18, zcl_seq, 0x0A, 0x00, 0x00, 0x10, 0x01]);
+        aps
+    }
+
+    fn build_device_annce_aps(annce: &DeviceAnnce, aps_counter: u8) -> Vec<u8> {
+        let mut aps = ApsHeader::zdo(
+            ApsDeliveryMode::Broadcast,
+            ZDO_DEVICE_ANNCE,
+            aps_counter,
+            false,
+        )
+        .encode();
+        aps.extend_from_slice(&annce.encode());
+        aps
+    }
+
+    #[test]
+    fn zh1_direct_tc_rejoin_ha12_reanchors_on_device_annce_then_enforces_monotonic_fc() {
+        let mut cfg =
+            ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+        cfg.allow_rejoins_with_well_known_key = true;
+        let mut host = ZigbeeHost::new(cfg);
+
+        let dev_short = 0x3A01u16;
+        let dev_ieee = 0x0015_8D00_3A01_0001u64;
+        // Already-joined HA 1.2 device (no unique TCLK).
+        host.import_backup_device(dev_short, dev_ieee, None);
+
+        // Seed incoming_nwk_fc = 500.
+        let seed_rx = build_secured_nwk_spinel(
+            COORDINATOR_SHORT_ADDR,
+            dev_short,
+            COORDINATOR_SHORT_ADDR,
+            dev_ieee,
+            NwkFrameType::Data,
+            500,
+            1,
+            &build_zcl_report_aps(1, 1),
+        );
+        host.handle_spinel_rx(&seed_rx, 1_000_000).unwrap();
+
+        // Permit-Join is CLOSED. HA 1.2 device sends direct unsecured NWK Rejoin Request (0x06).
+        let rejoin_rx = build_unsecured_rejoin_spinel(dev_short, dev_ieee, 0x8E, 2);
+        assert_eq!(
+            host.handle_spinel_rx(&rejoin_rx, 2_000_000).unwrap(),
+            HostEvent::RejoinResponded {
+                device_ieee: dev_ieee,
+                assigned_short: dev_short,
+                status: MAC_ASSOC_STATUS_SUCCESS,
+                secured: false,
+            }
+        );
+        let _ = host.tick(2_000_000);
+
+        // Arbitrary ZCL Data at fc = 0 BEFORE Device_annce is still rejected as ReplayDetected.
+        let premature_zcl = build_secured_nwk_spinel(
+            COORDINATOR_SHORT_ADDR,
+            dev_short,
+            COORDINATOR_SHORT_ADDR,
+            dev_ieee,
+            NwkFrameType::Data,
+            0,
+            3,
+            &build_zcl_report_aps(2, 2),
+        );
+        assert_eq!(
+            host.handle_spinel_rx(&premature_zcl, 2_100_000),
+            Err(HostError::Nwk(NwkError::ReplayDetected))
+        );
+
+        // Device_annce at fc = 0 re-anchors incoming_nwk_fc = 0 and succeeds.
+        let annce = DeviceAnnce {
+            tsn: 1,
+            nwk_addr: dev_short,
+            ieee_addr: dev_ieee,
+            capability: 0x8E,
+        };
+        let annce_rx = build_secured_nwk_spinel(
+            MAC_BROADCAST_ADDR,
+            dev_short,
+            NWK_BROADCAST_RX_ON_IDLE,
+            dev_ieee,
+            NwkFrameType::Data,
+            0,
+            4,
+            &build_device_annce_aps(&annce, 1),
+        );
+        assert_eq!(
+            host.handle_spinel_rx(&annce_rx, 2_200_000).unwrap(),
+            HostEvent::DeviceAnnounced(annce)
+        );
+
+        // Subsequent ZCL Data at fc = 1 succeeds!
+        let zcl_fc1 = build_secured_nwk_spinel(
+            COORDINATOR_SHORT_ADDR,
+            dev_short,
+            COORDINATOR_SHORT_ADDR,
+            dev_ieee,
+            NwkFrameType::Data,
+            1,
+            5,
+            &build_zcl_report_aps(2, 2),
+        );
+        assert!(matches!(
+            host.handle_spinel_rx(&zcl_fc1, 2_300_000).unwrap(),
+            HostEvent::AttributeReports { .. }
+        ));
+
+        // Strict monotonic replay protection resumes immediately: fc = 0 and fc = 1 are rejected.
+        assert_eq!(
+            host.handle_spinel_rx(&annce_rx, 2_400_000),
+            Err(HostError::Nwk(NwkError::ReplayDetected))
+        );
+        assert_eq!(
+            host.handle_spinel_rx(&zcl_fc1, 2_500_000),
+            Err(HostError::Nwk(NwkError::ReplayDetected))
+        );
+    }
+
+    #[test]
+    fn zh1_direct_tc_rejoin_z30_tclk_reanchors_on_device_annce_and_ed_timeout_req() {
+        // Case (a): Z3.0 verified-TCLK device -> Device_annce (fc = 0) -> ZCL Data (fc = 1).
+        {
+            let cfg =
+                ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+            let mut host = ZigbeeHost::new(cfg);
+            let dev_short = 0x3B01u16;
+            let dev_ieee = 0x0015_8D00_3B01_0001u64;
+            host.import_backup_device(dev_short, dev_ieee, Some([0x7Au8; 16]));
+
+            let seed_rx = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                dev_short,
+                COORDINATOR_SHORT_ADDR,
+                dev_ieee,
+                NwkFrameType::Data,
+                800,
+                1,
+                &build_zcl_report_aps(1, 1),
+            );
+            host.handle_spinel_rx(&seed_rx, 1_000_000).unwrap();
+
+            // Permit-Join is CLOSED. Z3.0 device sends direct unsecured NWK Rejoin Request (0x06).
+            let rejoin_rx = build_unsecured_rejoin_spinel(dev_short, dev_ieee, 0x8E, 2);
+            assert_eq!(
+                host.handle_spinel_rx(&rejoin_rx, 2_000_000).unwrap(),
+                HostEvent::RejoinResponded {
+                    device_ieee: dev_ieee,
+                    assigned_short: dev_short,
+                    status: MAC_ASSOC_STATUS_SUCCESS,
+                    secured: false,
+                }
+            );
+            let _ = host.tick(2_000_000);
+
+            // Arbitrary ZCL Data at fc = 0 BEFORE Device_annce is still rejected.
+            let premature_zcl = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                dev_short,
+                COORDINATOR_SHORT_ADDR,
+                dev_ieee,
+                NwkFrameType::Data,
+                0,
+                3,
+                &build_zcl_report_aps(2, 2),
+            );
+            assert_eq!(
+                host.handle_spinel_rx(&premature_zcl, 2_100_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+
+            // Device_annce at fc = 0 re-anchors incoming_nwk_fc = 0.
+            let annce = DeviceAnnce {
+                tsn: 1,
+                nwk_addr: dev_short,
+                ieee_addr: dev_ieee,
+                capability: 0x8E,
+            };
+            let annce_rx = build_secured_nwk_spinel(
+                MAC_BROADCAST_ADDR,
+                dev_short,
+                NWK_BROADCAST_RX_ON_IDLE,
+                dev_ieee,
+                NwkFrameType::Data,
+                0,
+                4,
+                &build_device_annce_aps(&annce, 1),
+            );
+            assert_eq!(
+                host.handle_spinel_rx(&annce_rx, 2_200_000).unwrap(),
+                HostEvent::DeviceAnnounced(annce)
+            );
+
+            // ZCL Data at fc = 1 succeeds.
+            let zcl_fc1 = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                dev_short,
+                COORDINATOR_SHORT_ADDR,
+                dev_ieee,
+                NwkFrameType::Data,
+                1,
+                5,
+                &build_zcl_report_aps(2, 2),
+            );
+            assert!(matches!(
+                host.handle_spinel_rx(&zcl_fc1, 2_300_000).unwrap(),
+                HostEvent::AttributeReports { .. }
+            ));
+
+            // Replays at fc = 0 or fc = 1 are rejected.
+            assert_eq!(
+                host.handle_spinel_rx(&annce_rx, 2_400_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+            assert_eq!(
+                host.handle_spinel_rx(&zcl_fc1, 2_500_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+        }
+
+        // Case (b): Z3.0 verified-TCLK SED -> End_Device_Timeout_Req (fc = 0) -> Device_annce
+        // (fc = 1) -> ZCL Data (fc = 2).
+        {
+            let mut cfg =
+                ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+            cfg.max_end_device_children = 8;
+            let mut host = ZigbeeHost::new(cfg);
+            let sed_short = 0x3B02u16;
+            let sed_ieee = 0x0015_8D00_3B02_0002u64;
+            host.import_backup_device(sed_short, sed_ieee, Some([0x7Bu8; 16]));
+
+            let seed_rx = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                sed_short,
+                COORDINATOR_SHORT_ADDR,
+                sed_ieee,
+                NwkFrameType::Data,
+                600,
+                1,
+                &build_zcl_report_aps(1, 1),
+            );
+            host.handle_spinel_rx(&seed_rx, 1_000_000).unwrap();
+
+            let rejoin_rx = build_unsecured_rejoin_spinel(sed_short, sed_ieee, 0x80, 2);
+            assert_eq!(
+                host.handle_spinel_rx(&rejoin_rx, 2_000_000).unwrap(),
+                HostEvent::RejoinResponded {
+                    device_ieee: sed_ieee,
+                    assigned_short: sed_short,
+                    status: MAC_ASSOC_STATUS_SUCCESS,
+                    secured: false,
+                }
+            );
+            let _ = host.tick(2_000_000);
+
+            let ed_req = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {
+                requested_timeout: 3,
+                end_device_config: 0,
+            });
+            let ed_rx = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                sed_short,
+                COORDINATOR_SHORT_ADDR,
+                sed_ieee,
+                NwkFrameType::Command,
+                0,
+                3,
+                &ed_req,
+            );
+            assert!(host.handle_spinel_rx(&ed_rx, 2_100_000).is_ok());
+            assert!(host.neighbors().get(sed_short).is_some());
+
+            // One-shot FC reset is now closed: replaying End_Device_Timeout_Req at fc = 0 fails.
+            assert_eq!(
+                host.handle_spinel_rx(&ed_rx, 2_150_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+
+            // Device_annce at fc = 1 and ZCL Data at fc = 2 both succeed.
+            let annce = DeviceAnnce {
+                tsn: 1,
+                nwk_addr: sed_short,
+                ieee_addr: sed_ieee,
+                capability: 0x80,
+            };
+            let annce_rx = build_secured_nwk_spinel(
+                MAC_BROADCAST_ADDR,
+                sed_short,
+                NWK_BROADCAST_RX_ON_IDLE,
+                sed_ieee,
+                NwkFrameType::Data,
+                1,
+                4,
+                &build_device_annce_aps(&annce, 1),
+            );
+            assert_eq!(
+                host.handle_spinel_rx(&annce_rx, 2_200_000).unwrap(),
+                HostEvent::DeviceAnnounced(annce)
+            );
+            let zcl_fc2 = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                sed_short,
+                COORDINATOR_SHORT_ADDR,
+                sed_ieee,
+                NwkFrameType::Data,
+                2,
+                5,
+                &build_zcl_report_aps(2, 2),
+            );
+            assert!(matches!(
+                host.handle_spinel_rx(&zcl_fc2, 2_300_000).unwrap(),
+                HostEvent::AttributeReports { .. }
+            ));
+
+            // Replay at fc = 1 is rejected.
+            assert_eq!(
+                host.handle_spinel_rx(&annce_rx, 2_400_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+        }
     }
 }

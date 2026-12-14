@@ -293,7 +293,7 @@ fn storm_shaper_coalesces_level_and_color_group_commands() {
                 src_endpoint: 1,
                 cluster_id,
                 trans_id: (cmd_idx * 10 + i + 1) as u8,
-                options: 0x20,
+                options: 0x00,
                 radius: 30,
                 data: zcl_bytes.to_vec(),
             };

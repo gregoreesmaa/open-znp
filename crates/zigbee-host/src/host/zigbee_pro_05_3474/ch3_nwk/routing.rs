@@ -2,6 +2,8 @@
 //! - `Route Request` / `Route Reply`, `Route Record`, source routing & fallback routes.
 //! - `Network Status` failover, `Link Status` periodic TX/RX, and `MTORR`.
 
+use alloc::vec::Vec;
+
 use ieee802154_core::frame::Addr;
 
 use crate::host::{HostError, ZigbeeHost, COORDINATOR_SHORT_ADDR, MAC_ASSOC_STATUS_SUCCESS};
@@ -425,9 +427,11 @@ impl ZigbeeHost {
         enqueued
     }
 
-    /// Immediately trigger source-route failover when the RCP reports `SPINEL_STATUS_NO_ACK`
-    /// for a unicast frame to `dst_addr` (`LL11-5`).
-    pub fn handle_mac_no_ack_for_dst(&mut self, dst_addr: u16, now_us: u64) {
+    /// Prune cached backup source routes for `dst_addr` whose first hop from the
+    /// coordinator (`relays.last()`) is a known neighbor with `outgoing_cost == 0`
+    /// (asymmetric / 1-way link) so failover never promotes a dead backup and
+    /// suppresses `MTORR`.
+    pub(in crate::host) fn prune_asymmetric_backups_for(&mut self, dst_addr: u16) {
         let neighbors = &self.neighbors;
         self.source_routes.retain_backups(dst_addr, |relays| {
             relays.last().copied().is_none_or(|first_hop| {
@@ -436,6 +440,47 @@ impl ZigbeeHost {
                     .is_some_and(|n| n.outgoing_cost == 0)
             })
         });
+    }
+
+    /// Demote/fail over all cached source routes whose primary first hop from the
+    /// coordinator (`relays.last()`) is `first_hop` (whose `outgoing_cost` is now `0`).
+    /// Healthy backups (`outgoing_cost > 0` or unknown) are promoted; destinations with
+    /// no healthy backup have their primary route cleared and trigger a failover `MTORR`.
+    fn demote_routes_with_asymmetric_first_hop(&mut self, first_hop: u16, now_us: u64) {
+        let mut affected_dsts = Vec::new();
+        for entry in self.source_routes.iter_primary() {
+            if entry.relays.as_slice().last() == Some(&first_hop) {
+                affected_dsts.push(entry.dst_addr);
+            }
+        }
+        if affected_dsts.is_empty() {
+            return;
+        }
+        let mut need_mtorr = false;
+        for dst_addr in affected_dsts {
+            self.prune_asymmetric_backups_for(dst_addr);
+            let is_sym_neighbor = self
+                .neighbors
+                .get(dst_addr)
+                .is_some_and(|n| n.outgoing_cost > 0);
+            let has_backup = if is_sym_neighbor {
+                self.source_routes.failover(dst_addr)
+            } else {
+                self.source_routes.failover_non_empty(dst_addr)
+            };
+            if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
+                need_mtorr = true;
+            }
+        }
+        if need_mtorr {
+            self.maybe_enqueue_failover_mtorr(now_us);
+        }
+    }
+
+    /// Immediately trigger source-route failover when the RCP reports `SPINEL_STATUS_NO_ACK`
+    /// for a unicast frame to `dst_addr` (`LL11-5`).
+    pub fn handle_mac_no_ack_for_dst(&mut self, dst_addr: u16, now_us: u64) {
+        self.prune_asymmetric_backups_for(dst_addr);
         let primary_first_hop_asymmetric = self
             .source_routes
             .get_relays(dst_addr)
@@ -926,6 +971,7 @@ impl ZigbeeHost {
             | NWK_STATUS_SOURCE_ROUTE_FAILURE
             | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE => {
                 if let Some(target_addr) = status.target_addr {
+                    self.prune_asymmetric_backups_for(target_addr);
                     let is_sym_neighbor = self
                         .neighbors
                         .get(target_addr)
@@ -1080,6 +1126,7 @@ impl ZigbeeHost {
                 .ieee_to_short(auth_src_ieee)
                 .is_none_or(|s| s == src_addr)
         {
+            let mut outgoing_cost_zero = false;
             if let Some(nb) = self.neighbors.get_mut(src_addr) {
                 nb.age = 0;
                 nb.last_seen_us = now_us;
@@ -1089,20 +1136,24 @@ impl ZigbeeHost {
                 }
                 if let Some(entry) = coord_entry {
                     nb.outgoing_cost = entry.incoming_cost;
+                    outgoing_cost_zero = nb.outgoing_cost == 0;
                 } else if first_frame {
                     nb.outgoing_cost = 0;
+                    outgoing_cost_zero = true;
                 }
             } else {
+                let outgoing_cost = coord_entry.map_or(0, |e| e.incoming_cost);
                 self.upsert_neighbor(NeighborEntry {
                     short_addr: src_addr,
                     ext_addr: self.short_to_ieee.get(&src_addr).copied(),
                     device_type: DeviceType::Router,
                     incoming_cost,
-                    outgoing_cost: coord_entry.map_or(0, |e| e.incoming_cost),
+                    outgoing_cost,
                     age: 0,
                     lqi,
                     last_seen_us: now_us,
                 });
+                outgoing_cost_zero = (coord_entry.is_some() || first_frame) && outgoing_cost == 0;
             }
             if let Some(entry) = coord_entry {
                 // Per Zigbee PRO §3.4.8, the neighbor's reported
@@ -1119,8 +1170,341 @@ impl ZigbeeHost {
                     costs.1 = 0;
                 }
             }
+            if outgoing_cost_zero {
+                self.demote_routes_with_asymmetric_first_hop(src_addr, now_us);
+            }
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+    use crate::host::{RxContext, ZigbeeHostConfig};
+    use crate::nwk::{build_network_status_cmd, NetworkStatusCmd};
+
+    const TEST_COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
+    const TEST_NWK_KEY: [u8; 16] = [0x42; 16];
+
+    fn make_host() -> ZigbeeHost {
+        ZigbeeHost::new(ZigbeeHostConfig::new(
+            0x1A62,
+            TEST_COORD_IEEE,
+            TEST_NWK_KEY,
+            15,
+        ))
+    }
+
+    fn add_router_neighbor(host: &mut ZigbeeHost, short_addr: u16, ieee: u64, outgoing_cost: u8) {
+        host.import_backup_device(short_addr, ieee, None);
+        host.upsert_neighbor(NeighborEntry {
+            short_addr,
+            ext_addr: Some(ieee),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost,
+            age: 0,
+            lqi: 200,
+            last_seen_us: 1_000,
+        });
+    }
+
+    #[test]
+    fn route_failover_prunes_asymmetric_backup_and_triggers_mtorr() {
+        let mut host = make_host();
+        let r1 = 0x1001u16;
+        let r2_asym = 0x1002u16;
+        let r3_healthy = 0x1003u16;
+        add_router_neighbor(&mut host, r1, 0x0015_8D00_0000_1001, 2);
+        add_router_neighbor(&mut host, r2_asym, 0x0015_8D00_0000_1002, 0);
+        add_router_neighbor(&mut host, r3_healthy, 0x0015_8D00_0000_1003, 3);
+
+        // Part A: dst_a has primary via R1 and ONLY an asymmetric backup via R2 (outgoing_cost == 0).
+        let dst_a = 0x5001u16;
+        host.source_routes
+            .insert_slice(dst_a, &[0x2002, r2_asym], 1_000);
+        host.source_routes.insert_slice(dst_a, &[0x2001, r1], 2_000);
+        assert_eq!(host.source_routes.get_all(dst_a).len(), 2);
+
+        assert!(host.enqueue_unicast(dst_a, 1, 1, 0x0006, 0x0104, vec![0x01, 0x01, 0x01]));
+        let _ = host.tick(100_000);
+        // Retry 1 (no RouteFailover yet)
+        let _ = host.tick(2_000_000);
+        // Retry 2 -> HostScheduledTx::RouteFailover(dst_a) fires
+        let _ = host.tick(4_000_000);
+
+        assert_ne!(
+            host.source_routes.get_relays(dst_a),
+            Some(&[0x2002, r2_asym][..]),
+            "RouteFailover must prune asymmetric backup and never promote it to primary"
+        );
+        assert_eq!(
+            host.source_routes.get_all(dst_a).len(),
+            1,
+            "asymmetric backup must be removed from cache"
+        );
+        assert_eq!(
+            host.last_failover_mtorr_us,
+            Some(4_000_000),
+            "RouteFailover with only asymmetric backup must trigger MTORR"
+        );
+
+        // Drain remaining in-flight retries for dst_a.
+        let _ = host.tick(6_000_000);
+        let _ = host.tick(8_000_000);
+
+        // Part B: dst_b has primary via R1, dead backup via R2, and healthy backup via R3.
+        let dst_b = 0x5002u16;
+        host.source_routes
+            .insert_slice(dst_b, &[0x2003, r3_healthy], 1_000);
+        host.source_routes
+            .insert_slice(dst_b, &[0x2002, r2_asym], 2_000);
+        host.source_routes.insert_slice(dst_b, &[0x2001, r1], 3_000);
+
+        // Advance past 30 s MTORR cooldown so a spurious MTORR would be observable.
+        assert!(host.enqueue_unicast(dst_b, 1, 1, 0x0006, 0x0104, vec![0x01, 0x02, 0x01]));
+        let _ = host.tick(40_100_000);
+        let _ = host.tick(42_000_000);
+        let _ = host.tick(44_000_000);
+
+        assert_eq!(
+            host.source_routes.get_relays(dst_b),
+            Some(&[0x2003, r3_healthy][..]),
+            "RouteFailover must skip asymmetric backup and promote healthy backup"
+        );
+        assert_eq!(
+            host.last_failover_mtorr_us,
+            Some(4_000_000),
+            "RouteFailover promoting a healthy backup must not trigger MTORR"
+        );
+    }
+
+    #[test]
+    fn network_status_prunes_asymmetric_backup_and_triggers_mtorr() {
+        let mut host = make_host();
+        let r1 = 0x1001u16;
+        let r1_ieee = 0x0015_8D00_0000_1001u64;
+        let r2_asym = 0x1002u16;
+        let r3_healthy = 0x1003u16;
+        add_router_neighbor(&mut host, r1, r1_ieee, 2);
+        add_router_neighbor(&mut host, r2_asym, 0x0015_8D00_0000_1002, 0);
+        add_router_neighbor(&mut host, r3_healthy, 0x0015_8D00_0000_1003, 3);
+
+        let rx_ctx = RxContext {
+            mac_src_ok: true,
+            auth_known_or_bound: true,
+        };
+
+        // Part A: primary via R1 + only dead asymmetric backup via R2.
+        let dst_a = 0x5101u16;
+        host.source_routes
+            .insert_slice(dst_a, &[0x2002, r2_asym], 1_000);
+        host.source_routes.insert_slice(dst_a, &[0x2001, r1], 2_000);
+
+        let payload_a = build_network_status_cmd(&NetworkStatusCmd {
+            status_code: NWK_STATUS_SOURCE_ROUTE_FAILURE,
+            target_addr: Some(dst_a),
+        });
+        host.handle_nwk_network_status_rx(Addr::Short(r1), r1_ieee, &payload_a, rx_ctx, 5_000_000)
+            .unwrap();
+
+        assert!(
+            host.source_routes.get(dst_a).is_none(),
+            "Network Status failover must prune asymmetric backup instead of promoting it"
+        );
+        assert_eq!(
+            host.last_failover_mtorr_us,
+            Some(5_000_000),
+            "Network Status failover with no healthy backup must trigger MTORR"
+        );
+
+        // Part B: primary via R1 + dead asymmetric backup via R2 + healthy backup via R3.
+        let dst_b = 0x5102u16;
+        host.source_routes
+            .insert_slice(dst_b, &[0x2003, r3_healthy], 1_000);
+        host.source_routes
+            .insert_slice(dst_b, &[0x2002, r2_asym], 2_000);
+        host.source_routes.insert_slice(dst_b, &[0x2001, r1], 3_000);
+
+        let payload_b = build_network_status_cmd(&NetworkStatusCmd {
+            status_code: NWK_STATUS_LINK_FAILURE,
+            target_addr: Some(dst_b),
+        });
+        host.handle_nwk_network_status_rx(Addr::Short(r1), r1_ieee, &payload_b, rx_ctx, 50_000_000)
+            .unwrap();
+
+        assert_eq!(
+            host.source_routes.get_relays(dst_b),
+            Some(&[0x2003, r3_healthy][..]),
+            "Network Status failover must skip asymmetric backup and promote healthy backup"
+        );
+        assert_eq!(
+            host.last_failover_mtorr_us,
+            Some(5_000_000),
+            "Network Status failover promoting a healthy backup must not trigger MTORR"
+        );
+    }
+
+    #[test]
+    fn link_status_outgoing_cost_zero_demotes_primary_routes() {
+        let mut host = make_host();
+        let r1 = 0x1001u16;
+        let r1_ieee = 0x0015_8D00_0000_1001u64;
+        let r2_healthy = 0x1002u16;
+        let r3_asym = 0x1003u16;
+        add_router_neighbor(&mut host, r1, r1_ieee, 3);
+        add_router_neighbor(&mut host, r2_healthy, 0x0015_8D00_0000_1002, 2);
+        add_router_neighbor(&mut host, r3_asym, 0x0015_8D00_0000_1003, 0);
+
+        let dst_with_backup = 0x6001u16;
+        host.source_routes
+            .insert_slice(dst_with_backup, &[0x2003, r2_healthy], 1_000);
+        host.source_routes
+            .insert_slice(dst_with_backup, &[0x2002, r3_asym], 2_000);
+        host.source_routes
+            .insert_slice(dst_with_backup, &[0x2001, r1], 3_000);
+
+        let dst_no_backup = 0x6002u16;
+        host.source_routes
+            .insert_slice(dst_no_backup, &[0x2005, r3_asym], 1_000);
+        host.source_routes
+            .insert_slice(dst_no_backup, &[0x2004, r1], 2_000);
+
+        let dst_unrelated = 0x6003u16;
+        host.source_routes
+            .insert_slice(dst_unrelated, &[0x2006, r2_healthy], 1_000);
+
+        let rx_ctx = RxContext {
+            mac_src_ok: true,
+            auth_known_or_bound: true,
+        };
+
+        // Continuation frame (first_frame = false) omitting coordinator must NOT zero outgoing_cost or demote.
+        let cont_payload = build_link_status_cmd(
+            &[LinkStatusEntry {
+                neighbor_addr: 0x3333,
+                incoming_cost: 2,
+                outgoing_cost: 2,
+            }],
+            false,
+            true,
+        );
+        host.handle_nwk_link_status_rx(
+            r1,
+            Addr::Short(r1),
+            r1_ieee,
+            &cont_payload,
+            Some(200),
+            2,
+            200,
+            rx_ctx,
+            1_000_000,
+        )
+        .unwrap();
+        assert_eq!(host.neighbors.get(r1).unwrap().outgoing_cost, 3);
+        assert_eq!(
+            host.source_routes.get_relays(dst_with_backup),
+            Some(&[0x2001, r1][..])
+        );
+        assert_eq!(
+            host.source_routes.get_relays(dst_no_backup),
+            Some(&[0x2004, r1][..])
+        );
+
+        // Link Status reporting coordinator incoming_cost == 0 -> R1 outgoing_cost drops to 0.
+        let zero_payload = build_link_status_cmd(
+            &[LinkStatusEntry {
+                neighbor_addr: COORDINATOR_SHORT_ADDR,
+                incoming_cost: 0,
+                outgoing_cost: 2,
+            }],
+            true,
+            true,
+        );
+        host.handle_nwk_link_status_rx(
+            r1,
+            Addr::Short(r1),
+            r1_ieee,
+            &zero_payload,
+            Some(200),
+            2,
+            200,
+            rx_ctx,
+            2_000_000,
+        )
+        .unwrap();
+
+        assert_eq!(host.neighbors.get(r1).unwrap().outgoing_cost, 0);
+        assert_eq!(
+            host.source_routes.get_relays(dst_with_backup),
+            Some(&[0x2003, r2_healthy][..]),
+            "primary via R1 must fail over past asymmetric R3 to healthy R2"
+        );
+        assert!(
+            host.source_routes.get(dst_no_backup).is_none(),
+            "primary via R1 with only asymmetric backup must be cleared"
+        );
+        assert_eq!(
+            host.last_failover_mtorr_us,
+            Some(2_000_000),
+            "clearing a primary route with no healthy backup must trigger MTORR"
+        );
+        assert_eq!(
+            host.source_routes.get_relays(dst_unrelated),
+            Some(&[0x2006, r2_healthy][..]),
+            "routes with other primary first hops must remain untouched"
+        );
+    }
+
+    #[test]
+    fn link_status_first_frame_omitting_coordinator_demotes_primary_routes() {
+        let mut host = make_host();
+        let r1 = 0x1010u16;
+        let r1_ieee = 0x0015_8D00_0000_1010u64;
+        add_router_neighbor(&mut host, r1, r1_ieee, 2);
+
+        let dst = 0x6010u16;
+        host.source_routes.insert_slice(dst, &[0x2010, r1], 1_000);
+
+        let rx_ctx = RxContext {
+            mac_src_ok: true,
+            auth_known_or_bound: true,
+        };
+        let payload = build_link_status_cmd(
+            &[LinkStatusEntry {
+                neighbor_addr: 0x3333,
+                incoming_cost: 1,
+                outgoing_cost: 1,
+            }],
+            true,
+            true,
+        );
+        host.handle_nwk_link_status_rx(
+            r1,
+            Addr::Short(r1),
+            r1_ieee,
+            &payload,
+            Some(200),
+            2,
+            200,
+            rx_ctx,
+            3_000_000,
+        )
+        .unwrap();
+
+        assert_eq!(host.neighbors.get(r1).unwrap().outgoing_cost, 0);
+        assert!(
+            host.source_routes.get(dst).is_none(),
+            "first-frame Link Status omitting coordinator must demote sole primary via R1"
+        );
+        assert_eq!(
+            host.last_failover_mtorr_us,
+            Some(3_000_000),
+            "demotion clearing sole primary must trigger MTORR"
+        );
     }
 }

@@ -2,7 +2,8 @@
 //! OpenThread Multi-IID Spinel / HDLC-Lite protocol core.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]
+#![cfg_attr(feature = "esp32s3-hw-aes", deny(unsafe_op_in_unsafe_fn))]
 
 pub mod aes_ccm;
 pub mod crc;

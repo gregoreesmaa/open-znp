@@ -4,10 +4,44 @@
 //! and `L = 2` (13-byte nonces), with constant-time MIC verification (`subtle`) and
 //! automatic key/plaintext zeroization (`zeroize`).
 
+#[cfg(any(not(feature = "esp32s3-hw-aes"), test))]
 use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+#[cfg(any(not(feature = "esp32s3-hw-aes"), test))]
 use aes::Aes128Enc;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
+
+#[cfg(feature = "esp32s3-hw-aes")]
+extern "C" {
+    /// Encrypt a single 16-byte block with AES-128-ECB using the ESP32-S3 hardware AES peripheral.
+    ///
+    /// Exact C ABI signature to implement in ESP-IDF firmware:
+    /// ```c
+    /// void esp32s3_hw_aes128_ecb_encrypt(
+    ///     const uint8_t key[16],
+    ///     const uint8_t input[16],
+    ///     uint8_t output[16]);
+    /// ```
+    fn esp32s3_hw_aes128_ecb_encrypt(key: *const u8, input: *const u8, output: *mut u8);
+
+    /// Encrypt `num_blocks` contiguous 16-byte blocks with AES-128-ECB under a single
+    /// ESP32-S3 hardware AES lock acquisition and key load.
+    ///
+    /// Exact C ABI signature to implement in ESP-IDF firmware:
+    /// ```c
+    /// void esp32s3_hw_aes128_ecb_encrypt_blocks(
+    ///     const uint8_t key[16],
+    ///     const uint8_t *in_blocks,
+    ///     uint8_t *out_blocks,
+    ///     size_t num_blocks);
+    /// ```
+    fn esp32s3_hw_aes128_ecb_encrypt_blocks(
+        key: *const u8,
+        in_blocks: *const u8,
+        out_blocks: *mut u8,
+        num_blocks: usize,
+    );
+}
 
 /// Abstraction over an AES-128 block cipher (encryption direction) for CCM*.
 ///
@@ -51,18 +85,31 @@ pub trait KeyedAes128Cipher: Aes128BlockCipher {
     fn from_key(key: &[u8; 16]) -> Self;
 }
 
-/// Lightweight AES-128 encryption cipher wrapper without storing a copy of the raw key.
+/// Lightweight AES-128 encryption cipher wrapper without storing a copy of the raw key
+/// (software backend) or holding only the zeroized 16-byte key for hardware AES offload
+/// (`esp32s3-hw-aes`).
 ///
-/// Retains RustCrypto's [`Aes128Enc`] automatic round-key zeroization on drop and is shared
-/// between [`Aes128`] and one-shot `ccm_star_encrypt`/`ccm_star_decrypt` so CCM* backend loops
-/// monomorphize only once.
+/// Retains automatic key/round-key zeroization on drop and is shared between [`Aes128`] and
+/// one-shot `ccm_star_encrypt`/`ccm_star_decrypt` so CCM* backend loops monomorphize only once.
+#[cfg(not(feature = "esp32s3-hw-aes"))]
 #[derive(Clone)]
 pub(crate) struct OneshotAes128Enc(Aes128Enc);
+
+#[cfg(feature = "esp32s3-hw-aes")]
+#[derive(Clone)]
+pub(crate) struct OneshotAes128Enc(Zeroizing<[u8; 16]>);
 
 impl OneshotAes128Enc {
     #[inline]
     pub(crate) fn new(key: &[u8; 16]) -> Self {
-        Self(Aes128Enc::new(GenericArray::from_slice(key)))
+        #[cfg(not(feature = "esp32s3-hw-aes"))]
+        {
+            Self(Aes128Enc::new(GenericArray::from_slice(key)))
+        }
+        #[cfg(feature = "esp32s3-hw-aes")]
+        {
+            Self(Zeroizing::new(*key))
+        }
     }
 }
 
@@ -76,26 +123,63 @@ impl KeyedAes128Cipher for OneshotAes128Enc {
 impl Aes128BlockCipher for OneshotAes128Enc {
     #[inline]
     fn encrypt_block(&self, block: &mut [u8; 16]) {
-        self.0.encrypt_block(GenericArray::from_mut_slice(block));
+        #[cfg(not(feature = "esp32s3-hw-aes"))]
+        {
+            self.0.encrypt_block(GenericArray::from_mut_slice(block));
+        }
+        #[cfg(feature = "esp32s3-hw-aes")]
+        {
+            let mut out = [0u8; 16];
+            // SAFETY: `self.0`, `block`, and `out` are valid, non-overlapping 16-byte buffers.
+            unsafe {
+                esp32s3_hw_aes128_ecb_encrypt(self.0.as_ptr(), block.as_ptr(), out.as_mut_ptr());
+            }
+            *block = out;
+            out.zeroize();
+        }
     }
 
     fn encrypt_two_blocks(&self, b0: &mut [u8; 16], b1: &mut [u8; 16]) {
-        let mut blocks = [GenericArray::from(*b0), GenericArray::from(*b1)];
-        self.0.encrypt_blocks(&mut blocks);
-        *b0 = blocks[0].into();
-        *b1 = blocks[1].into();
-        blocks[0].as_mut_slice().zeroize();
-        blocks[1].as_mut_slice().zeroize();
+        #[cfg(not(feature = "esp32s3-hw-aes"))]
+        {
+            let mut blocks = [GenericArray::from(*b0), GenericArray::from(*b1)];
+            self.0.encrypt_blocks(&mut blocks);
+            *b0 = blocks[0].into();
+            *b1 = blocks[1].into();
+            blocks[0].as_mut_slice().zeroize();
+            blocks[1].as_mut_slice().zeroize();
+        }
+        #[cfg(feature = "esp32s3-hw-aes")]
+        {
+            let mut in_buf = [*b0, *b1];
+            let mut out_buf = [[0u8; 16]; 2];
+            // SAFETY: `self.0` is a 16-byte key, and `in_buf`/`out_buf` are distinct contiguous
+            // 32-byte (2 x 16-byte) buffers.
+            unsafe {
+                esp32s3_hw_aes128_ecb_encrypt_blocks(
+                    self.0.as_ptr(),
+                    in_buf.as_ptr().cast::<u8>(),
+                    out_buf.as_mut_ptr().cast::<u8>(),
+                    2,
+                );
+            }
+            *b0 = out_buf[0];
+            *b1 = out_buf[1];
+            in_buf.zeroize();
+            out_buf.zeroize();
+        }
     }
 }
 
 /// FIPS-197 AES-128 block cipher (encryption direction, sufficient for CCM*).
 ///
-/// Backed by RustCrypto's [`Aes128Enc`] with automatic zeroization of expanded round keys
-/// and raw key material on drop.
+/// Backed by RustCrypto's [`Aes128Enc`] by default, or by the ESP32-S3 hardware AES
+/// peripheral when the `esp32s3-hw-aes` feature is enabled, with automatic zeroization
+/// of key material on drop.
 #[derive(Clone)]
 pub struct Aes128 {
     cipher: OneshotAes128Enc,
+    #[cfg(not(feature = "esp32s3-hw-aes"))]
     raw_key: Zeroizing<[u8; 16]>,
 }
 
@@ -110,13 +194,21 @@ impl Aes128 {
     pub fn new(key: &[u8; 16]) -> Self {
         Self {
             cipher: OneshotAes128Enc::new(key),
+            #[cfg(not(feature = "esp32s3-hw-aes"))]
             raw_key: Zeroizing::new(*key),
         }
     }
 
     /// Return the original 16-byte key.
     pub fn raw_key(&self) -> [u8; 16] {
-        *self.raw_key
+        #[cfg(not(feature = "esp32s3-hw-aes"))]
+        {
+            *self.raw_key
+        }
+        #[cfg(feature = "esp32s3-hw-aes")]
+        {
+            *self.cipher.0
+        }
     }
 
     #[inline(always)]
@@ -127,7 +219,14 @@ impl Aes128 {
     /// Constant-time comparison against a 16-byte key.
     #[inline]
     pub fn matches_key(&self, key: &[u8; 16]) -> bool {
-        bool::from(self.raw_key.ct_eq(key))
+        #[cfg(not(feature = "esp32s3-hw-aes"))]
+        {
+            bool::from(self.raw_key.ct_eq(key))
+        }
+        #[cfg(feature = "esp32s3-hw-aes")]
+        {
+            bool::from(self.cipher.0.ct_eq(key))
+        }
     }
 
     /// Encrypt a single 16-byte block in place.
@@ -177,14 +276,27 @@ impl Aes128BlockCipher for Aes128 {
     }
 }
 
-/// Encrypt a single 16-byte block in place with a one-shot AES-128 key expansion.
+/// Encrypt a single 16-byte block in place with a one-shot AES-128 key expansion
+/// (or direct ESP32-S3 hardware AES call when `esp32s3-hw-aes` is enabled).
 ///
-/// Avoids copying raw key material while preserving RustCrypto's automatic
-/// round-key zeroization on drop.
+/// Avoids copying raw key material while preserving automatic zeroization on drop.
 #[inline]
 pub fn encrypt_block_oneshot(key: &[u8; 16], block: &mut [u8; 16]) {
-    let cipher = Aes128Enc::new(GenericArray::from_slice(key));
-    cipher.encrypt_block(GenericArray::from_mut_slice(block));
+    #[cfg(not(feature = "esp32s3-hw-aes"))]
+    {
+        let cipher = Aes128Enc::new(GenericArray::from_slice(key));
+        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+    }
+    #[cfg(feature = "esp32s3-hw-aes")]
+    {
+        let mut out = [0u8; 16];
+        // SAFETY: `key`, `block`, and `out` are valid, non-overlapping 16-byte buffers.
+        unsafe {
+            esp32s3_hw_aes128_ecb_encrypt(key.as_ptr(), block.as_ptr(), out.as_mut_ptr());
+        }
+        *block = out;
+        out.zeroize();
+    }
 }
 
 impl KeyedAes128Cipher for Aes128 {
@@ -1969,5 +2081,132 @@ mod tests {
         aes.encrypt_two_blocks(&mut b0, &mut b1);
         assert_eq!(b0, expected0);
         assert_eq!(b1, expected1);
+    }
+
+    #[cfg(feature = "esp32s3-hw-aes")]
+    mod esp32s3_hw_aes_mock {
+        use super::*;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static SINGLE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static BATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static BATCH_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+
+        #[no_mangle]
+        pub unsafe extern "C" fn esp32s3_hw_aes128_ecb_encrypt(
+            key: *const u8,
+            input: *const u8,
+            output: *mut u8,
+        ) {
+            SINGLE_CALLS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: Caller passes valid 16-byte key, input, and output buffers.
+            let (key_slice, in_slice, out_slice) = unsafe {
+                (
+                    core::slice::from_raw_parts(key, 16),
+                    core::slice::from_raw_parts(input, 16),
+                    core::slice::from_raw_parts_mut(output, 16),
+                )
+            };
+            let cipher = Aes128Enc::new(GenericArray::from_slice(key_slice));
+            let mut block = GenericArray::clone_from_slice(in_slice);
+            cipher.encrypt_block(&mut block);
+            out_slice.copy_from_slice(&block);
+        }
+
+        #[no_mangle]
+        pub unsafe extern "C" fn esp32s3_hw_aes128_ecb_encrypt_blocks(
+            key: *const u8,
+            in_blocks: *const u8,
+            out_blocks: *mut u8,
+            num_blocks: usize,
+        ) {
+            BATCH_CALLS.fetch_add(1, Ordering::Relaxed);
+            BATCH_BLOCKS.fetch_add(num_blocks, Ordering::Relaxed);
+            let total_bytes = num_blocks * 16;
+            // SAFETY: Caller passes a valid 16-byte key and `num_blocks * 16`-byte buffers.
+            let (key_slice, in_slice, out_slice) = unsafe {
+                (
+                    core::slice::from_raw_parts(key, 16),
+                    core::slice::from_raw_parts(in_blocks, total_bytes),
+                    core::slice::from_raw_parts_mut(out_blocks, total_bytes),
+                )
+            };
+            let cipher = Aes128Enc::new(GenericArray::from_slice(key_slice));
+            for (src, dst) in in_slice
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .zip(out_slice.as_chunks_mut::<16>().0.iter_mut())
+            {
+                let mut block = GenericArray::from(*src);
+                cipher.encrypt_block(&mut block);
+                dst.copy_from_slice(&block);
+            }
+        }
+
+        #[test]
+        fn esp32s3_hw_aes_routes_single_batch_oneshot_and_ccm() {
+            let key: [u8; 16] = [
+                0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+                0x4f, 0x3c,
+            ];
+            let before_single = SINGLE_CALLS.load(Ordering::Relaxed);
+            let before_batch = BATCH_CALLS.load(Ordering::Relaxed);
+            let before_blocks = BATCH_BLOCKS.load(Ordering::Relaxed);
+
+            let aes = Aes128::new(&key);
+            assert_eq!(aes.raw_key(), key);
+            assert!(aes.matches_key(&key));
+
+            let mut block = [
+                0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d, 0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37,
+                0x07, 0x34,
+            ];
+            aes.encrypt_block(&mut block);
+            assert_eq!(
+                block,
+                [
+                    0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb, 0xdc, 0x11, 0x85, 0x97, 0x19,
+                    0x6a, 0x0b, 0x32
+                ]
+            );
+
+            let mut b0 = [0x11u8; 16];
+            let mut b1 = [0x22u8; 16];
+            aes.encrypt_two_blocks(&mut b0, &mut b1);
+
+            let mut oneshot = [0x33u8; 16];
+            encrypt_block_oneshot(&key, &mut oneshot);
+
+            let nonce = build_nonce(0x0102_0304_0506_0708, 42, SecurityLevel::EncMic32);
+            let aad = b"zigbee-nwk-header";
+            let mut payload = *b"hello esp32s3 hardware aes ccm*!";
+            let orig = payload;
+            let mut mic = [0u8; 4];
+            ccm_star_encrypt(
+                &key,
+                &nonce,
+                aad,
+                &mut payload,
+                SecurityLevel::EncMic32,
+                &mut mic,
+            )
+            .unwrap();
+            assert_ne!(payload, orig);
+            ccm_star_decrypt(
+                &key,
+                &nonce,
+                aad,
+                &mut payload,
+                &mic,
+                SecurityLevel::EncMic32,
+            )
+            .unwrap();
+            assert_eq!(payload, orig);
+
+            assert!(SINGLE_CALLS.load(Ordering::Relaxed) >= before_single + 2);
+            assert!(BATCH_CALLS.load(Ordering::Relaxed) > before_batch);
+            assert!(BATCH_BLOCKS.load(Ordering::Relaxed) >= before_blocks + 2);
+        }
     }
 }

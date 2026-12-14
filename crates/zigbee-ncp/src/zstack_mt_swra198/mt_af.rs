@@ -180,12 +180,15 @@ pub(crate) fn handle_send_af_data(
     now_us: u64,
 ) -> (u8, bool, Option<(u16, u8)>, bool) {
     const AF_OPT_ACK_REQUEST: u8 = 0x10;
+    const AF_OPT_SUPPRESS_ROUTE_DISC_NETWORK: u8 = 0x20;
     const AF_OPT_EN_SECURITY: u8 = 0x40;
     const AF_OPT_SKIP_ROUTING: u8 = 0x80;
+    const APS_SEC_OVERHEAD: usize = 13 + 4; // extended-nonce aux header (13) + MIC-32 (4)
     let Some(host) = host else {
         return (ZnpStatus::Failure.as_u8(), false, None, false);
     };
     let interpan_off_channel = interpan_channel.is_some_and(|ch| ch != host.config().channel);
+    let aps_security = (req.options & AF_OPT_EN_SECURITY) != 0;
 
     // Inter-PAN / Touchlink TX (13-0402 §10.2.1): matches TI Z-Stack's
     // `StubAPS_InterPan(panId, endPoint)` rule so normal intra-PAN ZLL traffic
@@ -193,6 +196,9 @@ pub(crate) fn handle_send_af_data(
     let is_interpan =
         req.dst_endpoint == 0xFE || (req.dst_pan_id != 0 && req.dst_pan_id != host.config().pan_id);
     if is_interpan {
+        if aps_security {
+            return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
+        }
         let (status, confirm_deferred) = handle_send_af_interpan(
             host,
             spinel_tx,
@@ -207,12 +213,11 @@ pub(crate) fn handle_send_af_data(
         return (status, false, None, confirm_deferred);
     }
 
-    if fc_persist_blocked || host.nwk_frame_counter() == u32::MAX {
+    if fc_persist_blocked
+        || host.nwk_frame_counter() == u32::MAX
+        || (aps_security && host.aps_frame_counter() == u32::MAX)
+    {
         return (ZnpStatus::Failure.as_u8(), false, None, false);
-    }
-    // LL9-2 / LL10-1: Fail closed on AF_EN_SECURITY (0x40) rather than silently downgrading to plaintext.
-    if (req.options & AF_OPT_EN_SECURITY) != 0 {
-        return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
     }
 
     // P0-6: Endpoint 0 is always ZDO (`PROFILE_ZDO = 0x0000`) — must be checked BEFORE
@@ -255,6 +260,9 @@ pub(crate) fn handle_send_af_data(
     let tx_ok = match req.dst_addr_mode {
         // Groupcast
         0x01 => {
+            if aps_security {
+                return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
+            }
             let aps_counter = host.alloc_aps_counter();
             let mut aps =
                 ApsHeader::groupcast_ha(dst_short, effective_src_ep, req.cluster_id, aps_counter);
@@ -280,6 +288,9 @@ pub(crate) fn handle_send_af_data(
         }
         // Broadcast (mode 0x0F, or mode 0x02 with broadcast short addr >= 0xFFF8)
         0x0F | 0x02 if req.dst_addr_mode == 0x0F || dst_short >= 0xFFF8 => {
+            if aps_security {
+                return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
+            }
             let nwk_dst = if dst_short >= 0xFFF8 {
                 dst_short
             } else {
@@ -323,10 +334,36 @@ pub(crate) fn handle_send_af_data(
         // Short unicast (0x02 with dst_short < 0xFFF8) or IEEE unicast (0x03)
         0x02 | 0x03 => {
             if dst_short == COORD_SHORT_ADDR && is_green_power {
+                if aps_security {
+                    return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
+                }
                 // Local Green Power TX to coordinator (0x0000): short-circuit locally without
                 // self-unicast OTA TX while still running the GP pairing/commissioning sniffer.
                 true
             } else {
+                // ZH-9: Fail closed on APS security if destination is coordinator or lacks verified TCLK.
+                if aps_security
+                    && (dst_short == COORD_SHORT_ADDR
+                        || !host.has_verified_link_key_short(dst_short))
+                {
+                    return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
+                }
+                // ZH-9: Fast-fail with `0xCD NWK_NO_ROUTE` when `SUPPRESS_ROUTE_DISC_NETWORK`
+                // (`options & 0x20`) is set on non-SRC_RTG unicast and no cached source route,
+                // direct neighbor, or direct end-device child exists for `dst_short`.
+                if req.relay_list.is_none()
+                    && dst_short != COORD_SHORT_ADDR
+                    && dst_short < 0xFFF8
+                    && (req.options & AF_OPT_SUPPRESS_ROUTE_DISC_NETWORK) != 0
+                    && host.source_routes().get(dst_short).is_none()
+                    && host.neighbors().get(dst_short).is_none()
+                    && !host
+                        .short_to_ieee(dst_short)
+                        .is_some_and(|ieee| host.is_direct_end_device_child(ieee))
+                {
+                    return (ZnpStatus::NwkNoRoute.as_u8(), false, None, false);
+                }
+
                 let mut skip_routing = (req.options & AF_OPT_SKIP_ROUTING) != 0;
                 // Validate and reverse any caller-provided source route (`AF_DATA_REQUEST_SRC_RTG`)
                 // and verify MTU against the candidate relay count BEFORE mutating `SourceRouteCache`.
@@ -367,7 +404,12 @@ pub(crate) fn handle_send_af_data(
                     host.max_unicast_payload_len_with_options(dst_short, skip_routing)
                 };
 
-                if req.data.len() > max_payload_len {
+                let required_len = if aps_security {
+                    req.data.len().saturating_add(APS_SEC_OVERHEAD)
+                } else {
+                    req.data.len()
+                };
+                if required_len > max_payload_len {
                     return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
                 }
 
@@ -377,7 +419,8 @@ pub(crate) fn handle_send_af_data(
 
                 let ack_req = (req.options & AF_OPT_ACK_REQUEST) != 0;
                 let mut non_ack_aps_cnt: Option<u8> = None;
-                let coalesced = if !ack_req
+                let coalesced = if !aps_security
+                    && !ack_req
                     && !skip_routing
                     && profile_id == PROFILE_HA
                     && effective_src_ep == 1
@@ -398,7 +441,40 @@ pub(crate) fn handle_send_af_data(
                 } else {
                     None
                 };
-                let ok = if let Some(coalesced_ok) = coalesced {
+                let ok = if aps_security {
+                    match host.send_aps_encrypted_unicast(
+                        dst_short,
+                        req.dst_endpoint,
+                        effective_src_ep,
+                        req.cluster_id,
+                        profile_id,
+                        ack_req,
+                        skip_routing,
+                        req.radius,
+                        req.data,
+                        now_us,
+                    ) {
+                        Ok(aps_cnt) => {
+                            if ack_req {
+                                async_confirm = Some((dst_short, aps_cnt));
+                            } else if host.is_sleepy_reply_target(dst_short, now_us) {
+                                non_ack_aps_cnt = Some(aps_cnt);
+                            }
+                            true
+                        }
+                        Err(zigbee_host::HostError::ApsZcl(
+                            zigbee_host::ApsZclError::SecurityNotEnabled,
+                        )) => {
+                            return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
+                        }
+                        Err(zigbee_host::HostError::ApsZcl(
+                            zigbee_host::ApsZclError::BufferTooSmall,
+                        )) => {
+                            return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
+                        }
+                        Err(_) => false,
+                    }
+                } else if let Some(coalesced_ok) = coalesced {
                     coalesced_ok
                 } else if let Some(aps_cnt) = host.enqueue_unicast_with_skip_routing(
                     dst_short,
@@ -819,4 +895,279 @@ fn enqueue_af_broadcast_or_groupcast(
         );
     }
     Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::boxed::Box;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use ieee802154_core::frame::{parse_frame, FrameType};
+    use ieee802154_core::spinel::decode_spinel_frame;
+    use zigbee_host::{
+        decrypt_aps_command_payload, decrypt_nwk_frame, ApsHeader, ZigbeeHost, ZigbeeHostConfig,
+        CLUSTER_ON_OFF,
+    };
+    use zigbee_znp::{
+        af_cmd, AfDataConfirm, AfDataRequest, AfDataRequestExt, AfDataRequestSrcRtg,
+        InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, ZnpStatus,
+    };
+
+    use crate::ZigbeeNcp;
+
+    const COORD_IEEE: u64 = 0x0012_4B00_1234_5678;
+    const TEST_NWK_KEY: [u8; 16] = [
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+        0x01,
+    ];
+    const TEST_TCLK: [u8; 16] = [
+        0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18, 0x29, 0x3A, 0x4B, 0x5C, 0x6D, 0x7E, 0x8F,
+        0x90,
+    ];
+
+    fn decode_znp(raw_frames: &[Vec<u8>]) -> Vec<MtFrame> {
+        let mut dec = MtFrameDecoder::new();
+        let mut out = Vec::new();
+        for raw in raw_frames {
+            out.extend(dec.feed(raw));
+        }
+        out
+    }
+
+    fn new_formed_ncp() -> ZigbeeNcp<InMemoryNvStore> {
+        let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some([0x5A; 32]));
+        let mut cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15);
+        cfg.extended_pan_id = COORD_IEEE;
+        ncp.host = Some(Box::new(ZigbeeHost::new(cfg)));
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        ncp
+    }
+
+    fn find_af_confirm(frames: &[MtFrame]) -> Option<AfDataConfirm> {
+        frames.iter().find_map(|f| {
+            if f.cmd_type == MtCmdType::Areq
+                && f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+            {
+                AfDataConfirm::decode(&f.payload).ok()
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn zh9_suppress_route_disc_fast_fails_nwk_no_route_and_preserves_src_rtg_and_known_routes() {
+        let mut ncp = new_formed_ncp();
+
+        // 1. Unrouted unicast AF_DATA_REQUEST with SUPPRESS_ROUTE_DISC_NETWORK (0x20)
+        //    -> fast-fails with 0xCD NWK_NO_ROUTE and zero Spinel TX.
+        let req = AfDataRequest {
+            dst_addr: 0x4444,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x21,
+            options: 0x20,
+            radius: 30,
+            data: vec![0x01, 0x21, 0x01],
+        };
+        ncp.feed_znp_bytes(&req.to_frame().encode(), 10_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm.status, ZnpStatus::NwkNoRoute.as_u8());
+        assert_eq!(cfm.endpoint, 1);
+        assert_eq!(cfm.trans_id, 0x21);
+        assert!(
+            ncp.drain_spinel_tx().is_empty(),
+            "0xCD fast-fail must not emit any RF TX"
+        );
+
+        // 2. AF_DATA_REQUEST_SRC_RTG with relays == [] (ZHA direct-hop bypass) and options = 0x20
+        //    MUST NOT trigger 0xCD fast-fail.
+        let src_rtg = AfDataRequestSrcRtg {
+            dst_addr: 0x4444,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x22,
+            options: 0x20,
+            radius: 30,
+            relay_list: vec![],
+            data: vec![0x01, 0x22, 0x01],
+        };
+        ncp.feed_znp_bytes(&src_rtg.to_frame().encode(), 20_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm.status, ZnpStatus::Success.as_u8());
+        assert!(
+            !ncp.drain_spinel_tx().is_empty(),
+            "AF_DATA_REQUEST_SRC_RTG(relays=[]) must transmit"
+        );
+
+        // 3. Seed a source route for 0x4445 -> options = 0x20 succeeds and transmits.
+        ncp.host_mut()
+            .unwrap()
+            .seed_source_route(0x4445, &[0x2001], 25_000);
+        let req_routed = AfDataRequest {
+            dst_addr: 0x4445,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x23,
+            options: 0x20,
+            radius: 30,
+            data: vec![0x01, 0x23, 0x01],
+        };
+        ncp.feed_znp_bytes(&req_routed.to_frame().encode(), 100_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm.status, ZnpStatus::Success.as_u8());
+        assert!(!ncp.drain_spinel_tx().is_empty());
+
+        // 4. Direct end-device child -> options = 0x20 must NOT fast-fail with 0xCD.
+        {
+            let h = ncp.host_mut().unwrap();
+            h.import_backup_device(0x4446, 0x0015_8D00_0000_4446, None);
+            assert!(h.mark_backup_end_device(0x4446, false));
+        }
+        let req_child = AfDataRequest {
+            dst_addr: 0x4446,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x24,
+            options: 0x20,
+            radius: 30,
+            data: vec![0x01, 0x24, 0x01],
+        };
+        ncp.feed_znp_bytes(&req_child.to_frame().encode(), 200_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        if let Some(cfm) = find_af_confirm(&rsps) {
+            assert_ne!(cfm.status, ZnpStatus::NwkNoRoute.as_u8());
+        }
+    }
+
+    #[test]
+    fn zh9_af_opt_en_security_encrypts_with_verified_tclk_and_fails_closed_without() {
+        let mut ncp = new_formed_ncp();
+        let dev_no_key = 0x3001u16;
+        let dev_with_key = 0x3002u16;
+        let dev_with_key_ieee = 0x0015_8D00_0000_3002u64;
+        {
+            let h = ncp.host_mut().unwrap();
+            h.import_backup_device(dev_no_key, 0x0015_8D00_0000_3001, None);
+            h.import_backup_device(dev_with_key, dev_with_key_ieee, Some(TEST_TCLK));
+        }
+        let initial_aps_fc = ncp.host().unwrap().aps_frame_counter();
+
+        // 1. Device WITHOUT verified TCLK -> fails closed synchronously at SRSP with ApsSecurityFail, zero RF TX, FC untouched.
+        let req_no_key = AfDataRequest {
+            dst_addr: dev_no_key,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x31,
+            options: 0x40,
+            radius: 30,
+            data: vec![0x01, 0x31, 0x01],
+        };
+        ncp.feed_znp_bytes(&req_no_key.to_frame().encode(), 10_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        assert_eq!(rsps[0].payload, vec![ZnpStatus::ApsSecurityFail.as_u8()]);
+        assert!(find_af_confirm(&rsps).is_none());
+        assert!(ncp.drain_spinel_tx().is_empty());
+        assert_eq!(ncp.host().unwrap().aps_frame_counter(), initial_aps_fc);
+
+        // 2. Groupcast with AF_OPT_EN_SECURITY -> fails closed synchronously at SRSP with ApsSecurityFail.
+        let mut grp_addr = [0u8; 8];
+        grp_addr[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+        let req_grp = AfDataRequestExt {
+            dst_addr_mode: 0x01,
+            dst_addr: grp_addr,
+            dst_endpoint: 0,
+            dst_pan_id: 0,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x32,
+            options: 0x40,
+            radius: 30,
+            data: vec![0x01, 0x32, 0x01],
+        };
+        ncp.feed_znp_bytes(&req_grp.to_frame().encode(), 20_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        assert_eq!(rsps[0].payload, vec![ZnpStatus::ApsSecurityFail.as_u8()]);
+        assert!(ncp.drain_spinel_tx().is_empty());
+
+        // 3. Device WITH verified TCLK -> emits NWK-encrypted + APS-CCM*-encrypted unicast frame.
+        let plaintext = vec![0x01, 0x33, 0x01, 0xAB, 0xCD];
+        let req_ok = AfDataRequest {
+            dst_addr: dev_with_key,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x33,
+            options: 0x40,
+            radius: 12,
+            data: plaintext.clone(),
+        };
+        ncp.feed_znp_bytes(&req_ok.to_frame().encode(), 30_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm.status, ZnpStatus::Success.as_u8());
+        assert_eq!(ncp.host().unwrap().aps_frame_counter(), initial_aps_fc + 1);
+
+        let spinel_frames = ncp.drain_spinel_tx();
+        assert_eq!(
+            spinel_frames.len(),
+            1,
+            "expected 1 encrypted Spinel TX frame"
+        );
+        let sp = decode_spinel_frame(&spinel_frames[0]).expect("valid Spinel frame");
+        let mac = parse_frame(sp.payload).expect("valid MAC frame");
+        assert_eq!(mac.prefix.fcf.frame_type, FrameType::Data);
+        let dec_nwk = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, Some(COORD_IEEE))
+            .expect("NWK decrypt must succeed");
+        assert_eq!(dec_nwk.header.dst_addr, dev_with_key);
+        assert_eq!(dec_nwk.header.radius, 12);
+        let (aps_hdr, aps_hdr_len) = ApsHeader::parse(&dec_nwk.payload).expect("valid APS header");
+        assert!(aps_hdr.security, "APS security bit must be set");
+        assert_eq!(aps_hdr.dst_endpoint, Some(1));
+        assert_eq!(aps_hdr.src_endpoint, Some(1));
+        assert_eq!(aps_hdr.cluster_id, Some(CLUSTER_ON_OFF));
+        let (aps_fc, decrypted_zcl) = decrypt_aps_command_payload(
+            &dec_nwk.payload,
+            aps_hdr_len,
+            &TEST_TCLK,
+            Some(COORD_IEEE),
+        )
+        .expect("APS CCM* decrypt with device TCLK must succeed");
+        assert_eq!(aps_fc, initial_aps_fc);
+        assert_eq!(decrypted_zcl, plaintext);
+
+        // 4. Oversized payload + 17B APS security overhead -> rejected with InvalidParam, FC untouched.
+        let fc_before_oversize = ncp.host().unwrap().aps_frame_counter();
+        let max_plain = ncp
+            .host()
+            .unwrap()
+            .max_unicast_payload_len_with_options(dev_with_key, false);
+        let req_big = AfDataRequest {
+            dst_addr: dev_with_key,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x34,
+            options: 0x40,
+            radius: 30,
+            data: vec![0x55; max_plain.saturating_sub(16)],
+        };
+        ncp.feed_znp_bytes(&req_big.to_frame().encode(), 40_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm.status, ZnpStatus::InvalidParam.as_u8());
+        assert!(ncp.drain_spinel_tx().is_empty());
+        assert_eq!(ncp.host().unwrap().aps_frame_counter(), fc_before_oversize);
+    }
 }

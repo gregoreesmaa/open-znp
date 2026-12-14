@@ -102,7 +102,7 @@ fn r2_b9_1_s12_1_superseded_in_flight_and_queued_resolve_pending_af_confirms() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 1,
-        options: 0x30, // AF_OPT_ACK_REQUEST | DISCV_ROUTE
+        options: 0x10, // AF_OPT_ACK_REQUEST
         radius: 30,
         data: vec![0x11, 0x01, 0x01],
     };
@@ -122,7 +122,7 @@ fn r2_b9_1_s12_1_superseded_in_flight_and_queued_resolve_pending_af_confirms() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 2,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: vec![0x11, 0x02, 0x00],
     };
@@ -141,7 +141,7 @@ fn r2_b9_1_s12_1_superseded_in_flight_and_queued_resolve_pending_af_confirms() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 3,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: vec![0x11, 0x03, 0x01],
     };
@@ -169,7 +169,7 @@ fn r2_b9_1_s12_1_pending_af_confirm_overflow_emits_buffer_full_and_timeout_emits
             src_endpoint: 1,
             cluster_id: CLUSTER_ON_OFF,
             trans_id: i + 1,
-            options: 0x30,
+            options: 0x10,
             radius: 30,
             data: vec![0x00, i, 0x00, 0x00, 0x00],
         };
@@ -187,7 +187,7 @@ fn r2_b9_1_s12_1_pending_af_confirm_overflow_emits_buffer_full_and_timeout_emits
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 65,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: vec![0x00, 65, 0x00, 0x00, 0x00],
     };
@@ -220,7 +220,7 @@ fn r2_s12_5_on_host_disconnect_clears_pending_af_confirms() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 42,
-        options: 0x30,
+        options: 0x10,
         radius: 30,
         data: vec![0x00, 0x01, 0x00, 0x00, 0x00],
     };
@@ -273,7 +273,7 @@ fn r2_s12_2_state_ttl_zero_and_ack_request_bypasses_group_coalescing() {
             src_endpoint: 1,
             cluster_id: CLUSTER_ON_OFF,
             trans_id: 20 + i as u8,
-            options: 0x30, // AF_OPT_ACK_REQUEST set
+            options: 0x10, // AF_OPT_ACK_REQUEST set
             radius: 30,
             data: vec![0x11, 0x10 + i as u8, 0x00],
         };

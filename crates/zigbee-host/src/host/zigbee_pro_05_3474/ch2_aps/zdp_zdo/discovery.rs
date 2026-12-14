@@ -11,7 +11,11 @@ use crate::aps_zcl::{
     ZDO_STATUS_INV_REQUESTTYPE, ZDO_STATUS_SUCCESS,
 };
 use crate::host::{HostError, HostEvent, RxApsMeta, RxContext, ZigbeeHost, COORDINATOR_SHORT_ADDR};
-use crate::nwk::{DeviceType, NeighborEntry, NwkHeader};
+use crate::nwk::{
+    build_network_status_cmd, DeviceType, NeighborEntry, NetworkStatusCmd, NwkHeader,
+    NWK_BROADCAST_RX_ON_IDLE, NWK_STATUS_ADDRESS_CONFLICT,
+};
+use crate::storm_shaper::BroadcastTx;
 
 /// Input snapshot for validating an incoming ZDO `Device_annce` (`05-3474-23` §2.4.3.1.11.2).
 #[derive(Debug, Clone, Copy)]
@@ -114,7 +118,7 @@ impl ZigbeeHost {
         let existing_short_owner = self.short_to_ieee.get(&annce.nwk_addr).copied();
         let existing_short_owner_has_tclk = existing_short_owner
             .is_some_and(|e| self.devices.get(&e).is_some_and(|r| r.link_key.is_some()));
-        if validate_device_annce_update(DeviceAnnceValidationInput {
+        let decision = validate_device_annce_update(DeviceAnnceValidationInput {
             annce_nwk_addr: annce.nwk_addr,
             annce_ieee_addr: annce.ieee_addr,
             annce_is_ffd: annce.is_ffd(),
@@ -128,8 +132,21 @@ impl ZigbeeHost {
             is_permit_join_open: self.is_permit_join_open(now_us),
             has_tc_rejoin_parent: tc_rejoin_parent.is_some(),
             is_direct_end_device_child: self.end_device_children.contains(&annce.ieee_addr),
-        }) != DeviceAnnceDecision::Accept
+        });
+        // Zigbee PRO 05-3474-23 §3.6.1.11: When a genuine short-address collision is detected
+        // (valid origin and unicast short address already bound to a different IEEE), broadcast
+        // a rate-limited NWK Network Status (0x0D Address Conflict) to 0xFFFD so colliding
+        // devices resolve their short addresses — while preserving any protected binding.
+        if !matches!(
+            decision,
+            DeviceAnnceDecision::IgnoreInvalidAddress | DeviceAnnceDecision::IgnoreOriginMismatch
+        ) && existing_short_owner.is_some_and(|existing_ieee| existing_ieee != annce.ieee_addr)
+            && annce.nwk_addr != COORDINATOR_SHORT_ADDR
+            && annce.nwk_addr < 0xFFF8
         {
+            self.maybe_enqueue_address_conflict_status(annce.nwk_addr, now_us);
+        }
+        if decision != DeviceAnnceDecision::Accept {
             return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
         }
         let mut child_state_changed = false;
@@ -302,6 +319,41 @@ impl ZigbeeHost {
             self.addr_table_dirty = true;
         }
         Ok(Some((HostEvent::DeviceAnnounced(annce), None)))
+    }
+
+    /// Queue a rate-limited NWK `Network Status (0x0D Address Conflict)` broadcast to
+    /// `NWK_BROADCAST_RX_ON_IDLE` (`0xFFFD`) per Zigbee PRO `05-3474-23` §3.6.1.11.
+    #[cold]
+    #[inline(never)]
+    fn maybe_enqueue_address_conflict_status(
+        &mut self,
+        conflicting_short: u16,
+        now_us: u64,
+    ) -> bool {
+        if conflicting_short == COORDINATOR_SHORT_ADDR || conflicting_short >= 0xFFF8 {
+            return false;
+        }
+        if now_us.saturating_sub(self.nwk_status_tx_window_start_us) >= 1_000_000 {
+            self.nwk_status_tx_window_start_us = now_us;
+            self.nwk_status_tx_window_count = 0;
+        }
+        if self.nwk_status_tx_window_count >= crate::host::NWK_STATUS_MAX_PER_SEC {
+            return false;
+        }
+        let payload = build_network_status_cmd(&NetworkStatusCmd {
+            status_code: NWK_STATUS_ADDRESS_CONFLICT,
+            target_addr: Some(conflicting_short),
+        });
+        let enqueued = self.shaper.enqueue_broadcast(BroadcastTx {
+            dst_addr: NWK_BROADCAST_RX_ON_IDLE,
+            is_nwk_command: true,
+            radius: 30,
+            payload,
+        });
+        if enqueued {
+            self.nwk_status_tx_window_count += 1;
+        }
+        enqueued
     }
 
     #[cold]
@@ -648,6 +700,9 @@ impl ZigbeeHost {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
     use super::*;
 
     fn valid_input() -> DeviceAnnceValidationInput {
@@ -733,5 +788,308 @@ mod tests {
             validate_device_annce_update(relayed_ffd),
             DeviceAnnceDecision::IgnoreRelayedFfdForDirectChild
         );
+    }
+
+    const TEST_PAN_ID: u16 = 0x1A62;
+    const TEST_COORD_IEEE: u64 = 0x0012_4B00_14A5_0001;
+    const TEST_NWK_KEY: [u8; 16] = [
+        0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C,
+        0x0D,
+    ];
+
+    fn build_device_annce_spinel_rx(
+        nwk_src: u16,
+        auth_src_ieee: u64,
+        annce: DeviceAnnce,
+        nwk_seq: u8,
+        frame_counter: u32,
+    ) -> Vec<u8> {
+        use crate::aps_zcl::{ApsDeliveryMode, ApsHeader, ZDO_DEVICE_ANNCE};
+        use crate::nwk::{
+            encrypt_nwk_frame, NwkAuxSecHeader, NwkFrameControl, NwkHeader,
+            NWK_BROADCAST_RX_ON_IDLE,
+        };
+        use ieee802154_core::frame::{
+            build_frame, AddrMode, FrameBuilder, FrameControl, FrameVersion, MAX_PSDU_LEN,
+        };
+        use ieee802154_core::spinel::{
+            encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
+        };
+
+        let mut aps =
+            ApsHeader::zdo(ApsDeliveryMode::Broadcast, ZDO_DEVICE_ANNCE, nwk_seq, false).encode();
+        aps.extend_from_slice(&annce.encode());
+
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl::data_secured(),
+            dst_addr: NWK_BROADCAST_RX_ON_IDLE,
+            src_addr: nwk_src,
+            radius: 10,
+            seq_num: nwk_seq,
+            dst_ieee: None,
+            src_ieee: None,
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(frame_counter, auth_src_ieee, 0);
+        let enc_nwk = encrypt_nwk_frame(&nwk_hdr, &aux, &aps, &TEST_NWK_KEY).unwrap();
+
+        let mac_builder = FrameBuilder {
+            fcf: FrameControl {
+                frame_type: FrameType::Data,
+                security_enabled: false,
+                frame_pending: false,
+                ack_request: false,
+                pan_id_compression: true,
+                seq_num_suppression: false,
+                ie_present: false,
+                dst_addr_mode: AddrMode::Short,
+                frame_version: FrameVersion::Ieee2003,
+                src_addr_mode: AddrMode::Short,
+            },
+            seq_num: Some(nwk_seq),
+            dst_pan_id: Some(TEST_PAN_ID),
+            dst_addr: Addr::Short(crate::host::MAC_BROADCAST_ADDR),
+            src_pan_id: None,
+            src_addr: Addr::Short(nwk_src),
+            aux_security: None,
+            header_ies: &[],
+            payload: &enc_nwk,
+        };
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let psdu_len = build_frame(&mac_builder, &mut psdu).unwrap();
+
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &psdu[..psdu_len],
+        };
+        let mut raw = vec![0u8; psdu_len + 16];
+        let sp_len = encode_spinel_frame(&sp, &mut raw).unwrap();
+        raw.truncate(sp_len);
+        raw
+    }
+
+    fn extract_address_conflict_targets(frames: &[Vec<u8>]) -> Vec<u16> {
+        use crate::nwk::{decrypt_nwk_frame, parse_network_status_cmd, NwkFrameType};
+        use ieee802154_core::frame::parse_frame;
+        use ieee802154_core::spinel::{decode_spinel_frame, SpinelProp};
+
+        let mut targets = Vec::new();
+        for raw in frames {
+            let Ok(sp) = decode_spinel_frame(raw) else {
+                continue;
+            };
+            if sp.prop != Some(SpinelProp::StreamRaw) {
+                continue;
+            }
+            let Ok(mac) = parse_frame(sp.payload) else {
+                continue;
+            };
+            let Ok(nwk) = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, Some(TEST_COORD_IEEE))
+            else {
+                continue;
+            };
+            if nwk.header.frame_ctrl.frame_type != NwkFrameType::Command
+                || nwk.header.dst_addr != NWK_BROADCAST_RX_ON_IDLE
+                || nwk.header.src_addr != COORDINATOR_SHORT_ADDR
+            {
+                continue;
+            }
+            if let Ok(status) = parse_network_status_cmd(&nwk.payload) {
+                if status.status_code == NWK_STATUS_ADDRESS_CONFLICT {
+                    if let Some(target) = status.target_addr {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+        targets
+    }
+
+    #[test]
+    fn device_annce_collision_emits_nwk_address_conflict_and_preserves_verified_tclk() {
+        use crate::host::ZigbeeHostConfig;
+
+        let cfg = ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        let shared_short = 0x4444u16;
+        let owner_a_ieee = 0x0015_8D00_AAAA_0001u64;
+        let collider_b_ieee = 0x0015_8D00_BBBB_0002u64;
+        let verified_tclk = [0x42u8; 16];
+
+        // Owner A holds `shared_short` with a verified TCLK.
+        host.import_backup_device(shared_short, owner_a_ieee, Some(verified_tclk));
+        // Even with Permit-Join open, A's verified TCLK binding must remain protected.
+        host.permit_join(60, 1_000_000);
+
+        let rx = build_device_annce_spinel_rx(
+            shared_short,
+            collider_b_ieee,
+            DeviceAnnce {
+                tsn: 1,
+                nwk_addr: shared_short,
+                ieee_addr: collider_b_ieee,
+                capability: 0b0000_1110,
+            },
+            1,
+            1,
+        );
+        let ev = host.handle_spinel_rx(&rx, 1_000_000).unwrap();
+        assert_eq!(
+            ev,
+            HostEvent::IgnoredMacFrame(FrameType::Data),
+            "colliding Device_annce must not displace verified-TCLK owner"
+        );
+        assert_eq!(
+            host.short_to_ieee(shared_short),
+            Some(owner_a_ieee),
+            "verified-TCLK short->IEEE binding must remain intact"
+        );
+        assert_eq!(
+            host.ieee_to_short(owner_a_ieee),
+            Some(shared_short),
+            "verified-TCLK IEEE->short binding must remain intact"
+        );
+
+        let tx = host.tick(1_000_000);
+        assert_eq!(
+            extract_address_conflict_targets(&tx),
+            vec![shared_short],
+            "genuine short-address collision must broadcast NWK Network Status (0x0D) to 0xFFFD"
+        );
+    }
+
+    #[test]
+    fn device_annce_collision_emits_conflict_while_closed_and_when_open_without_tclk() {
+        use crate::host::ZigbeeHostConfig;
+
+        let cfg = ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        // Case 1: Permit-Join closed, unverified owner -> preserved AND conflict broadcast emitted.
+        let closed_short = 0x5555u16;
+        let owner_a = 0x0015_8D00_AAAA_0010u64;
+        let collider_b = 0x0015_8D00_BBBB_0020u64;
+        host.import_backup_device(closed_short, owner_a, None);
+
+        let rx_closed = build_device_annce_spinel_rx(
+            closed_short,
+            collider_b,
+            DeviceAnnce {
+                tsn: 2,
+                nwk_addr: closed_short,
+                ieee_addr: collider_b,
+                capability: 0b0000_1110,
+            },
+            2,
+            1,
+        );
+        let ev_closed = host.handle_spinel_rx(&rx_closed, 2_000_000).unwrap();
+        assert_eq!(ev_closed, HostEvent::IgnoredMacFrame(FrameType::Data));
+        assert_eq!(host.short_to_ieee(closed_short), Some(owner_a));
+        let tx_closed = host.tick(2_000_000);
+        assert_eq!(
+            extract_address_conflict_targets(&tx_closed),
+            vec![closed_short]
+        );
+
+        // Case 2: Permit-Join open, unverified owner -> Device_annce accepted AND conflict broadcast emitted.
+        let open_short = 0x6666u16;
+        let owner_c = 0x0015_8D00_CCCC_0030u64;
+        let collider_d = 0x0015_8D00_DDDD_0040u64;
+        host.import_backup_device(open_short, owner_c, None);
+        host.permit_join(60, 4_000_000);
+
+        let annce_d = DeviceAnnce {
+            tsn: 3,
+            nwk_addr: open_short,
+            ieee_addr: collider_d,
+            capability: 0b0000_1110,
+        };
+        let rx_open = build_device_annce_spinel_rx(open_short, collider_d, annce_d, 3, 1);
+        let ev_open = host.handle_spinel_rx(&rx_open, 4_000_000).unwrap();
+        assert_eq!(ev_open, HostEvent::DeviceAnnounced(annce_d));
+        let tx_open = host.tick(4_000_000);
+        assert_eq!(extract_address_conflict_targets(&tx_open), vec![open_short]);
+
+        // Case 3: Spoofed origin (nwk_src != annce.nwk_addr) must NOT emit conflict.
+        let rx_spoof = build_device_annce_spinel_rx(
+            0x7777,
+            collider_b,
+            DeviceAnnce {
+                tsn: 4,
+                nwk_addr: closed_short,
+                ieee_addr: collider_b,
+                capability: 0b0000_1110,
+            },
+            4,
+            2,
+        );
+        let ev_spoof = host.handle_spinel_rx(&rx_spoof, 6_000_000).unwrap();
+        assert_eq!(ev_spoof, HostEvent::IgnoredMacFrame(FrameType::Data));
+        let tx_spoof = host.tick(6_000_000);
+        assert!(extract_address_conflict_targets(&tx_spoof).is_empty());
+
+        // Case 4: Same IEEE re-announcing its own short address must NOT emit conflict.
+        let rx_same = build_device_annce_spinel_rx(
+            closed_short,
+            owner_a,
+            DeviceAnnce {
+                tsn: 5,
+                nwk_addr: closed_short,
+                ieee_addr: owner_a,
+                capability: 0b0000_1110,
+            },
+            5,
+            1,
+        );
+        let _ = host.handle_spinel_rx(&rx_same, 8_000_000).unwrap();
+        let tx_same = host.tick(8_000_000);
+        assert!(extract_address_conflict_targets(&tx_same).is_empty());
+    }
+
+    #[test]
+    fn device_annce_address_conflict_broadcast_is_rate_limited() {
+        use crate::host::ZigbeeHostConfig;
+
+        let cfg = ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        let shared_short = 0x4321u16;
+        let owner_a = 0x0015_8D00_AAAA_1111u64;
+        let collider_b = 0x0015_8D00_BBBB_2222u64;
+        host.import_backup_device(shared_short, owner_a, Some([0x77u8; 16]));
+
+        let base_us = 10_000_000u64;
+        let max_per_sec = usize::from(crate::host::NWK_STATUS_MAX_PER_SEC);
+        let mut emitted_within_window = 0usize;
+        for i in 0..(max_per_sec + 3) {
+            let seq = (i as u8).wrapping_add(10);
+            let fc = (i as u32) + 1;
+            let now_us = base_us + (i as u64) * 50_000; // all within 1 s window
+            let rx = build_device_annce_spinel_rx(
+                shared_short,
+                collider_b,
+                DeviceAnnce {
+                    tsn: seq,
+                    nwk_addr: shared_short,
+                    ieee_addr: collider_b,
+                    capability: 0b0000_1110,
+                },
+                seq,
+                fc,
+            );
+            let _ = host.handle_spinel_rx(&rx, now_us).unwrap();
+            let tx = host.tick(now_us);
+            emitted_within_window += extract_address_conflict_targets(&tx).len();
+        }
+        assert!(
+            emitted_within_window > 0 && emitted_within_window <= max_per_sec,
+            "address-conflict broadcasts must be rate-limited to <= {max_per_sec}/sec, got {emitted_within_window}"
+        );
+        assert_eq!(host.short_to_ieee(shared_short), Some(owner_a));
     }
 }

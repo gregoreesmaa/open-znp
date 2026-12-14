@@ -11,7 +11,7 @@ use crate::host::SmallSortedMap;
 
 use super::types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, CanceledTxConfirm, ColorSubKind,
-    QueuedUnicast, UnicastTx, DEFAULT_VERIFICATION_TIMEOUT_US,
+    InlinePayload, QueuedUnicast, UnicastTx, DEFAULT_VERIFICATION_TIMEOUT_US,
 };
 use super::StormShaper;
 
@@ -333,7 +333,7 @@ impl StormShaper {
         src_ep: u8,
         cluster_id: u16,
         profile_id: u16,
-        payload: Vec<u8>,
+        payload: impl Into<InlinePayload>,
     ) -> bool {
         self.enqueue_unicast_with_options(
             dst_addr, dst_ep, src_ep, cluster_id, profile_id, true, 30, payload,
@@ -353,7 +353,7 @@ impl StormShaper {
         profile_id: u16,
         ack_request: bool,
         radius: u8,
-        payload: Vec<u8>,
+        payload: impl Into<InlinePayload>,
     ) -> Option<u8> {
         self.enqueue_unicast_with_skip_routing(
             dst_addr,
@@ -379,8 +379,9 @@ impl StormShaper {
         ack_request: bool,
         skip_routing: bool,
         radius: u8,
-        payload: Vec<u8>,
+        payload: impl Into<InlinePayload>,
     ) -> Option<u8> {
+        let payload: InlinePayload = payload.into();
         let effective_radius = if radius == 0 { 30 } else { radius };
         let is_zdo = profile_id == PROFILE_ZDO || dst_ep == 0;
         let can_supersede = !is_zdo

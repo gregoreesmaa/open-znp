@@ -14,8 +14,8 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use crate::aps_zcl::{
-    build_zcl_read_attributes, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, ZCL_ATTR_ON_OFF,
-    ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
+    ZclHeader, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, ZCL_ATTR_ON_OFF,
+    ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZCL_CMD_READ_ATTRIBUTES,
 };
 use crate::host::SmallSortedMap;
 
@@ -25,12 +25,13 @@ use types::{
     QueuedGroupcast, QueuedUnicast, ScheduledSink,
 };
 pub use types::{
-    BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaperConfig,
+    BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, InlinePayload, ScheduledTx, StormShaperConfig,
     StormShaperStats, UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US,
     DEFAULT_VERIFICATION_DELAY_US, DEFAULT_VERIFICATION_STAGGER_US,
     DEFAULT_VERIFICATION_TIMEOUT_US, GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US,
-    INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US,
-    LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
+    INLINE_PAYLOAD_CAP, INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US,
+    INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES,
+    PRIORITY_BCAST_SPACING_US,
 };
 pub(crate) use types::{HostScheduledTx, PendingOnOffMap, SmallGroupList};
 
@@ -712,7 +713,13 @@ impl StormShaper {
                     } else {
                         self.refresh_verification_wakeup();
                     }
-                    let payload = build_zcl_read_attributes(tsn, &[ZCL_ATTR_ON_OFF]);
+                    let mut hdr = [0u8; 5];
+                    let hdr_len =
+                        ZclHeader::global_cmd(tsn, ZCL_CMD_READ_ATTRIBUTES).encode_into(&mut hdr);
+                    let mut probe_buf = [0u8; 7];
+                    probe_buf[..hdr_len].copy_from_slice(&hdr[..hdr_len]);
+                    probe_buf[hdr_len..hdr_len + 2].copy_from_slice(&ZCL_ATTR_ON_OFF.to_le_bytes());
+                    let payload = InlinePayload::from_slice(&probe_buf[..hdr_len + 2]);
                     let tx = UnicastTx {
                         dst_addr,
                         dst_ep: 1,
@@ -789,5 +796,98 @@ impl StormShaper {
         let t = self.next_zcl_tsn;
         self.next_zcl_tsn = self.next_zcl_tsn.wrapping_add(1);
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aps_zcl::{build_zcl_read_attributes, OnOffCmd};
+    use alloc::vec;
+
+    #[test]
+    fn zh8_default_state_ttl_does_not_silently_swallow_retries_after_1s() {
+        assert_eq!(DEFAULT_STATE_TTL_US, 1_000_000);
+        let mut shaper = StormShaper::new(StormShaperConfig::default());
+        shaper.update_light_state_at(0x2001, true, 0);
+
+        // User retry 1 s later (e.g., bulb missed unacked groupcast or wall-switch toggle)
+        // must NOT be silently swallowed under default config (previously dropped for 30 s).
+        assert!(
+            shaper.enqueue_light_on_off(0x2001, true, 1_000_000),
+            "retry at 1 s must not be silently swallowed under default config"
+        );
+        let out = shaper.tick(1_000_000);
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            ScheduledTx::Unicast(u) => {
+                assert_eq!(u.dst_addr, 0x2001);
+                assert_eq!(u.cluster_id, CLUSTER_ON_OFF);
+                assert!(u.payload.is_inline());
+                assert_eq!(u.payload[2], OnOffCmd::On as u8);
+            }
+            other => panic!("expected Unicast On retry, got {other:?}"),
+        }
+
+        // Setting state_ttl_us = 0 disables state-based dedup completely even at dt = 0.
+        let mut shaper_zero = StormShaper::new(StormShaperConfig {
+            state_ttl_us: 0,
+            ..StormShaperConfig::default()
+        });
+        shaper_zero.update_light_state_at(0x2002, false, 5_000);
+        assert!(
+            shaper_zero.enqueue_light_on_off(0x2002, false, 5_000),
+            "state_ttl_us = 0 must never swallow immediate Off retry"
+        );
+
+        // Explicit 30 s TTL still deduplicates within 30 s when opted in.
+        let mut shaper_30s = StormShaper::new(StormShaperConfig {
+            state_ttl_us: 30_000_000,
+            ..StormShaperConfig::default()
+        });
+        shaper_30s.update_light_state_at(0x2003, true, 0);
+        assert!(!shaper_30s.enqueue_light_on_off(0x2003, true, 15_000_000));
+        assert_eq!(shaper_30s.stats().deduped_commands, 1);
+    }
+
+    #[test]
+    fn zh8_inline_payload_zero_alloc_and_lossless_heap_fallback() {
+        let small = InlinePayload::from_slice(&[0x11, 0x05, 0x01]);
+        assert!(small.is_inline());
+        assert_eq!(small.as_slice(), &[0x11, 0x05, 0x01]);
+        assert_eq!(small, vec![0x11, 0x05, 0x01]);
+        assert_eq!(small, [0x11, 0x05, 0x01]);
+
+        let exact_cap = InlinePayload::from(vec![0xAB; INLINE_PAYLOAD_CAP]);
+        assert!(exact_cap.is_inline());
+        assert_eq!(exact_cap.len(), INLINE_PAYLOAD_CAP);
+        assert!(exact_cap.iter().all(|&b| b == 0xAB));
+
+        let oversized = InlinePayload::from(vec![0xCD; INLINE_PAYLOAD_CAP + 5]);
+        assert!(!oversized.is_inline());
+        assert_eq!(oversized.len(), INLINE_PAYLOAD_CAP + 5);
+        assert!(oversized.iter().all(|&b| b == 0xCD));
+    }
+
+    #[test]
+    fn zh8_unicast_and_verification_probe_emit_inline_payloads() {
+        let mut shaper = StormShaper::new(StormShaperConfig::default());
+        shaper.set_verification_sweep(true, 150_000, 25_000);
+        shaper.register_group(0x1001, [0x3001, 0x3002]);
+
+        assert!(shaper.enqueue_light_on_off(0x3001, true, 0));
+        assert!(shaper.enqueue_light_on_off(0x3002, true, 1_000));
+        assert_eq!(shaper.tick(100_000).len(), 1);
+
+        let probes = shaper.tick(250_000);
+        assert_eq!(probes.len(), 1);
+        match &probes[0] {
+            ScheduledTx::Unicast(u) => {
+                assert!(u.payload.is_inline());
+                let expected = build_zcl_read_attributes(u.payload[1], &[ZCL_ATTR_ON_OFF]);
+                assert_eq!(u.payload, expected);
+            }
+            other => panic!("expected verification probe unicast, got {other:?}"),
+        }
     }
 }

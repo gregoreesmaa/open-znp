@@ -20,7 +20,7 @@ mod znp_ingress;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::num::{NonZeroU64, NonZeroU8};
+use core::num::{NonZeroU16, NonZeroU64, NonZeroU8};
 
 use ieee802154_core::spinel::SpinelProp;
 use zeroize::{Zeroize, Zeroizing};
@@ -357,6 +357,8 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) interpan_set_at_us: Option<u64>,
     boot_mtorr_due_us: Option<NonZeroU64>,
     pub(crate) pending_channel_switch: Option<(NonZeroU8, u64)>,
+    pub(crate) pending_pan_id_switch: Option<(NonZeroU16, u64)>,
+    pub(crate) last_pan_id_conflict_us: Option<u64>,
     persisted_nwk_fc: u32,
     persisted_aps_fc: u32,
     assoc_device_ieee: SmallMap<u16, u64>,
@@ -485,6 +487,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             interpan_set_at_us: None,
             boot_mtorr_due_us: None,
             pending_channel_switch: None,
+            pending_pan_id_switch: None,
+            last_pan_id_conflict_us: None,
             persisted_nwk_fc: 0,
             persisted_aps_fc: 0,
             assoc_device_ieee: SmallMap::new(),
@@ -593,6 +597,26 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     #[cold]
     #[inline(never)]
+    pub(super) fn apply_pending_pan_id_switch(&mut self, new_pan_id: u16, now_us: u64) {
+        self.pending_pan_id_switch = None;
+        if let Some(host) = self.host.as_mut() {
+            host.set_pan_id(new_pan_id);
+        }
+        self.server.set_pan_id(new_pan_id);
+        self.snapshot_dirty = true;
+        if self.host.is_some() {
+            self.save_snapshot_now(now_us);
+        }
+        self.push_spinel_set(SpinelProp::Mac154PanId, &new_pan_id.to_le_bytes());
+        self.push_znp_frame_ref(MtFrameRef::areq(
+            MtSubsys::Zdo,
+            zigbee_znp::zdo_cmd::STATE_CHANGE_IND,
+            &[0x09],
+        ));
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(super) fn try_enqueue_boot_mtorr(&mut self) {
         if let Some(host) = self.host.as_mut() {
             if host.enqueue_mtorr(true) {
@@ -635,6 +659,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
                 self.apply_pending_channel_switch(new_ch.get(), now_us);
+            }
+        }
+
+        if let Some((new_pan_id, due_us)) = self.pending_pan_id_switch {
+            if now_us >= due_us {
+                self.apply_pending_pan_id_switch(new_pan_id.get(), now_us);
             }
         }
 

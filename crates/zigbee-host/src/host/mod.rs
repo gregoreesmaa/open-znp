@@ -1623,6 +1623,13 @@ impl ZigbeeHost {
         }
     }
 
+    /// Update the active IEEE 802.15.4 16-bit PAN ID (`0x0001..=0xFFFE`) in coordinator config.
+    pub fn set_pan_id(&mut self, pan_id: u16) {
+        if pan_id != 0x0000 && pan_id != 0xFFFF {
+            self.config.pan_id = pan_id;
+        }
+    }
+
     /// Open or close Zigbee Permit-Join (`0` closes, `1..=254` opens for `duration_secs` seconds;
     /// `255` is clamped to `254` per Zigbee 3.0 / BDB `13-0402` §8.3). Defaults to closed (`None`).
     pub fn permit_join(&mut self, duration_secs: u8, now_us: u64) {
@@ -2417,6 +2424,7 @@ impl ZigbeeHost {
                         }
                     }
                     HostScheduledTx::RouteFailover(dst_addr) => {
+                        self.prune_asymmetric_backups_for(dst_addr);
                         let primary_first_hop_asymmetric = self
                             .source_routes
                             .get_relays(dst_addr)

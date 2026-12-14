@@ -588,6 +588,29 @@ impl<N: NvStore> ZnpServer<N> {
         }
     }
 
+    /// Update the active IEEE 802.15.4 16-bit PAN ID (`0x0001..=0xFFFE`) and synchronize
+    /// `NV_PANID` and `NV_NIB[33..35]`.
+    pub fn set_pan_id(&mut self, pan_id: u16) {
+        if pan_id == 0x0000 || pan_id == 0xFFFF {
+            return;
+        }
+        let pan_bytes = pan_id.to_le_bytes();
+        self.pan_id = pan_id;
+        self.set_osal_if_changed(NV_PANID, &pan_bytes);
+        let mut nib = [0u8; 111];
+        if self
+            .nv
+            .get_into(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &mut nib)
+            == Some(110)
+            && nib[33..35] != pan_bytes
+        {
+            nib[33..35].copy_from_slice(&pan_bytes);
+            let _ = self
+                .nv
+                .try_set(NV_SYS_ID_OSAL, NV_NIB, NV_OSAL_SUB_ID, &nib[..110]);
+        }
+    }
+
     /// Active primary channel mask (`NV_CHANLIST`).
     #[inline]
     pub const fn primary_channel_mask(&self) -> u32 {

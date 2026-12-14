@@ -15,6 +15,9 @@ description = "Pure-Rust no_std IEEE 802.15.4-2015 MAC, AES-128-CCM*, CRC, and O
 default = []
 std = []
 small-crc = []
+# Route AES-128 ECB block operations through the ESP32-S3 hardware AES peripheral
+# via `extern "C"` symbols provided by the ESP-IDF firmware.
+esp32s3-hw-aes = []
 
 [dependencies]
 aes = { version = "0.8", default-features = false, features = ["zeroize"] }

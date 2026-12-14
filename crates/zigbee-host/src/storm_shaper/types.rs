@@ -12,8 +12,16 @@ use crate::nwk::{NWK_CMD_LINK_STATUS, NWK_CMD_ROUTE_REQUEST};
 
 use super::StormShaper;
 
-/// Default TTL for cached light On/Off states used in command deduplication (`30_000_000` us = 30 s).
-pub const DEFAULT_STATE_TTL_US: u64 = 30_000_000;
+/// Default TTL for cached light On/Off states used in command deduplication (`1_000_000` us = 1 s).
+///
+/// Bounded to 1 s (down from 30 s) so user retries after a missed unacknowledged groupcast or
+/// out-of-band wall-switch / direct RODRET toggle are never silently swallowed for tens of seconds,
+/// while short burst duplicates remain deduplicated. Set `state_ttl_us = 0` to disable state-based
+/// deduplication completely.
+pub const DEFAULT_STATE_TTL_US: u64 = 1_000_000;
+/// Maximum payload length stored inline in [`InlinePayload`] without heap allocation (`128` bytes
+/// covers all unfragmented 802.15.4 / Zigbee APS & ZCL frames).
+pub const INLINE_PAYLOAD_CAP: usize = 128;
 /// Maximum number of cached light On/Off states retained in `known_light_states`.
 pub const MAX_KNOWN_LIGHT_STATES: usize = 256;
 /// Default initial delay after a Groupcast before sending the first verification probe (`150_000` us = 150 ms).
@@ -61,7 +69,7 @@ pub struct StormShaperConfig {
     /// Maximum queued paced unicasts.
     pub max_unicast_queue: usize,
     /// Time-to-live for cached light states used in command deduplication in microseconds
-    /// (default: `30_000_000` us = 30 s; `0` disables state-based deduplication).
+    /// (default: `1_000_000` us = 1 s; `0` disables state-based deduplication).
     pub state_ttl_us: u64,
     /// When `true`, emitting an APS Groupcast `On`/`Off` schedules staggered unicast
     /// ZCL `ReadAttributes(OnOff)` verification probes for each group member (default: `false`).
@@ -91,6 +99,213 @@ impl Default for StormShaperConfig {
     }
 }
 
+/// Compact inline-first payload buffer for [`UnicastTx`].
+///
+/// Stores up to [`INLINE_PAYLOAD_CAP`] (`128`) bytes inline with zero heap allocation
+/// (covering 100% of unfragmented 802.15.4 / Zigbee APS & ZCL frames) and falls back
+/// losslessly to `Vec<u8>` for oversized payloads.
+#[derive(Clone)]
+pub enum InlinePayload {
+    Inline {
+        len: u8,
+        buf: [u8; INLINE_PAYLOAD_CAP],
+    },
+    Heap(Vec<u8>),
+}
+
+impl InlinePayload {
+    /// Create an empty inline payload without allocating.
+    #[inline]
+    pub const fn new() -> Self {
+        Self::Inline {
+            len: 0,
+            buf: [0u8; INLINE_PAYLOAD_CAP],
+        }
+    }
+
+    /// Construct from a byte slice, storing inline when `bytes.len() <= INLINE_PAYLOAD_CAP`.
+    #[inline]
+    pub fn from_slice(bytes: &[u8]) -> Self {
+        if bytes.len() <= INLINE_PAYLOAD_CAP {
+            let mut buf = [0u8; INLINE_PAYLOAD_CAP];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                len: bytes.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(bytes.to_vec())
+        }
+    }
+
+    /// Borrow the payload bytes as a slice.
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..usize::from(*len).min(INLINE_PAYLOAD_CAP)],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+
+    /// Returns `true` when the payload is stored inline without a heap allocation.
+    #[inline]
+    pub const fn is_inline(&self) -> bool {
+        matches!(self, Self::Inline { .. })
+    }
+}
+
+impl Default for InlinePayload {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::ops::Deref for InlinePayload {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for InlinePayload {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl core::fmt::Debug for InlinePayload {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl PartialEq for InlinePayload {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for InlinePayload {}
+
+impl PartialEq<Vec<u8>> for InlinePayload {
+    #[inline]
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<InlinePayload> for Vec<u8> {
+    #[inline]
+    fn eq(&self, other: &InlinePayload) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<[u8]> for InlinePayload {
+    #[inline]
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl PartialEq<InlinePayload> for [u8] {
+    #[inline]
+    fn eq(&self, other: &InlinePayload) -> bool {
+        self == other.as_slice()
+    }
+}
+
+impl PartialEq<&[u8]> for InlinePayload {
+    #[inline]
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl PartialEq<InlinePayload> for &[u8] {
+    #[inline]
+    fn eq(&self, other: &InlinePayload) -> bool {
+        *self == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for InlinePayload {
+    #[inline]
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<InlinePayload> for [u8; N] {
+    #[inline]
+    fn eq(&self, other: &InlinePayload) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<&[u8; N]> for InlinePayload {
+    #[inline]
+    fn eq(&self, other: &&[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<InlinePayload> for &[u8; N] {
+    #[inline]
+    fn eq(&self, other: &InlinePayload) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl From<&[u8]> for InlinePayload {
+    #[inline]
+    fn from(bytes: &[u8]) -> Self {
+        Self::from_slice(bytes)
+    }
+}
+
+impl<const N: usize> From<[u8; N]> for InlinePayload {
+    #[inline]
+    fn from(bytes: [u8; N]) -> Self {
+        Self::from_slice(&bytes)
+    }
+}
+
+impl<const N: usize> From<&[u8; N]> for InlinePayload {
+    #[inline]
+    fn from(bytes: &[u8; N]) -> Self {
+        Self::from_slice(bytes)
+    }
+}
+
+impl From<Vec<u8>> for InlinePayload {
+    #[inline]
+    fn from(v: Vec<u8>) -> Self {
+        if v.len() <= INLINE_PAYLOAD_CAP {
+            Self::from_slice(&v)
+        } else {
+            Self::Heap(v)
+        }
+    }
+}
+
+impl From<InlinePayload> for Vec<u8> {
+    #[inline]
+    fn from(p: InlinePayload) -> Self {
+        match p {
+            InlinePayload::Inline { len, buf } => {
+                buf[..usize::from(len).min(INLINE_PAYLOAD_CAP)].to_vec()
+            }
+            InlinePayload::Heap(v) => v,
+        }
+    }
+}
+
 /// A queued or in-flight APS unicast request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnicastTx {
@@ -103,7 +318,7 @@ pub struct UnicastTx {
     pub ack_request: bool,
     pub skip_routing: bool,
     pub radius: u8,
-    pub payload: Vec<u8>,
+    pub payload: InlinePayload,
     pub retries: u8,
     pub last_tx_us: u64,
 }

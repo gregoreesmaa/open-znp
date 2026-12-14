@@ -831,7 +831,8 @@ class MockSpinelRcpServer:
         delivery_mode: int = 0,
         ack_req: bool = False,
         group_addr: Optional[int] = None,
-    ) -> None:
+        nwk_seq: Optional[int] = None,
+    ) -> int:
         if self.network_key is None:
             raise RuntimeError("MockSpinelRcpServer.network_key must be set before sending peer frames")
         aps = build_aps_data(
@@ -845,11 +846,12 @@ class MockSpinelRcpServer:
             ack_req=ack_req,
             group_addr=group_addr,
         )
+        used_nwk_seq = dev.next_nwk_seq() if nwk_seq is None else (nwk_seq & 0xFF)
         nwk = encrypt_nwk_frame(
             dst_addr=dst_short,
             src_addr=dev.short_addr,
             src_ieee=dev.ieee,
-            nwk_seq=dev.next_nwk_seq(),
+            nwk_seq=used_nwk_seq,
             nwk_fc=dev.next_nwk_fc(),
             network_key=self.network_key,
             aps_payload=aps,
@@ -866,6 +868,7 @@ class MockSpinelRcpServer:
             ack_req=(mac_dst < 0xFFF8),
         )
         await self.send_rx_psdu(mac)
+        return used_nwk_seq
 
     async def inject_device_annce(self, dev: VirtualZigbeeDevice) -> None:
         """Send an encrypted ZDO Device_annce (0x0013) broadcast from ``dev``."""
@@ -968,6 +971,41 @@ class MockSpinelRcpServer:
         )
         await self.send_rx_psdu(mac)
 
+    async def inject_nwk_network_report(
+        self,
+        src_dev: VirtualZigbeeDevice,
+        epid: int,
+        pan_ids: list[int],
+        report_cmd_id: int = 0x00,
+    ) -> None:
+        """Send an encrypted NWK Network Report (cmd 0x09) from ``src_dev`` to coordinator."""
+        if self.network_key is None:
+            raise RuntimeError("MockSpinelRcpServer.network_key must be set before sending Network Report")
+        options = ((report_cmd_id & 0x07) << 5) | (len(pan_ids) & 0x1F)
+        cmd_payload = (
+            struct.pack("<BBQ", 0x09, options, epid)
+            + b"".join(struct.pack("<H", p & 0xFFFF) for p in pan_ids)
+        )
+        nwk = encrypt_nwk_frame(
+            dst_addr=0x0000,
+            src_addr=src_dev.short_addr,
+            src_ieee=src_dev.ieee,
+            nwk_seq=src_dev.next_nwk_seq(),
+            nwk_fc=src_dev.next_nwk_fc(),
+            network_key=self.network_key,
+            aps_payload=cmd_payload,
+            frame_type=1,  # NWK Command
+        )
+        mac = build_mac_data_frame(
+            pan_id=self.pan_id,
+            dst_short=0x0000,
+            src_short=src_dev.short_addr,
+            seq=src_dev.next_mac_seq(),
+            payload=nwk,
+            ack_req=True,
+        )
+        await self.send_rx_psdu(mac)
+
     async def inject_aps_groupcast(
         self,
         dev: VirtualZigbeeDevice,
@@ -976,9 +1014,10 @@ class MockSpinelRcpServer:
         cluster_id: int,
         zcl_payload: bytes,
         profile_id: int = 0x0104,
-    ) -> None:
+        nwk_seq: Optional[int] = None,
+    ) -> int:
         """Send an encrypted inbound APS Groupcast (delivery_mode=3) from ``dev``."""
-        await self.send_aps_from_peer(
+        return await self.send_aps_from_peer(
             dev=dev,
             dst_short=0xFFFD,
             dst_ep=0,
@@ -988,6 +1027,7 @@ class MockSpinelRcpServer:
             aps_payload=zcl_payload,
             delivery_mode=3,
             group_addr=group_id,
+            nwk_seq=nwk_seq,
         )
 
     async def inject_aps_broadcast(
