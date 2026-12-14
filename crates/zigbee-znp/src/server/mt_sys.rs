@@ -1,6 +1,7 @@
 //! SYS_* MT subsystem handlers for [ZnpServer].
 
 use alloc::vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -15,6 +16,7 @@ use super::{
 };
 
 static ZEROS_256: [u8; 256] = [0u8; 256];
+static SYS_RANDOM_COUNTER: AtomicU32 = AtomicU32::new(1);
 
 impl<N: NvStore> ZnpServer<N> {
     #[cold]
@@ -303,6 +305,21 @@ impl<N: NvStore> ZnpServer<N> {
                     ZnpStatus::InvalidParam.as_u8()
                 };
                 emit_status_srsp(MtSubsys::Sys, sys_cmd::OSAL_NV_WRITE, status, on_response);
+            }
+            sys_cmd::RANDOM => {
+                let ctr = SYS_RANDOM_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let mut z = u64::from_le_bytes(self.ieee_addr)
+                    ^ u64::from(ctr).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (u64::from(self.pan_id) << 16)
+                    ^ (u64::from(self.channel) << 32)
+                    ^ ((self.assoc_devices.len() as u64) << 40);
+                z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                let value = (z as u16) ^ ((z >> 16) as u16);
+                let bytes = value.to_le_bytes();
+                on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::RANDOM, &bytes));
             }
             sys_cmd::OSAL_NV_DELETE => {
                 let status = match SysOsalNvDeleteReq::decode(frame.payload) {
@@ -637,5 +654,32 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::MtFrame;
+
+    #[test]
+    fn sys_random_returns_2byte_non_constant_u16() {
+        let mut server = ZnpServer::new(
+            InMemoryNvStore::new(),
+            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+        );
+        let req = MtFrame::sreq(MtSubsys::Sys, sys_cmd::RANDOM, vec![]);
+        let mut seen = alloc::collections::BTreeSet::new();
+        for _ in 0..8 {
+            let out = server.handle_frame(&req);
+            assert_eq!(out.responses.len(), 1);
+            assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
+            assert_eq!(out.responses[0].subsys, MtSubsys::Sys);
+            assert_eq!(out.responses[0].cmd1, sys_cmd::RANDOM);
+            assert_eq!(out.responses[0].payload.len(), 2);
+            let rsp = SysRandomRsp::decode(&out.responses[0].payload).unwrap();
+            seen.insert(rsp.value);
+        }
+        assert!(seen.len() > 1, "SYS_RANDOM must vary across calls");
     }
 }

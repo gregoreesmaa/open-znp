@@ -345,6 +345,18 @@ impl<K: Ord, V> SmallMap<K, V> {
     }
 }
 
+/// Active coordinator Energy Detection (ED) scan driven by `Mgmt_NWK_Update_req`
+/// (`scan_duration = 0..=5`) over Spinel (`MacScanMask` / `MacScanPeriod` / `MacScanState = 2`).
+pub(crate) struct PendingEdScan {
+    pub(crate) scan_channels_mask: u32,
+    pub(crate) ed_values: [u8; 16],
+    pub(crate) received_mask: u32,
+    pub(crate) started_at_us: u64,
+    pub(crate) timeout_us: u64,
+    pub(crate) from_af_zdo: bool,
+    pub(crate) zdo_seq: u8,
+}
+
 /// Complete onboard Zigbee 3.0 Network Co-Processor bridging Z-Stack 3.x.0 ZNP
 /// serial MT frames to OpenThread Multi-IID Spinel (`IID 1`) radio frames.
 pub struct ZigbeeNcp<N: NvStore> {
@@ -394,6 +406,8 @@ pub struct ZigbeeNcp<N: NvStore> {
     pending_af_confirms: Vec<PendingAfConfirm>,
     pub(crate) pending_spinel_tx: Vec<PendingSpinelTxConfirm>,
     pub(crate) pending_non_ack_af_confirms: Vec<PendingNonAckAfConfirm>,
+    pub(crate) rcp_supports_energy_scan: bool,
+    pub(crate) pending_ed_scan: Option<PendingEdScan>,
 }
 
 impl<N: NvStore> ZigbeeNcp<N> {
@@ -524,6 +538,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             pending_af_confirms: Vec::new(),
             pending_spinel_tx: Vec::new(),
             pending_non_ack_af_confirms: Vec::new(),
+            rcp_supports_energy_scan: false,
+            pending_ed_scan: None,
         }
     }
 
@@ -563,6 +579,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// Return whether outbound `StreamRaw` TX frames use OpenThread metadata framing.
     pub fn ot_stream_raw_meta(&self) -> bool {
         self.use_ot_stream_raw_meta
+    }
+
+    /// Return whether the attached Spinel RCP advertised `RADIO_CAPS_ENERGY_SCAN`.
+    pub fn rcp_supports_energy_scan(&self) -> bool {
+        self.rcp_supports_energy_scan
     }
 
     /// Borrow the inner [`ZnpServer`].
@@ -707,6 +728,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.expire_pending_af_confirms(now_us);
         self.expire_pending_spinel_tx(now_us);
+        if self
+            .pending_ed_scan
+            .as_ref()
+            .is_some_and(|scan| now_us.saturating_sub(scan.started_at_us) >= scan.timeout_us)
+        {
+            self.finish_pending_ed_scan(0x84);
+        }
         self.maybe_persist_host_fc(now_us);
 
         if (self.snapshot_dirty || self.rx_fc_snapshot_dirty) && self.host.is_some() {
@@ -730,6 +758,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             entry.af_confirm = None;
         }
         self.pending_non_ack_af_confirms.clear();
+        self.pending_ed_scan = None;
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();
             self.interpan_set_at_us = None;

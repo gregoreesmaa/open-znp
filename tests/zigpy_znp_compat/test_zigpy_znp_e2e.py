@@ -61,6 +61,14 @@ Test matrix:
   T23: ZDO_EXT_ROUTE_CHECK (0x2546) rejects broadcast (0xFFFF -> InvalidParam),
        rejects dead asymmetric first-hop (outgoing_cost == 0 -> Failure), and
        accepts healthy neighbor/source-route (Success)
+  T24: Outbound APS fragmentation TX (200 B acknowledged ZCL payload -> 3 blocks
+       on the air -> fragmented APS ACKs -> single AF_DATA_CONFIRM(Success))
+  T25: Coordinator ED scan via Spinel (RADIO_CAPS_ENERGY_SCAN + MacScanState=2 ->
+       MAC_ENERGY_SCAN_RESULT dBm histogram + MacScanState=0 -> Status=SUCCESS
+       with non-zero mapped ED values on both AF ZDO 0x0038 and MT ZDO 0x2537)
+  T26: Remaining Z-Stack MT commands E2E (APP_CNF_SET_ALLOWREJOIN_TC_POLICY 0x2F03,
+       ZDO_EXT_COUNT_ALL_GROUPS 0x254C, ZDO_EXT_FIND_ALL_GROUPS_ENDPOINT 0x2549,
+       ZDO_EXT_REMOVE_ALL_GROUPS 0x2548, SYS_RANDOM 0x210C, UTIL_ASSOC_COUNT 0x2748)
 """
 
 from __future__ import annotations
@@ -159,12 +167,16 @@ class NcpHostHarness:
         nv_file: Path,
         coordinator_ieee: int = COORDINATOR_IEEE_INT,
         network_key: Optional[bytes] = None,
+        advertise_energy_scan: bool = False,
+        energy_scan_dbm: Optional[dict[int, int]] = None,
     ) -> None:
         self.nv_file = nv_file
         self.coordinator_ieee = coordinator_ieee
         self.rcp = MockSpinelRcpServer(
             coordinator_ieee=coordinator_ieee,
             network_key=network_key,
+            advertise_energy_scan=advertise_energy_scan,
+            energy_scan_dbm=energy_scan_dbm,
         )
         self.znp_port: int = 0
         self.proc: Optional[subprocess.Popen[bytes]] = None
@@ -3422,5 +3434,339 @@ async def test_t23_ext_route_check_broadcast_dead_asymmetric_and_healthy(tmp_pat
             assert rsp_good_leaf.Status == t.Status.SUCCESS, (
                 f"Expected SUCCESS for leaf routed via healthy first-hop r_good, got {rsp_good_leaf.Status!r}"
             )
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T24: Outbound APS fragmentation TX (200 B acknowledged ZCL payload E2E)
+# ---------------------------------------------------------------------------
+
+
+async def test_t24_outbound_aps_fragmentation_tx_200b_e2e(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t24_nv.bin"
+    db_path = tmp_path / "t24_zigbee.db"
+
+    peer = VirtualZigbeeDevice(
+        short_addr=0x8701,
+        ieee=0x0015_8D00_0087_0001,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING frag",
+        logical_type=1,
+        rx_on_when_idle=True,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0019])},
+        drop_aps_ack=True,
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(peer)
+
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+            await h.rcp.inject_device_annce(peer)
+            await asyncio.sleep(0.05)
+            h.rcp.tx_frames.clear()
+
+            confirms: list[Any] = []
+            confirm_ev = asyncio.Event()
+
+            def _on_af_confirm(msg: Any) -> None:
+                if msg.TSN == 0x42:
+                    confirms.append(msg)
+                    confirm_ev.set()
+
+            cb_handle = app._znp.callback_for_response(
+                c.AF.DataConfirm.Callback(partial=True),
+                _on_af_confirm,
+            )
+            try:
+                payload_200b = bytes((i * 7 + 3) & 0xFF for i in range(200))
+                req_rsp = await app._znp.request(
+                    c.AF.DataRequest.Req(
+                        DstAddr=peer.short_addr,
+                        DstEndpoint=1,
+                        SrcEndpoint=1,
+                        ClusterId=0x0019,
+                        TSN=0x42,
+                        Options=c.af.TransmitOptions.ACK_REQUEST,
+                        Radius=30,
+                        Data=payload_200b,
+                    )
+                )
+                assert req_rsp.Status == t.Status.SUCCESS
+
+                # Wait for block 0 (fragmentation=1, block_num=total_blocks=3).
+                blk0 = await _wait_tx_frame(
+                    h.rcp,
+                    lambda f: (f.get("nwk") or {}).get("dst_addr") == peer.short_addr
+                    and (f.get("aps") or {}).get("extended_header") is True
+                    and (f.get("aps") or {}).get("fragmentation") == 1,
+                    timeout=4.0,
+                )
+                aps0 = blk0["aps"]
+                assert aps0["ack_req"] is True
+                assert aps0["block_num"] == 3, f"Expected 3 total blocks, got {aps0['block_num']}"
+                aps_counter = aps0["aps_counter"]
+                assert len(confirms) == 0, "AF_DATA_CONFIRM must not fire before final block ACK"
+
+                # Inject fragmented APS ACK for block 0 -> triggers block 1.
+                await h.rcp.inject_aps_frag_ack(
+                    dev=peer,
+                    dst_ep=aps0["src_ep"],
+                    cluster_id=aps0["cluster_id"],
+                    profile_id=aps0["profile_id"],
+                    src_ep=aps0["dst_ep"],
+                    aps_counter=aps_counter,
+                    block_num=0,
+                    ack_bitfield=0x01,
+                )
+
+                blk1 = await _wait_tx_frame(
+                    h.rcp,
+                    lambda f: (f.get("nwk") or {}).get("dst_addr") == peer.short_addr
+                    and (f.get("aps") or {}).get("extended_header") is True
+                    and (f.get("aps") or {}).get("fragmentation") == 2
+                    and (f.get("aps") or {}).get("block_num") == 1,
+                    timeout=4.0,
+                )
+                aps1 = blk1["aps"]
+                assert aps1["aps_counter"] == aps_counter
+                assert aps1["ack_req"] is True
+                assert len(confirms) == 0, "AF_DATA_CONFIRM must not fire after intermediate block 1"
+
+                # Inject fragmented APS ACK for block 1 -> triggers block 2.
+                await h.rcp.inject_aps_frag_ack(
+                    dev=peer,
+                    dst_ep=aps1["src_ep"],
+                    cluster_id=aps1["cluster_id"],
+                    profile_id=aps1["profile_id"],
+                    src_ep=aps1["dst_ep"],
+                    aps_counter=aps_counter,
+                    block_num=1,
+                    ack_bitfield=0x01,
+                )
+
+                blk2 = await _wait_tx_frame(
+                    h.rcp,
+                    lambda f: (f.get("nwk") or {}).get("dst_addr") == peer.short_addr
+                    and (f.get("aps") or {}).get("extended_header") is True
+                    and (f.get("aps") or {}).get("fragmentation") == 2
+                    and (f.get("aps") or {}).get("block_num") == 2,
+                    timeout=4.0,
+                )
+                aps2 = blk2["aps"]
+                assert aps2["aps_counter"] == aps_counter
+                assert aps2["ack_req"] is True
+                assert len(confirms) == 0, "AF_DATA_CONFIRM must not fire before block 2 ACK"
+
+                # Verify reassembled 3-block payload equals exact 200 B input.
+                reassembled = aps0["payload"] + aps1["payload"] + aps2["payload"]
+                assert reassembled == payload_200b, (
+                    f"Reassembled payload mismatch: got {len(reassembled)} B"
+                )
+
+                # Inject final fragmented APS ACK for block 2 -> single AF_DATA_CONFIRM(Success).
+                await h.rcp.inject_aps_frag_ack(
+                    dev=peer,
+                    dst_ep=aps2["src_ep"],
+                    cluster_id=aps2["cluster_id"],
+                    profile_id=aps2["profile_id"],
+                    src_ep=aps2["dst_ep"],
+                    aps_counter=aps_counter,
+                    block_num=2,
+                    ack_bitfield=0x01,
+                )
+
+                await asyncio.wait_for(confirm_ev.wait(), timeout=4.0)
+                await asyncio.sleep(0.15)
+                assert len(confirms) == 1, f"Expected exactly 1 AF_DATA_CONFIRM, got {len(confirms)}"
+                assert confirms[0].Status == t.Status.SUCCESS
+                assert confirms[0].Endpoint == 1
+                assert confirms[0].TSN == 0x42
+            finally:
+                cb_handle.cancel()
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T25: Coordinator ED scan via Spinel real histogram E2E (AF ZDO + MT 0x2537)
+# ---------------------------------------------------------------------------
+
+
+async def test_t25_coordinator_ed_scan_spinel_real_histogram_e2e(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t25_nv.bin"
+    db_path = tmp_path / "t25_zigbee.db"
+
+    # Distinct per-channel RSSI dBm values (-85 dBm on ch 11 up to -25 dBm on ch 26).
+    dbm_by_channel = {ch: (-85 + (ch - 11) * 4) for ch in range(11, 27)}
+
+    def expected_ed(ch: int) -> int:
+        clamped = max(-90, min(-15, dbm_by_channel[ch]))
+        return ((clamped + 90) * 255) // 75
+
+    async with NcpHostHarness(
+        nv_file,
+        advertise_energy_scan=True,
+        energy_scan_dbm=dbm_by_channel,
+    ) as h:
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            # 1. AF ZDO Mgmt_NWK_Update_req (0x0038) via ControllerApplication.energy_scan()
+            results = await app.energy_scan(
+                channels=t.Channels.ALL_CHANNELS,
+                duration_exp=2,
+                count=1,
+            )
+            assert len(results) == 16
+            for ch in range(11, 27):
+                assert results[ch] == expected_ed(ch), (
+                    f"Ch {ch}: expected ED {expected_ed(ch)}, got {results[ch]}"
+                )
+                assert results[ch] > 0
+
+            # 2. Typed MT ZDO_MGMT_NWK_UPDATE_REQ (0x2537) -> ZDO_MGMT_NWK_UPDATE_NOTIFY (0x45B8)
+            subset_channels = (
+                t.Channels.CHANNEL_11 | t.Channels.CHANNEL_15 | t.Channels.CHANNEL_26
+            )
+            notify = await app._znp.request_callback_rsp(
+                request=c.ZDO.MgmtNWKUpdateReq.Req(
+                    Dst=0x0000,
+                    DstAddrMode=t.AddrMode.NWK,
+                    Channels=subset_channels,
+                    ScanDuration=2,
+                    ScanCount=1,
+                    NwkManagerAddr=0x0000,
+                ),
+                callback=c.ZDO.MgmtNWKUpdateNotify.Callback(partial=True),
+            )
+            assert notify.Status == t.Status.SUCCESS
+            assert notify.ScannedChannels == subset_channels
+            assert list(notify.EnergyValues) == [
+                expected_ed(11),
+                expected_ed(15),
+                expected_ed(26),
+            ]
+            assert all(v > 0 for v in notify.EnergyValues)
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T26: Remaining Z-Stack MT commands E2E
+# ---------------------------------------------------------------------------
+
+
+async def test_t26_remaining_zstack_mt_commands_e2e(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t26_nv.bin"
+    db_path = tmp_path / "t26_zigbee.db"
+
+    async with NcpHostHarness(nv_file) as h:
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            # 1. APP_CNF_SET_ALLOWREJOIN_TC_POLICY (0x2F03)
+            rsp_rejoin_on = await app._znp.request(
+                c.AppConfig.SetAllowRejoinTCPolicy.Req(AllowRejoin=t.Bool.true)
+            )
+            assert rsp_rejoin_on.Status == t.Status.SUCCESS
+
+            rsp_rejoin_off = await app._znp.request(
+                c.AppConfig.SetAllowRejoinTCPolicy.Req(AllowRejoin=t.Bool.false)
+            )
+            assert rsp_rejoin_off.Status == t.Status.SUCCESS
+
+            # 2. ZDO_EXT_COUNT_ALL_GROUPS (0x254C), ZDO_EXT_FIND_ALL_GROUPS_ENDPOINT (0x2549),
+            #    ZDO_EXT_REMOVE_ALL_GROUPS (0x2548)
+            count0 = await app._znp.request(c.ZDO.ExtCountAllGroups.Req())
+            assert count0.GroupCount == 0
+
+            add1 = await app._znp.request(
+                c.ZDO.ExtAddGroup.Req(
+                    Endpoint=1,
+                    GroupId=0x1234,
+                    GroupName=zigpy_t.CharacterString("group-one"),
+                )
+            )
+            assert add1.Status == t.Status.SUCCESS
+            add2 = await app._znp.request(
+                c.ZDO.ExtAddGroup.Req(
+                    Endpoint=1,
+                    GroupId=0x5678,
+                    GroupName=zigpy_t.CharacterString("group-two"),
+                )
+            )
+            assert add2.Status == t.Status.SUCCESS
+
+            count2 = await app._znp.request(c.ZDO.ExtCountAllGroups.Req())
+            assert count2.GroupCount == 2
+
+            found = await app._znp.request(
+                c.ZDO.ExtFindAllGroupsEndpoint.Req(Endpoint=1, Groups=0x0000)
+            )
+            assert set(found.Groups) == {0x1234, 0x5678}
+
+            rem_all = await app._znp.request(c.ZDO.ExtRemoveAllGroups.Req(Endpoint=1))
+            assert rem_all.Status == t.Status.SUCCESS
+
+            count_after = await app._znp.request(c.ZDO.ExtCountAllGroups.Req())
+            assert count_after.GroupCount == 0
+
+            found_after = await app._znp.request(
+                c.ZDO.ExtFindAllGroupsEndpoint.Req(Endpoint=1, Groups=0x0000)
+            )
+            assert list(found_after.Groups) == []
+
+            # 3. SYS_RANDOM (0x210C)
+            random_values = [
+                (await app._znp.request(c.SYS.Random.Req())).Value for _ in range(8)
+            ]
+            assert all(0 <= v <= 0xFFFF for v in random_values)
+            assert len(set(random_values)) > 1, (
+                f"Expected non-constant SYS_RANDOM output, got {random_values}"
+            )
+
+            # 4. UTIL_ASSOC_COUNT (0x2748)
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+            assoc_before = await app._znp.request(
+                c.UTIL.AssocCount.Req(
+                    StartRelation=c.util.NodeRelation.PARENT,
+                    EndRelation=c.util.NodeRelation.OTHER,
+                )
+            )
+            before_count = assoc_before.Count
+
+            peer = VirtualZigbeeDevice(
+                short_addr=0x8801,
+                ieee=0x0015_8D00_0088_0001,
+                manufacturer="IKEA of Sweden",
+                model="INSPELNING assoc",
+                logical_type=1,
+                rx_on_when_idle=True,
+                endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000])},
+            )
+            h.rcp.add_peer(peer)
+            await h.rcp.inject_device_annce(peer)
+            await asyncio.sleep(0.1)
+
+            assoc_after = await app._znp.request(
+                c.UTIL.AssocCount.Req(
+                    StartRelation=c.util.NodeRelation.PARENT,
+                    EndRelation=c.util.NodeRelation.OTHER,
+                )
+            )
+            assert assoc_after.Count == before_count + 1
         finally:
             await app.shutdown()

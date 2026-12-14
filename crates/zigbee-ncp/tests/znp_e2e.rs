@@ -339,7 +339,11 @@ fn z2m_zstack_boot_and_commissioning_flow() {
         .map(|raw| {
             let sp = decode_spinel_frame(raw).unwrap();
             assert_eq!(sp.header.iid, Iid::Zigbee);
-            assert_eq!(sp.cmd, SpinelCmd::PropValueSet);
+            if sp.prop == Some(SpinelProp::RadioCaps) {
+                assert_eq!(sp.cmd, SpinelCmd::PropValueGet);
+            } else {
+                assert_eq!(sp.cmd, SpinelCmd::PropValueSet);
+            }
             sp.prop
         })
         .collect();
@@ -354,6 +358,7 @@ fn z2m_zstack_boot_and_commissioning_flow() {
             Some(SpinelProp::MacSrcMatchEnabled),
             Some(SpinelProp::PhyEnabled),
             Some(SpinelProp::MacRawStreamEnabled),
+            Some(SpinelProp::RadioCaps),
         ]
     );
     assert_eq!(
@@ -847,8 +852,8 @@ fn c_ffi_create_feed_tick_and_destroy_roundtrip() {
     assert!(decoded_znp
         .iter()
         .any(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::STATE_CHANGE_IND));
-    // 8 radio init frames + 1 beacon response + 1 initial Link Status broadcast
-    assert_eq!(spinel_out.len(), 10);
+    // 9 radio init frames (incl. RadioCaps query) + 1 beacon response + 1 initial Link Status broadcast
+    assert_eq!(spinel_out.len(), 11);
     // NV vtable received persisted items (NV_EXTADDR, NV_PANID, NV_EXTENDED_PAN_ID, NV_BDBNODEISONANETWORK)
     assert!(!nv_ctx.map.is_empty());
 }

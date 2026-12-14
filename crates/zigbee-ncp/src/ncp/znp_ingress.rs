@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 use core::num::NonZeroU8;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use ieee802154_core::frame::{FrameError, MAX_PSDU_LEN};
 use ieee802154_core::spinel::SpinelProp;
@@ -37,6 +38,8 @@ use crate::zstack_mt_swra198::mt_zdo::{handle_send_zdo, SendZdoOutcome};
 
 /// Maximum number of queued install codes buffered before network formation.
 const MAX_PENDING_INSTALL_CODES: usize = 32;
+
+static NCP_SYS_RANDOM_COUNTER: AtomicU32 = AtomicU32::new(1);
 
 /// Server actions deferred until `ZnpServer::handle_frame_ref_with_addr_lookup`
 /// releases its mutable borrow of `self.server`, preserving SRSP-before-AREQ wire order.
@@ -85,10 +88,59 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 return;
             }
 
+            // SYS_RANDOM (0x210C): mix monotonic `now_us`, coordinator IEEE, and atomic counter.
+            if frame.cmd_type == MtCmdType::Sreq
+                && frame.subsys == MtSubsys::Sys
+                && frame.cmd1 == sys_cmd::RANDOM
+            {
+                let ctr = NCP_SYS_RANDOM_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let mut z = self.coordinator_ieee
+                    ^ now_us.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ u64::from(ctr).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                let value = (z as u16) ^ ((z >> 16) as u16);
+                let bytes = value.to_le_bytes();
+                push_znp_frame_ref_into(
+                    &mut self.znp_tx,
+                    MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::RANDOM, &bytes),
+                );
+                return;
+            }
+
+            // APP_CNF_SET_ALLOWREJOIN_TC_POLICY (0x2F03): independent of BDB_SET_TC_REQUIRE_KEY_EXCHANGE.
+            if frame.cmd_type == MtCmdType::Sreq
+                && frame.subsys == MtSubsys::AppCnf
+                && frame.cmd1 == app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY
+            {
+                let status = match zigbee_znp::commands::AppCnfSetAllowRejoinTcPolicyReq::decode(
+                    frame.payload,
+                ) {
+                    Ok(req) => {
+                        if let Some(h) = self.host.as_mut() {
+                            h.set_allow_rejoins_with_well_known_key(req.allow_rejoin);
+                        }
+                        ZnpStatus::Success.as_u8()
+                    }
+                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
+                };
+                push_znp_frame_ref_into(
+                    &mut self.znp_tx,
+                    MtFrameRef::srsp(
+                        MtSubsys::AppCnf,
+                        app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+                        &[status],
+                    ),
+                );
+                return;
+            }
+
             // Track ZDO_EXT_ADD_GROUP (subsys=Zdo, cmd1=0x4B: ep(1) + group_id(2))
-            // and prune empty entries on ZDO_EXT_REMOVE_GROUP (cmd1=0x47).
-            if frame.subsys == MtSubsys::Zdo && frame.payload.len() >= 3 {
-                if frame.cmd1 == zdo_cmd::EXT_ADD_GROUP {
+            // and prune empty entries on ZDO_EXT_REMOVE_GROUP (0x47) / ZDO_EXT_REMOVE_ALL_GROUPS (0x48).
+            if frame.subsys == MtSubsys::Zdo {
+                if frame.cmd1 == zdo_cmd::EXT_ADD_GROUP && frame.payload.len() >= 3 {
                     let group_id = u16::from_le_bytes([frame.payload[1], frame.payload[2]]);
                     if !self.non_ep1_overflowed
                         && (self.group_members.contains_key(&group_id)
@@ -96,11 +148,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     {
                         self.group_members.get_or_insert_default(group_id);
                     }
-                } else if frame.cmd1 == zdo_cmd::EXT_REMOVE_GROUP {
+                } else if frame.cmd1 == zdo_cmd::EXT_REMOVE_GROUP && frame.payload.len() >= 3 {
                     let group_id = u16::from_le_bytes([frame.payload[1], frame.payload[2]]);
                     if self.group_members.get(&group_id).is_some_and(Vec::is_empty) {
                         self.group_members.remove(&group_id);
                     }
+                } else if frame.cmd1 == zdo_cmd::EXT_REMOVE_ALL_GROUPS && !frame.payload.is_empty()
+                {
+                    self.group_members.retain(|_, v| !v.is_empty());
                 }
             }
 
@@ -276,6 +331,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let mut sent_spinel = false;
             let mut gp_keys_mutated = false;
             let coord_ieee = self.coordinator_ieee;
+            let rcp_supports_energy_scan = self.rcp_supports_energy_scan;
+            let ed_scan_busy = self.pending_ed_scan.is_some();
+            let mut start_local_ed_scan: Option<(u32, u8)> = None;
 
             {
                 let server = &mut self.server;
@@ -639,84 +697,112 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 cluster_id,
                                 payload,
                             } => {
-                                match handle_send_zdo(
-                                    host.as_deref_mut(),
-                                    spinel_tx,
-                                    &mut evicted_confirms,
-                                    pending_spinel_tx,
-                                    pending_non_ack_af_confirms,
-                                    use_ot_meta,
-                                    interpan_off_channel,
-                                    fc_persist_blocked,
-                                    coord_ieee,
-                                    zdo_tsn,
-                                    cluster_id,
-                                    payload,
-                                    now_us,
-                                ) {
-                                    SendZdoOutcome::LocalRsp(cmd1, rsp_payload) => {
-                                        if cmd1 == zdo_cmd::MGMT_LEAVE_RSP {
+                                const VALID_24GHZ_MASK: u32 = 0x07FF_F800;
+                                let local_ed_req = if cluster_id == 0x0038 && payload.len() >= 11 {
+                                    let raw_dst = u16::from_le_bytes([payload[0], payload[1]]);
+                                    let dst_addr_mode = payload[2];
+                                    let channel_mask = u32::from_le_bytes([
+                                        payload[3], payload[4], payload[5], payload[6],
+                                    ]);
+                                    let scan_duration = payload[7];
+                                    let eff_mask = channel_mask & VALID_24GHZ_MASK;
+                                    if raw_dst == COORD_SHORT_ADDR
+                                        && dst_addr_mode != 0xFF
+                                        && (0x00..=0x05).contains(&scan_duration)
+                                        && rcp_supports_energy_scan
+                                        && eff_mask != 0
+                                        && !ed_scan_busy
+                                        && start_local_ed_scan.is_none()
+                                    {
+                                        Some((eff_mask, scan_duration))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some((eff_mask, scan_duration)) = local_ed_req {
+                                    start_local_ed_scan = Some((eff_mask, scan_duration));
+                                } else {
+                                    match handle_send_zdo(
+                                        host.as_deref_mut(),
+                                        spinel_tx,
+                                        &mut evicted_confirms,
+                                        pending_spinel_tx,
+                                        pending_non_ack_af_confirms,
+                                        use_ot_meta,
+                                        interpan_off_channel,
+                                        fc_persist_blocked,
+                                        coord_ieee,
+                                        zdo_tsn,
+                                        cluster_id,
+                                        payload,
+                                        now_us,
+                                    ) {
+                                        SendZdoOutcome::LocalRsp(cmd1, rsp_payload) => {
+                                            if cmd1 == zdo_cmd::MGMT_LEAVE_RSP {
+                                                sent_spinel = true;
+                                            }
+                                            local_zdo_rsp = Some((cmd1, rsp_payload));
+                                        }
+                                        SendZdoOutcome::LocalShortRsp(cmd1, len, buf) => {
+                                            if cmd1 == zdo_cmd::MGMT_LEAVE_RSP {
+                                                sent_spinel = true;
+                                            }
+                                            local_zdo_short_rsp = Some((cmd1, len, buf));
+                                        }
+                                        SendZdoOutcome::LocalLeavePurged {
+                                            short_addr,
+                                            device_ieee,
+                                        } => {
+                                            sent_spinel = true;
+                                            local_leave_purged = Some((short_addr, device_ieee));
+                                            let mut buf = [0u8; 12];
+                                            buf[2] = ZnpStatus::Success.as_u8();
+                                            local_zdo_short_rsp =
+                                                Some((zdo_cmd::MGMT_LEAVE_RSP, 3, buf));
+                                        }
+                                        SendZdoOutcome::SentRf {
+                                            bumped_nwk_update_id: bumped,
+                                            scheduled_channel_switch: sched_ch,
+                                            updated_channel_mask: upd_mask,
+                                            updated_nwk_manager_addr: upd_mgr,
+                                        } => {
+                                            if bumped.is_some() {
+                                                bumped_nwk_update_id = bumped;
+                                            }
+                                            if upd_mask.is_some() {
+                                                updated_channel_mask = upd_mask;
+                                            }
+                                            if upd_mgr.is_some() {
+                                                updated_nwk_manager_addr = upd_mgr;
+                                            }
+                                            if sched_ch.is_some() {
+                                                scheduled_channel_switch = sched_ch;
+                                            }
                                             sent_spinel = true;
                                         }
-                                        local_zdo_rsp = Some((cmd1, rsp_payload));
+                                        SendZdoOutcome::Handled {
+                                            bumped_nwk_update_id: bumped,
+                                            scheduled_channel_switch: sched_ch,
+                                            updated_channel_mask: upd_mask,
+                                            updated_nwk_manager_addr: upd_mgr,
+                                        } => {
+                                            if bumped.is_some() {
+                                                bumped_nwk_update_id = bumped;
+                                            }
+                                            if upd_mask.is_some() {
+                                                updated_channel_mask = upd_mask;
+                                            }
+                                            if upd_mgr.is_some() {
+                                                updated_nwk_manager_addr = upd_mgr;
+                                            }
+                                            if sched_ch.is_some() {
+                                                scheduled_channel_switch = sched_ch;
+                                            }
+                                        }
+                                        SendZdoOutcome::None => {}
                                     }
-                                    SendZdoOutcome::LocalShortRsp(cmd1, len, buf) => {
-                                        if cmd1 == zdo_cmd::MGMT_LEAVE_RSP {
-                                            sent_spinel = true;
-                                        }
-                                        local_zdo_short_rsp = Some((cmd1, len, buf));
-                                    }
-                                    SendZdoOutcome::LocalLeavePurged {
-                                        short_addr,
-                                        device_ieee,
-                                    } => {
-                                        sent_spinel = true;
-                                        local_leave_purged = Some((short_addr, device_ieee));
-                                        let mut buf = [0u8; 12];
-                                        buf[2] = ZnpStatus::Success.as_u8();
-                                        local_zdo_short_rsp =
-                                            Some((zdo_cmd::MGMT_LEAVE_RSP, 3, buf));
-                                    }
-                                    SendZdoOutcome::SentRf {
-                                        bumped_nwk_update_id: bumped,
-                                        scheduled_channel_switch: sched_ch,
-                                        updated_channel_mask: upd_mask,
-                                        updated_nwk_manager_addr: upd_mgr,
-                                    } => {
-                                        if bumped.is_some() {
-                                            bumped_nwk_update_id = bumped;
-                                        }
-                                        if upd_mask.is_some() {
-                                            updated_channel_mask = upd_mask;
-                                        }
-                                        if upd_mgr.is_some() {
-                                            updated_nwk_manager_addr = upd_mgr;
-                                        }
-                                        if sched_ch.is_some() {
-                                            scheduled_channel_switch = sched_ch;
-                                        }
-                                        sent_spinel = true;
-                                    }
-                                    SendZdoOutcome::Handled {
-                                        bumped_nwk_update_id: bumped,
-                                        scheduled_channel_switch: sched_ch,
-                                        updated_channel_mask: upd_mask,
-                                        updated_nwk_manager_addr: upd_mgr,
-                                    } => {
-                                        if bumped.is_some() {
-                                            bumped_nwk_update_id = bumped;
-                                        }
-                                        if upd_mask.is_some() {
-                                            updated_channel_mask = upd_mask;
-                                        }
-                                        if upd_mgr.is_some() {
-                                            updated_nwk_manager_addr = upd_mgr;
-                                        }
-                                        if sched_ch.is_some() {
-                                            scheduled_channel_switch = sched_ch;
-                                        }
-                                    }
-                                    SendZdoOutcome::None => {}
                                 }
                             }
                             ZnpActionRef::InterPanCtl(action) => {
@@ -734,7 +820,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             ZnpActionRef::SetTcRequireKeyExchange(require) => {
                                 if let Some(h) = host.as_mut() {
                                     h.set_tc_require_key_exchange(require);
-                                    h.set_allow_rejoins_with_well_known_key(!require);
                                 }
                             }
                             ZnpActionRef::AssocRemove { .. } | ZnpActionRef::AssocAdd { .. } => {}
@@ -876,6 +961,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     now_us,
                     true,
                 );
+            }
+
+            if let Some((eff_mask, scan_duration)) = start_local_ed_scan {
+                self.start_spinel_ed_scan(eff_mask, scan_duration, false, 0, now_us);
             }
 
             if let Some((cmd1, rsp_payload)) = local_zdo_rsp {
@@ -2451,5 +2540,185 @@ mod tests {
             ]),
             1
         );
+    }
+
+    #[test]
+    fn allowrejoin_tc_policy_decoupled_from_tc_require_key_exchange() {
+        use zigbee_znp::commands::{
+            AppCnfBdbSetTcRequireKeyExchangeReq, AppCnfSetAllowRejoinTcPolicyReq, SysRandomRsp,
+            UtilAssocCountReq, UtilAssocCountRsp, ZdoExtAddGroupReq, ZdoExtCountAllGroupsRsp,
+            ZdoExtFindAllGroupsEndpointReq, ZdoExtFindAllGroupsEndpointRsp,
+            ZdoExtRemoveAllGroupsReq,
+        };
+        use zigbee_znp::{sys_cmd, util_cmd};
+
+        let mut ncp = form_test_ncp();
+
+        // 1. Explicitly set allow_rejoins_with_well_known_key = false via 0x2F03.
+        let rsp = send_znp(
+            &mut ncp,
+            &AppCnfSetAllowRejoinTcPolicyReq {
+                allow_rejoin: false,
+            }
+            .to_frame(),
+            10_000,
+        );
+        assert_eq!(rsp[0].cmd1, app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY);
+        assert_eq!(rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        // 2. Toggle BDB_SET_TC_REQUIRE_KEY_EXCHANGE (0x2F09) -> true then false;
+        //    allow_rejoins_with_well_known_key MUST remain false (decoupled!).
+        let rsp = send_znp(
+            &mut ncp,
+            &AppCnfBdbSetTcRequireKeyExchangeReq {
+                require_key_exchange: true,
+            }
+            .to_frame(),
+            11_000,
+        );
+        assert_eq!(rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert!(ncp.host().unwrap().tc_require_key_exchange());
+        assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        let rsp = send_znp(
+            &mut ncp,
+            &AppCnfBdbSetTcRequireKeyExchangeReq {
+                require_key_exchange: false,
+            }
+            .to_frame(),
+            12_000,
+        );
+        assert_eq!(rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert!(!ncp.host().unwrap().tc_require_key_exchange());
+        assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        // 3. Enable allow_rejoins_with_well_known_key = true via 0x2F03;
+        //    toggling tc_require_key_exchange = true MUST NOT clobber it!
+        let rsp = send_znp(
+            &mut ncp,
+            &AppCnfSetAllowRejoinTcPolicyReq { allow_rejoin: true }.to_frame(),
+            13_000,
+        );
+        assert_eq!(rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        let rsp = send_znp(
+            &mut ncp,
+            &AppCnfBdbSetTcRequireKeyExchangeReq {
+                require_key_exchange: true,
+            }
+            .to_frame(),
+            14_000,
+        );
+        assert_eq!(rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert!(ncp.host().unwrap().tc_require_key_exchange());
+        assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        // 4. SYS_RANDOM (0x210C) through NCP returns 2-byte LE u16 and varies with time/calls.
+        let r1 = SysRandomRsp::decode(
+            &send_znp(
+                &mut ncp,
+                &MtFrame::sreq(MtSubsys::Sys, sys_cmd::RANDOM, alloc::vec![]),
+                15_000,
+            )[0]
+            .payload,
+        )
+        .unwrap()
+        .value;
+        let r2 = SysRandomRsp::decode(
+            &send_znp(
+                &mut ncp,
+                &MtFrame::sreq(MtSubsys::Sys, sys_cmd::RANDOM, alloc::vec![]),
+                16_000,
+            )[0]
+            .payload,
+        )
+        .unwrap()
+        .value;
+        assert_ne!(r1, r2);
+
+        // 5. ZDO_EXT group commands end-to-end through NCP.
+        let _ = send_znp(
+            &mut ncp,
+            &ZdoExtAddGroupReq {
+                endpoint: 1,
+                group_id: 0x002A,
+                group_name: b"test".to_vec(),
+            }
+            .to_frame(),
+            17_000,
+        );
+        let cnt = ZdoExtCountAllGroupsRsp::decode(
+            &send_znp(
+                &mut ncp,
+                &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_COUNT_ALL_GROUPS, alloc::vec![]),
+                18_000,
+            )[0]
+            .payload,
+        )
+        .unwrap()
+        .group_count;
+        assert_eq!(cnt, 1);
+
+        let found = ZdoExtFindAllGroupsEndpointRsp::decode(
+            &send_znp(
+                &mut ncp,
+                &ZdoExtFindAllGroupsEndpointReq {
+                    endpoint: 1,
+                    groups: 0,
+                }
+                .to_frame(),
+                19_000,
+            )[0]
+            .payload,
+        )
+        .unwrap()
+        .groups;
+        assert_eq!(found, alloc::vec![0x002A]);
+
+        let rm = send_znp(
+            &mut ncp,
+            &ZdoExtRemoveAllGroupsReq { endpoint: 1 }.to_frame(),
+            20_000,
+        );
+        assert_eq!(rm[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        let cnt_after = ZdoExtCountAllGroupsRsp::decode(
+            &send_znp(
+                &mut ncp,
+                &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_COUNT_ALL_GROUPS, alloc::vec![]),
+                21_000,
+            )[0]
+            .payload,
+        )
+        .unwrap()
+        .group_count;
+        assert_eq!(cnt_after, 0);
+
+        // 6. UTIL_ASSOC_COUNT (0x2748) through NCP.
+        let mut add_p = Vec::new();
+        add_p.extend_from_slice(&0x3333u16.to_le_bytes());
+        add_p.extend_from_slice(&0x0015_8D00_0000_3333u64.to_le_bytes());
+        add_p.push(0x02); // CHILD_RFD_RX_IDLE
+        let _ = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Util, util_cmd::ASSOC_ADD, add_p),
+            22_000,
+        );
+        let assoc_cnt = UtilAssocCountRsp::decode(
+            &send_znp(
+                &mut ncp,
+                &UtilAssocCountReq {
+                    start_relation: 0x01,
+                    end_relation: 0x04,
+                }
+                .to_frame(),
+                23_000,
+            )[0]
+            .payload,
+        )
+        .unwrap()
+        .count;
+        assert_eq!(assoc_cnt, 1);
     }
 }

@@ -904,10 +904,10 @@ impl ZigbeeHost {
                         self.source_routes.remove(src_short);
                     }
                     let mut child_state_changed = false;
-                    if self.config.max_end_device_children > 0
-                        && (self.end_device_children.contains(&cmd.src_ieee)
-                            || self.end_device_children.len()
-                                < usize::from(self.config.max_end_device_children))
+                    let effective_max = self.effective_max_end_device_children();
+                    if self.end_device_children.contains(&cmd.src_ieee)
+                        || (effective_max > 0
+                            && self.end_device_children.len() < usize::from(effective_max))
                     {
                         child_state_changed |= self.add_end_device_child(cmd.src_ieee);
                         self.child_keepalive_received.insert(cmd.src_ieee);
@@ -942,10 +942,10 @@ impl ZigbeeHost {
                     && self.source_routes.get_relays(src_short).is_none()
                 {
                     let mut child_state_changed = false;
-                    if self.config.max_end_device_children > 0
-                        && (self.end_device_children.contains(&cmd.src_ieee)
-                            || self.end_device_children.len()
-                                < usize::from(self.config.max_end_device_children))
+                    let effective_max = self.effective_max_end_device_children();
+                    if self.end_device_children.contains(&cmd.src_ieee)
+                        || (effective_max > 0
+                            && self.end_device_children.len() < usize::from(effective_max))
                     {
                         child_state_changed |= self.add_end_device_child(cmd.src_ieee);
                         self.child_keepalive_received.insert(cmd.src_ieee);

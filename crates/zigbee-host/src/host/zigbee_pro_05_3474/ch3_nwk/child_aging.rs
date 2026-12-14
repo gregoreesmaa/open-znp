@@ -162,9 +162,8 @@ impl ZigbeeHost {
         if now_us.saturating_sub(hint_us) > PENDING_REJOIN_SLEEPY_TTL_US {
             return false;
         }
-        if self.config.max_end_device_children == 0
-            || self.end_device_children.len() >= usize::from(self.config.max_end_device_children)
-        {
+        let effective_max = self.effective_max_end_device_children();
+        if effective_max == 0 || self.end_device_children.len() >= usize::from(effective_max) {
             return false;
         }
         self.add_end_device_child(device_ieee)
@@ -402,11 +401,11 @@ impl ZigbeeHost {
             if self.source_routes.get_relays(src_addr).is_some() && !had_pending_tc_rejoin {
                 return Ok(());
             }
-            if self.config.max_end_device_children > 0
-                && (already
-                    || ((self.is_known_joined_device(ieee) || self.is_permit_join_open(now_us))
-                        && self.end_device_children.len()
-                            < usize::from(self.config.max_end_device_children)))
+            let effective_max = self.effective_max_end_device_children();
+            if already
+                || (effective_max > 0
+                    && (self.is_known_joined_device(ieee) || self.is_permit_join_open(now_us))
+                    && self.end_device_children.len() < usize::from(effective_max))
             {
                 self.add_end_device_child(ieee);
                 if !had_neighbor {

@@ -78,6 +78,7 @@ pub mod sys_cmd {
     pub const OSAL_NV_ITEM_INIT: u8 = 0x07;
     pub const OSAL_NV_READ: u8 = 0x08;
     pub const OSAL_NV_WRITE: u8 = 0x09;
+    pub const RANDOM: u8 = 0x0C;
     pub const STACK_TUNE: u8 = 0x0F;
     pub const OSAL_NV_DELETE: u8 = 0x12;
     pub const OSAL_NV_LENGTH: u8 = 0x13;
@@ -147,8 +148,11 @@ pub mod zdo_cmd {
     pub const EXT_ROUTE_DISC: u8 = 0x45;
     pub const EXT_ROUTE_CHECK: u8 = 0x46;
     pub const EXT_REMOVE_GROUP: u8 = 0x47;
+    pub const EXT_REMOVE_ALL_GROUPS: u8 = 0x48;
+    pub const EXT_FIND_ALL_GROUPS_ENDPOINT: u8 = 0x49;
     pub const EXT_FIND_GROUP: u8 = 0x4A;
     pub const EXT_ADD_GROUP: u8 = 0x4B;
+    pub const EXT_COUNT_ALL_GROUPS: u8 = 0x4C;
     /// `ZDO_EXT_SEC_APS_REMOVE_REQ` (`0x2551`, SWRA198 / Z-Stack 3.x).
     pub const EXT_SEC_APS_REMOVE_REQ: u8 = 0x51;
     pub const EXT_UPDATE_NWK_KEY: u8 = 0x4E;
@@ -197,6 +201,7 @@ pub mod util_cmd {
     pub const GET_NV_INFO: u8 = 0x01;
     pub const LED_CONTROL: u8 = 0x0A;
     pub const ADDRMGR_EXT_ADDR_LOOKUP: u8 = 0x40;
+    pub const ASSOC_COUNT: u8 = 0x48;
     pub const ASSOC_FIND_DEVICE: u8 = 0x49;
     pub const ASSOC_GET_WITH_ADDRESS: u8 = 0x4A;
     pub const ASSOC_REMOVE: u8 = 0x4B;
@@ -205,6 +210,7 @@ pub mod util_cmd {
 
 /// `APP_CNF` (`0x0F`) command IDs.
 pub mod app_cnf_cmd {
+    pub const SET_ALLOWREJOIN_TC_POLICY: u8 = 0x03;
     pub const BDB_ADD_INSTALLCODE: u8 = 0x04;
     pub const BDB_START_COMMISSIONING: u8 = 0x05;
     pub const BDB_SET_JOIN_USES_INSTALL_CODE_KEY: u8 = 0x06;
@@ -551,6 +557,29 @@ impl SysGetExtAddrRsp {
 
     pub fn to_frame(&self) -> MtFrame {
         MtFrame::srsp(MtSubsys::Sys, sys_cmd::GET_EXTADDR, self.ext_addr.to_vec())
+    }
+}
+
+/// `SYS_RANDOM` response (`SRSP 0x61 0x0C`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SysRandomRsp {
+    pub value: u16,
+}
+
+impl SysRandomRsp {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        Ok(Self {
+            value: r.read_u16()?,
+        })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        MtFrame::srsp(
+            MtSubsys::Sys,
+            sys_cmd::RANDOM,
+            self.value.to_le_bytes().to_vec(),
+        )
     }
 }
 
@@ -2119,6 +2148,109 @@ impl ZdoExtRemoveGroupReq {
     }
 }
 
+/// `ZDO_EXT_REMOVE_ALL_GROUPS` request (`SREQ 0x25 0x48`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZdoExtRemoveAllGroupsReq {
+    pub endpoint: u8,
+}
+
+impl ZdoExtRemoveAllGroupsReq {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        Ok(Self {
+            endpoint: r.read_u8()?,
+        })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_REMOVE_ALL_GROUPS,
+            vec![self.endpoint],
+        )
+    }
+}
+
+/// `ZDO_EXT_FIND_ALL_GROUPS_ENDPOINT` request (`SREQ 0x25 0x49`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZdoExtFindAllGroupsEndpointReq {
+    pub endpoint: u8,
+    /// Trailing 2-byte `Groups` field defined by `SWRA198` / `zigpy-znp` (ignored by firmware).
+    pub groups: u16,
+}
+
+impl ZdoExtFindAllGroupsEndpointReq {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        let endpoint = r.read_u8()?;
+        let groups = if r.remaining() >= 2 { r.read_u16()? } else { 0 };
+        Ok(Self { endpoint, groups })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        let [g0, g1] = self.groups.to_le_bytes();
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_FIND_ALL_GROUPS_ENDPOINT,
+            vec![self.endpoint, g0, g1],
+        )
+    }
+}
+
+/// `ZDO_EXT_FIND_ALL_GROUPS_ENDPOINT` response (`SRSP 0x65 0x49`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZdoExtFindAllGroupsEndpointRsp {
+    pub groups: Vec<u16>,
+}
+
+impl ZdoExtFindAllGroupsEndpointRsp {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        let count = usize::from(r.read_u8()?);
+        let groups = r
+            .read_bytes(count * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        Ok(Self { groups })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        let count = self.groups.len().min((MAX_PAYLOAD_LEN - 1) / 2);
+        let mut out = Vec::with_capacity(1 + count * 2);
+        out.push(count as u8);
+        for &gid in &self.groups[..count] {
+            out.extend_from_slice(&gid.to_le_bytes());
+        }
+        MtFrame::srsp(MtSubsys::Zdo, zdo_cmd::EXT_FIND_ALL_GROUPS_ENDPOINT, out)
+    }
+}
+
+/// `ZDO_EXT_COUNT_ALL_GROUPS` response (`SRSP 0x65 0x4C`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZdoExtCountAllGroupsRsp {
+    pub group_count: u8,
+}
+
+impl ZdoExtCountAllGroupsRsp {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        Ok(Self {
+            group_count: r.read_u8()?,
+        })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        MtFrame::srsp(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_COUNT_ALL_GROUPS,
+            vec![self.group_count],
+        )
+    }
+}
+
 /// `ZDO_MSG_CB_REGISTER` request (`SREQ 0x25 0x3E`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZdoMsgCbRegisterReq {
@@ -2653,6 +2785,54 @@ impl UtilLedControlReq {
     }
 }
 
+/// `UTIL_ASSOC_COUNT` request (`SREQ 0x27 0x48`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtilAssocCountReq {
+    pub start_relation: u8,
+    pub end_relation: u8,
+}
+
+impl UtilAssocCountReq {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        Ok(Self {
+            start_relation: r.read_u8()?,
+            end_relation: r.read_u8()?,
+        })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        MtFrame::sreq(
+            MtSubsys::Util,
+            util_cmd::ASSOC_COUNT,
+            vec![self.start_relation, self.end_relation],
+        )
+    }
+}
+
+/// `UTIL_ASSOC_COUNT` response (`SRSP 0x67 0x48`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtilAssocCountRsp {
+    pub count: u16,
+}
+
+impl UtilAssocCountRsp {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        Ok(Self {
+            count: r.read_u16()?,
+        })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        MtFrame::srsp(
+            MtSubsys::Util,
+            util_cmd::ASSOC_COUNT,
+            self.count.to_le_bytes().to_vec(),
+        )
+    }
+}
+
 /// `UTIL_ASSOC_FIND_DEVICE` request (`SREQ 0x27 0x49`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UtilAssocFindDeviceReq {
@@ -2875,6 +3055,29 @@ impl AppCnfBdbAddInstallCodeReq {
         out.extend_from_slice(&self.ieee_addr);
         out.extend_from_slice(&self.install_code);
         MtFrame::sreq(MtSubsys::AppCnf, app_cnf_cmd::BDB_ADD_INSTALLCODE, out)
+    }
+}
+
+/// `APP_CNF_SET_ALLOWREJOIN_TC_POLICY` request (`SREQ 0x2F 0x03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppCnfSetAllowRejoinTcPolicyReq {
+    pub allow_rejoin: bool,
+}
+
+impl AppCnfSetAllowRejoinTcPolicyReq {
+    pub fn decode(payload: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(payload);
+        Ok(Self {
+            allow_rejoin: r.read_u8()? != 0,
+        })
+    }
+
+    pub fn to_frame(&self) -> MtFrame {
+        MtFrame::sreq(
+            MtSubsys::AppCnf,
+            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+            vec![u8::from(self.allow_rejoin)],
+        )
     }
 }
 

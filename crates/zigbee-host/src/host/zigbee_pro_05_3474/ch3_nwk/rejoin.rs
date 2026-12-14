@@ -201,7 +201,7 @@ impl ZigbeeHost {
                 if !is_ffd
                     && !already_end_device_child
                     && self.end_device_children.len()
-                        >= usize::from(self.config.max_end_device_children)
+                        >= usize::from(self.effective_max_end_device_children())
                 {
                     (MAC_BROADCAST_ADDR, MAC_ASSOC_STATUS_PAN_AT_CAPACITY)
                 } else {
@@ -581,7 +581,8 @@ impl ZigbeeHost {
             (MAC_BROADCAST_ADDR, MAC_ASSOC_STATUS_PAN_ACCESS_DENIED)
         } else if !is_ffd
             && !already_end_device_child
-            && self.end_device_children.len() >= usize::from(self.config.max_end_device_children)
+            && self.end_device_children.len()
+                >= usize::from(self.effective_max_end_device_children())
         {
             (MAC_BROADCAST_ADDR, MAC_ASSOC_STATUS_PAN_AT_CAPACITY)
         } else {

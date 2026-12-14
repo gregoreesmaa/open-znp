@@ -279,6 +279,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
         };
 
         let mut cfg = ZigbeeHostConfig::new(pan_id, coord_ieee, *key, channel);
+        if cfg.max_end_device_children == 0 {
+            cfg.auto_bootstrap_end_device_children = 4;
+        }
         if ext_pan_u64 != 0 {
             cfg.extended_pan_id = ext_pan_u64;
         }
@@ -1021,6 +1024,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
         self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
+        self.push_spinel_get(SpinelProp::RadioCaps);
 
         host.sync_clock(now_us);
         self.host = Some(host);

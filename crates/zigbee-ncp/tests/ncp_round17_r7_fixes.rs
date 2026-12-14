@@ -343,11 +343,12 @@ fn ncp_r7_s11_4_gp_commissioning_requires_ep242_and_clamps_window_to_180s() {
 #[test]
 fn ncp_r7_s12_3_allow_rejoins_with_wk_key_tracks_tc_require_key_exchange() {
     let mut ncp = new_formed_ncp(1_000_000);
-    // UU2-1: Default tc_require_key_exchange on ZnpServer is false -> allow_rejoins_with_well_known_key == true.
+    // Default tc_require_key_exchange is false and allow_rejoins_with_well_known_key is true.
     assert!(!ncp.host().unwrap().tc_require_key_exchange());
     assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
 
-    // Enabling tc_require_key_exchange(true) disables well-known-key rejoins.
+    // BDB_SET_TC_REQUIRE_KEY_EXCHANGE(true) sets tc_require_key_exchange independently
+    // of allow_rejoins_with_well_known_key (controlled by APP_CNF_SET_ALLOWREJOIN_TC_POLICY).
     let enable_req = MtFrame::new(
         MtCmdType::Sreq,
         MtSubsys::AppCnf,
@@ -356,9 +357,21 @@ fn ncp_r7_s12_3_allow_rejoins_with_wk_key_tracks_tc_require_key_exchange() {
     );
     ncp.feed_znp_bytes(&enable_req.encode(), 2_000_000);
     assert!(ncp.host().unwrap().tc_require_key_exchange());
+    assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+    // APP_CNF_SET_ALLOWREJOIN_TC_POLICY(false) disables well-known-key rejoins independently.
+    let disallow_rejoin = MtFrame::new(
+        MtCmdType::Sreq,
+        MtSubsys::AppCnf,
+        app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+        vec![0x00],
+    );
+    ncp.feed_znp_bytes(&disallow_rejoin.encode(), 2_500_000);
+    assert!(ncp.host().unwrap().tc_require_key_exchange());
     assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
 
-    // Z2M sends APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE(false) -> allows legacy HA 1.2 rejoins.
+    // BDB_SET_TC_REQUIRE_KEY_EXCHANGE(false) clears tc_require_key_exchange without
+    // overriding APP_CNF_SET_ALLOWREJOIN_TC_POLICY.
     let disable_req = MtFrame::new(
         MtCmdType::Sreq,
         MtSubsys::AppCnf,
@@ -367,18 +380,18 @@ fn ncp_r7_s12_3_allow_rejoins_with_wk_key_tracks_tc_require_key_exchange() {
     );
     ncp.feed_znp_bytes(&disable_req.encode(), 3_000_000);
     assert!(!ncp.host().unwrap().tc_require_key_exchange());
-    assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+    assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
 
-    // Re-enabling tc_require_key_exchange(true) disables well-known-key rejoins again.
-    let enable_req2 = MtFrame::new(
+    // APP_CNF_SET_ALLOWREJOIN_TC_POLICY(true) re-enables legacy HA 1.2 rejoins.
+    let allow_rejoin = MtFrame::new(
         MtCmdType::Sreq,
         MtSubsys::AppCnf,
-        app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE,
+        app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
         vec![0x01],
     );
-    ncp.feed_znp_bytes(&enable_req2.encode(), 4_000_000);
-    assert!(ncp.host().unwrap().tc_require_key_exchange());
-    assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+    ncp.feed_znp_bytes(&allow_rejoin.encode(), 4_000_000);
+    assert!(!ncp.host().unwrap().tc_require_key_exchange());
+    assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
 }
 
 #[test]

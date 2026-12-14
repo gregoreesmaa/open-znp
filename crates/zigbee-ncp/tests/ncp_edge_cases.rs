@@ -458,7 +458,7 @@ fn sys_reset_req_emits_soft_reset_iid_and_reset_ind_and_allows_clean_reformation
 
     // Verify Spinel IID 1 radio setup emitted with new channel 20.
     let reform_spinel = ncp.drain_spinel_tx();
-    assert_eq!(reform_spinel.len(), 8);
+    assert_eq!(reform_spinel.len(), 9);
     let ch_sp = decode_spinel_frame(&reform_spinel[0]).unwrap();
     assert_eq!(ch_sp.header.iid, Iid::Zigbee);
     assert_eq!(ch_sp.prop, Some(SpinelProp::PhyChan));

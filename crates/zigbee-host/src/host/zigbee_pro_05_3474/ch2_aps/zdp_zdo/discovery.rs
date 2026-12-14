@@ -223,14 +223,14 @@ impl ZigbeeHost {
             // Only populate 1-hop neighbor table when the Device_annce arrived
             // directly from the announcing device (not relayed by a router).
             if is_direct_hop {
+                let effective_max = self.effective_max_end_device_children();
                 if dev_type == DeviceType::EndDevice
                     && !self.end_device_children.contains(&annce.ieee_addr)
                     && (self.restore_pending_rejoin_sleepy_on_device_annce(annce.ieee_addr, now_us)
                         || (had_pending_tc_rejoin
                             && tc_rejoin_parent.is_none()
-                            && self.config.max_end_device_children > 0
-                            && self.end_device_children.len()
-                                < usize::from(self.config.max_end_device_children)
+                            && effective_max > 0
+                            && self.end_device_children.len() < usize::from(effective_max)
                             && self
                                 .neighbors
                                 .get(annce.nwk_addr)

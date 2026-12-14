@@ -139,16 +139,26 @@ PROP_HWADDR = 8
 PROP_PHY_ENABLED = 32
 PROP_PHY_CHAN = 33
 PROP_PHY_TX_POWER = 37
+PROP_MAC_SCAN_STATE = 48
+PROP_MAC_SCAN_MASK = 49
+PROP_MAC_SCAN_PERIOD = 50
 PROP_MAC_15_4_LADDR = 52
 PROP_MAC_15_4_SADDR = 53
 PROP_MAC_15_4_PANID = 54
 PROP_MAC_RAW_STREAM_ENABLED = 55
+PROP_MAC_ENERGY_SCAN_RESULT = 57
 PROP_MAC_RX_ON_WHEN_IDLE = 59
 PROP_STREAM_RAW = 113
+PROP_RADIO_CAPS = 0x120B
 PROP_MAC_SRC_MATCH_ENABLED = 0x1303
 PROP_MAC_SRC_MATCH_SHORT_ENTRIES = 0x1304
 PROP_MAC_SRC_MATCH_EXT_ENTRIES = 0x1305
 PROP_MAX_CHILDREN = 0x150C
+
+RADIO_CAPS_ACK_TIMEOUT = 1 << 0
+RADIO_CAPS_ENERGY_SCAN = 1 << 1
+SPINEL_SCAN_STATE_IDLE = 0
+SPINEL_SCAN_STATE_ENERGY = 2
 
 SPINEL_STATUS_OK = 0
 SPINEL_STATUS_UNIMPLEMENTED = 4
@@ -547,14 +557,23 @@ def parse_aps_frame(aps_bytes: bytes) -> Optional[dict[str, Any]]:
 
     cluster_id, profile_id, src_ep, aps_counter = struct.unpack_from("<HHBB", aps_bytes, pos)
     pos += 6
-    if ext_hdr:
-        pos += 1  # fragmentation control
+    fragmentation = 0
+    block_num = None
+    if ext_hdr and pos < len(aps_bytes):
+        fragmentation = aps_bytes[pos] & 0x03
+        pos += 1
+        if fragmentation in (1, 2) and pos < len(aps_bytes):
+            block_num = aps_bytes[pos]
+            pos += 1
 
     return {
         "frame_type": 0,
         "delivery_mode": delivery_mode,
         "security": security,
         "ack_req": ack_req,
+        "extended_header": ext_hdr,
+        "fragmentation": fragmentation,
+        "block_num": block_num,
         "dst_ep": dst_ep,
         "group_addr": group_addr,
         "cluster_id": cluster_id,
@@ -615,6 +634,32 @@ def build_aps_ack(
         profile_id & 0xFFFF,
         src_ep & 0xFF,
         aps_counter & 0xFF,
+    )
+
+
+def build_aps_frag_ack(
+    dst_ep: int,
+    cluster_id: int,
+    profile_id: int,
+    src_ep: int,
+    aps_counter: int,
+    block_num: int,
+    ack_bitfield: int = 0x01,
+) -> bytes:
+    """Build an extended-header fragmented APS ACK frame (Zigbee PRO §2.2.5.1.8)."""
+    fcf = 0x02 | 0x80  # APS ACK, data format (ack_format=0), extended_header=1
+    frag = 0x01 if block_num == 0 else 0x02
+    return struct.pack(
+        "<BBHHBBBBB",
+        fcf,
+        dst_ep & 0xFF,
+        cluster_id & 0xFFFF,
+        profile_id & 0xFFFF,
+        src_ep & 0xFF,
+        aps_counter & 0xFF,
+        frag,
+        block_num & 0xFF,
+        ack_bitfield & 0xFF,
     )
 
 
@@ -745,6 +790,8 @@ class MockSpinelRcpServer:
         network_key: Optional[bytes] = None,
         pan_id: int = 0x1A62,
         channel: int = 15,
+        advertise_energy_scan: bool = False,
+        energy_scan_dbm: Optional[dict[int, int]] = None,
     ) -> None:
         self.coordinator_ieee = coordinator_ieee
         self.network_key: Optional[bytes] = network_key
@@ -759,6 +806,15 @@ class MockSpinelRcpServer:
         self.src_match_short: set[int] = set()
         self.src_match_ext: set[int] = set()
         self.max_children = 0
+        self.advertise_energy_scan = advertise_energy_scan
+        self.energy_scan_dbm: dict[int, int] = (
+            dict(energy_scan_dbm)
+            if energy_scan_dbm is not None
+            else {ch: (-85 + (ch - 11) * 3) for ch in range(11, 27)}
+        )
+        self.scan_mask_channels: list[int] = []
+        self.scan_period_ms: int = 0
+        self.scan_state: int = SPINEL_SCAN_STATE_IDLE
 
         self.peers: dict[int, VirtualZigbeeDevice] = {}
         self.tx_frames: list[dict[str, Any]] = []
@@ -1064,6 +1120,54 @@ class MockSpinelRcpServer:
         )
         await self.send_rx_psdu(poll)
 
+    async def inject_aps_frag_ack(
+        self,
+        dev: VirtualZigbeeDevice,
+        dst_ep: int,
+        cluster_id: int,
+        profile_id: int,
+        src_ep: int,
+        aps_counter: int,
+        block_num: int,
+        ack_bitfield: int = 0x01,
+        key_seq: int = 0,
+    ) -> None:
+        """Send an encrypted fragmented APS ACK from ``dev`` to the coordinator."""
+        if self.network_key is None:
+            raise RuntimeError("MockSpinelRcpServer.network_key must be set before sending frag ACK")
+        ack_aps = build_aps_frag_ack(
+            dst_ep=dst_ep,
+            cluster_id=cluster_id,
+            profile_id=profile_id,
+            src_ep=src_ep,
+            aps_counter=aps_counter,
+            block_num=block_num,
+            ack_bitfield=ack_bitfield,
+        )
+        ack_nwk = encrypt_nwk_frame(
+            dst_addr=0x0000,
+            src_addr=dev.short_addr,
+            src_ieee=dev.ieee,
+            nwk_seq=dev.next_nwk_seq(),
+            nwk_fc=dev.next_nwk_fc(),
+            network_key=self.network_key,
+            aps_payload=ack_aps,
+            key_seq=key_seq,
+            end_device_initiator=(dev.logical_type == 2 and dev.parent_short is None),
+        )
+        ack_mac = build_mac_data_frame(
+            pan_id=self.pan_id,
+            dst_short=0x0000,
+            src_short=(dev.parent_short if dev.parent_short is not None else dev.short_addr),
+            seq=dev.next_mac_seq(),
+            payload=ack_nwk,
+        )
+        await self.send_rx_psdu(ack_mac)
+
+    async def advertise_radio_caps(self, caps: int = RADIO_CAPS_ACK_TIMEOUT | RADIO_CAPS_ENERGY_SCAN) -> None:
+        """Send an unsolicited Spinel PROP_RADIO_CAPS indication to zigbee-ncp-host."""
+        await self._send_spinel(IID_ZIGBEE, 0, CMD_PROP_VALUE_IS, PROP_RADIO_CAPS, encode_uint21(caps))
+
     async def _handle_client(
         self,
         reader: asyncio.StreamReader,
@@ -1071,6 +1175,8 @@ class MockSpinelRcpServer:
     ) -> None:
         self._writer = writer
         decoder = HdlcDecoder()
+        if self.advertise_energy_scan:
+            await self.advertise_radio_caps(RADIO_CAPS_ACK_TIMEOUT | RADIO_CAPS_ENERGY_SCAN)
         try:
             while True:
                 chunk = await reader.read(4096)
@@ -1138,6 +1244,9 @@ class MockSpinelRcpServer:
             val = bytes([1 if self.raw_stream_enabled else 0])
         elif prop == PROP_MAC_RX_ON_WHEN_IDLE:
             val = bytes([1 if self.rx_on_when_idle else 0])
+        elif prop == PROP_RADIO_CAPS:
+            caps = RADIO_CAPS_ACK_TIMEOUT | (RADIO_CAPS_ENERGY_SCAN if self.advertise_energy_scan else 0)
+            val = encode_uint21(caps)
         else:
             await self._send_spinel(
                 iid, tid, CMD_PROP_VALUE_IS, PROP_LAST_STATUS, encode_uint21(SPINEL_STATUS_UNIMPLEMENTED)
@@ -1182,6 +1291,36 @@ class MockSpinelRcpServer:
             self.max_children = payload[0]
         elif prop == PROP_MAC_SRC_MATCH_ENABLED and payload:
             self.src_match_enabled = payload[0] != 0
+        elif prop == PROP_MAC_SCAN_MASK:
+            self.scan_mask_channels = list(payload)
+            if tid:
+                await self._send_spinel(iid, tid, CMD_PROP_VALUE_IS, prop, payload)
+        elif prop == PROP_MAC_SCAN_PERIOD and len(payload) >= 2:
+            self.scan_period_ms = struct.unpack_from("<H", payload, 0)[0]
+            if tid:
+                await self._send_spinel(iid, tid, CMD_PROP_VALUE_IS, prop, payload[:2])
+        elif prop == PROP_MAC_SCAN_STATE and payload:
+            self.scan_state = payload[0]
+            if tid:
+                await self._send_spinel(iid, tid, CMD_PROP_VALUE_IS, prop, bytes([self.scan_state]))
+            if self.scan_state == SPINEL_SCAN_STATE_ENERGY and self.advertise_energy_scan:
+                for ch in self.scan_mask_channels:
+                    dbm = self.energy_scan_dbm.get(ch, -75)
+                    await self._send_spinel(
+                        iid,
+                        0,
+                        CMD_PROP_VALUE_IS,
+                        PROP_MAC_ENERGY_SCAN_RESULT,
+                        struct.pack("<Bb", ch, dbm),
+                    )
+                self.scan_state = SPINEL_SCAN_STATE_IDLE
+                await self._send_spinel(
+                    iid,
+                    0,
+                    CMD_PROP_VALUE_IS,
+                    PROP_MAC_SCAN_STATE,
+                    bytes([SPINEL_SCAN_STATE_IDLE]),
+                )
         elif prop == PROP_STREAM_RAW:
             await self._handle_stream_raw_tx(iid, tid, payload)
 
@@ -1268,6 +1407,10 @@ class MockSpinelRcpServer:
         nwk: dict[str, Any],
         aps: dict[str, Any],
     ) -> None:
+        # Fragmented APS Data blocks are handled explicitly by tests (or skipped by default ZCL handler).
+        if aps.get("extended_header") and aps.get("fragmentation") in (1, 2):
+            return
+
         # Send APS ACK first if requested
         if aps.get("ack_req") and not dev.drop_aps_ack and self.network_key is not None:
             ack_aps = build_aps_ack(

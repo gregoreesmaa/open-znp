@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 use ieee802154_core::frame::MAX_PSDU_LEN;
 use ieee802154_core::spinel::{
     decode_spinel_frame, decode_stream_raw_rx, decode_uint21, encode_spinel_frame, Iid, SpinelCmd,
-    SpinelFrame, SpinelHeader, SpinelProp, SPINEL_MD_FLAG_BAD_FCS, SPINEL_MD_FLAG_TX,
+    SpinelFrame, SpinelHeader, SpinelProp, RADIO_CAPS_ENERGY_SCAN, SPINEL_MD_FLAG_BAD_FCS,
+    SPINEL_MD_FLAG_TX,
 };
 use zigbee_host::{HostError, HostEvent, SpinelTxMeta, ZigbeeHost};
 use zigbee_znp::{NvStore, ZnpStatus};
@@ -21,6 +22,10 @@ const SPINEL_STATUS_CCA_FAILURE: u32 = 18;
 /// OpenThread `SPINEL_STATUS_RESET__*` range (`112..=120`).
 const SPINEL_STATUS_RESET_MIN: u32 = 112;
 const SPINEL_STATUS_RESET_MAX: u32 = 120;
+/// `SPINEL_PROP_MAC_ENERGY_SCAN_RESULT` (`57` / `0x39`): `[channel: u8, rssi_dbm: i8]`.
+const SPINEL_PROP_MAC_ENERGY_SCAN_RESULT: u32 = 57;
+/// `SPINEL_SCAN_STATE_IDLE` (`0`).
+const SPINEL_SCAN_STATE_IDLE: u8 = 0;
 
 /// Default LQI reported on `AF_INCOMING_MSG` when bare-PSDU Spinel RX has no metadata.
 const DEFAULT_LINK_QUALITY: u8 = 200;
@@ -99,6 +104,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
     ) -> Result<Option<HostEvent>, HostError> {
         self.last_tick_us = self.last_tick_us.max(now_us);
         if self.host.is_none() {
+            if let Ok(sp) = decode_spinel_frame(frame) {
+                if sp.header.iid == Iid::Zigbee
+                    && sp.cmd == SpinelCmd::PropValueIs
+                    && sp.prop == Some(SpinelProp::RadioCaps)
+                {
+                    if let Ok((caps, _)) = decode_uint21(sp.payload) {
+                        self.rcp_supports_energy_scan = (caps & RADIO_CAPS_ENERGY_SCAN) != 0;
+                    }
+                }
+            }
             return Ok(None);
         }
 
@@ -214,6 +229,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             || status != SPINEL_STATUS_OK)
                     {
                         self.handle_spinel_tx_status(sp.header.tid, status, now_us);
+                    } else if sp.header.tid == 0
+                        && status != SPINEL_STATUS_OK
+                        && self.pending_ed_scan.is_some()
+                    {
+                        self.finish_pending_ed_scan(0x84);
                     }
                 }
             } else if sp.prop == Some(SpinelProp::PhyTxPower) {
@@ -223,6 +243,27 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     self.tx_power_dbm = Some(dbm);
                     self.server.set_tx_power(dbm);
                 }
+            } else if sp.prop == Some(SpinelProp::RadioCaps) {
+                if let Ok((caps, _)) = decode_uint21(sp.payload) {
+                    self.rcp_supports_energy_scan = (caps & RADIO_CAPS_ENERGY_SCAN) != 0;
+                }
+            } else if sp.prop.map(SpinelProp::to_u32) == Some(SPINEL_PROP_MAC_ENERGY_SCAN_RESULT) {
+                if sp.payload.len() >= 2 {
+                    let ch = sp.payload[0];
+                    let rssi_dbm = sp.payload[1] as i8;
+                    if (11..=26).contains(&ch) {
+                        if let Some(scan) = self.pending_ed_scan.as_mut() {
+                            let ed = ((i32::from(rssi_dbm.clamp(-90, -15)) + 90) * 255 / 75) as u8;
+                            scan.ed_values[usize::from(ch - 11)] = ed;
+                            scan.received_mask |= 1u32 << ch;
+                        }
+                    }
+                }
+            } else if sp.prop == Some(SpinelProp::MacScanState)
+                && sp.payload.first() == Some(&SPINEL_SCAN_STATE_IDLE)
+                && self.pending_ed_scan.is_some()
+            {
+                self.finish_pending_ed_scan(ZnpStatus::Success.as_u8());
             }
         }
         HostEvent::SpinelControl {
@@ -256,6 +297,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.server.clear_interpan_channel();
         self.interpan_set_at_us = None;
+        if self.pending_ed_scan.is_some() {
+            self.finish_pending_ed_scan(0x84);
+        }
         for f in init_frames {
             self.push_spinel_tx(&f);
         }
@@ -267,6 +311,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
         self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
+        self.push_spinel_get(SpinelProp::RadioCaps);
     }
 
     pub(super) fn push_spinel_tx(&mut self, frame: &[u8]) {
@@ -483,6 +528,18 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.spinel_tx.push_with(payload.len() + 6, |out| {
             encode_spinel_frame(&frame, out).ok()
         });
+    }
+
+    pub(crate) fn push_spinel_get(&mut self, prop: SpinelProp) {
+        // Use TID = 0 so control property gets never collide with in-flight StreamRaw TX TIDs.
+        let frame = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueGet,
+            prop: Some(prop),
+            payload: &[],
+        };
+        self.spinel_tx
+            .push_with(6, |out| encode_spinel_frame(&frame, out).ok());
     }
 
     pub(super) fn push_spinel_soft_reset_iid(&mut self) {
@@ -775,4 +832,306 @@ pub(crate) fn flush_host_spinel_into(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod ed_scan_tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use ieee802154_core::spinel::{
+        decode_spinel_frame, encode_spinel_frame, encode_uint21, Iid, SpinelCmd, SpinelFrame,
+        SpinelHeader, SpinelProp, RADIO_CAPS_ENERGY_SCAN,
+    };
+    use zigbee_znp::{
+        zdo_cmd, AfDataRequestExt, AppCnfBdbStartCommissioningReq, InMemoryNvStore, MtFrame,
+        MtFrameDecoder, MtSubsys, ZdoMsgCbIncoming, ZdoMsgCbRegisterReq, ZnpStatus,
+    };
+
+    use super::{SPINEL_PROP_MAC_ENERGY_SCAN_RESULT, SPINEL_SCAN_STATE_IDLE};
+    use crate::ZigbeeNcp;
+
+    fn decode_znp_frames(raw_frames: Vec<Vec<u8>>) -> Vec<MtFrame> {
+        let mut dec = MtFrameDecoder::new();
+        let mut out = Vec::new();
+        for raw in raw_frames {
+            for b in raw {
+                if let Some(f) = dec.push_byte(b) {
+                    out.push(f);
+                }
+            }
+        }
+        out
+    }
+
+    fn encode_spinel(prop: SpinelProp, payload: &[u8]) -> Vec<u8> {
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(prop),
+            payload,
+        };
+        let mut buf = [0u8; 32];
+        let n = encode_spinel_frame(&sp, &mut buf).unwrap();
+        buf[..n].to_vec()
+    }
+
+    fn formed_ncp() -> ZigbeeNcp<InMemoryNvStore> {
+        let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4B00_24A0_1122, None);
+        // Form network (BDB mode 0x04 = Network Formation)
+        ncp.feed_znp_bytes(
+            &AppCnfBdbStartCommissioningReq { mode: 0x04 }
+                .to_frame()
+                .encode(),
+            1_000,
+        );
+        // Register wildcard ZDO callback (0xFFFF) as zigpy-znp does
+        ncp.feed_znp_bytes(
+            &ZdoMsgCbRegisterReq { cluster_id: 0xFFFF }
+                .to_frame()
+                .encode(),
+            2_000,
+        );
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        ncp
+    }
+
+    fn send_af_ed_scan(
+        ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+        seq: u8,
+        channel_mask: u32,
+        scan_duration: u8,
+        now_us: u64,
+    ) {
+        let mut data = vec![seq];
+        data.extend_from_slice(&channel_mask.to_le_bytes());
+        data.push(scan_duration);
+        data.push(1); // scan_count
+        let req = AfDataRequestExt {
+            dst_addr_mode: 0x02,
+            dst_addr: [0u8; 8],
+            dst_endpoint: 0,
+            dst_pan_id: 0,
+            src_endpoint: 0,
+            cluster_id: 0x0038,
+            trans_id: 1,
+            options: 0,
+            radius: 30,
+            data,
+        };
+        ncp.feed_znp_bytes(&req.to_frame().encode(), now_us);
+    }
+
+    #[test]
+    fn ed_scan_without_radio_caps_returns_immediate_0x84_fallback() {
+        let mut ncp = formed_ncp();
+        assert!(!ncp.rcp_supports_energy_scan());
+
+        // Advertise RadioCaps WITHOUT RADIO_CAPS_ENERGY_SCAN (bit 0 only).
+        let mut caps_buf = [0u8; 4];
+        let caps_len = encode_uint21(0x01, &mut caps_buf).unwrap();
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::RadioCaps, &caps_buf[..caps_len]),
+            3_000,
+        )
+        .unwrap();
+        assert!(!ncp.rcp_supports_energy_scan());
+
+        let mask = (1u32 << 11) | (1u32 << 15) | (1u32 << 25);
+        send_af_ed_scan(&mut ncp, 0x33, mask, 3, 4_000);
+
+        assert!(
+            ncp.drain_spinel_tx().is_empty(),
+            "must not emit Spinel scan frames without RADIO_CAPS_ENERGY_SCAN"
+        );
+        let znp = decode_znp_frames(ncp.drain_znp_tx());
+        let cb_frame = znp
+            .iter()
+            .find(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MSG_CB_INCOMING)
+            .expect("expected immediate ZDO_MSG_CB_INCOMING fallback");
+        let cb = ZdoMsgCbIncoming::decode(&cb_frame.payload).unwrap();
+        assert_eq!(cb.cluster_id, 0x8038);
+        assert_eq!(cb.seq_num, 0x33);
+        assert_eq!(cb.data[0], 0x84);
+        assert_eq!(&cb.data[1..5], &mask.to_le_bytes());
+        assert_eq!(cb.data[9], 3);
+        assert_eq!(&cb.data[10..], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn ed_scan_with_radio_caps_runs_spinel_scan_and_maps_dbm_to_ed() {
+        let mut ncp = formed_ncp();
+
+        // Advertise RADIO_CAPS_ENERGY_SCAN (0x02).
+        let mut caps_buf = [0u8; 4];
+        let caps_len = encode_uint21(RADIO_CAPS_ENERGY_SCAN, &mut caps_buf).unwrap();
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::RadioCaps, &caps_buf[..caps_len]),
+            3_000,
+        )
+        .unwrap();
+        assert!(ncp.rcp_supports_energy_scan());
+
+        let mask = (1u32 << 11) | (1u32 << 15) | (1u32 << 25);
+        send_af_ed_scan(&mut ncp, 0x42, mask, 2, 4_000);
+
+        // No ZDO_MSG_CB_INCOMING yet while scan is in progress.
+        let znp_mid = decode_znp_frames(ncp.drain_znp_tx());
+        assert!(
+            !znp_mid
+                .iter()
+                .any(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MSG_CB_INCOMING),
+            "must wait for Spinel scan completion"
+        );
+
+        // Verify exact Spinel commands: MacScanMask, MacScanPeriod, MacScanState = 2.
+        let spinel_tx = ncp.drain_spinel_tx();
+        assert_eq!(spinel_tx.len(), 3);
+        let f0 = decode_spinel_frame(&spinel_tx[0]).unwrap();
+        let f1 = decode_spinel_frame(&spinel_tx[1]).unwrap();
+        let f2 = decode_spinel_frame(&spinel_tx[2]).unwrap();
+        assert_eq!(f0.cmd, SpinelCmd::PropValueSet);
+        assert_eq!(f0.prop, Some(SpinelProp::MacScanMask));
+        assert_eq!(f0.payload, &[11, 15, 25]);
+        assert_eq!(f1.cmd, SpinelCmd::PropValueSet);
+        assert_eq!(f1.prop, Some(SpinelProp::MacScanPeriod));
+        assert_eq!(f1.payload, &76u16.to_le_bytes()); // 15.36 ms * (2^2 + 1) = 76 ms
+        assert_eq!(f2.cmd, SpinelCmd::PropValueSet);
+        assert_eq!(f2.prop, Some(SpinelProp::MacScanState));
+        assert_eq!(f2.payload, &[2]);
+
+        // Feed per-channel ENERGY_SCAN_RESULT (prop 57) in arbitrary order.
+        let ed_prop = SpinelProp::Unknown(SPINEL_PROP_MAC_ENERGY_SCAN_RESULT);
+        ncp.feed_spinel_frame(&encode_spinel(ed_prop, &[15, (-60i8) as u8]), 50_000)
+            .unwrap();
+        ncp.feed_spinel_frame(&encode_spinel(ed_prop, &[11, (-90i8) as u8]), 100_000)
+            .unwrap();
+        ncp.feed_spinel_frame(&encode_spinel(ed_prop, &[25, (-15i8) as u8]), 150_000)
+            .unwrap();
+
+        // Complete scan with MacScanState = IDLE (0).
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::MacScanState, &[SPINEL_SCAN_STATE_IDLE]),
+            200_000,
+        )
+        .unwrap();
+
+        let znp_done = decode_znp_frames(ncp.drain_znp_tx());
+        let cb_frame = znp_done
+            .iter()
+            .find(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MSG_CB_INCOMING)
+            .expect("expected ZDO_MSG_CB_INCOMING with real ED results");
+        let cb = ZdoMsgCbIncoming::decode(&cb_frame.payload).unwrap();
+        assert_eq!(cb.cluster_id, 0x8038);
+        assert_eq!(cb.seq_num, 0x42);
+        assert_eq!(cb.data[0], ZnpStatus::Success.as_u8());
+        assert_eq!(&cb.data[1..5], &mask.to_le_bytes());
+        assert_eq!(cb.data[9], 3);
+        // -90 dBm -> 0, -60 dBm -> 102, -15 dBm -> 255
+        assert_eq!(&cb.data[10..], &[0, 102, 255]);
+    }
+
+    #[test]
+    fn ed_scan_falls_back_to_0x84_on_spinel_error_and_timeout() {
+        let mut ncp = formed_ncp();
+        let mut caps_buf = [0u8; 4];
+        let caps_len = encode_uint21(RADIO_CAPS_ENERGY_SCAN, &mut caps_buf).unwrap();
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::RadioCaps, &caps_buf[..caps_len]),
+            3_000,
+        )
+        .unwrap();
+
+        // 1. Spinel UNIMPLEMENTED (status 6) on TID=0 aborts immediately with 0x84.
+        let mask = 1u32 << 15;
+        send_af_ed_scan(&mut ncp, 0x51, mask, 1, 10_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        let mut st_buf = [0u8; 4];
+        let st_len = encode_uint21(6, &mut st_buf).unwrap(); // SPINEL_STATUS_UNIMPLEMENTED
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::LastStatus, &st_buf[..st_len]),
+            11_000,
+        )
+        .unwrap();
+        let znp_err = decode_znp_frames(ncp.drain_znp_tx());
+        let cb_err = ZdoMsgCbIncoming::decode(
+            &znp_err
+                .iter()
+                .find(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MSG_CB_INCOMING)
+                .expect("expected 0x84 fallback on LastStatus error")
+                .payload,
+        )
+        .unwrap();
+        assert_eq!(cb_err.seq_num, 0x51);
+        assert_eq!(cb_err.data[0], 0x84);
+        assert_eq!(&cb_err.data[10..], &[0]);
+
+        // 2. Timeout in tick() aborts with 0x84 (1 channel -> 500ms + 500ms = 1_000_000 us).
+        send_af_ed_scan(&mut ncp, 0x52, mask, 1, 20_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        ncp.tick(1_020_000);
+        let znp_to = decode_znp_frames(ncp.drain_znp_tx());
+        let cb_to = ZdoMsgCbIncoming::decode(
+            &znp_to
+                .iter()
+                .find(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MSG_CB_INCOMING)
+                .expect("expected 0x84 fallback on ED scan timeout")
+                .payload,
+        )
+        .unwrap();
+        assert_eq!(cb_to.seq_num, 0x52);
+        assert_eq!(cb_to.data[0], 0x84);
+        assert_eq!(&cb_to.data[10..], &[0]);
+    }
+
+    #[test]
+    fn form_network_and_rcp_reset_emit_radio_caps_query() {
+        let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4B00_24A0_1122, None);
+        ncp.feed_znp_bytes(
+            &AppCnfBdbStartCommissioningReq { mode: 0x04 }
+                .to_frame()
+                .encode(),
+            1_000,
+        );
+        let form_spinel = ncp.drain_spinel_tx();
+        assert!(
+            form_spinel.iter().any(|raw| {
+                decode_spinel_frame(raw).is_ok_and(|sp| {
+                    sp.header.iid == Iid::Zigbee
+                        && sp.header.tid == 0
+                        && sp.cmd == SpinelCmd::PropValueGet
+                        && sp.prop == Some(SpinelProp::RadioCaps)
+                        && sp.payload.is_empty()
+                })
+            }),
+            "FormNetwork must emit PropValueGet(RadioCaps) with TID=0"
+        );
+
+        // Unsolicited RCP reset (SPINEL_STATUS_RESET_POWER_ON = 112) must also re-query RadioCaps.
+        let mut st_buf = [0u8; 4];
+        let st_len = encode_uint21(112, &mut st_buf).unwrap();
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::LastStatus, &st_buf[..st_len]),
+            5_000,
+        )
+        .unwrap();
+        let reset_spinel = ncp.drain_spinel_tx();
+        assert!(
+            reset_spinel.iter().any(|raw| {
+                decode_spinel_frame(raw).is_ok_and(|sp| {
+                    sp.header.iid == Iid::Zigbee
+                        && sp.header.tid == 0
+                        && sp.cmd == SpinelCmd::PropValueGet
+                        && sp.prop == Some(SpinelProp::RadioCaps)
+                        && sp.payload.is_empty()
+                })
+            }),
+            "RCP reset recovery must emit PropValueGet(RadioCaps) with TID=0"
+        );
+    }
 }

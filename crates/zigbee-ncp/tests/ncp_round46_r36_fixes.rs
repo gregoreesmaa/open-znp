@@ -177,6 +177,12 @@ fn uu2_1_tc_require_key_exchange_defaults_false_and_preserves_override() {
     };
     ncp.feed_znp_bytes(&req.to_frame().encode(), 20_000);
     assert!(ncp.host().unwrap().tc_require_key_exchange());
+    assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+    let rejoin_req = zigbee_znp::commands::AppCnfSetAllowRejoinTcPolicyReq {
+        allow_rejoin: false,
+    };
+    ncp.feed_znp_bytes(&rejoin_req.to_frame().encode(), 25_000);
     assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
 }
 

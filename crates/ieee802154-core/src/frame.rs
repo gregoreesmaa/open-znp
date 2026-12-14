@@ -1180,6 +1180,9 @@ pub struct CachedEnhAckParams<'a, C, S = Option<u8>> {
     pub dst_pan_id: Option<u16>,
     pub dst_addr: Addr,
     pub csl_ie: Option<CslIe>,
+    /// Optional raw pre-encoded Header IE bytes (e.g., Thread 1.2+ Link Metrics Vendor Header IE)
+    /// appended after any `csl_ie` and before any Header Termination IE / payload.
+    pub extra_header_ie: Option<&'a [u8]>,
     pub security: Option<EnhAckCachedSecurity<'a, C>>,
     pub payload: &'a [u8],
 }
@@ -1277,6 +1280,7 @@ pub fn build_enh_ack_with_cached_cipher_opt_fcs<
         params.dst_pan_id,
         params.dst_addr,
         params.csl_ie,
+        params.extra_header_ie,
         sec_info,
         aes,
         params.payload,
@@ -1304,6 +1308,7 @@ pub fn build_enh_ack_with_backend_opt_fcs<S: Copy + Into<Option<u8>>, C: KeyedAe
         params.dst_pan_id,
         params.dst_addr,
         params.csl_ie,
+        None,
         sec_info,
         aes,
         params.payload,
@@ -1319,6 +1324,7 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
     dst_pan_id: Option<u16>,
     dst_addr: Addr,
     csl_ie: Option<CslIe>,
+    extra_header_ie: Option<&[u8]>,
     security: Option<(u64, &AuxSecurityHeader, Option<&[u8; 16]>)>,
     aes: Option<&C>,
     payload: &[u8],
@@ -1344,7 +1350,9 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
         false,
     )?;
 
-    let ie_present = csl_ie.is_some();
+    let extra_ie = extra_header_ie.filter(|b| !b.is_empty()).unwrap_or(&[]);
+    let has_header_ies = csl_ie.is_some() || !extra_ie.is_empty();
+    let ie_present = has_header_ies;
     let fcf = FrameControl {
         frame_type: FrameType::Ack,
         security_enabled: security.is_some(),
@@ -1366,12 +1374,19 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
         Addr::Extended(_) => 8,
     };
     let aux_len = security.map_or(0, |(_, aux, _)| aux.encoded_len());
-    let ie_len = if csl_ie.is_some() {
-        6 + if !payload.is_empty() { 2 } else { 0 }
+    let csl_ie_len: usize = if csl_ie.is_some() { 6 } else { 0 };
+    let term_ie_len: usize = if has_header_ies && !payload.is_empty() {
+        2
     } else {
         0
     };
-    let mhr_len: usize = 2 + seq_len + dst_pan_len + dst_addr_len + aux_len + ie_len;
+    let ie_len = csl_ie_len
+        .checked_add(extra_ie.len())
+        .and_then(|n| n.checked_add(term_ie_len))
+        .ok_or(FrameError::TooLong)?;
+    let mhr_len: usize = (2 + seq_len + dst_pan_len + dst_addr_len + aux_len)
+        .checked_add(ie_len)
+        .ok_or(FrameError::TooLong)?;
     let mic_len = security.map_or(0, |(_, aux, _)| aux.sec_level.mic_len());
     let total_len = mhr_len
         .checked_add(payload.len())
@@ -1436,10 +1451,19 @@ fn build_enh_ack_core<C: KeyedAes128Cipher>(
     if let Some(csl) = csl_ie {
         let n = encode_header_ie(HeaderIe::Csl(csl), rem)?;
         rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
-        if !payload.is_empty() {
-            let n = encode_header_ie(HeaderIe::HeaderTermination2, rem)?;
-            rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
-        }
+    }
+
+    if !extra_ie.is_empty() {
+        let Some((dst, rest)) = rem.split_at_mut_checked(extra_ie.len()) else {
+            return Err(FrameError::BufferTooSmall);
+        };
+        dst.copy_from_slice(extra_ie);
+        rem = rest;
+    }
+
+    if has_header_ies && !payload.is_empty() {
+        let n = encode_header_ie(HeaderIe::HeaderTermination2, rem)?;
+        rem = rem.get_mut(n..).ok_or(FrameError::BufferTooSmall)?;
     }
 
     if !payload.is_empty() {
@@ -2979,6 +3003,219 @@ mod tests {
         assert_eq!(parsed.prefix.seq_num, Some(0x33));
         assert_eq!(parsed.fcs, 0x0000);
         assert_eq!(parsed.mic.len(), 4);
+    }
+
+    #[test]
+    fn enh_ack_with_only_extra_header_ie_and_ccm_star_security() {
+        let key = [
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+            0xff, 0x00,
+        ];
+        let aes = Aes128::new(&key);
+        let src_ext: u64 = 0x0102_0304_0506_0708;
+        let aux = AuxSecurityHeader {
+            sec_level: SecurityLevel::EncMic32,
+            key_id: KeyIdentifier::KeyIndex(1),
+            frame_counter: Some(0x0000_0055),
+            asn_in_nonce: false,
+        };
+        // Pre-encoded Thread 1.2+ Link Metrics Vendor Header IE (9 bytes):
+        // Descriptor = 0x0007 (Header IE, Element ID 0x00 = Vendor, len = 7),
+        // Thread Group OUI = [0x9B, 0xB8, 0xEA], Sub-ID = 0x00, Link Metrics sub-TLV = [0x02, 0x01, 0x7F].
+        let vendor_ie: [u8; 9] = [0x07, 0x00, 0x9B, 0xB8, 0xEA, 0x00, 0x02, 0x01, 0x7F];
+
+        // Case 1: Empty payload (no Header Termination 2 IE needed).
+        let params_no_payload = CachedEnhAckParams {
+            seq_num: Some(0x4A),
+            frame_pending: true,
+            dst_pan_id: Some(0x1234),
+            dst_addr: Addr::Short(0xABCD),
+            csl_ie: None,
+            extra_header_ie: Some(&vendor_ie),
+            security: Some(EnhAckCachedSecurity {
+                cipher: &aes,
+                source_ext_addr: src_ext,
+                aux_security: aux,
+            }),
+            payload: &[],
+        };
+        let mut buf = [0u8; 64];
+        let len =
+            build_enh_ack_with_cached_cipher_opt_fcs(&params_no_payload, false, &mut buf).unwrap();
+
+        let parsed = parse_frame(&buf[..len]).unwrap();
+        assert_eq!(parsed.prefix.fcf.frame_type, FrameType::Ack);
+        assert_eq!(parsed.prefix.fcf.frame_version, FrameVersion::Ieee2015);
+        assert!(parsed.prefix.fcf.ie_present);
+        assert!(parsed.prefix.fcf.security_enabled);
+        assert!(parsed.prefix.fcf.frame_pending);
+        assert_eq!(parsed.prefix.seq_num, Some(0x4A));
+        assert_eq!(parsed.csl_ie, None);
+        assert!(parsed.payload.is_empty());
+        assert_eq!(parsed.mic.len(), 4);
+
+        // Verify Vendor IE sits directly after AuxSec (FCF=2 + Seq=1 + DstPAN=2 + DstAddr=2 + AuxSec=6 = 13).
+        let ie_offset = 13;
+        assert_eq!(&buf[ie_offset..ie_offset + vendor_ie.len()], &vendor_ie);
+        assert_eq!(parsed.mhr_len, ie_offset + vendor_ie.len());
+
+        let nonce = build_nonce(src_ext, 0x0000_0055, SecurityLevel::EncMic32);
+        let mut empty_payload = [];
+        ccm_star_decrypt(
+            &key,
+            &nonce,
+            &buf[..parsed.mhr_len],
+            &mut empty_payload,
+            parsed.mic,
+            SecurityLevel::EncMic32,
+        )
+        .expect("MIC must authenticate Vendor IE in AAD");
+
+        // Tampering with the Vendor IE must fail CCM* authentication.
+        let mut tampered_aad = [0u8; 64];
+        tampered_aad[..parsed.mhr_len].copy_from_slice(&buf[..parsed.mhr_len]);
+        tampered_aad[ie_offset + 8] ^= 0x01;
+        assert!(ccm_star_decrypt(
+            &key,
+            &nonce,
+            &tampered_aad[..parsed.mhr_len],
+            &mut empty_payload,
+            parsed.mic,
+            SecurityLevel::EncMic32,
+        )
+        .is_err());
+
+        // Case 2: Non-empty payload (Header Termination 2 IE [0x80, 0x3F] appended before payload).
+        let plaintext = b"ack-data";
+        let params_with_payload = CachedEnhAckParams {
+            seq_num: Some(0x4A),
+            frame_pending: true,
+            dst_pan_id: Some(0x1234),
+            dst_addr: Addr::Short(0xABCD),
+            csl_ie: None,
+            extra_header_ie: Some(&vendor_ie),
+            security: Some(EnhAckCachedSecurity {
+                cipher: &aes,
+                source_ext_addr: src_ext,
+                aux_security: aux,
+            }),
+            payload: plaintext,
+        };
+        let mut buf2 = [0u8; 64];
+        let len2 = build_enh_ack_with_cached_cipher_opt_fcs(&params_with_payload, false, &mut buf2)
+            .unwrap();
+
+        let parsed2 = parse_frame(&buf2[..len2]).unwrap();
+        assert!(parsed2.prefix.fcf.ie_present);
+        assert_eq!(parsed2.csl_ie, None);
+        assert_eq!(&buf2[ie_offset..ie_offset + vendor_ie.len()], &vendor_ie);
+        assert_eq!(
+            &buf2[ie_offset + vendor_ie.len()..ie_offset + vendor_ie.len() + 2],
+            &[0x80, 0x3F]
+        );
+        assert_eq!(parsed2.mhr_len, ie_offset + vendor_ie.len() + 2);
+        assert_eq!(parsed2.payload.len(), plaintext.len());
+
+        let mut decrypted = [0u8; 8];
+        decrypted.copy_from_slice(parsed2.payload);
+        ccm_star_decrypt(
+            &key,
+            &nonce,
+            &buf2[..parsed2.mhr_len],
+            &mut decrypted,
+            parsed2.mic,
+            SecurityLevel::EncMic32,
+        )
+        .expect("CCM* decrypt must succeed with Vendor IE + HT2");
+        assert_eq!(&decrypted, plaintext);
+
+        // Case 3: Some(&[]) behaves identically to None (ie_present = false).
+        let params_empty_ie = CachedEnhAckParams {
+            extra_header_ie: Some(&[]),
+            ..params_no_payload
+        };
+        let mut buf3 = [0u8; 64];
+        let len3 =
+            build_enh_ack_with_cached_cipher_opt_fcs(&params_empty_ie, false, &mut buf3).unwrap();
+        let parsed3 = parse_frame(&buf3[..len3]).unwrap();
+        assert!(!parsed3.prefix.fcf.ie_present);
+    }
+
+    #[test]
+    fn enh_ack_with_csl_ie_and_extra_header_ie_roundtrip() {
+        let key = [
+            0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e,
+            0x2f, 0x30,
+        ];
+        let aes = Aes128::new(&key);
+        let src_ext: u64 = 0xdead_beef_cafe_babe;
+        let aux = AuxSecurityHeader {
+            sec_level: SecurityLevel::EncMic32,
+            key_id: KeyIdentifier::KeyIndex(2),
+            frame_counter: Some(0x0000_0100),
+            asn_in_nonce: false,
+        };
+        let csl = CslIe {
+            csl_phase: 0x0246,
+            csl_period: 0x01F4,
+        };
+        let vendor_ie: [u8; 9] = [0x07, 0x00, 0x9B, 0xB8, 0xEA, 0x00, 0x01, 0x02, 0x64];
+        let plaintext = b"csl+lm";
+
+        let params = CachedEnhAckParams {
+            seq_num: Some(0x7B),
+            frame_pending: false,
+            dst_pan_id: Some(0xBEEF),
+            dst_addr: Addr::Short(0x1234),
+            csl_ie: Some(csl),
+            extra_header_ie: Some(&vendor_ie),
+            security: Some(EnhAckCachedSecurity {
+                cipher: &aes,
+                source_ext_addr: src_ext,
+                aux_security: aux,
+            }),
+            payload: plaintext,
+        };
+
+        let mut buf = [0u8; 64];
+        let len = build_enh_ack_with_cached_cipher_opt_fcs(&params, false, &mut buf).unwrap();
+
+        let parsed = parse_frame(&buf[..len]).unwrap();
+        assert_eq!(parsed.prefix.fcf.frame_type, FrameType::Ack);
+        assert_eq!(parsed.prefix.fcf.frame_version, FrameVersion::Ieee2015);
+        assert!(parsed.prefix.fcf.ie_present);
+        assert!(parsed.prefix.fcf.security_enabled);
+        assert_eq!(parsed.csl_ie, Some(csl));
+        assert_eq!(parsed.mic.len(), 4);
+
+        // Verify order: AuxSec (ends at 13) -> CSL IE (6 B) -> Vendor IE (9 B) -> HT2 (2 B) -> payload.
+        let ie_offset = 13;
+        let mut expected_csl = [0u8; 6];
+        encode_header_ie(HeaderIe::Csl(csl), &mut expected_csl).unwrap();
+        assert_eq!(&buf[ie_offset..ie_offset + 6], &expected_csl);
+        assert_eq!(
+            &buf[ie_offset + 6..ie_offset + 6 + vendor_ie.len()],
+            &vendor_ie
+        );
+        assert_eq!(
+            &buf[ie_offset + 6 + vendor_ie.len()..ie_offset + 6 + vendor_ie.len() + 2],
+            &[0x80, 0x3F]
+        );
+        assert_eq!(parsed.mhr_len, ie_offset + 6 + vendor_ie.len() + 2);
+
+        let nonce = build_nonce(src_ext, 0x0000_0100, SecurityLevel::EncMic32);
+        let mut decrypted = [0u8; 6];
+        decrypted.copy_from_slice(parsed.payload);
+        ccm_star_decrypt(
+            &key,
+            &nonce,
+            &buf[..parsed.mhr_len],
+            &mut decrypted,
+            parsed.mic,
+            SecurityLevel::EncMic32,
+        )
+        .expect("CCM* decrypt must succeed with CSL IE + Vendor IE + HT2");
+        assert_eq!(&decrypted, plaintext);
     }
 
     #[test]

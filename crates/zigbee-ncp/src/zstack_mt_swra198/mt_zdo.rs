@@ -7,6 +7,7 @@
 use alloc::vec::Vec;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
+use ieee802154_core::spinel::SpinelProp;
 use zigbee_host::{
     ApsDeliveryMode, ApsHeader, DeviceAnnce, DeviceType, RxApsMeta, ZigbeeHost, PROFILE_ZDO,
 };
@@ -17,7 +18,7 @@ use zigbee_znp::{
 
 use crate::ncp::{
     first_channel_from_mask, flush_host_spinel_into, push_znp_frame_with_into, FrameQueue,
-    PendingNonAckAfConfirm, PendingSpinelTxConfirm, ZigbeeNcp, COORD_SHORT_ADDR,
+    PendingEdScan, PendingNonAckAfConfirm, PendingSpinelTxConfirm, ZigbeeNcp, COORD_SHORT_ADDR,
     MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE, ZDO_DEVICE_ANNCE_CLUSTER,
 };
 
@@ -684,14 +685,28 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 None
                             } else {
                                 let eff_mask = scan_channels & VALID_24GHZ_MASK;
-                                let list_count = eff_mask.count_ones() as u8;
-                                let mut out = Vec::with_capacity(10 + usize::from(list_count));
-                                out.push(0x84); // ZDO_STATUS_NOT_SUPPORTED
-                                out.extend_from_slice(&eff_mask.to_le_bytes());
-                                out.extend_from_slice(&[0, 0, 0, 0]); // total_tx = 0, tx_failures = 0
-                                out.push(list_count);
-                                out.resize(10 + usize::from(list_count), 0);
-                                Some(out)
+                                if self.rcp_supports_energy_scan
+                                    && eff_mask != 0
+                                    && self.pending_ed_scan.is_none()
+                                {
+                                    self.start_spinel_ed_scan(
+                                        eff_mask,
+                                        scan_duration,
+                                        true,
+                                        seq_num,
+                                        now_us,
+                                    );
+                                    None
+                                } else {
+                                    let list_count = eff_mask.count_ones() as u8;
+                                    let mut out = Vec::with_capacity(10 + usize::from(list_count));
+                                    out.push(0x84); // ZDO_STATUS_NOT_SUPPORTED
+                                    out.extend_from_slice(&eff_mask.to_le_bytes());
+                                    out.extend_from_slice(&[0, 0, 0, 0]); // total_tx = 0, tx_failures = 0
+                                    out.push(list_count);
+                                    out.resize(10 + usize::from(list_count), 0);
+                                    Some(out)
+                                }
                             }
                         }
                         0xFE => {
@@ -783,6 +798,126 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     );
                 }
             }
+        }
+    }
+
+    /// Start an IEEE 802.15.4 Energy Detection (ED) scan over Spinel (`MacScanMask`,
+    /// `MacScanPeriod`, `MacScanState = 2`) and arm `self.pending_ed_scan`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn start_spinel_ed_scan(
+        &mut self,
+        scan_channels_mask: u32,
+        scan_duration: u8,
+        from_af_zdo: bool,
+        zdo_seq: u8,
+        now_us: u64,
+    ) {
+        let eff_mask = scan_channels_mask & 0x07FF_F800;
+        let mut channels = [0u8; 16];
+        let mut ch_len = 0usize;
+        for ch in 11u8..=26 {
+            if (eff_mask & (1u32 << ch)) != 0 {
+                channels[ch_len] = ch;
+                ch_len += 1;
+            }
+        }
+        // IEEE 802.15.4: aBaseSuperframeDuration (15.36 ms) * (2^scan_duration + 1).
+        let period_ms = ((((1u32 << scan_duration.min(5)) + 1) * 1536) / 100) as u16;
+        let per_ch_ms = u64::from(period_ms).max(500);
+        let timeout_us = per_ch_ms
+            .saturating_mul(ch_len as u64)
+            .saturating_add(500)
+            .saturating_mul(1_000);
+
+        self.push_spinel_set(SpinelProp::MacScanMask, &channels[..ch_len]);
+        self.push_spinel_set(SpinelProp::MacScanPeriod, &period_ms.to_le_bytes());
+        self.push_spinel_set(SpinelProp::MacScanState, &[2]); // SPINEL_SCAN_STATE_ENERGY
+
+        self.pending_ed_scan = Some(PendingEdScan {
+            scan_channels_mask: eff_mask,
+            ed_values: [0u8; 16],
+            received_mask: 0,
+            started_at_us: now_us,
+            timeout_us,
+            from_af_zdo,
+            zdo_seq,
+        });
+    }
+
+    /// Complete or abort an active [`PendingEdScan`] and emit the ZNP response
+    /// (`ZDO_MSG_CB_INCOMING` `0x8038` when `from_af_zdo == true`, or
+    /// `ZDO_MGMT_NWK_UPDATE_NOTIFY` `0x45B8` when `from_af_zdo == false`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn finish_pending_ed_scan(&mut self, status: u8) {
+        let Some(scan) = self.pending_ed_scan.take() else {
+            return;
+        };
+        let eff_mask = scan.scan_channels_mask & 0x07FF_F800;
+        let list_count = eff_mask.count_ones() as u8;
+        let use_real_ed = status == ZnpStatus::Success.as_u8();
+
+        if scan.from_af_zdo {
+            if !self.server.has_zdo_callback(0x8038) {
+                return;
+            }
+            let mut data = Vec::with_capacity(10 + usize::from(list_count));
+            data.push(status);
+            data.extend_from_slice(&eff_mask.to_le_bytes());
+            data.extend_from_slice(&[0, 0, 0, 0]); // total_tx = 0, tx_failures = 0
+            data.push(list_count);
+            for ch in 11u8..=26 {
+                if (eff_mask & (1u32 << ch)) != 0 {
+                    let val = if use_real_ed {
+                        scan.ed_values[usize::from(ch - 11)]
+                    } else {
+                        0
+                    };
+                    data.push(val);
+                }
+            }
+            let cb = ZdoMsgCbIncomingRef {
+                src_addr: COORD_SHORT_ADDR,
+                was_broadcast: 0,
+                cluster_id: 0x8038,
+                security_use: 0,
+                seq_num: scan.zdo_seq,
+                mac_dst_addr: COORD_SHORT_ADDR,
+                data: &data,
+            };
+            let payload_len = cb.payload_len();
+            if payload_len <= MAX_PAYLOAD_LEN {
+                self.push_znp_frame_with(
+                    MtCmdType::Areq,
+                    MtSubsys::Zdo,
+                    zdo_cmd::MSG_CB_INCOMING,
+                    payload_len,
+                    |buf| cb.encode_payload_into(buf).ok(),
+                );
+            }
+        } else {
+            let mut payload = Vec::with_capacity(12 + usize::from(list_count));
+            payload.extend_from_slice(&COORD_SHORT_ADDR.to_le_bytes());
+            payload.push(status);
+            payload.extend_from_slice(&eff_mask.to_le_bytes());
+            payload.extend_from_slice(&[0, 0, 0, 0]);
+            payload.push(list_count);
+            for ch in 11u8..=26 {
+                if (eff_mask & (1u32 << ch)) != 0 {
+                    let val = if use_real_ed {
+                        scan.ed_values[usize::from(ch - 11)]
+                    } else {
+                        0
+                    };
+                    payload.push(val);
+                }
+            }
+            self.push_znp_frame_ref(MtFrameRef::areq(
+                MtSubsys::Zdo,
+                zdo_cmd::MGMT_NWK_UPDATE_NOTIFY,
+                &payload,
+            ));
         }
     }
 }

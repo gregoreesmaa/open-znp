@@ -304,35 +304,54 @@ fn r2_s12_2_state_ttl_zero_and_ack_request_bypasses_group_coalescing() {
 fn r2_s12_4_oversized_unicast_rejected_in_mt_af_and_aborted_in_host() {
     let mut ncp = new_formed_ncp();
 
-    // 1. Direct unicast: max_unicast_payload_len is 82 B (127 - 11 MAC - 8 NWK - 14 AuxSec - 4 MIC - 8 APS).
-    //    With 4 source-route relays, overhead increases by 2 + 4*2 = 10 B -> max = 72 B.
-    let req_too_big = AfDataRequestSrcRtg {
+    // 1a. Non-ACK source-routed unicast cannot use APS fragmentation (max = 72 B with 4 relays).
+    let req_non_ack_too_big = AfDataRequestSrcRtg {
         dst_addr: 0x5001,
         dst_endpoint: 1,
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 7,
-        options: 0x30,
+        options: 0x00,
         radius: 30,
         relay_list: vec![0x1111, 0x1112, 0x1113, 0x1114],
         data: vec![0xAA; 73],
     };
-    ncp.feed_znp_bytes(&req_too_big.to_frame().encode(), 100_000);
+    ncp.feed_znp_bytes(&req_non_ack_too_big.to_frame().encode(), 100_000);
     let confirms = collect_af_confirms(&decode_znp(&ncp.drain_znp_tx()));
     assert_eq!(
         confirms,
         vec![(ZnpStatus::InvalidParam.as_u8(), 1, 7)],
-        "oversized source-routed unicast must return InvalidParam immediately"
+        "oversized non-ACK source-routed unicast must return InvalidParam immediately"
     );
     assert!(ncp.drain_spinel_tx().is_empty());
 
-    // 2. Host-level defense-in-depth: if an in-flight unicast becomes oversized after a longer
-    //    source route is later seeded, `ZigbeeHost::tick` aborts it immediately and reports
+    // 1b. ACK unicast exceeding fragmented MTU cap (230 B) must also return InvalidParam immediately.
+    let req_ack_over_frag_cap = AfDataRequestSrcRtg {
+        dst_addr: 0x5001,
+        dst_endpoint: 1,
+        src_endpoint: 1,
+        cluster_id: CLUSTER_ON_OFF,
+        trans_id: 8,
+        options: 0x30,
+        radius: 30,
+        relay_list: vec![0x1111, 0x1112, 0x1113, 0x1114],
+        data: vec![0xAA; 231],
+    };
+    ncp.feed_znp_bytes(&req_ack_over_frag_cap.to_frame().encode(), 110_000);
+    let confirms = collect_af_confirms(&decode_znp(&ncp.drain_znp_tx()));
+    assert_eq!(
+        confirms,
+        vec![(ZnpStatus::InvalidParam.as_u8(), 1, 8)],
+        "ACK unicast exceeding fragmented MTU cap must return InvalidParam immediately"
+    );
+    assert!(ncp.drain_spinel_tx().is_empty());
+
+    // 2. Host-level defense-in-depth: if an in-flight unicast exceeds the fragmented MTU cap
+    //    (231 B > 230 B), `ZigbeeHost::tick` aborts it immediately and reports
     //    `(dst_addr, aps_counter)` in `drain_aps_tx_failures()` without 4.5 s retry.
     let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, TEST_NWK_KEY, 15);
     cfg.compact_unicast_nonce = false;
     let mut host = ZigbeeHost::new(cfg);
-    // 80 B fits direct (<= 82 B) but overflows with 4 relays (> 72 B).
     let cnt = host
         .enqueue_unicast_with_options(
             0x5002,
@@ -342,7 +361,7 @@ fn r2_s12_4_oversized_unicast_rejected_in_mt_af_and_aborted_in_host() {
             PROFILE_HA,
             true,
             30,
-            vec![0xBB; 80],
+            vec![0xBB; 231],
         )
         .unwrap();
     host.seed_source_route(0x5002, &[0x1111, 0x1112, 0x1113, 0x1114], 10_000);

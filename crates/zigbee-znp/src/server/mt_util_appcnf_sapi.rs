@@ -87,6 +87,26 @@ impl<N: NvStore> ZnpServer<N> {
                 };
                 emit_status_srsp(MtSubsys::Util, util_cmd::LED_CONTROL, status, on_response);
             }
+            util_cmd::ASSOC_COUNT => {
+                let count = match UtilAssocCountReq::decode(frame.payload) {
+                    Ok(req) => self
+                        .assoc_devices
+                        .iter()
+                        .filter(|&&short_addr| {
+                            let rel = self.assoc_relation_get(short_addr).unwrap_or(0x02);
+                            rel >= req.start_relation && rel <= req.end_relation
+                        })
+                        .count()
+                        .min(u16::MAX as usize) as u16,
+                    Err(_) => 0,
+                };
+                let bytes = count.to_le_bytes();
+                on_response(MtFrameRef::srsp(
+                    MtSubsys::Util,
+                    util_cmd::ASSOC_COUNT,
+                    &bytes,
+                ));
+            }
             util_cmd::ASSOC_FIND_DEVICE => {
                 let rsp = UtilAssocFindDeviceReq::decode(frame.payload)
                     .ok()
@@ -441,6 +461,18 @@ impl<N: NvStore> ZnpServer<N> {
                     }
                 }
             }
+            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY => {
+                let status = match AppCnfSetAllowRejoinTcPolicyReq::decode(frame.payload) {
+                    Ok(_) => ZnpStatus::Success.as_u8(),
+                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
+                };
+                emit_status_srsp(
+                    MtSubsys::AppCnf,
+                    app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+                    status,
+                    on_response,
+                );
+            }
             app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE => {
                 match AppCnfBdbSetTcRequireKeyExchangeReq::decode(frame.payload) {
                     Ok(req) => {
@@ -583,4 +615,137 @@ fn zigbee_install_code_crc16(data: &[u8]) -> u16 {
         }
     }
     !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::MtFrame;
+    use alloc::vec;
+
+    #[test]
+    fn util_assoc_count_filters_by_relation_range() {
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0xBB; 8]);
+
+        // Empty table -> 0
+        let out = server.handle_frame(
+            &UtilAssocCountReq {
+                start_relation: 0x00,
+                end_relation: 0x06,
+            }
+            .to_frame(),
+        );
+        assert_eq!(out.responses[0].cmd1, util_cmd::ASSOC_COUNT);
+        assert_eq!(
+            UtilAssocCountRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .count,
+            0
+        );
+
+        // Add devices with relations: CHILD_RFD (1), CHILD_RFD_RX_IDLE (2), CHILD_FFD_RX_IDLE (4), NEIGHBOR (5)
+        for (short, ext_lo, rel) in [
+            (0x1001u16, 1u8, 0x01u8),
+            (0x1002u16, 2u8, 0x02u8),
+            (0x1003u16, 3u8, 0x02u8),
+            (0x1004u16, 4u8, 0x04u8),
+            (0x1005u16, 5u8, 0x05u8),
+        ] {
+            let mut p = vec![];
+            p.extend_from_slice(&short.to_le_bytes());
+            p.extend_from_slice(&[ext_lo, 0, 0, 0, 0, 0, 0, 0x01]);
+            p.push(rel);
+            let out = server.handle_frame(&MtFrame::sreq(MtSubsys::Util, util_cmd::ASSOC_ADD, p));
+            assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        }
+
+        // All children (1..=4) -> 4
+        let out = server.handle_frame(
+            &UtilAssocCountReq {
+                start_relation: 0x01,
+                end_relation: 0x04,
+            }
+            .to_frame(),
+        );
+        assert_eq!(
+            UtilAssocCountRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .count,
+            4
+        );
+
+        // Exact CHILD_RFD_RX_IDLE (2..=2) -> 2
+        let out = server.handle_frame(
+            &UtilAssocCountReq {
+                start_relation: 0x02,
+                end_relation: 0x02,
+            }
+            .to_frame(),
+        );
+        assert_eq!(
+            UtilAssocCountRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .count,
+            2
+        );
+
+        // Inverted range (4..=1) -> 0
+        let out = server.handle_frame(
+            &UtilAssocCountReq {
+                start_relation: 0x04,
+                end_relation: 0x01,
+            }
+            .to_frame(),
+        );
+        assert_eq!(
+            UtilAssocCountRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .count,
+            0
+        );
+
+        // Truncated payload -> 0
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::Util,
+            util_cmd::ASSOC_COUNT,
+            vec![1],
+        ));
+        assert_eq!(
+            UtilAssocCountRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .count,
+            0
+        );
+    }
+
+    #[test]
+    fn app_cnf_set_allowrejoin_tc_policy_wire_and_validation() {
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0xCC; 8]);
+        let out =
+            server.handle_frame(&AppCnfSetAllowRejoinTcPolicyReq { allow_rejoin: true }.to_frame());
+        assert_eq!(
+            out.responses[0].cmd1,
+            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY
+        );
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        let out = server.handle_frame(
+            &AppCnfSetAllowRejoinTcPolicyReq {
+                allow_rejoin: false,
+            }
+            .to_frame(),
+        );
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        // Truncated payload -> InvalidParam
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::AppCnf,
+            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+            vec![],
+        ));
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
+    }
 }

@@ -308,6 +308,7 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
             Some(SpinelProp::PhyTxPower),
             Some(SpinelProp::PhyEnabled),
             Some(SpinelProp::MacRawStreamEnabled),
+            Some(SpinelProp::RadioCaps),
         ]
     );
     assert_eq!(decode_spinel_frame(&recovery[6]).unwrap().payload, &[8]);

@@ -13,9 +13,9 @@ use zeroize::Zeroizing;
 
 use crate::aps_zcl::{
     build_aps_ack_into, build_aps_frag_ack_into, scan_zcl_read_attr_rsp_on_off_body,
-    scan_zcl_report_on_off_body, ApsDeliveryMode, ApsFrameType, ApsHeader, ApsZclError, OnOffCmd,
-    ZclFrameType, ZclHeader, APS_CMD_VERIFY_KEY, CLUSTER_ON_OFF, PROFILE_HA, PROFILE_ZDO,
-    ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES, ZDO_DEVICE_ANNCE,
+    scan_zcl_report_on_off_body, ApsDeliveryMode, ApsExtendedHeader, ApsFrameType, ApsHeader,
+    ApsZclError, OnOffCmd, ZclFrameType, ZclHeader, APS_CMD_VERIFY_KEY, CLUSTER_ON_OFF, PROFILE_HA,
+    PROFILE_ZDO, ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES, ZDO_DEVICE_ANNCE,
 };
 #[cfg(feature = "zcl-attr-parse")]
 use crate::aps_zcl::{
@@ -32,6 +32,15 @@ use crate::nwk::{
     NwkFrameControl, NwkHeader, ZigbeeKeyType, NWK_BROADCAST_RX_ON_IDLE,
 };
 use crate::storm_shaper::CoalescedZclCmd;
+
+/// Sentinel `originator_ieee` tagging an outbound APS TX fragmentation session stored inside
+/// `ZigbeeHost::aps_frag_slots` (`0xFFFF_FFFF_FFFF_FFFF` is an invalid IEEE 802.15.4 extended
+/// address and can never collide with any RX reassembly slot).
+pub(in crate::host) const APS_FRAG_TX_MARKER: u64 = u64::MAX;
+
+/// Maximum concurrent outbound APS TX fragmentation sessions (reserving at least half of
+/// `APS_FRAG_MAX_SLOTS` for RX reassembly).
+const APS_FRAG_TX_MAX_SLOTS: usize = 2;
 
 impl ZigbeeHost {
     /// Process a decrypted NWK Data payload as an APS frame (`05-3474-23` §2.2.8).
@@ -84,14 +93,24 @@ impl ZigbeeHost {
             let matched = if !aps.ack_format {
                 match (aps.cluster_id, aps.src_endpoint, aps.dst_endpoint) {
                     (Some(cluster_id), Some(src_ep), Some(dst_ep)) => {
-                        self.shaper.on_aps_data_ack_at(
-                            src_addr,
-                            aps.aps_counter,
-                            cluster_id,
-                            src_ep,
-                            dst_ep,
-                            now_us,
-                        )
+                        if let Some(frag_matched) = self.handle_aps_frag_tx_ack(
+                            src_addr, &aps, cluster_id, src_ep, dst_ep, now_us,
+                        ) {
+                            frag_matched
+                        } else if aps.extended_header {
+                            // Orphaned fragmented APS ACK with no active TX fragmentation session
+                            // must never fall through and falsely complete an unfragmented TX.
+                            false
+                        } else {
+                            self.shaper.on_aps_data_ack_at(
+                                src_addr,
+                                aps.aps_counter,
+                                cluster_id,
+                                src_ep,
+                                dst_ep,
+                                now_us,
+                            )
+                        }
                     }
                     _ => false,
                 }
@@ -582,6 +601,7 @@ impl ZigbeeHost {
                             if let Some(slots) = self.aps_frag_slots.as_deref() {
                                 for slot in slots.iter() {
                                     if slot.in_use
+                                        && slot.originator_ieee != APS_FRAG_TX_MARKER
                                         && now_us.saturating_sub(slot.last_rx_us) < APS_FRAG_TTL_US
                                         && slot.src_addr == src_addr
                                         && slot.aps_counter == aps.aps_counter
@@ -1254,6 +1274,7 @@ impl ZigbeeHost {
             // before allocating or overwriting.
             if let Some(existing_idx) = slots.iter().position(|s| {
                 s.in_use
+                    && s.originator_ieee != APS_FRAG_TX_MARKER
                     && s.src_addr == src_addr
                     && s.aps_counter == aps.aps_counter
                     && s.security == aps.security
@@ -1284,7 +1305,9 @@ impl ZigbeeHost {
                     let candidate = slots
                         .iter()
                         .enumerate()
-                        .filter(|(_, s)| aps.security || !s.security)
+                        .filter(|(_, s)| {
+                            s.originator_ieee != APS_FRAG_TX_MARKER && (aps.security || !s.security)
+                        })
                         .min_by_key(|(_, s)| s.last_rx_us)
                         .map(|(i, _)| i);
                     match candidate {
@@ -1342,6 +1365,7 @@ impl ZigbeeHost {
         };
         let Some(slot_idx) = slots.iter().position(|s| {
             s.in_use
+                && s.originator_ieee != APS_FRAG_TX_MARKER
                 && s.src_addr == src_addr
                 && s.aps_counter == aps.aps_counter
                 && s.security == aps.security
@@ -1554,6 +1578,190 @@ impl ZigbeeHost {
         MAX_PSDU_LEN.saturating_sub(overhead)
     }
 
+    /// Maximum APS unicast payload length (in bytes) supported with outbound APS fragmentation
+    /// (`05-3474-23` §2.2.8.4.5, `apscWindowSize = 1`) for `dst_addr` using an explicit
+    /// candidate source-route relay slice (without mutating [`SourceRouteCache`]).
+    ///
+    /// Each fragment reserves 2 bytes for the APS Extended Header (`ext_fcf + block_field`),
+    /// and the total payload is bounded by both [`APS_FRAG_MAX_PAYLOAD`] (230 B) and
+    /// `APS_FRAG_MAX_BLOCKS * (max_single - 2)`.
+    pub fn max_fragmented_unicast_payload_len_for_relays(
+        &self,
+        dst_addr: u16,
+        sr_relays: Option<&[u16]>,
+    ) -> usize {
+        let max_single = self.max_unicast_payload_len_for_relays(dst_addr, sr_relays);
+        let block_size = max_single.saturating_sub(2);
+        if block_size == 0 {
+            return 0;
+        }
+        APS_FRAG_MAX_PAYLOAD.min(block_size.saturating_mul(usize::from(APS_FRAG_MAX_BLOCKS)))
+    }
+
+    /// Variant of [`Self::max_fragmented_unicast_payload_len_for_relays`] using the currently
+    /// cached source route (or direct hop when `skip_routing` is `true`).
+    pub fn max_fragmented_unicast_payload_len_with_options(
+        &self,
+        dst_addr: u16,
+        skip_routing: bool,
+    ) -> usize {
+        let sr_relays = if skip_routing || self.should_skip_source_route(dst_addr) {
+            None
+        } else {
+            self.source_routes.get_relays(dst_addr)
+        };
+        self.max_fragmented_unicast_payload_len_for_relays(dst_addr, sr_relays)
+    }
+
+    /// Prune any outbound TX fragmentation slots whose underlying `StormShaper` in-flight
+    /// transaction has already completed, failed, or been superseded.
+    fn prune_stale_tx_frag_slots(&mut self) {
+        let Some(slots) = self.aps_frag_slots.as_deref_mut() else {
+            return;
+        };
+        for slot in slots.iter_mut() {
+            if slot.in_use
+                && slot.originator_ieee == APS_FRAG_TX_MARKER
+                && self
+                    .shaper
+                    .get_in_flight(slot.src_addr, slot.aps_counter)
+                    .is_none()
+            {
+                slot.clear();
+            }
+        }
+    }
+
+    /// Handle an incoming APS ACK against any active outbound APS TX fragmentation session
+    /// (`05-3474-23` §2.2.8.4.5.3, stop-and-wait `apscWindowSize = 1`).
+    ///
+    /// Returns:
+    /// - `None` if no active TX fragmentation session matches `(src_addr, aps.aps_counter, ...)`.
+    /// - `Some(false)` if a TX fragmentation session matched and either the ACK did not
+    ///   acknowledge the current block, or an intermediate block was acknowledged and the next
+    ///   block was enqueued for immediate transmission.
+    /// - `Some(true)` if the final block was acknowledged and the in-flight transaction completed.
+    #[cold]
+    #[inline(never)]
+    fn handle_aps_frag_tx_ack(
+        &mut self,
+        src_addr: u16,
+        aps: &ApsHeader,
+        cluster_id: u16,
+        src_ep: u8,
+        dst_ep: u8,
+        now_us: u64,
+    ) -> Option<bool> {
+        let slot_idx = {
+            let slots = self.aps_frag_slots.as_deref()?;
+            slots.iter().position(|s| {
+                s.in_use
+                    && s.originator_ieee == APS_FRAG_TX_MARKER
+                    && s.src_addr == src_addr
+                    && s.aps_counter == aps.aps_counter
+                    && s.cluster_id == Some(cluster_id)
+                    && s.dst_endpoint == Some(src_ep)
+                    && s.src_endpoint == Some(dst_ep)
+            })?
+        };
+        if self
+            .shaper
+            .get_in_flight(src_addr, aps.aps_counter)
+            .is_none()
+        {
+            if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+                slots[slot_idx].clear();
+            }
+            return None;
+        }
+        // Fragmented APS Data MUST be acknowledged with an extended-header fragmented APS ACK.
+        if !aps.extended_header {
+            return Some(false);
+        }
+        let Some(eh) = aps.ext_hdr else {
+            return Some(false);
+        };
+        if eh.fragmentation != 0x01 && eh.fragmentation != 0x02 {
+            return Some(false);
+        }
+        let (Some(ack_blk), Some(ack_bf)) = (eh.block_number, eh.ack_bitfield) else {
+            return Some(false);
+        };
+        let (cur_block, total_blocks) = {
+            let slots = self.aps_frag_slots.as_deref()?;
+            let s = &slots[slot_idx];
+            (s.next_expected_block, s.total_blocks)
+        };
+        // Accept either exact single-block ACK (`ack_blk == cur_block && (ack_bf & 1) != 0`)
+        // or a window ACK whose bitfield covers `cur_block`.
+        let acked_current = ack_blk <= cur_block
+            && (cur_block - ack_blk) < 8
+            && (ack_bf & (1u8 << (cur_block - ack_blk))) != 0;
+        if !acked_current {
+            return Some(false);
+        }
+
+        let next_block = cur_block.saturating_add(1);
+        if next_block >= total_blocks {
+            if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+                slots[slot_idx].clear();
+            }
+            let completed = self.shaper.on_aps_data_ack_at(
+                src_addr,
+                aps.aps_counter,
+                cluster_id,
+                src_ep,
+                dst_ep,
+                now_us,
+            );
+            return Some(completed);
+        }
+
+        // Intermediate block ACKed: advance window, reset retry budget/timer, and transmit next block.
+        if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+            let s = &mut slots[slot_idx];
+            s.next_expected_block = next_block;
+            s.last_rx_us = now_us;
+        }
+        let retries = self
+            .shaper
+            .get_in_flight(src_addr, aps.aps_counter)
+            .map_or(0, |tx| tx.retries);
+        for _ in 0..retries.max(1) {
+            self.shaper
+                .defer_in_flight_retry(src_addr, aps.aps_counter, now_us);
+        }
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        match self.build_in_flight_unicast_spinel_into(src_addr, aps.aps_counter, &mut spinel_buf) {
+            Ok(len) => {
+                if self.is_sleepy_reply_target(src_addr, now_us) && len > 3 {
+                    if let Some(dst_ieee) = self.short_to_ieee.get(&src_addr).copied() {
+                        let was_empty = self.indirect_tx_len(dst_ieee) == 0;
+                        if self.enqueue_indirect_tx_inner(
+                            dst_ieee,
+                            spinel_buf[3..len].to_vec(),
+                            now_us,
+                            Some(aps.aps_counter),
+                        ) && was_empty
+                        {
+                            self.push_src_match_insert_immediate(dst_ieee);
+                        }
+                        return Some(false);
+                    }
+                }
+                self.push_immediate_tx_slice(&spinel_buf[..len]);
+            }
+            Err(_) => {
+                if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+                    slots[slot_idx].clear();
+                }
+                self.shaper.abort_in_flight(src_addr, aps.aps_counter);
+                self.record_aps_tx_failure(src_addr, aps.aps_counter);
+            }
+        }
+        Some(false)
+    }
+
     #[inline(never)]
     pub(in crate::host) fn build_in_flight_unicast_spinel_into(
         &mut self,
@@ -1575,11 +1783,6 @@ impl ZigbeeHost {
             let Some(tx) = self.shaper.get_in_flight(dst_addr, aps_counter) else {
                 return Err(HostError::Frame(FrameError::TooShort));
             };
-            let len = tx.payload.len();
-            if len > MAX_PSDU_LEN {
-                return Err(HostError::Frame(FrameError::BufferTooSmall));
-            }
-            payload_buf[..len].copy_from_slice(&tx.payload);
             (
                 tx.dst_ep,
                 tx.src_ep,
@@ -1588,9 +1791,132 @@ impl ZigbeeHost {
                 tx.ack_request,
                 tx.skip_routing,
                 tx.radius,
-                len,
+                tx.payload.len(),
             )
         };
+
+        let max_single = self.max_unicast_payload_len_with_options(dst_addr, skip_routing);
+        let now_us = self.last_tick_us;
+        let existing_session = self.aps_frag_slots.as_deref_mut().and_then(|slots| {
+            slots
+                .iter_mut()
+                .find(|s| {
+                    s.in_use
+                        && s.originator_ieee == APS_FRAG_TX_MARKER
+                        && s.src_addr == dst_addr
+                        && s.aps_counter == aps_counter
+                })
+                .map(|s| {
+                    s.last_rx_us = now_us;
+                    (s.next_expected_block, s.total_blocks, s.len)
+                })
+        });
+
+        if existing_session.is_none() && payload_len <= max_single {
+            if payload_len > MAX_PSDU_LEN {
+                return Err(HostError::Frame(FrameError::BufferTooSmall));
+            }
+            {
+                let Some(tx) = self.shaper.get_in_flight(dst_addr, aps_counter) else {
+                    return Err(HostError::Frame(FrameError::TooShort));
+                };
+                payload_buf[..payload_len].copy_from_slice(&tx.payload);
+            }
+            return self.build_unicast_parts_spinel_into(
+                dst_addr,
+                dst_ep,
+                src_ep,
+                cluster_id,
+                profile_id,
+                aps_counter,
+                ack_request,
+                skip_routing,
+                radius,
+                None,
+                &payload_buf[..payload_len],
+                out,
+            );
+        }
+
+        // Outbound APS fragmentation (`05-3474-23` §2.2.8.4.5, stop-and-wait `apscWindowSize = 1`).
+        if !ack_request
+            || dst_addr == COORDINATOR_SHORT_ADDR
+            || dst_addr >= 0xFFF8
+            || payload_len > APS_FRAG_MAX_PAYLOAD
+        {
+            return Err(HostError::Frame(FrameError::BufferTooSmall));
+        }
+        self.prune_stale_tx_frag_slots();
+
+        let (current_block, total_blocks, block_size) = match existing_session {
+            Some(sess) => sess,
+            None => {
+                let block_size = max_single.saturating_sub(2);
+                if block_size == 0 {
+                    return Err(HostError::Frame(FrameError::BufferTooSmall));
+                }
+                let total_blocks_usize = payload_len.div_ceil(block_size);
+                if total_blocks_usize < 2 || total_blocks_usize > usize::from(APS_FRAG_MAX_BLOCKS) {
+                    return Err(HostError::Frame(FrameError::BufferTooSmall));
+                }
+                let total_blocks = total_blocks_usize as u8;
+                let slots = self
+                    .aps_frag_slots
+                    .get_or_insert_with(Self::new_boxed_aps_frag_slots);
+                let active_tx_count = slots
+                    .iter()
+                    .filter(|s| s.in_use && s.originator_ieee == APS_FRAG_TX_MARKER)
+                    .count();
+                if active_tx_count >= APS_FRAG_TX_MAX_SLOTS {
+                    return Err(HostError::Frame(FrameError::BufferTooSmall));
+                }
+                let Some(slot) = slots.iter_mut().find(|s| !s.in_use) else {
+                    return Err(HostError::Frame(FrameError::BufferTooSmall));
+                };
+                slot.in_use = true;
+                slot.src_addr = dst_addr;
+                slot.aps_counter = aps_counter;
+                slot.security = false;
+                slot.originator_ieee = APS_FRAG_TX_MARKER;
+                slot.dst_endpoint = Some(dst_ep);
+                slot.src_endpoint = Some(src_ep);
+                slot.cluster_id = Some(cluster_id);
+                slot.profile_id = Some(profile_id);
+                slot.total_blocks = total_blocks;
+                slot.next_expected_block = 0;
+                slot.len = block_size;
+                slot.last_rx_us = now_us;
+                (0u8, total_blocks, block_size)
+            }
+        };
+
+        let start = usize::from(current_block).saturating_mul(block_size);
+        let end = start.saturating_add(block_size).min(payload_len);
+        let chunk_len = end.saturating_sub(start);
+        if chunk_len == 0 || chunk_len > MAX_PSDU_LEN {
+            return Err(HostError::Frame(FrameError::BufferTooSmall));
+        }
+        {
+            let Some(tx) = self.shaper.get_in_flight(dst_addr, aps_counter) else {
+                return Err(HostError::Frame(FrameError::TooShort));
+            };
+            payload_buf[..chunk_len].copy_from_slice(&tx.payload[start..end]);
+        }
+
+        let ext_hdr = if current_block == 0 {
+            ApsExtendedHeader {
+                fragmentation: 0x01,
+                block_number: Some(total_blocks),
+                ack_bitfield: None,
+            }
+        } else {
+            ApsExtendedHeader {
+                fragmentation: 0x02,
+                block_number: Some(current_block),
+                ack_bitfield: None,
+            }
+        };
+
         self.build_unicast_parts_spinel_into(
             dst_addr,
             dst_ep,
@@ -1598,10 +1924,11 @@ impl ZigbeeHost {
             cluster_id,
             profile_id,
             aps_counter,
-            ack_request,
+            true,
             skip_routing,
             radius,
-            &payload_buf[..payload_len],
+            Some(ext_hdr),
+            &payload_buf[..chunk_len],
             out,
         )
     }
@@ -1622,6 +1949,7 @@ impl ZigbeeHost {
             tx.ack_request,
             tx.skip_routing,
             tx.radius,
+            None,
             tx.payload.as_slice(),
             out,
         )
@@ -1640,13 +1968,18 @@ impl ZigbeeHost {
         ack_request: bool,
         skip_routing: bool,
         radius: u8,
+        ext_hdr: Option<ApsExtendedHeader>,
         payload: &[u8],
         out: &mut [u8],
     ) -> Result<usize, HostError> {
         let mut aps_hdr =
             ApsHeader::unicast_ha(dst_ep, src_ep, cluster_id, aps_counter, ack_request);
         aps_hdr.profile_id = Some(profile_id);
-        let mut aps_hdr_buf = [0u8; 9];
+        if let Some(eh) = ext_hdr {
+            aps_hdr.extended_header = true;
+            aps_hdr.ext_hdr = Some(eh);
+        }
+        let mut aps_hdr_buf = [0u8; 12];
         let aps_len = aps_hdr.try_encode_into(&mut aps_hdr_buf)?;
 
         let nwk_seq = self.nwk_seq;

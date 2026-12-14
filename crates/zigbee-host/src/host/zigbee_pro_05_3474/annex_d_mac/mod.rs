@@ -112,7 +112,7 @@ impl ZigbeeHost {
             let beacon = ZigbeeBeaconPayload::for_coordinator(
                 self.config.extended_pan_id,
                 self.config.nwk_update_id,
-                self.config.max_end_device_children,
+                self.effective_max_end_device_children(),
                 self.current_end_device_children,
             );
             let beacon_spinel = self.build_beacon_spinel(&beacon, now_us)?;
@@ -246,7 +246,7 @@ impl ZigbeeHost {
                     if (!is_ffd
                         && !already_end_device_child
                         && self.end_device_children.len()
-                            >= usize::from(self.config.max_end_device_children))
+                            >= usize::from(self.effective_max_end_device_children()))
                         || !has_indirect_slot
                         || !self.has_pending_join_capacity_for_parent(
                             device_ieee,

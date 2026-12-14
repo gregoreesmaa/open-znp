@@ -210,6 +210,33 @@ impl<N: NvStore> ZnpServer<N> {
                     on_response,
                 );
             }
+            zdo_cmd::EXT_REMOVE_ALL_GROUPS => {
+                let status = match ZdoExtRemoveAllGroupsReq::decode(frame.payload) {
+                    Ok(req) => {
+                        self.groups.retain(|(ep, _, _)| *ep != req.endpoint);
+                        ZnpStatus::Success.as_u8()
+                    }
+                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
+                };
+                emit_status_srsp(
+                    MtSubsys::Zdo,
+                    zdo_cmd::EXT_REMOVE_ALL_GROUPS,
+                    status,
+                    on_response,
+                );
+            }
+            zdo_cmd::EXT_FIND_ALL_GROUPS_ENDPOINT => {
+                self.handle_zdo_ext_find_all_groups_endpoint(frame.payload, on_response);
+            }
+            zdo_cmd::EXT_COUNT_ALL_GROUPS => {
+                let count = self.groups.len().min(u8::MAX as usize) as u8;
+                let buf = [count];
+                on_response(MtFrameRef::srsp(
+                    MtSubsys::Zdo,
+                    zdo_cmd::EXT_COUNT_ALL_GROUPS,
+                    &buf,
+                ));
+            }
             zdo_cmd::EXT_NWK_INFO => {
                 let _ = self.reconcile_nwk_cfg();
                 let payload = ZdoExtNwkInfoRsp {
@@ -297,6 +324,33 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_zdo_ext_find_all_groups_endpoint(
+        &self,
+        payload: &[u8],
+        on_response: &mut dyn FnMut(MtFrameRef<'_>),
+    ) {
+        let max_groups = (MAX_PAYLOAD_LEN - 1) / 2;
+        let mut buf = [0u8; MAX_PAYLOAD_LEN];
+        let mut count = 0usize;
+        if let Ok(req) = ZdoExtFindAllGroupsEndpointReq::decode(payload) {
+            for &(ep, gid, _) in &self.groups {
+                if ep == req.endpoint && count < max_groups {
+                    let off = 1 + count * 2;
+                    buf[off..off + 2].copy_from_slice(&gid.to_le_bytes());
+                    count += 1;
+                }
+            }
+        }
+        buf[0] = count as u8;
+        on_response(MtFrameRef::srsp(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_FIND_ALL_GROUPS_ENDPOINT,
+            &buf[..1 + count * 2],
+        ));
     }
 
     #[cold]
@@ -565,4 +619,123 @@ fn emit_zdo_not_found(
         rsp_cmd1,
         &p[..len.min(p.len())],
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::MtFrame;
+    use alloc::vec;
+
+    #[test]
+    fn zdo_ext_groups_find_all_count_all_and_remove_all() {
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0xAA; 8]);
+
+        // Initial count = 0
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_COUNT_ALL_GROUPS,
+            vec![],
+        ));
+        assert_eq!(
+            ZdoExtCountAllGroupsRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .group_count,
+            0
+        );
+
+        // Add groups across endpoints 1 and 2
+        for (ep, gid, name) in [
+            (1u8, 0x0001u16, b"g1".as_slice()),
+            (1u8, 0x0005u16, b"g5".as_slice()),
+            (2u8, 0x0010u16, b"g10".as_slice()),
+        ] {
+            let out = server.handle_frame(
+                &ZdoExtAddGroupReq {
+                    endpoint: ep,
+                    group_id: gid,
+                    group_name: name.to_vec(),
+                }
+                .to_frame(),
+            );
+            assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        }
+
+        // Count all groups -> 3
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_COUNT_ALL_GROUPS,
+            vec![],
+        ));
+        assert_eq!(out.responses[0].cmd1, zdo_cmd::EXT_COUNT_ALL_GROUPS);
+        assert_eq!(
+            ZdoExtCountAllGroupsRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .group_count,
+            3
+        );
+
+        // Find all groups on endpoint 1 -> [0x0001, 0x0005]
+        let out = server.handle_frame(
+            &ZdoExtFindAllGroupsEndpointReq {
+                endpoint: 1,
+                groups: 0,
+            }
+            .to_frame(),
+        );
+        assert_eq!(out.responses[0].cmd1, zdo_cmd::EXT_FIND_ALL_GROUPS_ENDPOINT);
+        let found_ep1 = ZdoExtFindAllGroupsEndpointRsp::decode(&out.responses[0].payload).unwrap();
+        assert_eq!(found_ep1.groups, vec![0x0001, 0x0005]);
+
+        // Also accept 1-byte minimal payload for EXT_FIND_ALL_GROUPS_ENDPOINT
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_FIND_ALL_GROUPS_ENDPOINT,
+            vec![2],
+        ));
+        let found_ep2 = ZdoExtFindAllGroupsEndpointRsp::decode(&out.responses[0].payload).unwrap();
+        assert_eq!(found_ep2.groups, vec![0x0010]);
+
+        // Remove all groups on endpoint 1 (endpoint 2 remains)
+        let out = server.handle_frame(&ZdoExtRemoveAllGroupsReq { endpoint: 1 }.to_frame());
+        assert_eq!(out.responses[0].cmd1, zdo_cmd::EXT_REMOVE_ALL_GROUPS);
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        // Verify endpoint 1 empty, endpoint 2 intact, total count = 1
+        let out = server.handle_frame(
+            &ZdoExtFindAllGroupsEndpointReq {
+                endpoint: 1,
+                groups: 0,
+            }
+            .to_frame(),
+        );
+        assert!(
+            ZdoExtFindAllGroupsEndpointRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .groups
+                .is_empty()
+        );
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_COUNT_ALL_GROUPS,
+            vec![],
+        ));
+        assert_eq!(
+            ZdoExtCountAllGroupsRsp::decode(&out.responses[0].payload)
+                .unwrap()
+                .group_count,
+            1
+        );
+
+        // Truncated EXT_REMOVE_ALL_GROUPS -> InvalidParam
+        let out = server.handle_frame(&MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_REMOVE_ALL_GROUPS,
+            vec![],
+        ));
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
+    }
 }

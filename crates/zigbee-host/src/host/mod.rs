@@ -298,6 +298,11 @@ pub struct ZigbeeHostConfig {
     pub channel: u8,
     /// Maximum direct end-device children (default [`MAX_END_DEVICE_CHILDREN`]).
     pub max_end_device_children: u8,
+    /// Temporary direct end-device child capacity enabled automatically when
+    /// `max_end_device_children == 0` AND the network has zero known routers (neither in
+    /// `neighbors` nor in `devices`), so fresh routerless networks can pair initial SEDs
+    /// before the first mains-powered router joins. Default `0` (disabled).
+    pub auto_bootstrap_end_device_children: u8,
     pub nwk_update_id: u8,
     /// When `true`, unicasts to devices whose IEEE address is known omit the 8-byte
     /// `source_ieee` from the NWK Aux Security Header (`extended_nonce = false`), saving
@@ -347,6 +352,10 @@ impl core::fmt::Debug for ZigbeeHostConfig {
             .field("initial_aps_frame_counter", &self.initial_aps_frame_counter)
             .field("channel", &self.channel)
             .field("max_end_device_children", &self.max_end_device_children)
+            .field(
+                "auto_bootstrap_end_device_children",
+                &self.auto_bootstrap_end_device_children,
+            )
             .field("nwk_update_id", &self.nwk_update_id)
             .field("compact_unicast_nonce", &self.compact_unicast_nonce)
             .field(
@@ -396,6 +405,7 @@ impl ZigbeeHostConfig {
             initial_aps_frame_counter: 1,
             channel,
             max_end_device_children: MAX_END_DEVICE_CHILDREN,
+            auto_bootstrap_end_device_children: 0,
             nwk_update_id: 0,
             compact_unicast_nonce: false,
             tclk_rng_seed: None,
@@ -1700,6 +1710,32 @@ impl ZigbeeHost {
         &self.config
     }
 
+    /// Effective maximum direct end-device children taking `auto_bootstrap_end_device_children`
+    /// into account.
+    ///
+    /// When `max_end_device_children == 0` and `auto_bootstrap_end_device_children > 0`, permits
+    /// direct end-device children only while the network has zero router neighbors AND zero known
+    /// non-child devices in `self.devices` (guarding against post-reboot false bootstrap before
+    /// restored routers check in).
+    pub(crate) fn effective_max_end_device_children(&self) -> u8 {
+        if self.config.max_end_device_children > 0 {
+            return self.config.max_end_device_children;
+        }
+        if self.config.auto_bootstrap_end_device_children > 0
+            && !self
+                .neighbors
+                .iter()
+                .any(|n| n.device_type == crate::nwk::DeviceType::Router)
+            && self
+                .devices
+                .keys()
+                .all(|ieee| self.end_device_children.contains(ieee))
+        {
+            return self.config.auto_bootstrap_end_device_children;
+        }
+        0
+    }
+
     /// Opt in or out of processing unauthenticated IEEE 802.15.4 MAC Disassociation Notification
     /// frames (`0x03`). Defaults to `false` to prevent off-path unauthenticated disassociation DoS.
     pub fn set_allow_unauthenticated_mac_disassoc(&mut self, allow: bool) {
@@ -1867,7 +1903,10 @@ impl ZigbeeHost {
         self.rebase_restored_children(now_us);
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
-                if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
+                if slot.in_use
+                    && slot.originator_ieee != zigbee_pro_05_3474::ch2_aps::APS_FRAG_TX_MARKER
+                    && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US
+                {
                     slot.clear();
                 }
             }
@@ -2360,7 +2399,10 @@ impl ZigbeeHost {
         self.rebase_restored_children(now_us);
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
-                if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
+                if slot.in_use
+                    && slot.originator_ieee != zigbee_pro_05_3474::ch2_aps::APS_FRAG_TX_MARKER
+                    && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US
+                {
                     slot.clear();
                 }
             }
@@ -2920,5 +2962,398 @@ impl ZigbeeHost {
             .checked_add(1)
             .ok_or(NwkError::FrameCounterExhausted)?;
         Ok(fc)
+    }
+}
+
+#[cfg(test)]
+mod auto_bootstrap_tests {
+    use super::*;
+    use crate::nwk::{
+        build_end_device_timeout_req_cmd, encrypt_nwk_frame, EndDeviceTimeoutReqCmd,
+        NwkAuxSecHeader, NwkDiscoverRoute, NwkFrameControl, NwkFrameType, NwkHeader,
+    };
+    use ieee802154_core::frame::{
+        build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameVersion,
+    };
+    use ieee802154_core::spinel::{encode_spinel_frame, SpinelFrame, SpinelHeader};
+
+    const PAN_ID: u16 = 0x1A62;
+    const COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
+    const NWK_KEY: [u8; 16] = [
+        0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C,
+        0x0D,
+    ];
+    const CHANNEL: u8 = 15;
+
+    fn wrap_stream_raw(psdu: &[u8]) -> Vec<u8> {
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: psdu,
+        };
+        let mut out = alloc::vec![0u8; psdu.len() + 16];
+        let len = encode_spinel_frame(&sp, &mut out).unwrap();
+        out.truncate(len);
+        out
+    }
+
+    fn build_beacon_request_spinel(seq: u8) -> Vec<u8> {
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::MacCommand,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: false,
+                    pan_id_compression: false,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::None,
+                },
+                seq_num: Some(seq),
+                dst_pan_id: Some(MAC_BROADCAST_ADDR),
+                dst_addr: Addr::Short(MAC_BROADCAST_ADDR),
+                src_pan_id: None,
+                src_addr: Addr::None,
+                aux_security: None,
+                header_ies: &[],
+                payload: &[MAC_CMD_BEACON_REQUEST],
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        wrap_stream_raw(&psdu[..len])
+    }
+
+    fn build_mac_assoc_request_spinel(device_ieee: u64, capability: u8, seq: u8) -> Vec<u8> {
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::MacCommand,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: true,
+                    pan_id_compression: false,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Extended,
+                },
+                seq_num: Some(seq),
+                dst_pan_id: Some(PAN_ID),
+                dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                src_pan_id: Some(MAC_BROADCAST_ADDR),
+                src_addr: Addr::Extended(device_ieee),
+                aux_security: None,
+                header_ies: &[],
+                payload: &[MAC_CMD_ASSOCIATION_REQUEST, capability],
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        wrap_stream_raw(&psdu[..len])
+    }
+
+    fn build_secured_ed_timeout_req_spinel(
+        src_short: u16,
+        src_ieee: u64,
+        nwk_fc: u32,
+        seq: u8,
+        requested_timeout: u8,
+    ) -> Vec<u8> {
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl {
+                frame_type: NwkFrameType::Command,
+                protocol_version: 2,
+                discover_route: NwkDiscoverRoute::Suppress,
+                multicast: false,
+                security: true,
+                source_route: false,
+                dst_ieee: false,
+                src_ieee: true,
+                end_device_initiator: true,
+            },
+            dst_addr: COORDINATOR_SHORT_ADDR,
+            src_addr: src_short,
+            radius: 1,
+            seq_num: seq,
+            dst_ieee: None,
+            src_ieee: Some(src_ieee),
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let payload = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {
+            requested_timeout,
+            end_device_config: 0,
+        });
+        let aux = NwkAuxSecHeader::network_key(nwk_fc, src_ieee, 0);
+        let secured_nwk = encrypt_nwk_frame(&nwk_hdr, &aux, &payload, &NWK_KEY)
+            .expect("seal NWK End Device Timeout Req");
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::Data,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: true,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(seq),
+                dst_pan_id: Some(PAN_ID),
+                dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                src_pan_id: None,
+                src_addr: Addr::Short(src_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &secured_nwk,
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        wrap_stream_raw(&psdu[..len])
+    }
+
+    #[test]
+    fn auto_bootstrap_accepts_up_to_4_seds_then_caps_at_4() {
+        let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        assert_eq!(cfg.max_end_device_children, 0);
+        assert_eq!(cfg.auto_bootstrap_end_device_children, 0);
+        cfg.auto_bootstrap_end_device_children = 4;
+
+        let mut host = ZigbeeHost::new(cfg);
+        let mut now_us = 1_000_000u64;
+        host.permit_join(180, now_us);
+
+        // Fresh routerless network: effective_max == 4 and beacon advertises end_device_capacity = true.
+        assert_eq!(host.effective_max_end_device_children(), 4);
+        match host
+            .handle_spinel_rx(&build_beacon_request_spinel(1), now_us)
+            .unwrap()
+        {
+            HostEvent::BeaconRequestReplied { beacon } => {
+                assert!(
+                    beacon.end_device_capacity,
+                    "fresh routerless network must advertise end_device_capacity = true"
+                );
+            }
+            other => panic!("expected BeaconRequestReplied, got {other:?}"),
+        }
+
+        // Accept up to 4 SEDs via MAC Association Request (is_ffd=false, cap=0x80).
+        for i in 0..4u64 {
+            now_us += 200_000;
+            let sed_ieee = 0x0015_8D00_AAAA_0001 + i;
+            match host
+                .handle_spinel_rx(
+                    &build_mac_assoc_request_spinel(sed_ieee, 0x80, 10 + i as u8),
+                    now_us,
+                )
+                .unwrap()
+            {
+                HostEvent::AssociationResponded {
+                    device_ieee,
+                    status,
+                    ..
+                } => {
+                    assert_eq!(device_ieee, sed_ieee);
+                    assert_eq!(status, MAC_ASSOC_STATUS_SUCCESS);
+                }
+                other => panic!("expected AssociationResponded for SED {i}, got {other:?}"),
+            }
+        }
+        assert_eq!(host.end_device_children.len(), 4);
+        assert_eq!(host.effective_max_end_device_children(), 4);
+
+        // Beacon now flips end_device_capacity = false because 4/4 bootstrap slots are full.
+        now_us += 200_000;
+        match host
+            .handle_spinel_rx(&build_beacon_request_spinel(20), now_us)
+            .unwrap()
+        {
+            HostEvent::BeaconRequestReplied { beacon } => {
+                assert!(
+                    !beacon.end_device_capacity,
+                    "beacon must report end_device_capacity = false when 4/4 bootstrap slots are full"
+                );
+            }
+            other => panic!("expected BeaconRequestReplied, got {other:?}"),
+        }
+
+        // 5th SED is rejected with PAN_AT_CAPACITY.
+        now_us += 200_000;
+        let sed5_ieee = 0x0015_8D00_AAAA_0005;
+        match host
+            .handle_spinel_rx(&build_mac_assoc_request_spinel(sed5_ieee, 0x80, 21), now_us)
+            .unwrap()
+        {
+            HostEvent::AssociationResponded { status, .. } => {
+                assert_eq!(status, MAC_ASSOC_STATUS_PAN_AT_CAPACITY);
+            }
+            other => panic!("expected PAN_AT_CAPACITY for 5th SED, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn auto_bootstrap_router_join_flips_beacon_off_and_existing_sed_keepalive_succeeds() {
+        let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        cfg.auto_bootstrap_end_device_children = 4;
+
+        let mut host = ZigbeeHost::new(cfg);
+        let mut now_us = 1_000_000u64;
+        host.permit_join(180, now_us);
+
+        // 1. Join 1 bootstrap SED while routerless.
+        let sed0_ieee = 0x0015_8D00_AAAA_0001;
+        let sed0_short = match host
+            .handle_spinel_rx(&build_mac_assoc_request_spinel(sed0_ieee, 0x80, 10), now_us)
+            .unwrap()
+        {
+            HostEvent::AssociationResponded {
+                assigned_short,
+                status,
+                ..
+            } => {
+                assert_eq!(status, MAC_ASSOC_STATUS_SUCCESS);
+                assigned_short
+            }
+            other => panic!("expected bootstrap SED join SUCCESS, got {other:?}"),
+        };
+        assert_eq!(host.end_device_children.len(), 1);
+        assert_eq!(host.effective_max_end_device_children(), 4);
+
+        // 2. Router #1 joins (is_ffd=true, cap=0x8E): effective_max drops 4 -> 0 and beacon flips false.
+        now_us += 200_000;
+        let router_ieee = 0x0015_8D00_BBBB_0001;
+        match host
+            .handle_spinel_rx(
+                &build_mac_assoc_request_spinel(router_ieee, 0x8E, 30),
+                now_us,
+            )
+            .unwrap()
+        {
+            HostEvent::AssociationResponded { status, .. } => {
+                assert_eq!(status, MAC_ASSOC_STATUS_SUCCESS);
+            }
+            other => panic!("expected router join SUCCESS, got {other:?}"),
+        }
+        assert_eq!(
+            host.effective_max_end_device_children(),
+            0,
+            "effective_max must drop to 0 once router #1 joins"
+        );
+
+        now_us += 200_000;
+        match host
+            .handle_spinel_rx(&build_beacon_request_spinel(31), now_us)
+            .unwrap()
+        {
+            HostEvent::BeaconRequestReplied { beacon } => {
+                assert!(
+                    !beacon.end_device_capacity,
+                    "beacon must flip end_device_capacity = false after router #1 joins"
+                );
+            }
+            other => panic!("expected BeaconRequestReplied, got {other:?}"),
+        }
+
+        // New SED is now rejected with PAN_AT_CAPACITY even though only 1 child is attached.
+        now_us += 200_000;
+        let sed_after_router = 0x0015_8D00_AAAA_0099;
+        match host
+            .handle_spinel_rx(
+                &build_mac_assoc_request_spinel(sed_after_router, 0x80, 32),
+                now_us,
+            )
+            .unwrap()
+        {
+            HostEvent::AssociationResponded { status, .. } => {
+                assert_eq!(status, MAC_ASSOC_STATUS_PAN_AT_CAPACITY);
+            }
+            other => panic!("expected PAN_AT_CAPACITY after router join, got {other:?}"),
+        }
+
+        // 3. Existing bootstrap SED #0 keepalive (End Device Timeout Request 0x0B) still succeeds!
+        now_us += 200_000;
+        let ed_timeout_rx = build_secured_ed_timeout_req_spinel(sed0_short, sed0_ieee, 1, 40, 8);
+        host.handle_spinel_rx(&ed_timeout_rx, now_us).unwrap();
+        assert!(
+            host.end_device_children.contains(&sed0_ieee),
+            "existing bootstrap SED must remain in end_device_children"
+        );
+        assert_eq!(
+            host.end_device_timeouts.get(&sed0_short).copied(),
+            Some(8),
+            "existing bootstrap SED keepalive must refresh end_device_timeouts even when effective_max == 0"
+        );
+        assert!(
+            host.indirect_tx_queue
+                .get(&sed0_ieee)
+                .is_some_and(|q| !q.is_empty()),
+            "coordinator must enqueue End Device Timeout Response for existing bootstrap SED"
+        );
+    }
+
+    #[test]
+    fn auto_bootstrap_reboot_guard_with_restored_router_does_not_enter_bootstrap() {
+        let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        cfg.auto_bootstrap_end_device_children = 4;
+        let mut host = ZigbeeHost::new(cfg);
+
+        // Simulate post-reboot state where a known router was restored from NVS into `devices`,
+        // even though `neighbors` is empty (router has not sent Link Status yet).
+        let restored_router_short = 0x1001;
+        let restored_router_ieee = 0x0015_8D00_CCCC_0001;
+        host.import_backup_device(
+            restored_router_short,
+            restored_router_ieee,
+            Some([0x33; 16]),
+        );
+        assert!(host.neighbors.iter().next().is_none());
+        assert_eq!(
+            host.effective_max_end_device_children(),
+            0,
+            "restored router in devices must prevent false bootstrap mode after reboot"
+        );
+
+        let now_us = 2_000_000;
+        host.permit_join(180, now_us);
+
+        // Beacon must advertise end_device_capacity = false.
+        match host
+            .handle_spinel_rx(&build_beacon_request_spinel(1), now_us)
+            .unwrap()
+        {
+            HostEvent::BeaconRequestReplied { beacon } => {
+                assert!(!beacon.end_device_capacity);
+            }
+            other => panic!("expected BeaconRequestReplied, got {other:?}"),
+        }
+
+        // New SED association must be rejected with PAN_AT_CAPACITY.
+        let new_sed_ieee = 0x0015_8D00_DDDD_0001;
+        match host
+            .handle_spinel_rx(
+                &build_mac_assoc_request_spinel(new_sed_ieee, 0x80, 2),
+                now_us + 100_000,
+            )
+            .unwrap()
+        {
+            HostEvent::AssociationResponded { status, .. } => {
+                assert_eq!(status, MAC_ASSOC_STATUS_PAN_AT_CAPACITY);
+            }
+            other => panic!("expected PAN_AT_CAPACITY on rebooted router network, got {other:?}"),
+        }
     }
 }

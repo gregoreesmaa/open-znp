@@ -2937,10 +2937,12 @@ impl AddrRsp {
         } else if bytes.len() >= 14 {
             let num_assoc = bytes[12];
             let start_idx = bytes[13];
+            let max_entries = usize::from(num_assoc);
             let rem = &bytes[14..];
             let (pairs, _) = rem.as_chunks::<2>();
-            let mut list = Vec::with_capacity(pairs.len());
-            for &pair in pairs {
+            let count = pairs.len().min(max_entries);
+            let mut list = Vec::with_capacity(count);
+            for &pair in &pairs[..count] {
                 list.push(u16::from_le_bytes(pair));
             }
             Some((num_assoc, start_idx, list))
@@ -4902,5 +4904,113 @@ mod tests {
         assert!(!is_green_power_nwk_fcf(&[0x1C]));
         assert!(!is_green_power_nwk_fcf(&[]));
         assert!(!is_green_power_nwk_fcf(&NWK_INTERPAN_FCF));
+    }
+
+    #[test]
+    fn r23_trailing_global_tlvs_ignored_by_core_parsers() {
+        use crate::nwk::{
+            build_end_device_timeout_req_cmd, build_leave_cmd, build_rejoin_request_cmd,
+            parse_end_device_timeout_req_cmd, parse_leave_cmd, parse_rejoin_request_cmd,
+            EndDeviceTimeoutReqCmd, LeaveCmd, RejoinRequestCmd,
+        };
+
+        // Zigbee PRO R23 Global TLV trailer: tag=0x40, len=0x02, val=[0xAB, 0xCD].
+        const R23_TLV: [u8; 4] = [0x40, 0x02, 0xAB, 0xCD];
+
+        // 1. Device_annce (ZDO 0x0013)
+        let annce = DeviceAnnce {
+            tsn: 0x11,
+            nwk_addr: 0x1234,
+            ieee_addr: 0x0011_2233_4455_6677,
+            capability: 0x8E,
+        };
+        let mut buf = annce.encode().to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(DeviceAnnce::parse(&buf).unwrap(), annce);
+
+        // 2. Node_Desc_req (ZDO 0x0002)
+        let mut buf = build_node_desc_req(0x22, 0x5678).to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(parse_node_desc_req(&buf).unwrap(), (0x22, 0x5678));
+
+        // 3. Node_Desc_rsp (ZDO 0x8002)
+        let nd_rsp = NodeDescRsp::coordinator_z30(0x33, 0x115F);
+        let mut buf = nd_rsp.encode().to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(NodeDescRsp::parse(&buf).unwrap(), nd_rsp);
+
+        // 4. NWK_addr_rsp / IEEE_addr_rsp (ZDO 0x8000 / 0x8001) — extended list capped at
+        //    num_assoc (count of entries in this response per Table 2-88/2-89) so trailing
+        //    R23 TLVs are NOT parsed as bogus shorts.
+        let addr_rsp = AddrRsp {
+            tsn: 0x44,
+            status: ZDO_STATUS_SUCCESS,
+            ieee_addr: 0xAA00_BB11_CC22_DD33,
+            nwk_addr: 0x2000,
+            extended: Some((2, 1, alloc::vec![0x2001, 0x2002])),
+        };
+        let mut buf = addr_rsp.encode();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(AddrRsp::parse(&buf).unwrap(), addr_rsp);
+
+        // Also verify num_assoc == 0 with start_idx byte + trailing R23 TLV yields empty list.
+        let mut empty_ext = AddrRsp {
+            tsn: 0x45,
+            status: ZDO_STATUS_SUCCESS,
+            ieee_addr: 0xAA00_BB11_CC22_DD33,
+            nwk_addr: 0x2000,
+            extended: None,
+        }
+        .encode();
+        empty_ext.extend_from_slice(&[0x00, 0x00]); // num_assoc=0, start_idx=0
+        empty_ext.extend_from_slice(&R23_TLV);
+        let parsed_empty = AddrRsp::parse(&empty_ext).unwrap();
+        assert_eq!(parsed_empty.extended, Some((0, 0, alloc::vec![])));
+
+        // 5. NWK Leave (0x04)
+        let leave = LeaveCmd {
+            remove_children: false,
+            request: true,
+            rejoin: true,
+        };
+        let mut buf = build_leave_cmd(&leave).to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(parse_leave_cmd(&buf).unwrap(), leave);
+
+        // 6. NWK Rejoin Request (0x06)
+        let rejoin = RejoinRequestCmd { capability: 0x80 };
+        let mut buf = build_rejoin_request_cmd(&rejoin).to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(parse_rejoin_request_cmd(&buf).unwrap(), rejoin);
+
+        // 7. NWK End Device Timeout Req (0x0B)
+        let timeout_req = EndDeviceTimeoutReqCmd {
+            requested_timeout: 8,
+            end_device_config: 0,
+        };
+        let mut buf = build_end_device_timeout_req_cmd(&timeout_req).to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(parse_end_device_timeout_req_cmd(&buf).unwrap(), timeout_req);
+
+        // 8. APS Transport-Key (0x05)
+        let tk = TransportKeyCommand {
+            network_key: [0x5Au8; 16],
+            key_seq_num: 1,
+            dst_ieee: 0x1122_3344_5566_7788,
+            src_ieee: 0x8877_6655_4433_2211,
+        };
+        let mut buf = tk.encode().to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(TransportKeyCommand::parse(&buf).unwrap(), tk);
+
+        // 9. APS Update-Device (0x06)
+        let ud = UpdateDeviceCommand {
+            device_ieee: 0xDEAD_BEEF_CAFE_BABE,
+            device_short: 0x3456,
+            status: UpdateDeviceStatus::StandardUnsecuredJoin,
+        };
+        let mut buf = ud.encode().to_vec();
+        buf.extend_from_slice(&R23_TLV);
+        assert_eq!(UpdateDeviceCommand::parse(&buf).unwrap(), ud);
     }
 }

@@ -2221,6 +2221,7 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
             SpinelProp::PhyTxPower,
             SpinelProp::PhyEnabled,
             SpinelProp::MacRawStreamEnabled,
+            SpinelProp::RadioCaps,
         ];
         assert!(
             props.ends_with(&expected_suffix),

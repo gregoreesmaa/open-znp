@@ -855,6 +855,7 @@ fn ieee802154_7_3_3_enh_ack_cached_cipher_matches_oneshot_and_payload_enc() {
         dst_pan_id: Some(TEST_PAN_ID),
         dst_addr: Addr::Short(0x4321),
         csl_ie: Some(csl),
+        extra_header_ie: None,
         security: Some(EnhAckCachedSecurity {
             cipher: &cipher,
             source_ext_addr: COORD_IEEE,

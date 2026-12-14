@@ -1,8 +1,13 @@
 //! TI Z-Stack `MT_AF` Subsystem (`SWRA198` §3.2, `specs/INDEX.md` #4):
-//! - `AF_DATA_REQUEST`, `AF_DATA_REQUEST_EXT`, `AF_DATA_REQUEST_SRC_RTG` outbound translation.
+//! - `AF_DATA_REQUEST`, `AF_DATA_REQUEST_EXT`, `AF_DATA_REQUEST_SRC_RTG` outbound translation
+//!   (including transparent outbound APS fragmentation per Zigbee PRO `05-3474-23` §2.2.8.4.5
+//!   for acknowledged non-APS-encrypted unicast payloads up to `APS_FRAG_MAX_PAYLOAD = 230` B).
 //! - `AF_INCOMING_MSG` & `AF_INCOMING_MSG_EXT` (Inter-PAN) AREQ emission.
 //! - `AF_DATA_CONFIRM` AREQ emission.
 //! - `AF_INTER_PAN_CTL` channel switching.
+//! - Note on `AF_DATA_STORE` (`0x11`) / `AF_DATA_RETRIEVE` (`0x12`): intentionally omitted
+//!   because neither ZHA (`zigpy-znp`) nor Zigbee2MQTT (`zigbee-herdsman`) ever invokes them;
+//!   single-frame MT `AF_DATA_REQUEST*` and `AF_INCOMING_MSG` already carry up to 230 B directly.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -365,18 +370,22 @@ pub(crate) fn handle_send_af_data(
                 }
 
                 let mut skip_routing = (req.options & AF_OPT_SKIP_ROUTING) != 0;
+                let ack_req = (req.options & AF_OPT_ACK_REQUEST) != 0;
                 // Validate and reverse any caller-provided source route (`AF_DATA_REQUEST_SRC_RTG`)
                 // and verify MTU against the candidate relay count BEFORE mutating `SourceRouteCache`.
                 // TI Z-Stack `AF_DATA_REQUEST_SRC_RTG` supplies relays coordinator->destination;
                 // Zigbee NWK source-route subframes & `SourceRouteCache` store destination->coordinator.
                 let mut validated_relays = [0u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS];
                 let mut validated_relays_len: Option<usize> = None;
-                let max_payload_len = if let Some(relays) = req.relay_list {
+                let (max_payload_len, max_frag_payload_len) = if let Some(relays) = req.relay_list {
                     if !skip_routing {
                         if relays.is_empty() {
                             validated_relays_len = Some(0);
                             skip_routing = true;
-                            host.max_unicast_payload_len_for_relays(dst_short, None)
+                            (
+                                host.max_unicast_payload_len_for_relays(dst_short, None),
+                                host.max_fragmented_unicast_payload_len_for_relays(dst_short, None),
+                            )
                         } else {
                             if relays.len() > zigbee_host::MAX_SOURCE_ROUTE_HOPS {
                                 return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
@@ -392,16 +401,26 @@ pub(crate) fn handle_send_af_data(
                                 validated_relays[i] = hop;
                             }
                             validated_relays_len = Some(relays.len());
-                            host.max_unicast_payload_len_for_relays(
-                                dst_short,
-                                Some(&validated_relays[..relays.len()]),
+                            let r = Some(&validated_relays[..relays.len()]);
+                            (
+                                host.max_unicast_payload_len_for_relays(dst_short, r),
+                                host.max_fragmented_unicast_payload_len_for_relays(dst_short, r),
                             )
                         }
                     } else {
-                        host.max_unicast_payload_len_with_options(dst_short, true)
+                        (
+                            host.max_unicast_payload_len_with_options(dst_short, true),
+                            host.max_fragmented_unicast_payload_len_with_options(dst_short, true),
+                        )
                     }
                 } else {
-                    host.max_unicast_payload_len_with_options(dst_short, skip_routing)
+                    (
+                        host.max_unicast_payload_len_with_options(dst_short, skip_routing),
+                        host.max_fragmented_unicast_payload_len_with_options(
+                            dst_short,
+                            skip_routing,
+                        ),
+                    )
                 };
 
                 let required_len = if aps_security {
@@ -409,7 +428,15 @@ pub(crate) fn handle_send_af_data(
                 } else {
                     req.data.len()
                 };
-                if required_len > max_payload_len {
+                // Zigbee PRO `05-3474-23` §2.2.8.4.5: Outbound APS fragmentation is permitted for
+                // acknowledged (`AF_OPT_ACK_REQUEST`), non-APS-encrypted unicast frames to remote
+                // peers (`dst_short != 0 && dst_short < 0xFFF8`) up to `max_frag_payload_len`.
+                let can_fragment = !aps_security
+                    && ack_req
+                    && dst_short != COORD_SHORT_ADDR
+                    && dst_short < 0xFFF8
+                    && required_len <= max_frag_payload_len;
+                if required_len > max_payload_len && !can_fragment {
                     return (ZnpStatus::InvalidParam.as_u8(), false, None, false);
                 }
 
@@ -417,7 +444,6 @@ pub(crate) fn handle_send_af_data(
                     host.seed_source_route(dst_short, &validated_relays[..n], now_us);
                 }
 
-                let ack_req = (req.options & AF_OPT_ACK_REQUEST) != 0;
                 let mut non_ack_aps_cnt: Option<u8> = None;
                 let coalesced = if !aps_security
                     && !ack_req
@@ -1169,5 +1195,214 @@ mod tests {
         assert_eq!(cfm.status, ZnpStatus::InvalidParam.as_u8());
         assert!(ncp.drain_spinel_tx().is_empty());
         assert_eq!(ncp.host().unwrap().aps_frame_counter(), fc_before_oversize);
+    }
+
+    #[test]
+    fn r3_1_af_outbound_aps_frag_tx_ota_7hop_zcl_200b_and_invalid_param_bounds() {
+        use ieee802154_core::frame::{
+            build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameVersion, MAX_PSDU_LEN,
+        };
+        use ieee802154_core::spinel::{
+            encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
+        };
+        use zigbee_host::aps_zcl::{build_aps_frag_ack_into, ApsExtendedHeader};
+        use zigbee_host::{encrypt_nwk_frame, NwkAuxSecHeader, NwkFrameControl, NwkHeader};
+
+        let mut ncp = new_formed_ncp();
+        let mut nwk_fc = 100u32;
+        let send_peer_frag_ack = |ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+                                  peer_short: u16,
+                                  peer_ieee: u64,
+                                  nwk_fc: &mut u32,
+                                  rx_aps: &ApsHeader,
+                                  blk: u8,
+                                  now_us: u64| {
+            let mut ack_buf = [0u8; 12];
+            let ack_len = build_aps_frag_ack_into(rx_aps, blk, 0x01, &mut ack_buf);
+            *nwk_fc += 1;
+            let nwk_hdr = NwkHeader {
+                frame_ctrl: NwkFrameControl::data_secured(),
+                dst_addr: 0x0000,
+                src_addr: peer_short,
+                radius: 10,
+                seq_num: (*nwk_fc & 0xFF) as u8,
+                dst_ieee: None,
+                src_ieee: None,
+                multicast_ctrl: None,
+                source_route: None,
+            };
+            let aux = NwkAuxSecHeader::network_key(*nwk_fc, peer_ieee, 0);
+            let enc = encrypt_nwk_frame(&nwk_hdr, &aux, &ack_buf[..ack_len], &TEST_NWK_KEY)
+                .expect("encrypt frag ACK");
+            let mut psdu = [0u8; MAX_PSDU_LEN];
+            let psdu_len = build_frame(
+                &FrameBuilder {
+                    fcf: FrameControl {
+                        frame_type: FrameType::Data,
+                        security_enabled: false,
+                        frame_pending: false,
+                        ack_request: true,
+                        pan_id_compression: true,
+                        seq_num_suppression: false,
+                        ie_present: false,
+                        dst_addr_mode: AddrMode::Short,
+                        frame_version: FrameVersion::Ieee2003,
+                        src_addr_mode: AddrMode::Short,
+                    },
+                    seq_num: Some((*nwk_fc & 0xFF) as u8),
+                    dst_pan_id: Some(0x1A62),
+                    dst_addr: Addr::Short(0x0000),
+                    src_pan_id: None,
+                    src_addr: Addr::Short(peer_short),
+                    aux_security: None,
+                    header_ies: &[],
+                    payload: &enc,
+                },
+                &mut psdu,
+            )
+            .expect("build MAC");
+            let mut sp_buf = [0u8; MAX_PSDU_LEN + 32];
+            let sp_len = encode_spinel_frame(
+                &SpinelFrame {
+                    header: SpinelHeader::new(Iid::Zigbee, 0),
+                    cmd: SpinelCmd::PropValueIs,
+                    prop: Some(SpinelProp::StreamRaw),
+                    payload: &psdu[..psdu_len],
+                },
+                &mut sp_buf,
+            )
+            .expect("encode spinel");
+            let _ = ncp.feed_spinel_frame(&sp_buf[..sp_len], now_us);
+        };
+
+        let decode_spinel_aps = |frame: &[u8]| -> (ApsHeader, Vec<u8>) {
+            let sp = decode_spinel_frame(frame).expect("valid Spinel");
+            assert!(sp.payload.len() <= MAX_PSDU_LEN);
+            let mac = parse_frame(sp.payload).expect("valid MAC");
+            let dec =
+                decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, Some(COORD_IEEE)).expect("valid NWK");
+            let (aps, aps_len) = ApsHeader::parse(&dec.payload).expect("valid APS");
+            (aps, dec.payload[aps_len..].to_vec())
+        };
+
+        // 1. 67 B OTA block at 7 source-route hops with AF_OPT_ACK_REQUEST (0x10)
+        //    -> 2 fragmented blocks, single AF_DATA_CONFIRM(Success) after block 1 ACK.
+        let ota_dst = 0x4107u16;
+        let ota_ieee = 0x0015_8D00_0000_4107u64;
+        ncp.host_mut()
+            .unwrap()
+            .import_backup_device(ota_dst, ota_ieee, None);
+        let ota_payload: Vec<u8> = (0..67u8).collect();
+        let ota_req = AfDataRequestSrcRtg {
+            dst_addr: ota_dst,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: 0x0019,
+            trans_id: 0x51,
+            options: 0x10,
+            radius: 30,
+            relay_list: vec![0x3101, 0x3102, 0x3103, 0x3104, 0x3105, 0x3106, 0x3107],
+            data: ota_payload.clone(),
+        };
+        ncp.feed_znp_bytes(&ota_req.to_frame().encode(), 100_000);
+        let rsps0 = decode_znp(&ncp.drain_znp_tx());
+        assert_eq!(rsps0[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert!(
+            find_af_confirm(&rsps0).is_none(),
+            "AF_DATA_CONFIRM must wait until final fragment ACK"
+        );
+        let sp0 = ncp.drain_spinel_tx();
+        assert_eq!(sp0.len(), 1);
+        let (aps0, chunk0) = decode_spinel_aps(&sp0[0]);
+        assert_eq!(
+            aps0.ext_hdr,
+            Some(ApsExtendedHeader {
+                fragmentation: 0x01,
+                block_number: Some(2),
+                ack_bitfield: None,
+            })
+        );
+
+        send_peer_frag_ack(&mut ncp, ota_dst, ota_ieee, &mut nwk_fc, &aps0, 0, 130_000);
+        let rsps_mid = decode_znp(&ncp.drain_znp_tx());
+        assert!(
+            find_af_confirm(&rsps_mid).is_none(),
+            "block 0 ACK must not emit AF_DATA_CONFIRM yet"
+        );
+        let sp1 = ncp.drain_spinel_tx();
+        assert_eq!(sp1.len(), 1);
+        let (aps1, chunk1) = decode_spinel_aps(&sp1[0]);
+        assert_eq!(
+            aps1.ext_hdr,
+            Some(ApsExtendedHeader {
+                fragmentation: 0x02,
+                block_number: Some(1),
+                ack_bitfield: None,
+            })
+        );
+        let mut reassembled = Vec::new();
+        reassembled.extend_from_slice(&chunk0);
+        reassembled.extend_from_slice(&chunk1);
+        assert_eq!(reassembled, ota_payload);
+
+        send_peer_frag_ack(&mut ncp, ota_dst, ota_ieee, &mut nwk_fc, &aps1, 1, 160_000);
+        let rsps_done = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps_done).expect("final block ACK must emit AF_DATA_CONFIRM");
+        assert_eq!(cfm.status, ZnpStatus::Success.as_u8());
+        assert_eq!(cfm.trans_id, 0x51);
+
+        // 2. Oversized (> 230 B) unicast with AF_OPT_ACK_REQUEST -> InvalidParam, 0 Spinel TX.
+        let too_big = AfDataRequest {
+            dst_addr: ota_dst,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: 0x0019,
+            trans_id: 0x52,
+            options: 0x10,
+            radius: 30,
+            data: vec![0xAA; 231],
+        };
+        ncp.feed_znp_bytes(&too_big.to_frame().encode(), 300_000);
+        let rsps_big = decode_znp(&ncp.drain_znp_tx());
+        let cfm_big = find_af_confirm(&rsps_big).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm_big.status, ZnpStatus::InvalidParam.as_u8());
+        assert!(ncp.drain_spinel_tx().is_empty());
+
+        // 3. Oversized broadcast & groupcast with AF_OPT_ACK_REQUEST -> InvalidParam, 0 Spinel TX.
+        let bcast_big = AfDataRequest {
+            dst_addr: 0xFFFD,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x53,
+            options: 0x10,
+            radius: 30,
+            data: vec![0xBB; 150],
+        };
+        ncp.feed_znp_bytes(&bcast_big.to_frame().encode(), 350_000);
+        let cfm_bcast =
+            find_af_confirm(&decode_znp(&ncp.drain_znp_tx())).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm_bcast.status, ZnpStatus::InvalidParam.as_u8());
+        assert!(ncp.drain_spinel_tx().is_empty());
+
+        let mut grp_addr = [0u8; 8];
+        grp_addr[0..2].copy_from_slice(&0x0010u16.to_le_bytes());
+        let grp_big = AfDataRequestExt {
+            dst_addr_mode: 0x01,
+            dst_addr: grp_addr,
+            dst_endpoint: 0,
+            dst_pan_id: 0,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x54,
+            options: 0x10,
+            radius: 30,
+            data: vec![0xCC; 150],
+        };
+        ncp.feed_znp_bytes(&grp_big.to_frame().encode(), 400_000);
+        let cfm_grp =
+            find_af_confirm(&decode_znp(&ncp.drain_znp_tx())).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm_grp.status, ZnpStatus::InvalidParam.as_u8());
+        assert!(ncp.drain_spinel_tx().is_empty());
     }
 }
