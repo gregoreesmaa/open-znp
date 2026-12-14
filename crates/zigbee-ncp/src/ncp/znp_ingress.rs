@@ -4,18 +4,20 @@
 use alloc::vec::Vec;
 use core::num::NonZeroU8;
 
-use ieee802154_core::frame::MAX_PSDU_LEN;
+use ieee802154_core::frame::{FrameError, MAX_PSDU_LEN};
 use ieee802154_core::spinel::SpinelProp;
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 use zigbee_host::{
-    ApsDeliveryMode, ApsHeader, CoalescedZclCmd, LocalEndpointDesc, ZigbeeHost,
+    ApsDeliveryMode, ApsHeader, CoalescedZclCmd, HostError, LocalEndpointDesc, ZigbeeHost,
     CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL, PROFILE_ZDO, ZCL_CMD_COLOR_MOVE_TO_COLOR,
     ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
 use zigbee_znp::nv::{
     EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_LEGACY_ZNP, EX_NWK_SEC_MATERIAL_TABLE,
-    EX_TCLK_IC_TABLE, EX_TCLK_TABLE, NV_APS_LINK_KEY_TABLE, NV_NIB, NV_OSAL_SUB_ID, NV_SYS_ID_OSAL,
+    EX_TCLK_IC_TABLE, EX_TCLK_TABLE, NV_APS_LINK_KEY_TABLE, NV_NIB, NV_NWKKEY,
+    NV_NWK_ACTIVE_KEY_INFO, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID, NV_SYS_ID_OSAL,
     NV_SYS_ID_ZSTACK,
 };
 use zigbee_znp::{
@@ -228,6 +230,22 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 return;
             }
 
+            // Z-Stack 3.x ZDO security extension SREQs (`SWRA198` §3.12.1.40 / §3.12.1.42–43):
+            // `ZDO_EXT_SEC_APS_REMOVE_REQ (0x2551)`, `ZDO_EXT_UPDATE_NWK_KEY (0x254E)`,
+            // `ZDO_EXT_SWITCH_NWK_KEY (0x254F)`.
+            if frame.cmd_type == MtCmdType::Sreq
+                && frame.subsys == MtSubsys::Zdo
+                && matches!(
+                    frame.cmd1,
+                    zdo_cmd::EXT_SEC_APS_REMOVE_REQ
+                        | zdo_cmd::EXT_UPDATE_NWK_KEY
+                        | zdo_cmd::EXT_SWITCH_NWK_KEY
+                )
+            {
+                self.handle_zdo_ext_security_sreq(frame, fc_persist_blocked, now_us);
+                return;
+            }
+
             let interpan_channel = self.server.interpan_channel();
             let interpan_off_channel = interpan_channel
                 .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
@@ -335,17 +353,29 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         }
                     } else {
                         let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
-                        let has_route = host.as_ref().is_some_and(|h| {
-                            dst_addr == COORD_SHORT_ADDR
-                                || h.neighbors()
-                                    .get(dst_addr)
-                                    .is_some_and(|n| n.outgoing_cost > 0)
-                                || h.source_routes().get(dst_addr).is_some()
-                        });
-                        if has_route {
-                            ZnpStatus::Success.as_u8()
+                        if dst_addr >= 0xFFF8 {
+                            ZnpStatus::InvalidParam.as_u8()
                         } else {
-                            ZnpStatus::Failure.as_u8()
+                            let has_route = host.as_ref().is_some_and(|h| {
+                                dst_addr == COORD_SHORT_ADDR
+                                    || h.neighbors()
+                                        .get(dst_addr)
+                                        .is_some_and(|n| n.outgoing_cost > 0)
+                                    || h.short_to_ieee(dst_addr)
+                                        .is_some_and(|ieee| h.is_direct_end_device_child(ieee))
+                                    || h.source_routes().get(dst_addr).is_some_and(|sr| {
+                                        let first_hop =
+                                            sr.relays.last().copied().unwrap_or(dst_addr);
+                                        !h.neighbors()
+                                            .get(first_hop)
+                                            .is_some_and(|n| n.outgoing_cost == 0)
+                                    })
+                            });
+                            if has_route {
+                                ZnpStatus::Success.as_u8()
+                            } else {
+                                ZnpStatus::Failure.as_u8()
+                            }
                         }
                     };
                     push_znp_frame_ref_into(
@@ -901,6 +931,204 @@ impl<N: NvStore> ZigbeeNcp<N> {
         } else {
             None
         }
+    }
+
+    /// Handle Z-Stack 3.x ZDO security extension SREQs:
+    /// - `0x2551` `ZDO_EXT_SEC_APS_REMOVE_REQ` (`[NwkAddr(2), ExtAddr(8), ParentAddr(2)]`)
+    /// - `0x254E` `ZDO_EXT_UPDATE_NWK_KEY` (`[DstAddr(2), KeySeqNum(1), Key(16)]`)
+    /// - `0x254F` `ZDO_EXT_SWITCH_NWK_KEY` (`[DstAddr(2), KeySeqNum(1)]`)
+    #[cold]
+    #[inline(never)]
+    fn handle_zdo_ext_security_sreq(
+        &mut self,
+        frame: MtFrameRef<'_>,
+        fc_persist_blocked: bool,
+        now_us: u64,
+    ) {
+        let interpan_off_channel = self
+            .server
+            .interpan_channel()
+            .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
+
+        let status = match frame.cmd1 {
+            zdo_cmd::EXT_SEC_APS_REMOVE_REQ => {
+                if frame.payload.len() < 12 {
+                    ZnpStatus::InvalidParam.as_u8()
+                } else {
+                    let target_ieee = u64::from_le_bytes([
+                        frame.payload[2],
+                        frame.payload[3],
+                        frame.payload[4],
+                        frame.payload[5],
+                        frame.payload[6],
+                        frame.payload[7],
+                        frame.payload[8],
+                        frame.payload[9],
+                    ]);
+                    let parent_addr = u16::from_le_bytes([frame.payload[10], frame.payload[11]]);
+                    if target_ieee == 0
+                        || target_ieee == u64::MAX
+                        || parent_addr == COORD_SHORT_ADDR
+                        || parent_addr >= 0xFFF8
+                    {
+                        ZnpStatus::InvalidParam.as_u8()
+                    } else if fc_persist_blocked {
+                        ZnpStatus::Failure.as_u8()
+                    } else {
+                        let assoc_ieee = self.assoc_device_ieee.get(&parent_addr).copied();
+                        let res = self.host.as_mut().map(|h| {
+                            let Some(parent_ieee) = h.short_to_ieee(parent_addr).or(assoc_ieee)
+                            else {
+                                return ZnpStatus::Failure.as_u8();
+                            };
+                            match h.enqueue_remove_device(
+                                parent_addr,
+                                parent_ieee,
+                                target_ieee,
+                                now_us,
+                            ) {
+                                Ok(()) => ZnpStatus::Success.as_u8(),
+                                Err(_) => ZnpStatus::Failure.as_u8(),
+                            }
+                        });
+                        match res {
+                            Some(st) if st == ZnpStatus::Success.as_u8() => {
+                                if !interpan_off_channel {
+                                    self.flush_host_spinel(now_us);
+                                }
+                                self.maybe_persist_host_fc(now_us);
+                                ZnpStatus::Success.as_u8()
+                            }
+                            Some(st) => st,
+                            None => ZnpStatus::Failure.as_u8(),
+                        }
+                    }
+                }
+            }
+            zdo_cmd::EXT_UPDATE_NWK_KEY => {
+                if frame.payload.len() < 19 {
+                    ZnpStatus::InvalidParam.as_u8()
+                } else {
+                    let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                    let key_seq_num = frame.payload[2];
+                    let mut key = Zeroizing::new([0u8; 16]);
+                    key.copy_from_slice(&frame.payload[3..19]);
+                    if bool::from(key.ct_eq(&[0u8; 16])) {
+                        ZnpStatus::InvalidParam.as_u8()
+                    } else if fc_persist_blocked {
+                        ZnpStatus::Failure.as_u8()
+                    } else if let Some(h) = self.host.as_mut() {
+                        match h.enqueue_update_nwk_key(dst_addr, key_seq_num, *key, now_us) {
+                            Ok(()) => {
+                                let mut alt_buf = Zeroizing::new([0u8; 17]);
+                                alt_buf[0] = key_seq_num;
+                                alt_buf[1..17].copy_from_slice(&key[..]);
+                                let _ = self.server.nv_mut().try_set(
+                                    NV_SYS_ID_OSAL,
+                                    NV_NWK_ALTERN_KEY_INFO,
+                                    NV_OSAL_SUB_ID,
+                                    &alt_buf[..],
+                                );
+                                if !interpan_off_channel {
+                                    self.flush_host_spinel(now_us);
+                                }
+                                self.maybe_persist_host_fc(now_us);
+                                ZnpStatus::Success.as_u8()
+                            }
+                            Err(HostError::Frame(FrameError::BufferTooSmall)) => {
+                                ZnpStatus::BufferFull.as_u8()
+                            }
+                            Err(_) => ZnpStatus::Failure.as_u8(),
+                        }
+                    } else {
+                        ZnpStatus::Failure.as_u8()
+                    }
+                }
+            }
+            zdo_cmd::EXT_SWITCH_NWK_KEY => {
+                if frame.payload.len() < 3 {
+                    ZnpStatus::InvalidParam.as_u8()
+                } else if fc_persist_blocked || self.host.is_none() {
+                    ZnpStatus::Failure.as_u8()
+                } else {
+                    let _dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                    let key_seq_num = frame.payload[2];
+                    let mut alt_buf = Zeroizing::new([0u8; 17]);
+                    let has_alt = self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ALTERN_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                        &mut alt_buf[..],
+                    ) == Some(17);
+                    if !has_alt || alt_buf[0] != key_seq_num {
+                        ZnpStatus::InvalidParam.as_u8()
+                    } else {
+                        let mut alt_key = Zeroizing::new([0u8; 16]);
+                        alt_key.copy_from_slice(&alt_buf[1..17]);
+                        let (old_seq, old_key) = {
+                            let h = self.host.as_ref().expect("checked is_some above");
+                            (
+                                h.config().network_key_seq_num,
+                                Zeroizing::new(h.config().network_key),
+                            )
+                        };
+                        let rotate_res = self
+                            .host
+                            .as_mut()
+                            .expect("checked is_some above")
+                            .rotate_network_key(*alt_key, key_seq_num);
+                        match rotate_res {
+                            Ok(switch_frame) => {
+                                if !interpan_off_channel {
+                                    self.push_spinel_tx(&switch_frame);
+                                }
+                                let nwk_fc = self
+                                    .host
+                                    .as_ref()
+                                    .expect("checked is_some above")
+                                    .nwk_frame_counter();
+                                let mut active_buf = Zeroizing::new([0u8; 17]);
+                                active_buf[0] = key_seq_num;
+                                active_buf[1..17].copy_from_slice(&alt_key[..]);
+                                let _ = self.server.nv_mut().try_set(
+                                    NV_SYS_ID_OSAL,
+                                    NV_NWK_ACTIVE_KEY_INFO,
+                                    NV_OSAL_SUB_ID,
+                                    &active_buf[..],
+                                );
+                                let mut nwkkey_buf = Zeroizing::new([0u8; 21]);
+                                nwkkey_buf[0] = key_seq_num;
+                                nwkkey_buf[1..17].copy_from_slice(&alt_key[..]);
+                                nwkkey_buf[17..21].copy_from_slice(&nwk_fc.to_le_bytes());
+                                let _ = self.server.nv_mut().try_set(
+                                    NV_SYS_ID_OSAL,
+                                    NV_NWKKEY,
+                                    NV_OSAL_SUB_ID,
+                                    &nwkkey_buf[..],
+                                );
+                                let mut prev_alt_buf = Zeroizing::new([0u8; 17]);
+                                prev_alt_buf[0] = old_seq;
+                                prev_alt_buf[1..17].copy_from_slice(&old_key[..]);
+                                let _ = self.server.nv_mut().try_set(
+                                    NV_SYS_ID_OSAL,
+                                    NV_NWK_ALTERN_KEY_INFO,
+                                    NV_OSAL_SUB_ID,
+                                    &prev_alt_buf[..],
+                                );
+                                let _ = self.persist_host_fc_with_rotation(true, true, now_us);
+                                self.snapshot_dirty = true;
+                                self.save_snapshot_now(now_us);
+                                ZnpStatus::Success.as_u8()
+                            }
+                            Err(_) => ZnpStatus::Failure.as_u8(),
+                        }
+                    }
+                }
+            }
+            _ => ZnpStatus::InvalidParam.as_u8(),
+        };
+
+        self.push_znp_frame_ref(MtFrameRef::srsp(MtSubsys::Zdo, frame.cmd1, &[status]));
     }
 
     #[cold]
@@ -1717,4 +1945,511 @@ pub(crate) fn parse_zcl_remove_group_id(data: &[u8]) -> Option<u16> {
 /// Return `true` if `data` is a ZCL client-to-server Groups::RemoveAllGroups (`0x04`) command.
 pub(crate) fn is_zcl_remove_all_groups(data: &[u8]) -> bool {
     data.len() >= 3 && (data[0] & 0x0F) == 0x01 && data[2] == 0x04
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use ieee802154_core::frame::{
+        build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType,
+        FrameVersion, MAX_PSDU_LEN,
+    };
+    use ieee802154_core::spinel::{
+        decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader,
+        SpinelProp,
+    };
+    use zigbee_host::aps_zcl::{
+        parse_remove_device_aps, parse_transport_key_aps, ApsDeliveryMode, ApsFrameType, ApsHeader,
+        SwitchKeyCommand, TransportKeyCommand,
+    };
+    use zigbee_host::nwk::{
+        build_link_status_cmd, decrypt_nwk_frame, encrypt_nwk_frame, NwkAuxSecHeader,
+        NwkDiscoverRoute, NwkFrameControl, NwkHeader, NWK_BROADCAST_ROUTERS,
+    };
+    use zigbee_znp::nv::{
+        EX_NWK_SEC_MATERIAL_TABLE, NV_NWKKEY, NV_NWK_ACTIVE_KEY_INFO, NV_NWK_ALTERN_KEY_INFO,
+        NV_OSAL_SUB_ID, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
+    };
+    use zigbee_znp::{
+        app_cnf_cmd, bdb_mode, zdo_cmd, InMemoryNvStore, MtFrame, MtFrameDecoder, MtSubsys,
+        NvStore, SysNvReadReq, ZnpStatus,
+    };
+
+    use super::super::ZigbeeNcp;
+
+    const COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
+    const KEY_0: [u8; 16] = [0x11; 16];
+    const KEY_1: [u8; 16] = [0x22; 16];
+
+    fn decode_znp(chunks: &[Vec<u8>]) -> Vec<MtFrame> {
+        let mut dec = MtFrameDecoder::new();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            dec.feed_with(chunk, |f| out.push(f.to_owned()));
+        }
+        out
+    }
+
+    fn feed_asymmetric_link_status(
+        ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+        rtr_short: u16,
+        rtr_ieee: u64,
+        fc: u32,
+        now_us: u64,
+    ) {
+        let ls = build_link_status_cmd(&[], true, true);
+        let mut fcf = NwkFrameControl::command_secured();
+        fcf.src_ieee = true;
+        fcf.discover_route = NwkDiscoverRoute::Suppress;
+        let hdr = NwkHeader {
+            frame_ctrl: fcf,
+            dst_addr: NWK_BROADCAST_ROUTERS,
+            src_addr: rtr_short,
+            radius: 1,
+            seq_num: fc as u8,
+            dst_ieee: None,
+            src_ieee: Some(rtr_ieee),
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(fc, rtr_ieee, 0);
+        let nwk = encrypt_nwk_frame(&hdr, &aux, &ls, &KEY_0).expect("encrypt ls");
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let plen = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::Data,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: false,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(fc as u8),
+                dst_pan_id: Some(0x1A62),
+                dst_addr: Addr::Short(0xFFFF),
+                src_pan_id: None,
+                src_addr: Addr::Short(rtr_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &nwk,
+            },
+            &mut psdu,
+        )
+        .expect("build mac");
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &psdu[..plen],
+        };
+        let mut sbuf = [0u8; 256];
+        let slen = encode_spinel_frame(&sp, &mut sbuf).expect("encode spinel");
+        ncp.feed_spinel_frame(&sbuf[..slen], now_us)
+            .expect("feed ls");
+        let _ = ncp.drain_znp_tx();
+    }
+
+    fn send_znp(
+        ncp: &mut ZigbeeNcp<InMemoryNvStore>,
+        frame: &MtFrame,
+        now_us: u64,
+    ) -> Vec<MtFrame> {
+        ncp.feed_znp_bytes(&frame.encode(), now_us);
+        decode_znp(&ncp.drain_znp_tx())
+    }
+
+    fn form_test_ncp() -> ZigbeeNcp<InMemoryNvStore> {
+        let mut nv = InMemoryNvStore::new();
+        nv.set_osal(zigbee_znp::nv::NV_PRECFGKEY, &KEY_0);
+        nv.set_osal(zigbee_znp::nv::NV_PRECFGKEYS_ENABLE, &[1]);
+        nv.set_osal(zigbee_znp::nv::NV_PANID, &0x1A62u16.to_le_bytes());
+        nv.set_osal(zigbee_znp::nv::NV_CHANLIST, &(1u32 << 15).to_le_bytes());
+        nv.set_osal(zigbee_znp::nv::NV_LOGICAL_TYPE, &[0]);
+        let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, None);
+        let _ = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::AppCnf,
+                app_cnf_cmd::BDB_START_COMMISSIONING,
+                vec![bdb_mode::NETWORK_FORMATION],
+            ),
+            1_000,
+        );
+        ncp.tick(1_000);
+        let _ = ncp.drain_spinel_tx();
+        let _ = ncp.drain_znp_tx();
+        ncp
+    }
+
+    #[test]
+    fn ext_route_check_hardening_broadcast_child_and_dead_first_hop() {
+        let mut ncp = form_test_ncp();
+
+        // Broadcast / reserved addresses >= 0xFFF8 -> InvalidParam.
+        for addr in [0xFFF8u16, 0xFFFC, 0xFFFD, 0xFFFF] {
+            let rsps = send_znp(
+                &mut ncp,
+                &MtFrame::sreq(
+                    MtSubsys::Zdo,
+                    zdo_cmd::EXT_ROUTE_CHECK,
+                    addr.to_le_bytes().to_vec(),
+                ),
+                2_000,
+            );
+            assert_eq!(rsps[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+        }
+
+        // Direct end-device child -> Success even without a neighbor entry or source route.
+        let child_short = 0x2222u16;
+        let child_ieee = 0x0015_8D00_0000_2222u64;
+        {
+            let h = ncp.host_mut().expect("host");
+            h.import_backup_device(child_short, child_ieee, None);
+            h.mark_backup_end_device(child_short, false);
+        }
+        let rsps = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_ROUTE_CHECK,
+                child_short.to_le_bytes().to_vec(),
+            ),
+            3_000,
+        );
+        assert_eq!(rsps[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        // Multi-hop source route with dead first hop (outgoing_cost == 0) -> Failure.
+        let relay_short = 0x1111u16;
+        let target_short = 0x3333u16;
+        {
+            let h = ncp.host_mut().expect("host");
+            h.seed_source_route(target_short, &[relay_short], 4_000);
+            // Initially relay is not in neighbors -> accepted.
+        }
+        let ok_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_ROUTE_CHECK,
+                target_short.to_le_bytes().to_vec(),
+            ),
+            4_100,
+        );
+        assert_eq!(ok_rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        // Mark relay_short with outgoing_cost == 0 in neighbors via asymmetric Link Status -> Failure!
+        let relay_ieee = 0x0015_8D00_0000_1111u64;
+        ncp.host_mut()
+            .expect("host")
+            .import_backup_device(relay_short, relay_ieee, None);
+        feed_asymmetric_link_status(&mut ncp, relay_short, relay_ieee, 1, 4_200);
+        let dead_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_ROUTE_CHECK,
+                target_short.to_le_bytes().to_vec(),
+            ),
+            4_300,
+        );
+        assert_eq!(dead_rsp[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+
+        // 0-hop source route with dead neighbor (outgoing_cost == 0) -> Failure!
+        let zero_hop_dst = 0x4444u16;
+        let zero_hop_ieee = 0x0015_8D00_0000_4444u64;
+        {
+            let h = ncp.host_mut().expect("host");
+            h.import_backup_device(zero_hop_dst, zero_hop_ieee, None);
+            h.seed_source_route(zero_hop_dst, &[], 4_400);
+        }
+        feed_asymmetric_link_status(&mut ncp, zero_hop_dst, zero_hop_ieee, 2, 4_450);
+        let dead0_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_ROUTE_CHECK,
+                zero_hop_dst.to_le_bytes().to_vec(),
+            ),
+            4_500,
+        );
+        assert_eq!(dead0_rsp[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+    }
+
+    #[test]
+    fn ext_sec_aps_remove_req_sends_encrypted_remove_device() {
+        let mut ncp = form_test_ncp();
+        let parent_short = 0x1234u16;
+        let parent_ieee = 0x0015_8D00_0000_1234u64;
+        let parent_tclk = [0x55u8; 16];
+        let target_short = 0x5678u16;
+        let target_ieee = 0x0015_8D00_0000_5678u64;
+
+        // Short payload -> InvalidParam.
+        let bad = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_SEC_APS_REMOVE_REQ, vec![0; 11]),
+            5_000,
+        );
+        assert_eq!(bad[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+
+        // Unknown parent -> Failure.
+        let mut payload = Vec::with_capacity(12);
+        payload.extend_from_slice(&target_short.to_le_bytes());
+        payload.extend_from_slice(&target_ieee.to_le_bytes());
+        payload.extend_from_slice(&parent_short.to_le_bytes());
+        let unk = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SEC_APS_REMOVE_REQ,
+                payload.clone(),
+            ),
+            5_100,
+        );
+        assert_eq!(unk[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+
+        // Register parent router with verified TCLK -> Success + Remove-Device Spinel TX!
+        ncp.host_mut().expect("host").import_backup_device(
+            parent_short,
+            parent_ieee,
+            Some(parent_tclk),
+        );
+        let ok = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_SEC_APS_REMOVE_REQ, payload),
+            5_200,
+        );
+        assert_eq!(ok[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        let spinel_frames = ncp.drain_spinel_tx();
+        assert_eq!(spinel_frames.len(), 1);
+        let sp = decode_spinel_frame(&spinel_frames[0]).expect("spinel");
+        let mac = parse_frame(sp.payload).expect("mac");
+        let dec = decrypt_nwk_frame(mac.payload, &KEY_0, Some(COORD_IEEE)).expect("nwk decrypt");
+        assert_eq!(dec.header.dst_addr, parent_short);
+        let (_aps_hdr, _aps_fc, rm_cmd) =
+            parse_remove_device_aps(&dec.payload, &parent_tclk, Some(COORD_IEEE))
+                .expect("aps decrypt Remove-Device");
+        assert_eq!(rm_cmd.target_ieee, target_ieee);
+    }
+
+    #[test]
+    fn ext_update_and_switch_nwk_key_and_fc_reset() {
+        let mut ncp = form_test_ncp();
+
+        // Advance NWK FC to a high value and mirror it into EX_NWK_SEC_MATERIAL_TABLE + NV_NWKKEY.
+        ncp.host_mut()
+            .expect("host")
+            .raise_nwk_frame_counter(50_000);
+        assert!(ncp.persist_host_fc_now(true, 10_000));
+        let mut nwkkey_pre = [0u8; 21];
+        nwkkey_pre[0] = 0;
+        nwkkey_pre[1..17].copy_from_slice(&KEY_0);
+        nwkkey_pre[17..21].copy_from_slice(&50_000u32.to_le_bytes());
+        ncp.server_mut().nv_mut().set_osal(NV_NWKKEY, &nwkkey_pre);
+
+        // 1. ZDO_EXT_UPDATE_NWK_KEY broadcast (0xFFFD, seq=1, KEY_1).
+        let mut upd_payload = Vec::with_capacity(19);
+        upd_payload.extend_from_slice(&0xFFFDu16.to_le_bytes());
+        upd_payload.push(1);
+        upd_payload.extend_from_slice(&KEY_1);
+        let upd_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_UPDATE_NWK_KEY, upd_payload),
+            20_000,
+        );
+        assert_eq!(upd_rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        // Verify NV_NWK_ALTERN_KEY_INFO was persisted with (1, KEY_1).
+        let mut alt_buf = [0u8; 17];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ALTERN_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &mut alt_buf
+            ),
+            Some(17)
+        );
+        assert_eq!(alt_buf[0], 1);
+        assert_eq!(&alt_buf[1..17], &KEY_1);
+
+        // Verify broadcast Transport-Key frame was emitted encrypted under KEY_0.
+        let upd_frames = ncp.drain_spinel_tx();
+        assert_eq!(upd_frames.len(), 1);
+        let sp = decode_spinel_frame(&upd_frames[0]).expect("spinel");
+        let mac = parse_frame(sp.payload).expect("mac");
+        let dec = decrypt_nwk_frame(mac.payload, &KEY_0, Some(COORD_IEEE)).expect("nwk decrypt");
+        assert_eq!(dec.header.dst_addr, 0xFFFD);
+        let (aps_hdr, aps_len) = ApsHeader::parse(&dec.payload).expect("aps");
+        assert_eq!(aps_hdr.frame_type, ApsFrameType::Command);
+        assert_eq!(aps_hdr.delivery_mode, ApsDeliveryMode::Broadcast);
+        assert!(!aps_hdr.security);
+        let tk = TransportKeyCommand::parse(&dec.payload[aps_len..]).expect("tk");
+        assert_eq!(tk.network_key, KEY_1);
+        assert_eq!(tk.key_seq_num, 1);
+
+        // Also test unicast ZDO_EXT_UPDATE_NWK_KEY encrypted under device TCLK.
+        let dev_short = 0x2001u16;
+        let dev_ieee = 0x0015_8D00_0000_2001u64;
+        let dev_tclk = [0x88u8; 16];
+        ncp.host_mut()
+            .expect("host")
+            .import_backup_device(dev_short, dev_ieee, Some(dev_tclk));
+        let mut uupd_payload = Vec::with_capacity(19);
+        uupd_payload.extend_from_slice(&dev_short.to_le_bytes());
+        uupd_payload.push(1);
+        uupd_payload.extend_from_slice(&KEY_1);
+        let uupd_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_UPDATE_NWK_KEY, uupd_payload),
+            21_000,
+        );
+        assert_eq!(uupd_rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        let uframes = ncp.drain_spinel_tx();
+        assert_eq!(uframes.len(), 1);
+        let usp = decode_spinel_frame(&uframes[0]).expect("spinel");
+        let umac = parse_frame(usp.payload).expect("mac");
+        let udec = decrypt_nwk_frame(umac.payload, &KEY_0, Some(COORD_IEEE)).expect("nwk decrypt");
+        assert_eq!(udec.header.dst_addr, dev_short);
+        let (_, _, utk) =
+            parse_transport_key_aps(&udec.payload, &dev_tclk, Some(COORD_IEEE)).expect("aps tk");
+        assert_eq!(utk.network_key, KEY_1);
+        assert_eq!(utk.key_seq_num, 1);
+
+        // 2. ZDO_EXT_SWITCH_NWK_KEY with mismatched seq (seq=2) -> InvalidParam.
+        let bad_sw = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SWITCH_NWK_KEY,
+                vec![0xFD, 0xFF, 2],
+            ),
+            22_000,
+        );
+        assert_eq!(bad_sw[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+
+        // 3. ZDO_EXT_SWITCH_NWK_KEY with matching seq=1 -> Success!
+        let sw_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SWITCH_NWK_KEY,
+                vec![0xFD, 0xFF, 1],
+            ),
+            23_000,
+        );
+        assert_eq!(sw_rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+
+        // Verify Switch-Key broadcast was emitted encrypted under OLD KEY_0 so devices can switch.
+        let sw_frames = ncp.drain_spinel_tx();
+        assert_eq!(sw_frames.len(), 1);
+        let sw_sp = decode_spinel_frame(&sw_frames[0]).expect("spinel");
+        let sw_mac = parse_frame(sw_sp.payload).expect("mac");
+        let sw_dec =
+            decrypt_nwk_frame(sw_mac.payload, &KEY_0, Some(COORD_IEEE)).expect("old key decrypt");
+        assert_eq!(sw_dec.header.dst_addr, 0xFFFD);
+        let (_sw_aps, sw_aps_len) = ApsHeader::parse(&sw_dec.payload).expect("aps");
+        let sw_cmd = SwitchKeyCommand::parse(&sw_dec.payload[sw_aps_len..]).expect("switch key");
+        assert_eq!(sw_cmd.key_seq_num, 1);
+
+        // Verify host rotated active key to KEY_1 (seq=1) and reset nwk_frame_counter = 1.
+        let h = ncp.host().expect("host");
+        assert_eq!(h.config().network_key, KEY_1);
+        assert_eq!(h.config().network_key_seq_num, 1);
+        assert_eq!(h.nwk_frame_counter(), 1);
+
+        // Verify NV_NWK_ACTIVE_KEY_INFO == (1, KEY_1), NV_NWK_ALTERN_KEY_INFO == (0, KEY_0),
+        // NV_NWKKEY == (1, KEY_1, fc=1), and EX_NWK_SEC_MATERIAL_TABLE[0..4] == 1 (NOT 50_000!).
+        let mut active_buf = [0u8; 17];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &mut active_buf,
+            ),
+            Some(17)
+        );
+        assert_eq!(active_buf[0], 1);
+        assert_eq!(&active_buf[1..17], &KEY_1);
+
+        let mut altern_buf = [0u8; 17];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ALTERN_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &mut altern_buf,
+            ),
+            Some(17)
+        );
+        assert_eq!(altern_buf[0], 0);
+        assert_eq!(&altern_buf[1..17], &KEY_0);
+
+        let mut nwkkey_post = [0u8; 21];
+        assert_eq!(
+            ncp.server()
+                .nv()
+                .get_into(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &mut nwkkey_post),
+            Some(21)
+        );
+        assert_eq!(nwkkey_post[0], 1);
+        assert_eq!(&nwkkey_post[1..17], &KEY_1);
+        assert_eq!(
+            u32::from_le_bytes([
+                nwkkey_post[17],
+                nwkkey_post[18],
+                nwkkey_post[19],
+                nwkkey_post[20],
+            ]),
+            1
+        );
+
+        let mut sec_mat = [0u8; 12];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_ZSTACK,
+                EX_NWK_SEC_MATERIAL_TABLE,
+                0,
+                &mut sec_mat,
+            ),
+            Some(12)
+        );
+        assert_eq!(
+            u32::from_le_bytes([sec_mat[0], sec_mat[1], sec_mat[2], sec_mat[3]]),
+            1
+        );
+
+        // Verify live SYS_NV_READ on EX_NWK_SEC_MATERIAL_TABLE[0..4] also returns 1, not 50_000.
+        let read_rsp = send_znp(
+            &mut ncp,
+            &SysNvReadReq {
+                sys_id: NV_SYS_ID_ZSTACK,
+                item_id: EX_NWK_SEC_MATERIAL_TABLE,
+                sub_id: 0,
+                offset: 0,
+                len: 4,
+            }
+            .to_frame(),
+            24_000,
+        );
+        assert_eq!(read_rsp[0].payload[0], ZnpStatus::Success.as_u8());
+        assert_eq!(read_rsp[0].payload[1], 4);
+        assert_eq!(
+            u32::from_le_bytes([
+                read_rsp[0].payload[2],
+                read_rsp[0].payload[3],
+                read_rsp[0].payload[4],
+                read_rsp[0].payload[5],
+            ]),
+            1
+        );
+    }
 }

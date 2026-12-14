@@ -222,6 +222,18 @@ impl<N: NvStore> ZigbeeNcp<N> {
     #[inline(never)]
     #[must_use]
     pub(super) fn persist_host_fc_now(&mut self, mirror_sec_material: bool, now_us: u64) -> bool {
+        self.persist_host_fc_with_rotation(mirror_sec_material, false, now_us)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub(super) fn persist_host_fc_with_rotation(
+        &mut self,
+        mirror_sec_material: bool,
+        key_rotated: bool,
+        now_us: u64,
+    ) -> bool {
         if self
             .fc_fail_until_us
             .is_some_and(|until| now_us < until.get())
@@ -295,11 +307,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 (0u32, 0u32)
             };
             if let Some(host) = self.host.as_mut() {
-                let max_nwk_fc = stored_nwk_fc.max(snap_nwk_fc);
-                if max_nwk_fc > 0 {
-                    host.raise_nwk_frame_counter(
-                        max_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
-                    );
+                if !key_rotated {
+                    let max_nwk_fc = stored_nwk_fc.max(snap_nwk_fc);
+                    if max_nwk_fc > 0 {
+                        host.raise_nwk_frame_counter(
+                            max_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                        );
+                    }
                 }
                 let max_aps_fc = stored_aps_fc.max(backup_aps_fc).max(snap_aps_fc);
                 if max_aps_fc > 0 {
@@ -329,10 +343,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
             return false;
         }
         self.fc_fail_until_us = None;
-        if mirror_sec_material {
+        if mirror_sec_material || key_rotated {
             // Mirror the live NWK frame counter into EX_NWK_SEC_MATERIAL_TABLE[0..4]
-            // on FormNetwork / SoftReset; live SYS_NV_READ queries also overlay the
-            // latest in-RAM FC so hot 512-frame steps only touch NV_ITEM_HOST_FC.
+            // on FormNetwork / SoftReset / key rotation; live SYS_NV_READ queries also
+            // overlay the latest in-RAM FC so hot 512-frame steps only touch NV_ITEM_HOST_FC.
             let mut sec_buf = [0u8; 12];
             if self.server.nv().get_into(
                 NV_SYS_ID_ZSTACK,
@@ -342,13 +356,35 @@ impl<N: NvStore> ZigbeeNcp<N> {
             ) == Some(12)
             {
                 let prev = u32::from_le_bytes([sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3]]);
-                if nwk_fc > prev {
+                if key_rotated || nwk_fc > prev {
                     sec_buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
                     if !self.server.nv_mut().try_set(
                         NV_SYS_ID_ZSTACK,
                         EX_NWK_SEC_MATERIAL_TABLE,
                         0,
                         &sec_buf,
+                    ) {
+                        self.fc_needs_reconcile = true;
+                    }
+                }
+            }
+            // When the network key rotates, also reset the legacy NV_NWKKEY[17..21] FC so
+            // pre-rotation high FCs cannot poison backup exports or reboot reconciliation.
+            if key_rotated {
+                let mut nwkkey = Zeroizing::new([0u8; 21]);
+                if self.server.nv().get_into(
+                    NV_SYS_ID_OSAL,
+                    NV_NWKKEY,
+                    NV_OSAL_SUB_ID,
+                    &mut nwkkey[..],
+                ) == Some(21)
+                {
+                    nwkkey[17..21].copy_from_slice(&nwk_fc.to_le_bytes());
+                    if !self.server.nv_mut().try_set(
+                        NV_SYS_ID_OSAL,
+                        NV_NWKKEY,
+                        NV_OSAL_SUB_ID,
+                        &nwkkey[..],
                     ) {
                         self.fc_needs_reconcile = true;
                     }
@@ -382,7 +418,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
     #[inline]
     pub(super) fn check_or_retry_fc_persist_blocked(&mut self, now_us: u64) -> bool {
         if self.fc_exceeds_safety_jump() {
-            let _ = self.persist_host_fc_now(true, now_us);
+            let key_rotated = self
+                .host
+                .as_ref()
+                .is_some_and(|h| h.nwk_frame_counter() < self.persisted_nwk_fc);
+            let _ = self.persist_host_fc_with_rotation(true, key_rotated, now_us);
             self.fc_exceeds_safety_jump()
         } else {
             false
@@ -403,7 +443,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .saturating_sub(self.persisted_aps_fc)
                 >= FC_PERSIST_STEP
         {
-            let _ = self.persist_host_fc_now(key_rotated, now_us);
+            let _ = self.persist_host_fc_with_rotation(key_rotated, key_rotated, now_us);
         }
     }
 }

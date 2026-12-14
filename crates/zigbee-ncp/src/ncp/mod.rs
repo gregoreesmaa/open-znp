@@ -206,6 +206,23 @@ impl FrameQueue {
         drop(guard);
     }
 
+    fn drain_contiguous(&mut self, f: impl FnOnce(&[u8])) {
+        if self.buf.is_empty() {
+            self.lens.clear();
+            return;
+        }
+        struct ClearGuard<'a>(&'a mut FrameQueue);
+        impl Drop for ClearGuard<'_> {
+            fn drop(&mut self) {
+                self.0.clear();
+            }
+        }
+
+        let guard = ClearGuard(self);
+        f(&guard.0.buf);
+        drop(guard);
+    }
+
     fn drain_to_vecs(&mut self) -> Vec<Vec<u8>> {
         let mut out = Vec::with_capacity(self.lens.len());
         self.drain_with(|frame| out.push(frame.to_vec()));
@@ -732,6 +749,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.znp_tx.drain_with(f);
     }
 
+    /// Drain all queued outbound ZNP MT wire frames as a single contiguous byte slice
+    /// through `f`, preserving queue capacity and zeroizing the buffer afterward.
+    pub fn drain_znp_tx_contiguous(&mut self, f: impl FnOnce(&[u8])) {
+        self.znp_tx.drain_contiguous(f);
+    }
+
     #[cfg(feature = "ffi")]
     pub(crate) fn clear_znp_tx(&mut self) {
         self.znp_tx.clear();
@@ -818,4 +841,58 @@ pub(crate) fn push_znp_frame_with_into(
         }
         Some(finalize_znp_frame(buf, cmd0, cmd1, payload_len))
     });
+}
+
+#[cfg(test)]
+mod frame_queue_tests {
+    use super::*;
+
+    #[test]
+    fn drain_contiguous_empty_does_not_invoke_callback() {
+        let mut q = FrameQueue::new();
+        let mut called = false;
+        q.drain_contiguous(|_| called = true);
+        assert!(!called);
+    }
+
+    #[test]
+    fn drain_contiguous_concatenates_frames_and_clears_preserving_capacity() {
+        let mut q = FrameQueue::new();
+        let f1 = MtFrameRef::new(MtCmdType::Srsp, MtSubsys::Af, 0x01, &[0x00]);
+        let f2 = MtFrameRef::new(MtCmdType::Areq, MtSubsys::Af, 0x80, &[0x00, 0x01, 0x2A]);
+        q.push_znp_frame_ref(f1);
+        q.push_znp_frame_ref(f2);
+
+        let mut expected = Vec::new();
+        let mut q_ref = FrameQueue::new();
+        q_ref.push_znp_frame_ref(f1);
+        q_ref.push_znp_frame_ref(f2);
+        q_ref.drain_with(|frame| expected.extend_from_slice(frame));
+
+        let mut got = Vec::new();
+        let mut calls = 0usize;
+        q.drain_contiguous(|bytes| {
+            calls += 1;
+            got.extend_from_slice(bytes);
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(got, expected);
+        assert!(q.buf.is_empty());
+        assert!(q.lens.is_empty());
+        assert!(q.buf.capacity() >= expected.len());
+    }
+
+    #[test]
+    fn drain_contiguous_clears_queue_on_callback_panic() {
+        let mut q = FrameQueue::new();
+        let f1 = MtFrameRef::new(MtCmdType::Srsp, MtSubsys::Sys, 0x01, &[0x01, 0x02]);
+        q.push_znp_frame_ref(f1);
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            q.drain_contiguous(|_| panic!("boom"));
+        }));
+        assert!(res.is_err());
+        assert!(q.buf.is_empty());
+        assert!(q.lens.is_empty());
+    }
 }

@@ -1285,6 +1285,7 @@ class MockSpinelRcpServer:
                 nwk_fc=dev.next_nwk_fc(),
                 network_key=self.network_key,
                 aps_payload=ack_aps,
+                key_seq=nwk.get("key_seq", 0),
                 end_device_initiator=(dev.logical_type == 2 and dev.parent_short is None),
             )
             ack_mac = build_mac_data_frame(

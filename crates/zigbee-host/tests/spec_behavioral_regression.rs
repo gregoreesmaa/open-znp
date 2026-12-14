@@ -20,20 +20,25 @@ use ieee802154_core::frame::{
 use ieee802154_core::spinel::{
     decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
 };
-use zigbee_host::aps_zcl::{build_zcl_on_off, parse_transport_key_aps, OnOffCmd, ZDO_DEVICE_ANNCE};
+use zigbee_host::aps_zcl::{
+    build_zcl_on_off, decrypt_aps_command_payload, parse_transport_key_aps,
+    parse_transport_link_key_aps, ConfirmKeyCommand, OnOffCmd, RequestKeyCommand, VerifyKeyCommand,
+    APS_STATUS_SUCCESS, ZDO_DEVICE_ANNCE,
+};
 use zigbee_host::nwk::{
-    build_link_status_cmd, build_network_status_cmd, build_rejoin_request_cmd,
-    parse_network_status_cmd, parse_rejoin_response_cmd, parse_route_request_cmd, LinkStatusEntry,
-    NetworkStatusCmd, RejoinRequestCmd, NWK_BROADCAST_ROUTERS, NWK_CMD_NETWORK_STATUS,
+    build_end_device_timeout_req_cmd, build_link_status_cmd, build_network_status_cmd,
+    build_rejoin_request_cmd, parse_leave_cmd, parse_network_status_cmd, parse_rejoin_response_cmd,
+    parse_route_request_cmd, EndDeviceTimeoutReqCmd, LinkStatusEntry, NetworkStatusCmd,
+    RejoinRequestCmd, NWK_BROADCAST_ROUTERS, NWK_CMD_LEAVE, NWK_CMD_NETWORK_STATUS,
     NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REQUEST,
     NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_SOURCE_ROUTE_FAILURE,
 };
 use zigbee_host::{
-    build_zigbee_nonce, decrypt_nwk_frame, encrypt_nwk_frame, ApsDeliveryMode, ApsHeader,
-    HostError, HostEvent, NwkAuxSecHeader, NwkError, NwkFrameControl, NwkFrameType, NwkHeader,
-    ScheduledTx, StormShaper, StormShaperConfig, UpdateDeviceCommand, UpdateDeviceStatus,
-    ZigbeeHost, ZigbeeHostConfig, ZigbeeKeyType, CLUSTER_ON_OFF, PROFILE_HA,
-    ZIGBEE_ALLIANCE_09_KEY,
+    build_zigbee_nonce, decrypt_nwk_frame, encrypt_nwk_frame, ApsDeliveryMode, ApsFrameType,
+    ApsHeader, HostError, HostEvent, NwkAuxSecHeader, NwkError, NwkFrameControl, NwkFrameType,
+    NwkHeader, ScheduledTx, StormShaper, StormShaperConfig, UpdateDeviceCommand,
+    UpdateDeviceStatus, ZigbeeHost, ZigbeeHostConfig, ZigbeeKeyType, CLUSTER_ON_OFF,
+    MAC_CMD_DATA_REQUEST, MAC_TRANSACTION_PERSISTENCE_TIME_US, PROFILE_HA, ZIGBEE_ALLIANCE_09_KEY,
 };
 
 const TEST_PAN_ID: u16 = 0x1A62;
@@ -1416,4 +1421,759 @@ fn storm_shaper_payload_boundary_0_128_129_roundtrip_losslessly() {
             exp.len()
         );
     }
+}
+
+// ============================================================================
+// 7. Flooded Relayed Device_annce Never Overwrites a Valid 1-Hop Source Route
+//    (Zigbee PRO r22 §2.4.3.1.11 / §3.6.3.5)
+// ============================================================================
+
+#[test]
+fn flooded_relayed_device_annce_never_overwrites_valid_1hop_source_route() {
+    let r1: u16 = 0x5101;
+    let r1_ieee: u64 = 0x0015_8D00_5101_0001;
+    let r2: u16 = 0x5102;
+    let r2_ieee: u64 = 0x0015_8D00_5102_0002;
+    let leaf: u16 = 0x5110;
+    let leaf_ieee: u64 = 0x0015_8D00_5110_0010;
+
+    let mut cfg = ZigbeeHostConfig::new(TEST_PAN_ID, COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+    cfg.set_link_status_disabled_compat();
+    let mut host = ZigbeeHost::new(cfg);
+    host.set_periodic_link_status(false);
+
+    host.import_backup_device(r1, r1_ieee, None);
+    host.import_backup_device(r2, r2_ieee, None);
+    host.import_backup_device(leaf, leaf_ieee, None);
+
+    // Establish healthy bidirectional links for both R1 and R2 via NWK Link Status.
+    for (idx, (rtr, rtr_ieee)) in [(r1, r1_ieee), (r2, r2_ieee)].into_iter().enumerate() {
+        let ls = build_link_status_cmd(
+            &[LinkStatusEntry {
+                neighbor_addr: COORD_SHORT,
+                incoming_cost: 1,
+                outgoing_cost: 1,
+            }],
+            true,
+            true,
+        );
+        let rx = build_secured_nwk_spinel(
+            rtr,
+            rtr,
+            NWK_BROADCAST_ROUTERS,
+            1 + idx as u8,
+            rtr_ieee,
+            10 + idx as u32,
+            NwkFrameType::Command,
+            &ls,
+        );
+        let _ = host
+            .handle_spinel_rx(&rx, 1_000_000 + (idx as u64) * 50_000)
+            .expect("LinkStatus accepted");
+    }
+
+    // Leaf establishes a valid 1-hop source route [R1] via NWK Route Record.
+    let rr = build_secured_nwk_spinel(
+        r1,
+        leaf,
+        COORD_SHORT,
+        5,
+        r1_ieee,
+        20,
+        NwkFrameType::Command,
+        &build_route_record_payload(&[r1]),
+    );
+    let _ = host
+        .handle_spinel_rx(&rr, 1_200_000)
+        .expect("Route Record via R1 accepted");
+    assert_eq!(
+        host.source_routes().get_relays(leaf),
+        Some(&[r1][..]),
+        "initial 1-hop source route must be [R1]"
+    );
+
+    // Arbitrary neighbor router R2 floods a relayed Device_annce for leaf
+    // (MAC src = R2, NWK src = leaf, AuxSec src_ieee = R2).
+    let annce_aps = build_device_annce_aps(1, 1, leaf, leaf_ieee, 0x80);
+    let flooded_annce = build_secured_nwk_spinel(
+        r2,
+        leaf,
+        0xFFFD,
+        6,
+        r2_ieee,
+        30,
+        NwkFrameType::Data,
+        &annce_aps,
+    );
+    let ev = host
+        .handle_spinel_rx(&flooded_annce, 1_500_000)
+        .expect("relayed Device_annce handled");
+    assert!(matches!(
+        ev,
+        HostEvent::DeviceAnnounced(a) if a.nwk_addr == leaf && a.ieee_addr == leaf_ieee
+    ));
+
+    // Observable contract: flooded Device_annce from R2 MUST NOT overwrite [R1] with [R2].
+    assert_eq!(
+        host.source_routes().get_relays(leaf),
+        Some(&[r1][..]),
+        "flooded Device_annce from arbitrary router R2 must NOT overwrite valid [R1] source route"
+    );
+
+    // Confirm an actual OTA unicast to leaf still source-routes through R1!
+    host.command_unicast_zcl(leaf, 1, CLUSTER_ON_OFF, build_zcl_on_off(1, OnOffCmd::On));
+    let emitted = drain_all_tx(&mut host, 1_600_000, 5, 50_000);
+    let routed_via_r1 = emitted.iter().any(|tx| {
+        tx.nwk_secured
+            && tx.nwk_hdr.dst_addr == leaf
+            && tx.mac_dst == Some(r1)
+            && tx
+                .nwk_hdr
+                .source_route
+                .as_ref()
+                .map(|sr| sr.relays == vec![r1])
+                .unwrap_or(false)
+    });
+    assert!(
+        routed_via_r1,
+        "unicast to leaf must still route OTA via R1, not flooded rebroadcaster R2"
+    );
+}
+
+// ============================================================================
+// 8. Install-Code Post-Verify-Key Slot Reuse & Pending TCLK FIFO Eviction
+//    (BDB 13-0402-13 §10.1–10.2.5)
+// ============================================================================
+
+fn build_aps_command_encrypted(
+    aps_counter: u8,
+    aps_fc: u32,
+    src_ieee: u64,
+    link_key: &[u8; 16],
+    cmd_bytes: &[u8],
+) -> Vec<u8> {
+    let aps_hdr = ApsHeader::command(aps_counter, true, false).encode();
+    let aux = NwkAuxSecHeader {
+        key_type: ZigbeeKeyType::DataKey,
+        extended_nonce: true,
+        sec_ctrl_upper: 0,
+        frame_counter: aps_fc,
+        source_ieee: Some(src_ieee),
+        key_seq_num: None,
+    };
+    let mut aad = Vec::with_capacity(aps_hdr.len() + aux.encoded_len());
+    aad.extend_from_slice(&aps_hdr);
+    aad.extend_from_slice(&aux.encode_crypto());
+    let mut ct = cmd_bytes.to_vec();
+    let nonce = build_zigbee_nonce(src_ieee, aps_fc, aux.sec_ctrl_crypto());
+    let mut mic = [0u8; 4];
+    ccm_star_encrypt(
+        link_key,
+        &nonce,
+        &aad,
+        &mut ct,
+        SecurityLevel::EncMic32,
+        &mut mic,
+    )
+    .expect("APS CCM* encrypt succeeds");
+    let mut out = aps_hdr;
+    out.extend_from_slice(&aux.encode_wire());
+    out.extend_from_slice(&ct);
+    out.extend_from_slice(&mic);
+    out
+}
+
+fn build_aps_command_unsecured(aps_counter: u8, cmd_bytes: &[u8]) -> Vec<u8> {
+    let mut out = ApsHeader::command(aps_counter, false, false).encode();
+    out.extend_from_slice(cmd_bytes);
+    out
+}
+
+fn parse_confirm_key_from_tx(
+    txs: &[DecodedTx],
+    dst_ieee: u64,
+    tclk: Option<&[u8; 16]>,
+) -> Option<ConfirmKeyCommand> {
+    for tx in txs {
+        if !tx.nwk_secured || tx.nwk_hdr.frame_ctrl.frame_type != NwkFrameType::Data {
+            continue;
+        }
+        let Ok((aps_hdr, hdr_len)) = ApsHeader::parse(&tx.nwk_payload) else {
+            continue;
+        };
+        if aps_hdr.frame_type != ApsFrameType::Command {
+            continue;
+        }
+        let parsed = if aps_hdr.security {
+            tclk.and_then(|k| {
+                decrypt_aps_command_payload(&tx.nwk_payload, hdr_len, k, Some(COORD_IEEE))
+                    .ok()
+                    .and_then(|(_, pt)| ConfirmKeyCommand::parse(&pt).ok())
+            })
+        } else {
+            ConfirmKeyCommand::parse(&tx.nwk_payload[hdr_len..]).ok()
+        };
+        if let Some(ck) = parsed {
+            if ck.dst_ieee == dst_ieee {
+                return Some(ck);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn install_code_post_verify_key_slot_reuse_and_pending_tclk_fifo_eviction() {
+    // --- Part A: Install-code slot is freed upon successful Verify-Key ---
+    // Fill all 32 install-code slots (devices 1..=32). Complete full TCLK
+    // Request-Key -> Transport-Key -> Verify-Key -> Confirm-Key for device 1.
+    // Then register device 33's install code: because device 1's slot was
+    // freed on Verify-Key, device 2..=32 are NOT evicted and both device 2
+    // and device 33 succeed joining under `bdbJoinUsesInstallCodeKey = true`.
+    let mut cfg = ZigbeeHostConfig::new(TEST_PAN_ID, COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+    cfg.tclk_rng_seed = Some([0x5A; 32]);
+    cfg.set_link_status_disabled_compat();
+    let mut host = ZigbeeHost::new(cfg);
+    host.set_periodic_link_status(false);
+    host.set_join_uses_install_code_key(true);
+
+    let router_short: u16 = 0x6100;
+    let router_ieee: u64 = 0x0015_8D00_6100_0001;
+    let router_tclk = [0x33u8; 16];
+    host.import_backup_device(router_short, router_ieee, Some(router_tclk));
+
+    let ic_ieee = |idx: u16| -> u64 { 0x0015_8D00_7000_0000 + u64::from(idx) };
+    let ic_key = |idx: u16| -> [u8; 16] {
+        let mut k = [0xA0u8; 16];
+        k[0] = (idx & 0xFF) as u8;
+        k[15] = ((idx >> 8) as u8) ^ 0x55;
+        k
+    };
+
+    for idx in 1..=32u16 {
+        host.register_install_code_key(ic_ieee(idx), ic_key(idx));
+    }
+
+    // Device 1 joins on the network and performs TCLK exchange using its install code key.
+    let dev1_short: u16 = 0x6201;
+    let dev1_ieee = ic_ieee(1);
+    let dev1_ic_key = ic_key(1);
+    host.import_backup_device(dev1_short, dev1_ieee, None);
+
+    let req_key_aps = build_aps_command_encrypted(
+        1,
+        1,
+        dev1_ieee,
+        &dev1_ic_key,
+        &RequestKeyCommand::trust_center_link_key().encode(),
+    );
+    let req_key_rx = build_secured_nwk_spinel(
+        dev1_short,
+        dev1_short,
+        COORD_SHORT,
+        1,
+        dev1_ieee,
+        10,
+        NwkFrameType::Data,
+        &req_key_aps,
+    );
+    let _ = host
+        .handle_spinel_rx(&req_key_rx, 1_000_000)
+        .expect("Request-Key encrypted with install-code key accepted");
+
+    let txs = drain_all_tx(&mut host, 1_000_000, 6, 50_000);
+    let staged_tclk = txs
+        .iter()
+        .find_map(|tx| {
+            parse_transport_link_key_aps(&tx.nwk_payload, &dev1_ic_key, Some(COORD_IEEE))
+                .ok()
+                .filter(|(_, _, tk)| tk.dst_ieee == dev1_ieee)
+                .map(|(_, _, tk)| tk.link_key)
+        })
+        .expect("Transport-Key(TCLK) must be encrypted under device 1's install-code key");
+
+    // Wrong Verify-Key hash first -> must fail and NOT verify device 1.
+    let bad_vk = VerifyKeyCommand {
+        key_type: 0x04,
+        src_ieee: dev1_ieee,
+        initiator_hash: [0xFFu8; 16],
+    };
+    let bad_vk_rx = build_secured_nwk_spinel(
+        dev1_short,
+        dev1_short,
+        COORD_SHORT,
+        2,
+        dev1_ieee,
+        11,
+        NwkFrameType::Data,
+        &build_aps_command_unsecured(2, &bad_vk.encode()),
+    );
+    let bad_ev = host
+        .handle_spinel_rx(&bad_vk_rx, 2_000_000)
+        .expect("bad Verify-Key handled");
+    assert_eq!(
+        bad_ev,
+        HostEvent::TclkVerifyFailed {
+            device_ieee: dev1_ieee
+        }
+    );
+    let bad_txs = drain_all_tx(&mut host, 2_000_000, 5, 50_000);
+    // On failed Verify-Key, Confirm-Key(SECURITY_FAIL) is still encrypted under dev1's
+    // install-code key (proving the install-code key was NOT removed on failed Verify-Key).
+    let bad_ck = parse_confirm_key_from_tx(&bad_txs, dev1_ieee, Some(&dev1_ic_key))
+        .expect("Confirm-Key emitted on failed Verify-Key");
+    assert_ne!(bad_ck.status, APS_STATUS_SUCCESS);
+    assert!(!host.has_verified_tclk(dev1_ieee));
+
+    // Valid Verify-Key -> promotes TCLK and frees device 1's install-code slot.
+    let good_vk = VerifyKeyCommand::for_tclk(dev1_ieee, &staged_tclk);
+    let good_vk_rx = build_secured_nwk_spinel(
+        dev1_short,
+        dev1_short,
+        COORD_SHORT,
+        3,
+        dev1_ieee,
+        12,
+        NwkFrameType::Data,
+        &build_aps_command_unsecured(3, &good_vk.encode()),
+    );
+    let _ = host
+        .handle_spinel_rx(&good_vk_rx, 3_000_000)
+        .expect("valid Verify-Key accepted");
+    let good_txs = drain_all_tx(&mut host, 3_000_000, 5, 50_000);
+    let good_ck = parse_confirm_key_from_tx(&good_txs, dev1_ieee, Some(&staged_tclk))
+        .expect("Confirm-Key(SUCCESS) emitted on valid Verify-Key");
+    assert_eq!(good_ck.status, APS_STATUS_SUCCESS);
+    assert!(host.has_verified_tclk(dev1_ieee));
+
+    // Now register device 33's install code. Because device 1's slot was freed,
+    // device 2 (and all 2..=32) must still retain their install codes!
+    host.register_install_code_key(ic_ieee(33), ic_key(33));
+    host.permit_join(120, 4_000_000);
+
+    for (step, (idx, short)) in [(2u16, 0x6202u16), (33u16, 0x6221u16)]
+        .into_iter()
+        .enumerate()
+    {
+        let ieee = ic_ieee(idx);
+        let key = ic_key(idx);
+        let ud = UpdateDeviceCommand {
+            device_ieee: ieee,
+            device_short: short,
+            status: UpdateDeviceStatus::StandardUnsecuredJoin,
+        };
+        let ud_rx = build_secured_nwk_spinel(
+            router_short,
+            router_short,
+            COORD_SHORT,
+            20 + step as u8,
+            router_ieee,
+            50 + step as u32,
+            NwkFrameType::Data,
+            &build_update_device_aps_encrypted(
+                10 + step as u8,
+                10 + step as u32,
+                router_ieee,
+                &router_tclk,
+                &ud,
+            ),
+        );
+        let t = 4_100_000 + (step as u64) * 500_000;
+        let ev = host
+            .handle_spinel_rx(&ud_rx, t)
+            .expect("Update-Device for install-code device accepted");
+        assert!(matches!(ev, HostEvent::UpdateDevice { .. }));
+        let join_txs = drain_all_tx(&mut host, t, 6, 50_000);
+        // Tunnelled Transport-Key to router is APS-encrypted under router_tclk, or
+        // direct; verify coordinator actually emitted a Tunnel/Transport-Key frame!
+        assert!(
+            !join_txs.is_empty(),
+            "device {idx} must be accepted under join_uses_install_code_key (slot must not have been evicted)"
+        );
+        assert_eq!(
+            host.ieee_to_short(ieee),
+            Some(short),
+            "device {idx} with preserved install code must be registered on join"
+        );
+        let _ = key;
+    }
+
+    // --- Part B: Pending TCLK queue FIFO eviction across > MAX_PENDING_TCLK ---
+    // Issue Request-Key(TCLK) for (MAX_PENDING_TCLK + 2) distinct devices rotating
+    // their TCLK in order. The oldest 2 devices (d=0, d=1) must be evicted in
+    // strict FIFO order while the newest MAX_PENDING_TCLK devices (e.g. d=2 and
+    // d=MAX_PENDING_TCLK+1) still complete Verify-Key -> Confirm-Key(SUCCESS).
+    let mut cfg2 = ZigbeeHostConfig::new(TEST_PAN_ID, COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+    cfg2.tclk_rng_seed = Some([0x7B; 32]);
+    cfg2.set_link_status_disabled_compat();
+    let mut host2 = ZigbeeHost::new(cfg2);
+    host2.set_periodic_link_status(false);
+
+    const PENDING_TCLK_CAP: usize = 64;
+    let total = PENDING_TCLK_CAP + 2;
+    let mut staged_keys: Vec<(u16, u64, [u8; 16], [u8; 16])> = Vec::with_capacity(total);
+
+    for i in 0..total {
+        let short = 0x7000 + i as u16;
+        let ieee = 0x0015_8D00_8000_0000 + i as u64;
+        let mut old_tclk = [0x42u8; 16];
+        old_tclk[0] = i as u8;
+        host2.import_backup_device(short, ieee, Some(old_tclk));
+
+        let req_aps = build_aps_command_encrypted(
+            1,
+            1,
+            ieee,
+            &old_tclk,
+            &RequestKeyCommand::trust_center_link_key().encode(),
+        );
+        let rx = build_secured_nwk_spinel(
+            short,
+            short,
+            COORD_SHORT,
+            (i & 0xFF) as u8,
+            ieee,
+            10,
+            NwkFrameType::Data,
+            &req_aps,
+        );
+        let t = 1_000_000 + (i as u64) * 100_000;
+        let _ = host2
+            .handle_spinel_rx(&rx, t)
+            .expect("Request-Key accepted");
+        let emitted = drain_all_tx(&mut host2, t, 4, 20_000);
+        let key = emitted
+            .iter()
+            .find_map(|tx| {
+                parse_transport_link_key_aps(&tx.nwk_payload, &old_tclk, Some(COORD_IEEE))
+                    .ok()
+                    .filter(|(_, _, tk)| tk.dst_ieee == ieee)
+                    .map(|(_, _, tk)| tk.link_key)
+            })
+            .expect("Transport-Key(TCLK) emitted for Request-Key");
+        assert_ne!(key, old_tclk, "new staged TCLK must differ from old TCLK");
+        staged_keys.push((short, ieee, old_tclk, key));
+    }
+
+    // Oldest entry (index 0) was evicted -> Verify-Key for new staged key MUST fail
+    // (Confirm-Key encrypted under old_tclk with non-SUCCESS status).
+    let (short_0, ieee_0, old_0, key_0) = staged_keys[0];
+    let vk_0 = VerifyKeyCommand::for_tclk(ieee_0, &key_0);
+    let vk_0_rx = build_secured_nwk_spinel(
+        short_0,
+        short_0,
+        COORD_SHORT,
+        200,
+        ieee_0,
+        20,
+        NwkFrameType::Data,
+        &build_aps_command_unsecured(2, &vk_0.encode()),
+    );
+    let _ = host2.handle_spinel_rx(&vk_0_rx, 8_000_000);
+    let txs_0 = drain_all_tx(&mut host2, 8_000_000, 4, 20_000);
+    let ck_0 = parse_confirm_key_from_tx(&txs_0, ieee_0, Some(&old_0))
+        .expect("Confirm-Key emitted for evicted oldest entry");
+    assert_ne!(
+        ck_0.status, APS_STATUS_SUCCESS,
+        "evicted oldest pending TCLK entry must fail Verify-Key"
+    );
+
+    // Surviving oldest (index 2) and newest (index total-1) MUST both succeed Verify-Key!
+    for (step, &idx) in [2usize, total - 1].iter().enumerate() {
+        let (short_i, ieee_i, _old_i, key_i) = staged_keys[idx];
+        let vk = VerifyKeyCommand::for_tclk(ieee_i, &key_i);
+        let vk_rx = build_secured_nwk_spinel(
+            short_i,
+            short_i,
+            COORD_SHORT,
+            210 + step as u8,
+            ieee_i,
+            20,
+            NwkFrameType::Data,
+            &build_aps_command_unsecured(2, &vk.encode()),
+        );
+        let t = 8_500_000 + (step as u64) * 200_000;
+        let _ = host2
+            .handle_spinel_rx(&vk_rx, t)
+            .expect("Verify-Key for surviving pending TCLK accepted");
+        let txs_i = drain_all_tx(&mut host2, t, 4, 20_000);
+        let ck_i = parse_confirm_key_from_tx(&txs_i, ieee_i, Some(&key_i))
+            .expect("Confirm-Key(SUCCESS) emitted for surviving pending TCLK");
+        assert_eq!(
+            ck_i.status, APS_STATUS_SUCCESS,
+            "surviving pending TCLK entry #{idx} must succeed Verify-Key"
+        );
+        assert!(host2.has_verified_tclk(ieee_i));
+    }
+}
+
+// ============================================================================
+// 11. Aged-Out SED 30 s Poll Indirect Leave(rejoin=1) Without 7.68 s Livelock
+// ============================================================================
+
+fn build_mac_data_request_spinel(src_short: u16, mac_seq: u8) -> Vec<u8> {
+    let fcf = FrameControl {
+        frame_type: FrameType::MacCommand,
+        security_enabled: false,
+        frame_pending: false,
+        ack_request: true,
+        pan_id_compression: true,
+        seq_num_suppression: false,
+        ie_present: false,
+        dst_addr_mode: AddrMode::Short,
+        frame_version: FrameVersion::Ieee2003,
+        src_addr_mode: AddrMode::Short,
+    };
+    let mut psdu = [0u8; MAX_PSDU_LEN];
+    let psdu_len = build_frame(
+        &FrameBuilder {
+            fcf,
+            seq_num: Some(mac_seq),
+            dst_pan_id: Some(TEST_PAN_ID),
+            dst_addr: Addr::Short(COORD_SHORT),
+            src_pan_id: None,
+            src_addr: Addr::Short(src_short),
+            aux_security: None,
+            header_ies: &[],
+            payload: &[MAC_CMD_DATA_REQUEST],
+        },
+        &mut psdu,
+    )
+    .expect("MAC Data Request builds");
+    let mut sp_buf = [0u8; MAX_PSDU_LEN + 32];
+    let sp_len = encode_spinel_frame(
+        &SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &psdu[..psdu_len],
+        },
+        &mut sp_buf,
+    )
+    .expect("Spinel frame encodes");
+    sp_buf[..sp_len].to_vec()
+}
+
+#[test]
+fn aged_out_sed_30s_poll_receives_indirect_leave_without_livelock() {
+    let mut cfg = ZigbeeHostConfig::new(TEST_PAN_ID, COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+    cfg.set_link_status_disabled_compat();
+    let mut host = ZigbeeHost::new(cfg);
+    host.set_periodic_link_status(false);
+
+    let sed_short: u16 = 0x5123;
+    let sed_ieee: u64 = 0x0015_8D00_CAFE_0001;
+    host.import_backup_device(sed_short, sed_ieee, Some(VERIFIED_TCLK_A));
+    assert!(host.mark_backup_end_device(sed_short, false));
+
+    // Register SED as a direct sleepy child with index 0 (10 s) End Device Timeout.
+    let ed_req = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {
+        requested_timeout: 0,
+        end_device_config: 0,
+    });
+    let ed_req_rx = build_secured_nwk_spinel(
+        sed_short,
+        sed_short,
+        COORD_SHORT,
+        1,
+        sed_ieee,
+        1,
+        NwkFrameType::Command,
+        &ed_req,
+    );
+    let ev_ed = host
+        .handle_spinel_rx(&ed_req_rx, 1_000_000)
+        .expect("End_Device_Timeout_Req accepted");
+    assert_eq!(
+        host.end_device_timeout_secs(sed_short),
+        Some(10),
+        "ev_ed={ev_ed:?}"
+    );
+    let _ = host.tick(1_000_000);
+
+    // Poll once to drain End_Device_Timeout_Rsp.
+    let poll0 = build_mac_data_request_spinel(sed_short, 2);
+    let ev0 = host
+        .handle_spinel_rx(&poll0, 1_100_000)
+        .expect("initial poll succeeds");
+    assert!(matches!(
+        ev0,
+        HostEvent::IndirectPoll {
+            device_ieee,
+            frame_sent: true
+        } if device_ieee == sed_ieee
+    ));
+    let _ = host.tick(1_100_000);
+    assert_eq!(host.indirect_tx_len(sed_ieee), 0);
+
+    // Advance past the 10 s child aging timeout so the SED is aged out.
+    let _ = host.tick(15_000_000);
+    assert_eq!(host.end_device_timeout_secs(sed_short), None);
+
+    // Poll #1 at t0 = 20 s: SrcMatch was empty so the SED sleeps for 30 s, while
+    // coordinator queues NWK Leave(request=1, rejoin=1) and arms SrcMatch.
+    let t0 = 20_000_000u64;
+    let poll1 = build_mac_data_request_spinel(sed_short, 3);
+    let ev1 = host
+        .handle_spinel_rx(&poll1, t0)
+        .expect("aged-out poll #1 succeeds");
+    assert!(matches!(
+        ev1,
+        HostEvent::IndirectPoll {
+            device_ieee,
+            frame_sent: false
+        } if device_ieee == sed_ieee
+    ));
+    assert_eq!(
+        host.indirect_tx_len(sed_ieee),
+        1,
+        "aged-out poll #1 must enqueue indirect NWK Leave(rejoin=1)"
+    );
+    let t0_frames = host.tick(t0);
+    assert!(
+        t0_frames.iter().any(|raw| {
+            decode_spinel_frame(raw).ok().is_some_and(|sp| {
+                sp.cmd == SpinelCmd::PropValueInsert
+                    && matches!(
+                        sp.prop,
+                        Some(
+                            SpinelProp::MacSrcMatchShortEntries | SpinelProp::MacSrcMatchExtEntries
+                        )
+                    )
+            })
+        }),
+        "coordinator must arm MacSrcMatch on aged-out poll #1 so poll #2 sees FP=1"
+    );
+
+    // Advance well past standard 7.68 s macTransactionPersistenceTime (at +8 s, +15 s, +25 s):
+    // aged-out Leave MUST survive and MUST NOT clear MacSrcMatch before poll #2 arrives.
+    for delta_us in [8_000_000u64, 15_000_000, 25_000_000] {
+        let mid_frames = host.tick(t0 + delta_us);
+        assert!(
+            !mid_frames.iter().any(|raw| {
+                decode_spinel_frame(raw).ok().is_some_and(|sp| {
+                    sp.cmd == SpinelCmd::PropValueRemove
+                        && matches!(
+                            sp.prop,
+                            Some(
+                                SpinelProp::MacSrcMatchShortEntries
+                                    | SpinelProp::MacSrcMatchExtEntries
+                            )
+                        )
+                })
+            }),
+            "MacSrcMatch must not be cleared at t0 + {} s before poll #2",
+            delta_us / 1_000_000
+        );
+        assert_eq!(
+            host.indirect_tx_len(sed_ieee),
+            1,
+            "aged-out Leave must persist past 7.68 s (checked at t0 + {} s)",
+            delta_us / 1_000_000
+        );
+    }
+
+    // Poll #2 at t0 + 30 s (> 7.68 s): SED MUST receive encrypted NWK Leave(request=1, rejoin=1).
+    let t_poll2 = t0 + 30_000_000;
+    let poll2 = build_mac_data_request_spinel(sed_short, 4);
+    let ev2 = host
+        .handle_spinel_rx(&poll2, t_poll2)
+        .expect("aged-out poll #2 succeeds");
+    assert!(
+        matches!(
+            ev2,
+            HostEvent::IndirectPoll {
+                device_ieee,
+                frame_sent: true
+            } if device_ieee == sed_ieee
+        ),
+        "poll #2 at t0 + 30 s must deliver queued Leave instead of livelocking"
+    );
+    assert_eq!(host.indirect_tx_len(sed_ieee), 0);
+
+    let poll2_raw = host.tick(t_poll2);
+    let leave_cmd = poll2_raw
+        .iter()
+        .filter_map(|raw| decode_tx_spinel(raw))
+        .find_map(|tx| {
+            if tx.mac_dst == Some(sed_short)
+                && tx.nwk_secured
+                && tx.nwk_hdr.frame_ctrl.frame_type == NwkFrameType::Command
+                && tx.nwk_payload.first() == Some(&NWK_CMD_LEAVE)
+            {
+                parse_leave_cmd(&tx.nwk_payload).ok()
+            } else {
+                None
+            }
+        })
+        .expect("poll #2 must emit encrypted NWK Leave to aged-out SED");
+    assert!(leave_cmd.request, "NWK Leave must set request=1");
+    assert!(leave_cmd.rejoin, "NWK Leave must set rejoin=1");
+    assert!(!leave_cmd.remove_children);
+    assert!(
+        poll2_raw.iter().any(|raw| {
+            decode_spinel_frame(raw).ok().is_some_and(|sp| {
+                sp.cmd == SpinelCmd::PropValueRemove
+                    && matches!(
+                        sp.prop,
+                        Some(
+                            SpinelProp::MacSrcMatchShortEntries | SpinelProp::MacSrcMatchExtEntries
+                        )
+                    )
+            })
+        }),
+        "delivering queued Leave must clear MacSrcMatch"
+    );
+
+    // Standard (non-aged-out) indirect TX entries MUST still expire at exact 7.68 s.
+    let normal_ieee: u64 = 0x0015_8D00_CAFE_0002;
+    let t_normal = t_poll2 + 1_000_000;
+    host.enqueue_indirect_tx_at(normal_ieee, vec![0x61, 0x88, 0x01, 0x00, 0x00], t_normal);
+    assert_eq!(host.indirect_tx_len(normal_ieee), 1);
+    let _ = host.tick(t_normal + MAC_TRANSACTION_PERSISTENCE_TIME_US - 1);
+    assert_eq!(
+        host.indirect_tx_len(normal_ieee),
+        1,
+        "standard indirect entry must survive until 7.68 s - 1 us"
+    );
+    let _ = host.tick(t_normal + MAC_TRANSACTION_PERSISTENCE_TIME_US);
+    assert_eq!(
+        host.indirect_tx_len(normal_ieee),
+        0,
+        "standard indirect entry must expire at exact 7.68 s"
+    );
+
+    // An unpolled aged-out Leave MUST still eventually expire at 65 s and clear MacSrcMatch.
+    let t_unpolled = t_normal + 10_000_000;
+    let poll3 = build_mac_data_request_spinel(sed_short, 5);
+    let _ = host
+        .handle_spinel_rx(&poll3, t_unpolled)
+        .expect("poll #3 after cooldown enqueues Leave");
+    assert_eq!(host.indirect_tx_len(sed_ieee), 1);
+    let _ = host.tick(t_unpolled + 60_000_000);
+    assert_eq!(
+        host.indirect_tx_len(sed_ieee),
+        1,
+        "unpolled aged-out Leave must still be pending at 60 s"
+    );
+    let expired_frames = host.tick(t_unpolled + 65_000_000);
+    assert_eq!(
+        host.indirect_tx_len(sed_ieee),
+        0,
+        "unpolled aged-out Leave must expire at 65 s"
+    );
+    assert!(
+        expired_frames.iter().any(|raw| {
+            decode_spinel_frame(raw).ok().is_some_and(|sp| {
+                sp.cmd == SpinelCmd::PropValueRemove
+                    && matches!(
+                        sp.prop,
+                        Some(
+                            SpinelProp::MacSrcMatchShortEntries | SpinelProp::MacSrcMatchExtEntries
+                        )
+                    )
+            })
+        }),
+        "expiring unpolled aged-out Leave at 65 s must clear MacSrcMatch"
+    );
 }

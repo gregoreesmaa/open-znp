@@ -6,7 +6,7 @@ use crate::nv::NvStore;
 
 use super::{
     emit_rpc_error, emit_status_srsp, AfEndpoint, AfSendRequestRef, InterPanCtlAction,
-    ZnpActionRef, ZnpServer,
+    ZnpActionRef, ZnpServer, MAX_AF_ENDPOINTS,
 };
 
 impl<N: NvStore> ZnpServer<N> {
@@ -73,21 +73,24 @@ impl<N: NvStore> ZnpServer<N> {
                     Ok(req) => {
                         if !matches!(req.endpoint, 1..=240 | 242) {
                             ZnpStatus::InvalidParam.as_u8()
-                        } else if let alloc::collections::btree_map::Entry::Vacant(e) =
-                            self.endpoints.entry(req.endpoint)
-                        {
-                            e.insert(AfEndpoint {
-                                endpoint: req.endpoint,
-                                app_prof_id: req.app_prof_id,
-                                app_device_id: req.app_device_id,
-                                app_dev_ver: req.app_dev_ver,
-                                latency_req: req.latency_req,
-                                in_clusters: req.in_clusters,
-                                out_clusters: req.out_clusters,
-                            });
-                            ZnpStatus::Success.as_u8()
-                        } else {
+                        } else if self.endpoints.contains_key(&req.endpoint) {
                             ZnpStatus::DuplicateEntry.as_u8()
+                        } else if self.endpoints.len() >= MAX_AF_ENDPOINTS {
+                            ZnpStatus::MemError.as_u8()
+                        } else {
+                            self.endpoints.insert(
+                                req.endpoint,
+                                AfEndpoint {
+                                    endpoint: req.endpoint,
+                                    app_prof_id: req.app_prof_id,
+                                    app_device_id: req.app_device_id,
+                                    app_dev_ver: req.app_dev_ver,
+                                    latency_req: req.latency_req,
+                                    in_clusters: req.in_clusters,
+                                    out_clusters: req.out_clusters,
+                                },
+                            );
+                            ZnpStatus::Success.as_u8()
                         }
                     }
                     Err(_) => ZnpStatus::InvalidParam.as_u8(),

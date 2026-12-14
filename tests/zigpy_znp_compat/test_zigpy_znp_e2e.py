@@ -53,6 +53,14 @@ Test matrix:
        zigpy-znp without silent drops beyond #6 + 11th duplicate NWK seq deduplicated
   T20: NWK_CMD_NETWORK_REPORT (0x09, PAN ID conflict) -> encrypted broadcast
        NWK_CMD_NETWORK_UPDATE (0x0A) with fresh non-colliding PAN ID
+  T21: Full ZDO_EXT_UPDATE_NWK_KEY (0x254E) -> ZDO_EXT_SWITCH_NWK_KEY (0x254F)
+       key rotation E2E: Transport-Key + Switch-Key OTA, new-key TX with reset FC (1),
+       and old-key RX decryption during transition
+  T22: ZDO_EXT_SEC_APS_REMOVE_REQ (0x2551) sends APS-encrypted Remove-Device (0x07)
+       to parent router under verified TCLK
+  T23: ZDO_EXT_ROUTE_CHECK (0x2546) rejects broadcast (0xFFFF -> InvalidParam),
+       rejects dead asymmetric first-hop (outgoing_cost == 0 -> Failure), and
+       accepts healthy neighbor/source-route (Success)
 """
 
 from __future__ import annotations
@@ -78,11 +86,16 @@ import zigpy_znp.types as t
 from zigpy_znp.api import ZNP
 from zigpy_znp.zigbee.application import ControllerApplication
 
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
 from mock_spinel_rcp import (
     SPINEL_STATUS_NO_ACK,
     EndpointDescriptor,
     MockSpinelRcpServer,
     VirtualZigbeeDevice,
+    build_aps_data,
+    build_mac_data_frame,
+    encrypt_nwk_frame,
 )
 
 COORDINATOR_IEEE_INT = 0x0012_4B00_0000_0001
@@ -2954,6 +2967,460 @@ async def test_t20_pan_id_conflict_network_update_broadcast(tmp_path: Path) -> N
             assert upd_epid == epid_int
             assert new_pan_id not in (0x0000, 0xFFFF, old_pan_id), (
                 f"Expected fresh non-colliding PAN ID (old={old_pan_id:#06x}), got {new_pan_id:#06x}"
+            )
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T21: Full ZDO_EXT_UPDATE_NWK_KEY (0x254E) -> ZDO_EXT_SWITCH_NWK_KEY (0x254F)
+# ---------------------------------------------------------------------------
+
+
+async def test_t21_ext_update_and_switch_nwk_key_rotation_e2e(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t21_nv.bin"
+    db_path = tmp_path / "t21_zigbee.db"
+
+    peer = VirtualZigbeeDevice(
+        short_addr=0x8401,
+        ieee=0x0015_8D00_0084_0001,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING key-rot",
+        logical_type=1,
+        rx_on_when_idle=True,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(peer)
+
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            old_key = bytes(app.state.network_info.network_key.key)
+            h.rcp.set_network_key(old_key)
+
+            # Register peer so coordinator knows its IEEE/short mapping
+            await h.rcp.inject_device_annce(peer)
+            await asyncio.sleep(0.1)
+
+            new_key = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+            assert new_key != old_key
+            new_seq = 1
+
+            # 1. ZDO_EXT_UPDATE_NWK_KEY (0x254E) broadcast
+            h.rcp.tx_frames.clear()
+            upd_rsp = await app._znp.request(
+                c.ZDO.ExtUpdateNwkKey.Req(
+                    Dst=0xFFFD,
+                    KeySeqNum=new_seq,
+                    Key=zigpy_t.KeyData(new_key),
+                )
+            )
+            assert upd_rsp.Status == t.Status.SUCCESS
+
+            tk_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("security") is True
+                and ((f.get("nwk") or {}).get("dst_addr") or 0) >= 0xFFF8
+                and (f.get("aps") or {}).get("frame_type") == 1
+                and len((f.get("aps") or {}).get("raw", b"")) >= 21
+                and (f.get("aps") or {}).get("raw", b"")[2] == 0x05,
+                timeout=4.0,
+            )
+            tk_raw = tk_frame["aps"]["raw"]
+            assert tk_frame["nwk"]["key_seq"] == 0
+            assert tk_raw[2] == 0x05  # APS_CMD_TRANSPORT_KEY
+            assert tk_raw[3] == 0x01  # StandardNetworkKey
+            assert tk_raw[4:20] == new_key
+            assert tk_raw[20] == new_seq
+
+            # 2. ZDO_EXT_SWITCH_NWK_KEY (0x254F) broadcast
+            h.rcp.tx_frames.clear()
+            sw_rsp = await app._znp.request(
+                c.ZDO.ExtSwitchNwkKey.Req(
+                    Dst=0xFFFD,
+                    KeySeqNum=new_seq,
+                )
+            )
+            assert sw_rsp.Status == t.Status.SUCCESS
+
+            sw_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("security") is True
+                and ((f.get("nwk") or {}).get("dst_addr") or 0) >= 0xFFF8
+                and (f.get("aps") or {}).get("frame_type") == 1
+                and len((f.get("aps") or {}).get("raw", b"")) >= 4
+                and (f.get("aps") or {}).get("raw", b"")[2] == 0x09,
+                timeout=4.0,
+            )
+            sw_raw = sw_frame["aps"]["raw"]
+            assert sw_frame["nwk"]["key_seq"] == 0
+            assert sw_raw[2] == 0x09  # APS_CMD_SWITCH_KEY
+            assert sw_raw[3] == new_seq
+
+            # 3. Subsequent TX must encrypt under new_key with key_seq=1 and reset NWK FC == 1
+            h.rcp.set_network_key(new_key)
+            h.rcp.tx_frames.clear()
+            cnf_fut = app._znp.wait_for_response(
+                c.AF.DataConfirm.Callback(partial=True, TSN=0x31)
+            )
+            tx_rsp = await app._znp.request(
+                c.AF.DataRequest.Req(
+                    DstAddr=peer.short_addr,
+                    DstEndpoint=1,
+                    SrcEndpoint=1,
+                    ClusterId=0x0006,
+                    TSN=0x31,
+                    Options=c.af.TransmitOptions.ACK_REQUEST,
+                    Radius=30,
+                    Data=b"\x11\x31\x01",
+                )
+            )
+            assert tx_rsp.Status == t.Status.SUCCESS
+            cnf = await asyncio.wait_for(cnf_fut, timeout=3.0)
+            assert cnf.Status == t.Status.SUCCESS
+
+            new_key_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("dst_addr") == peer.short_addr
+                and (f.get("aps") or {}).get("payload") == b"\x11\x31\x01",
+                timeout=4.0,
+            )
+            assert new_key_frame["nwk"]["key_seq"] == new_seq
+            assert new_key_frame["nwk"]["nwk_fc"] == 1, (
+                f"Expected reset NWK FC == 1 after key switch, got {new_key_frame['nwk']['nwk_fc']}"
+            )
+
+            # 4. Old-key inbound frames must STILL decrypt during the transition window!
+            rx_done = asyncio.Event()
+            seen_payloads: list[bytes] = []
+            orig_packet_received = app.packet_received
+
+            def spy_packet_received(packet: zigpy_t.ZigbeePacket) -> None:
+                if packet.cluster_id == 0x0006 and packet.src.address == peer.short_addr:
+                    raw = bytes(packet.data.serialize())
+                    seen_payloads.append(raw)
+                    if raw == b"\x18\x42\x0a\x00\x00\x10\x01":
+                        rx_done.set()
+                orig_packet_received(packet)
+
+            app.packet_received = spy_packet_received  # type: ignore[method-assign]
+
+            old_aps = build_aps_data(
+                dst_ep=1,
+                cluster_id=0x0006,
+                profile_id=0x0104,
+                src_ep=1,
+                aps_counter=peer.next_aps_counter(),
+                payload=b"\x18\x42\x0a\x00\x00\x10\x01",
+            )
+            old_nwk = encrypt_nwk_frame(
+                dst_addr=0x0000,
+                src_addr=peer.short_addr,
+                src_ieee=peer.ieee,
+                nwk_seq=peer.next_nwk_seq(),
+                nwk_fc=peer.next_nwk_fc(),
+                network_key=old_key,
+                aps_payload=old_aps,
+                key_seq=0,
+            )
+            old_mac = build_mac_data_frame(
+                pan_id=h.rcp.pan_id,
+                dst_short=0x0000,
+                src_short=peer.short_addr,
+                seq=peer.next_mac_seq(),
+                payload=old_nwk,
+                ack_req=True,
+            )
+            await h.rcp.send_rx_psdu(old_mac)
+            await asyncio.wait_for(rx_done.wait(), timeout=3.0)
+            assert b"\x18\x42\x0a\x00\x00\x10\x01" in seen_payloads
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T22: ZDO_EXT_SEC_APS_REMOVE_REQ (0x2551) -> encrypted APS Remove-Device
+# ---------------------------------------------------------------------------
+
+
+async def test_t22_ext_sec_aps_remove_req_sends_encrypted_remove_device(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t22_nv.bin"
+    db_path_1 = tmp_path / "t22_1.db"
+    db_path_2 = tmp_path / "t22_2.db"
+
+    nwk_key_hex = "7172737475767778797a7b7c7d7e7f80"
+    parent_tclk_hex = "2122232425262728292a2b2c2d2e2f30"
+    parent_tclk = bytes.fromhex(parent_tclk_hex)
+
+    parent_router = VirtualZigbeeDevice(
+        short_addr=0x8500,
+        ieee=0x0015_8D00_0085_0000,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING parent",
+        logical_type=1,
+        rx_on_when_idle=True,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    target_nwk = 0x8599
+    target_ieee_int = 0x0015_8D00_0085_0099
+
+    backup_dict = {
+        "metadata": {
+            "format": "zigpy/open-coordinator-backup",
+            "version": 1,
+            "source": "zigpy-znp-test",
+            "internal": {"date": "2026-12-14T00:00:00.000Z"},
+        },
+        "stack_specific": {"zstack": {}},
+        "coordinator_ieee": COORDINATOR_IEEE_HEX,
+        "pan_id": "8586",
+        "extended_pan_id": "85868788898a8b8c",
+        "nwk_update_id": 1,
+        "security_level": 5,
+        "channel": 15,
+        "channel_mask": [15],
+        "network_key": {
+            "key": nwk_key_hex,
+            "sequence_number": 0,
+            "frame_counter": 1000,
+        },
+        "devices": [
+            {
+                "nwk_address": f"{parent_router.short_addr:04x}",
+                "ieee_address": f"{parent_router.ieee:016x}",
+                "is_child": False,
+                "link_key": {
+                    "key": parent_tclk_hex,
+                    "tx_counter": 5,
+                    "rx_counter": 5,
+                },
+            },
+        ],
+    }
+    backup = zigpy.backups.NetworkBackup.from_open_coordinator_json(backup_dict)
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(parent_router)
+
+        app1 = ControllerApplication(make_zigpy_config(h.znp_port, db_path_1))
+        await app1.startup(auto_form=True)
+        try:
+            await app1.backups.restore_backup(backup)
+        finally:
+            await app1.shutdown()
+
+        await h.restart()
+
+        app2 = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path_2),
+            auto_form=False,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app2.state.network_info.network_key.key))
+            h.rcp.tx_frames.clear()
+
+            rsp = await app2._znp.request(
+                c.ZDO.ExtSecApsRemoveReq.Req(
+                    NWK=target_nwk,
+                    IEEE=zigpy_t.EUI64.convert(f"{target_ieee_int:016x}"),
+                    ParentNWK=parent_router.short_addr,
+                )
+            )
+            assert rsp.Status == t.Status.SUCCESS
+
+            rem_frame = await _wait_tx_frame(
+                h.rcp,
+                lambda f: (f.get("nwk") or {}).get("dst_addr") == parent_router.short_addr
+                and (f.get("nwk") or {}).get("security") is True
+                and (f.get("aps") or {}).get("frame_type") == 1,
+                timeout=4.0,
+            )
+            aps_raw = rem_frame["aps"]["raw"]
+            # APS Command with APS security=1: FCF(1B) + APS counter(1B) + AuxSecHdr + CT + MIC(4B)
+            assert (aps_raw[0] & 0x03) == 1, f"Expected APS Command frame_type=1, got {aps_raw[0]:#x}"
+            assert bool((aps_raw[0] >> 5) & 1), f"Expected APS security bit=1, got {aps_raw[0]:#x}"
+
+            aps_hdr = aps_raw[:2]
+            sc_wire = aps_raw[2]
+            ext_nonce = bool((sc_wire >> 5) & 1)
+            aps_fc = struct.unpack_from("<I", aps_raw, 3)[0]
+            aux_pos = 7
+            if ext_nonce:
+                src_ieee = struct.unpack_from("<Q", aps_raw, aux_pos)[0]
+                aux_pos += 8
+            else:
+                src_ieee = COORDINATOR_IEEE_INT
+            sc_crypto = (sc_wire & ~0x07) | 0x05  # EncMic32
+            aux_crypto = bytes([sc_crypto]) + aps_raw[3:aux_pos]
+            aad = aps_hdr + aux_crypto
+            nonce = struct.pack("<QIB", src_ieee, aps_fc, sc_crypto)
+            plaintext = AESCCM(parent_tclk, tag_length=4).decrypt(nonce, aps_raw[aux_pos:], aad)
+            assert len(plaintext) == 9, f"Expected 9-byte Remove-Device payload, got {plaintext.hex()}"
+            cmd_id, removed_ieee = struct.unpack_from("<BQ", plaintext, 0)
+            assert cmd_id == 0x07, f"Expected APS_CMD_REMOVE_DEVICE (0x07), got {cmd_id:#x}"
+            assert removed_ieee == target_ieee_int
+        finally:
+            await app2.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T23: ZDO_EXT_ROUTE_CHECK (0x2546) broadcast, dead asymmetric, & healthy
+# ---------------------------------------------------------------------------
+
+
+async def test_t23_ext_route_check_broadcast_dead_asymmetric_and_healthy(tmp_path: Path) -> None:
+    nv_file = tmp_path / "t23_nv.bin"
+    db_path = tmp_path / "t23_zigbee.db"
+
+    r_dead = VirtualZigbeeDevice(
+        short_addr=0x8601,
+        ieee=0x0015_8D00_0086_0001,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING dead",
+        logical_type=1,
+        rx_on_when_idle=True,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    r_good = VirtualZigbeeDevice(
+        short_addr=0x8602,
+        ieee=0x0015_8D00_0086_0002,
+        manufacturer="IKEA of Sweden",
+        model="INSPELNING good",
+        logical_type=1,
+        rx_on_when_idle=True,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000, 0x0006])},
+    )
+    leaf = VirtualZigbeeDevice(
+        short_addr=0x8610,
+        ieee=0x0015_8D00_0086_0010,
+        manufacturer="LUMI",
+        model="lumi.sensor.leaf",
+        logical_type=2,
+        rx_on_when_idle=False,
+        parent_short=r_dead.short_addr,
+        endpoints={1: EndpointDescriptor(endpoint=1, in_clusters=[0x0000])},
+    )
+
+    async def inject_link_status(
+        h: NcpHostHarness,
+        router: VirtualZigbeeDevice,
+        coord_incoming_cost: int,
+        coord_outgoing_cost: int,
+    ) -> None:
+        assert h.rcp.network_key is not None
+        # NWK Link Status (cmd=0x08): options = first_frame(0x20) | last_frame(0x40) | count(1) = 0x61
+        # Entry: addr(u16 LE) + status_byte((incoming & 0x07) | ((outgoing & 0x07) << 4))
+        status_byte = (coord_incoming_cost & 0x07) | ((coord_outgoing_cost & 0x07) << 4)
+        cmd_payload = struct.pack("<BBHB", 0x08, 0x61, 0x0000, status_byte)
+        nwk = encrypt_nwk_frame(
+            dst_addr=0xFFFC,
+            src_addr=router.short_addr,
+            src_ieee=router.ieee,
+            nwk_seq=router.next_nwk_seq(),
+            nwk_fc=router.next_nwk_fc(),
+            network_key=h.rcp.network_key,
+            aps_payload=cmd_payload,
+            radius=1,
+            frame_type=1,  # NWK Command
+        )
+        mac = build_mac_data_frame(
+            pan_id=h.rcp.pan_id,
+            dst_short=0xFFFF,
+            src_short=router.short_addr,
+            seq=router.next_mac_seq(),
+            payload=nwk,
+            ack_req=False,
+        )
+        await h.rcp.send_rx_psdu(mac)
+
+    async with NcpHostHarness(nv_file) as h:
+        h.rcp.add_peer(r_dead)
+        h.rcp.add_peer(r_good)
+        h.rcp.add_peer(leaf)
+
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+
+            # 1. Broadcast (0xFFFF) -> InvalidParam
+            rsp_bcast = await app._znp.request(
+                c.ZDO.ExtRouteChk.Req(
+                    Dst=0xFFFF,
+                    RtStatus=c.zdo.RouteStatus.ACTIVE,
+                    Options=c.zdo.RouteOptions(0),
+                )
+            )
+            assert rsp_bcast.Status == t.Status.INVALID_PARAMETER
+
+            # 2. Dead asymmetric first-hop (r_dead reports incoming_cost=0 for coordinator ->
+            #    coordinator's outgoing_cost to r_dead == 0) -> Failure for both r_dead and leaf via [r_dead]
+            await h.rcp.inject_device_annce(r_dead)
+            await asyncio.sleep(0.05)
+            await inject_link_status(h, r_dead, coord_incoming_cost=0, coord_outgoing_cost=1)
+            await asyncio.sleep(0.05)
+            await h.rcp.inject_nwk_route_record(leaf, [r_dead.short_addr], mac_src_short=r_dead.short_addr)
+            await asyncio.sleep(0.1)
+
+            rsp_dead_rtr = await app._znp.request(
+                c.ZDO.ExtRouteChk.Req(
+                    Dst=r_dead.short_addr,
+                    RtStatus=c.zdo.RouteStatus.ACTIVE,
+                    Options=c.zdo.RouteOptions(0),
+                )
+            )
+            assert rsp_dead_rtr.Status == t.Status.FAILURE, (
+                f"Expected FAILURE for dead asymmetric neighbor r_dead, got {rsp_dead_rtr.Status!r}"
+            )
+
+            rsp_dead_leaf = await app._znp.request(
+                c.ZDO.ExtRouteChk.Req(
+                    Dst=leaf.short_addr,
+                    RtStatus=c.zdo.RouteStatus.ACTIVE,
+                    Options=c.zdo.RouteOptions(0),
+                )
+            )
+            assert rsp_dead_leaf.Status == t.Status.FAILURE, (
+                f"Expected FAILURE for leaf routed via dead asymmetric first-hop r_dead, got {rsp_dead_leaf.Status!r}"
+            )
+
+            # 3. Healthy bidirectional neighbor r_good + source route [r_good] -> Success
+            await h.rcp.inject_device_annce(r_good)
+            await asyncio.sleep(0.05)
+            await inject_link_status(h, r_good, coord_incoming_cost=1, coord_outgoing_cost=1)
+            await asyncio.sleep(0.05)
+            await h.rcp.inject_nwk_route_record(leaf, [r_good.short_addr], mac_src_short=r_good.short_addr)
+            await asyncio.sleep(0.1)
+
+            rsp_good_rtr = await app._znp.request(
+                c.ZDO.ExtRouteChk.Req(
+                    Dst=r_good.short_addr,
+                    RtStatus=c.zdo.RouteStatus.ACTIVE,
+                    Options=c.zdo.RouteOptions(0),
+                )
+            )
+            assert rsp_good_rtr.Status == t.Status.SUCCESS, (
+                f"Expected SUCCESS for healthy neighbor r_good, got {rsp_good_rtr.Status!r}"
+            )
+
+            rsp_good_leaf = await app._znp.request(
+                c.ZDO.ExtRouteChk.Req(
+                    Dst=leaf.short_addr,
+                    RtStatus=c.zdo.RouteStatus.ACTIVE,
+                    Options=c.zdo.RouteOptions(0),
+                )
+            )
+            assert rsp_good_leaf.Status == t.Status.SUCCESS, (
+                f"Expected SUCCESS for leaf routed via healthy first-hop r_good, got {rsp_good_leaf.Status!r}"
             )
         finally:
             await app.shutdown()

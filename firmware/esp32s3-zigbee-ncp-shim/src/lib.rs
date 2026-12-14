@@ -9,7 +9,7 @@
 //! # Required C symbols provided by ESP-IDF firmware
 //!
 //! In addition to libc `malloc`, `memalign`, `free`, `realloc`, and `abort`,
-//! the firmware must link the following two ESP32-S3 hardware AES-128-ECB
+//! the firmware must link the following three ESP32-S3 hardware AES-128
 //! functions (e.g. in `zigbee_ncp_task.c`):
 //!
 //! ```c
@@ -23,7 +23,29 @@
 //!     const uint8_t *in_blocks,
 //!     uint8_t *out_blocks,
 //!     size_t num_blocks);
+//!
+//! void esp32s3_hw_aes128_ccm_star_crypt(
+//!     const uint8_t key[16],
+//!     const uint8_t nonce[13],
+//!     const uint8_t *aad,
+//!     size_t aad_len,
+//!     uint8_t *buf,
+//!     size_t buf_len,
+//!     uint8_t mic_len,
+//!     bool encrypt,
+//!     uint8_t *mic_out);
 //! ```
+//!
+//! For `esp32s3_hw_aes128_ccm_star_crypt`:
+//! - Implements RFC 3610 / IEEE 802.15.4 AES-128-CCM* (`L = 2`, `mic_len` in `{0, 4, 8, 16}`)
+//!   under a single hardware AES peripheral lock acquisition and key load.
+//! - Must not dereference `aad` when `aad_len == 0`, `buf` when `buf_len == 0`, or `mic_out`
+//!   when `mic_len == 0` (`mic_out` is `NULL` when `mic_len == 0`).
+//! - When `encrypt == true`, authenticates `aad` + plaintext `buf`, encrypts `buf` in place,
+//!   and writes `mic_len` bytes to `mic_out`.
+//! - When `encrypt == false`, decrypts `buf` in place, authenticates `aad` + recovered plaintext
+//!   `buf`, and writes `mic_len` bytes to `mic_out` (Rust performs constant-time MIC verification
+//!   and zeroes `buf` on authentication failure).
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]

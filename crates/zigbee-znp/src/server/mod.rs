@@ -32,6 +32,8 @@ const MAX_NV_ITEM_LEN: usize = 4096;
 /// Maximum number of ZDO group entries stored in RAM.
 const MAX_GROUPS: usize = 64;
 const MAX_ZDO_CALLBACKS: usize = 64;
+/// Maximum number of locally registered AF endpoints (matches `ZigbeeHost::MAX_LOCAL_ENDPOINTS`).
+pub const MAX_AF_ENDPOINTS: usize = 32;
 /// Maximum number of associated short addresses tracked in RAM (matches the
 /// maximum capacity of `UTIL_GET_DEVICE_INFO` payload: `(250 - 14) / 2 = 118`).
 const MAX_ASSOC_DEVICES: usize = (MAX_PAYLOAD_LEN - 14) / 2;
@@ -780,7 +782,12 @@ impl<N: NvStore> ZnpServer<N> {
         }
         if !self.assoc_devices.contains(&short_addr) {
             if self.assoc_devices.len() >= MAX_ASSOC_DEVICES {
-                let evicted = self.assoc_devices.remove(0);
+                let evict_idx = self
+                    .assoc_devices
+                    .iter()
+                    .position(|&s| matches!(self.assoc_relation_get(s), None | Some(0x06)))
+                    .unwrap_or(0);
+                let evicted = self.assoc_devices.remove(evict_idx);
                 self.assoc_relation_remove(evicted);
                 if !self.use_external_addr_mgr {
                     self.addr_mgr.retain(|&(_, s)| s != evicted);
@@ -1412,4 +1419,139 @@ fn update_unaligned_nib(
     nib[36..40].copy_from_slice(&chan_mask.to_le_bytes()); // channelList
     nib[53..61].copy_from_slice(&extended_pan_id); // extendedPANID
     nib[61] = 1; // nwkKeyLoaded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ieee_for(id: u16) -> [u8; 8] {
+        let mut ieee = [0xAAu8; 8];
+        ieee[0..2].copy_from_slice(&id.to_le_bytes());
+        ieee
+    }
+
+    fn send_af_register(server: &mut ZnpServer<InMemoryNvStore>, endpoint: u8) -> u8 {
+        let req = AfRegisterReq {
+            endpoint,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![],
+            out_clusters: vec![],
+        };
+        let out = server.handle_frame(&req.to_frame());
+        assert_eq!(out.responses.len(), 1);
+        assert_eq!(out.responses[0].subsys, MtSubsys::Af);
+        assert_eq!(out.responses[0].cmd1, af_cmd::REGISTER);
+        out.responses[0].payload[0]
+    }
+
+    fn send_af_delete(server: &mut ZnpServer<InMemoryNvStore>, endpoint: u8) -> u8 {
+        let frame = MtFrame::sreq(MtSubsys::Af, af_cmd::DELETE, vec![endpoint]);
+        let out = server.handle_frame(&frame);
+        assert_eq!(out.responses.len(), 1);
+        assert_eq!(out.responses[0].subsys, MtSubsys::Af);
+        assert_eq!(out.responses[0].cmd1, af_cmd::DELETE);
+        out.responses[0].payload[0]
+    }
+
+    #[test]
+    fn assoc_devices_smart_eviction_prefers_other_and_unknown_over_one_hop() {
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x11; 8]);
+        assert_eq!(MAX_ASSOC_DEVICES, 118);
+
+        for i in 1..=(MAX_ASSOC_DEVICES as u16) {
+            server.register_device_addr(ieee_for(i), i);
+            match i {
+                // Oldest entries are 1-hop core routers/children.
+                1..=10 => server.set_assoc_node_relation(i, 0x05),
+                // Multi-hop / "other" entry.
+                11 => server.set_assoc_node_relation(i, 0x06),
+                // Unknown (`None`) relation entry: intentionally left unset.
+                12 => {}
+                // Remaining entries are 1-hop neighbors/children.
+                _ => server.set_assoc_node_relation(i, 0x03),
+            }
+        }
+        assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
+
+        // 1st overflow: must evict oldest 0x06/None entry (0x000B), preserving 0x0001.
+        server.register_device_addr(ieee_for(0x1001), 0x1001);
+        server.set_assoc_node_relation(0x1001, 0x05);
+        assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
+        assert!(server.assoc_devices().contains(&0x0001));
+        assert!(!server.assoc_devices().contains(&0x000B));
+        assert!(server.assoc_devices().contains(&0x000C));
+        assert!(server.assoc_devices().contains(&0x1001));
+        assert_eq!(server.assoc_relation_get(0x000B), None);
+        assert_eq!(
+            server.addr_mgr_get(u64::from_le_bytes(ieee_for(0x000B))),
+            None
+        );
+
+        // 2nd overflow: must evict the remaining None entry (0x000C), still preserving 0x0001.
+        server.register_device_addr(ieee_for(0x1002), 0x1002);
+        server.set_assoc_node_relation(0x1002, 0x05);
+        assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
+        assert!(server.assoc_devices().contains(&0x0001));
+        assert!(!server.assoc_devices().contains(&0x000C));
+        assert!(server.assoc_devices().contains(&0x1002));
+        assert_eq!(
+            server.addr_mgr_get(u64::from_le_bytes(ieee_for(0x000C))),
+            None
+        );
+
+        // 3rd overflow: all 118 entries are now 1-hop; fallback must evict oldest (0x0001).
+        server.register_device_addr(ieee_for(0x1003), 0x1003);
+        assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
+        assert!(!server.assoc_devices().contains(&0x0001));
+        assert!(server.assoc_devices().contains(&0x0002));
+        assert!(server.assoc_devices().contains(&0x1003));
+        assert_eq!(server.assoc_relation_get(0x0001), None);
+        assert_eq!(
+            server.addr_mgr_get(u64::from_le_bytes(ieee_for(0x0001))),
+            None
+        );
+    }
+
+    #[test]
+    fn af_register_enforces_max_af_endpoints_cap() {
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x22; 8]);
+        assert_eq!(MAX_AF_ENDPOINTS, 32);
+
+        for ep in 1..=(MAX_AF_ENDPOINTS as u8) {
+            assert_eq!(
+                send_af_register(&mut server, ep),
+                ZnpStatus::Success.as_u8(),
+                "endpoint {ep} should register"
+            );
+        }
+        assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
+
+        // 33rd new endpoint must fail with MemError (0x10).
+        assert_eq!(
+            send_af_register(&mut server, 33),
+            ZnpStatus::MemError.as_u8()
+        );
+        assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
+        assert!(!server.endpoints().contains_key(&33));
+
+        // Re-registering an already-present endpoint at capacity still returns DuplicateEntry.
+        assert_eq!(
+            send_af_register(&mut server, 1),
+            ZnpStatus::DuplicateEntry.as_u8()
+        );
+        assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
+
+        // Deleting one endpoint frees a slot for endpoint 33.
+        assert_eq!(send_af_delete(&mut server, 1), ZnpStatus::Success.as_u8());
+        assert_eq!(
+            send_af_register(&mut server, 33),
+            ZnpStatus::Success.as_u8()
+        );
+        assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
+        assert!(server.endpoints().contains_key(&33));
+    }
 }

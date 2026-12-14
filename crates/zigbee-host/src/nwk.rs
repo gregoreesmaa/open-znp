@@ -1537,6 +1537,133 @@ pub struct SourceRouteEntry {
     pub(crate) failover_strikes: u8,
 }
 
+impl SourceRouteEntry {
+    const EMPTY: Self = Self {
+        dst_addr: 0,
+        relays: InlineRelays {
+            len: 0,
+            hops: [0u16; MAX_SOURCE_ROUTE_HOPS],
+        },
+        updated_us: 0,
+        failover_strikes: 0,
+    };
+}
+
+/// Fixed-capacity inline slot array storing up to [`MAX_SOURCE_ROUTES_PER_DEST`]
+/// source routes for a single destination with zero heap allocations.
+#[derive(Clone, Copy, Eq)]
+pub(crate) struct SourceRouteSlots {
+    entries: [SourceRouteEntry; MAX_SOURCE_ROUTES_PER_DEST],
+    len: u8,
+}
+
+impl SourceRouteSlots {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: [SourceRouteEntry::EMPTY; MAX_SOURCE_ROUTES_PER_DEST],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.len).min(MAX_SOURCE_ROUTES_PER_DEST)
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[SourceRouteEntry] {
+        &self.entries[..self.len()]
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [SourceRouteEntry] {
+        let n = self.len();
+        &mut self.entries[..n]
+    }
+
+    #[inline]
+    pub(crate) fn first(&self) -> Option<&SourceRouteEntry> {
+        self.as_slice().first()
+    }
+
+    #[inline]
+    pub(crate) fn first_mut(&mut self) -> Option<&mut SourceRouteEntry> {
+        self.as_mut_slice().first_mut()
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, entry: SourceRouteEntry) -> bool {
+        let n = self.len();
+        if n >= MAX_SOURCE_ROUTES_PER_DEST {
+            return false;
+        }
+        self.entries[n] = entry;
+        self.len = (n + 1) as u8;
+        true
+    }
+
+    /// Insert `entry` at index 0, shifting existing entries right and evicting the oldest
+    /// backup if already at [`MAX_SOURCE_ROUTES_PER_DEST`].
+    #[inline]
+    pub(crate) fn insert_front(&mut self, entry: SourceRouteEntry) {
+        let keep = self.len().min(MAX_SOURCE_ROUTES_PER_DEST - 1);
+        self.entries.copy_within(0..keep, 1);
+        self.entries[0] = entry;
+        self.len = (keep + 1) as u8;
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, idx: usize) -> SourceRouteEntry {
+        let n = self.len();
+        assert!(idx < n);
+        let removed = self.entries[idx];
+        self.entries.copy_within(idx + 1..n, idx);
+        self.len = (n - 1) as u8;
+        removed
+    }
+
+    #[inline]
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&SourceRouteEntry) -> bool) {
+        let n = self.len();
+        let mut write = 0usize;
+        for read in 0..n {
+            if keep(&self.entries[read]) {
+                if write != read {
+                    self.entries[write] = self.entries[read];
+                }
+                write += 1;
+            }
+        }
+        self.len = write as u8;
+    }
+}
+
+impl Default for SourceRouteSlots {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for SourceRouteSlots {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl core::fmt::Debug for SourceRouteSlots {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
 /// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
 pub const MAX_SOURCE_ROUTE_DESTS: usize = 256;
 
@@ -1544,7 +1671,7 @@ pub const MAX_SOURCE_ROUTE_DESTS: usize = 256;
 /// capped at [`MAX_SOURCE_ROUTE_DESTS`] distinct destinations).
 #[derive(Clone, Debug, Default)]
 pub struct SourceRouteCache {
-    routes: SmallSortedMap<u16, Vec<SourceRouteEntry>>,
+    routes: SmallSortedMap<u16, SourceRouteSlots>,
 }
 
 impl SourceRouteCache {
@@ -1566,10 +1693,7 @@ impl SourceRouteCache {
         if self.routes.len() >= MAX_SOURCE_ROUTE_DESTS && !self.routes.contains_key(&dst_addr) {
             self.evict_oldest_dest();
         }
-        let list = self
-            .routes
-            .entry(dst_addr)
-            .or_insert_with(|| Vec::with_capacity(1));
+        let list = self.routes.entry(dst_addr).or_default();
         if let Some(primary) = list.first_mut() {
             if primary.relays.as_slice() == relays {
                 primary.updated_us = now_us;
@@ -1577,28 +1701,23 @@ impl SourceRouteCache {
                 return;
             }
         }
-        if let Some(pos) = list.iter().position(|e| e.relays.as_slice() == relays) {
-            list[..=pos].rotate_right(1);
-            list[0].updated_us = now_us;
-            list[0].failover_strikes = 0;
+        if let Some(pos) = list
+            .as_slice()
+            .iter()
+            .position(|e| e.relays.as_slice() == relays)
+        {
+            let slice = list.as_mut_slice();
+            slice[..=pos].rotate_right(1);
+            slice[0].updated_us = now_us;
+            slice[0].failover_strikes = 0;
             return;
         }
-        let inline = InlineRelays::from_slice(relays);
-        if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
-            list.truncate(MAX_SOURCE_ROUTES_PER_DEST - 1);
-        }
-        if list.len() == list.capacity() {
-            list.reserve_exact(1);
-        }
-        list.insert(
-            0,
-            SourceRouteEntry {
-                dst_addr,
-                relays: inline,
-                updated_us: now_us,
-                failover_strikes: 0,
-            },
-        );
+        list.insert_front(SourceRouteEntry {
+            dst_addr,
+            relays: InlineRelays::from_slice(relays),
+            updated_us: now_us,
+            failover_strikes: 0,
+        });
     }
 
     /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
@@ -1612,17 +1731,15 @@ impl SourceRouteCache {
         let Some(list) = self.routes.get_mut(&dst_addr) else {
             return;
         };
-        if let Some(existing) = list.iter_mut().find(|e| e.relays.as_slice() == relays) {
+        if let Some(existing) = list
+            .as_mut_slice()
+            .iter_mut()
+            .find(|e| e.relays.as_slice() == relays)
+        {
             existing.updated_us = now_us;
             return;
         }
-        if list.len() >= MAX_SOURCE_ROUTES_PER_DEST {
-            return;
-        }
-        if list.len() == list.capacity() {
-            list.reserve_exact(1);
-        }
-        list.push(SourceRouteEntry {
+        let _ = list.push(SourceRouteEntry {
             dst_addr,
             relays: InlineRelays::from_slice(relays),
             updated_us: now_us,
@@ -1640,17 +1757,19 @@ impl SourceRouteCache {
 
     /// Return the primary cached source route for `dst_addr`.
     pub fn get(&self, dst_addr: u16) -> Option<&SourceRouteEntry> {
-        self.routes.get(&dst_addr).and_then(|v| v.first())
+        self.routes.get(&dst_addr).and_then(SourceRouteSlots::first)
     }
 
     /// Return all cached source routes (up to [`MAX_SOURCE_ROUTES_PER_DEST`]) for `dst_addr`.
     pub fn get_all(&self, dst_addr: u16) -> &[SourceRouteEntry] {
-        self.routes.get(&dst_addr).map_or(&[], Vec::as_slice)
+        self.routes
+            .get(&dst_addr)
+            .map_or(&[], SourceRouteSlots::as_slice)
     }
 
     /// Iterate over the primary source route entry for every cached destination.
     pub fn iter_primary(&self) -> impl Iterator<Item = &SourceRouteEntry> {
-        self.routes.values().filter_map(|v| v.first())
+        self.routes.values().filter_map(SourceRouteSlots::first)
     }
 
     /// Borrow the primary cached relay slice for `dst_addr` (if non-empty) without cloning.
@@ -1742,7 +1861,7 @@ impl SourceRouteCache {
             if list.len() > 1 {
                 let mut i = 1;
                 while i < list.len() {
-                    if keep(list[i].relays.as_slice()) {
+                    if keep(list.as_slice()[i].relays.as_slice()) {
                         i += 1;
                     } else {
                         list.remove(i);
@@ -2435,4 +2554,87 @@ pub fn parse_network_update_cmd(bytes: &[u8]) -> Result<NetworkUpdateCmd, NwkErr
         update_id,
         new_pan_id,
     })
+}
+
+#[cfg(test)]
+mod source_route_slots_tests {
+    use super::*;
+
+    fn entry(dst: u16, relays: &[u16], ts: u64) -> SourceRouteEntry {
+        SourceRouteEntry {
+            dst_addr: dst,
+            relays: InlineRelays::from_slice(relays),
+            updated_us: ts,
+            failover_strikes: 0,
+        }
+    }
+
+    #[test]
+    fn source_route_slots_push_insert_front_remove_retain_and_eq() {
+        let mut slots = SourceRouteSlots::new();
+        assert!(slots.is_empty());
+        assert_eq!(slots.len(), 0);
+        assert!(slots.first().is_none());
+
+        let e1 = entry(0x1234, &[0x0001], 10);
+        let e2 = entry(0x1234, &[0x0002], 20);
+        let e3 = entry(0x1234, &[0x0003], 30);
+        let e4 = entry(0x1234, &[0x0004], 40);
+
+        assert!(slots.push(e1));
+        assert!(slots.push(e2));
+        assert!(slots.push(e3));
+        assert!(!slots.push(e4));
+        assert_eq!(slots.as_slice(), &[e1, e2, e3]);
+
+        // `Copy` semantics work without allocation.
+        let copy = slots;
+        assert_eq!(copy, slots);
+
+        // `insert_front` shifts right and drops the oldest backup when full.
+        slots.insert_front(e4);
+        assert_eq!(slots.as_slice(), &[e4, e1, e2]);
+
+        // `remove` shifts trailing elements left and returns the removed entry.
+        assert_eq!(slots.remove(1), e1);
+        assert_eq!(slots.as_slice(), &[e4, e2]);
+
+        // Equality ignores stale trailing entries beyond `len`.
+        let mut fresh = SourceRouteSlots::new();
+        assert!(fresh.push(e4));
+        assert!(fresh.push(e2));
+        assert_eq!(slots, fresh);
+
+        // `retain` compacts in order.
+        slots.retain(|e| e.updated_us >= 40);
+        assert_eq!(slots.as_slice(), &[e4]);
+        slots.retain(|_| false);
+        assert!(slots.is_empty());
+    }
+
+    #[test]
+    fn source_route_cache_inline_multi_route_lifecycle() {
+        let mut cache = SourceRouteCache::new();
+        cache.insert_slice(0x2000, &[0x0010], 100);
+        cache.insert_slice(0x2000, &[0x0020], 200);
+        cache.insert_slice_backup_only(0x2000, &[0x0030], 250);
+        assert_eq!(cache.get_all(0x2000).len(), 3);
+        assert_eq!(cache.get_relays(0x2000), Some(&[0x0020][..]));
+
+        // Re-inserting an existing backup promotes it to primary without duplicating.
+        cache.insert_slice(0x2000, &[0x0030], 300);
+        assert_eq!(cache.get_all(0x2000).len(), 3);
+        assert_eq!(cache.get_relays(0x2000), Some(&[0x0030][..]));
+
+        // `retain_backups` leaves primary untouched and strips filtered backups.
+        cache.retain_backups(0x2000, |r| r != [0x0010]);
+        assert_eq!(cache.get_all(0x2000).len(), 2);
+        assert_eq!(cache.get_relays(0x2000), Some(&[0x0030][..]));
+
+        // Failover promotes the remaining backup, then removes the destination.
+        assert!(cache.failover(0x2000));
+        assert_eq!(cache.get_relays(0x2000), Some(&[0x0020][..]));
+        assert!(!cache.failover(0x2000));
+        assert!(cache.get(0x2000).is_none());
+    }
 }

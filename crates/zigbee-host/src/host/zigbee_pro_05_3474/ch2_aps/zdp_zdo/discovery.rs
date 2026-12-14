@@ -285,29 +285,18 @@ impl ZigbeeHost {
                         && self.short_to_ieee.get(&mac_hop) == Some(&auth_src_ieee)
                     {
                         self.handle_direct_child_roamed(mac_hop, annce.nwk_addr, annce.ieee_addr);
-                        self.seed_fallback_source_route_from_parent(
-                            mac_hop,
-                            annce.nwk_addr,
-                            now_us,
-                        );
+                        if self
+                            .neighbors
+                            .get(mac_hop)
+                            .is_some_and(|n| n.outgoing_cost > 0)
+                        {
+                            self.seed_fallback_source_route_from_parent(
+                                mac_hop,
+                                annce.nwk_addr,
+                                now_us,
+                            );
+                        }
                         child_state_changed = true;
-                    }
-                }
-            } else if !is_direct_hop {
-                // Update a stale 1-hop `[Router A]` source route to `[Router B]` when a relayed
-                // `Device_annce` arrives authenticated via `Router B`.
-                if let Addr::Short(mac_hop) = mac_src {
-                    if mac_hop != COORDINATOR_SHORT_ADDR
-                        && mac_hop < 0xFFF8
-                        && mac_hop != annce.nwk_addr
-                        && self.short_to_ieee.get(&mac_hop) == Some(&auth_src_ieee)
-                        && self
-                            .source_routes
-                            .get_relays(annce.nwk_addr)
-                            .is_some_and(|r| r.len() == 1 && r[0] != mac_hop)
-                    {
-                        self.source_routes
-                            .insert_slice(annce.nwk_addr, &[mac_hop], now_us);
                     }
                 }
             }
@@ -1091,5 +1080,225 @@ mod tests {
             "address-conflict broadcasts must be rate-limited to <= {max_per_sec}/sec, got {emitted_within_window}"
         );
         assert_eq!(host.short_to_ieee(shared_short), Some(owner_a));
+    }
+
+    fn build_relayed_device_annce_spinel_rx(
+        mac_src: u16,
+        nwk_src: u16,
+        nwk_src_ieee: Option<u64>,
+        auth_src_ieee: u64,
+        annce: DeviceAnnce,
+        nwk_seq: u8,
+        frame_counter: u32,
+    ) -> Vec<u8> {
+        use crate::aps_zcl::{ApsDeliveryMode, ApsHeader, ZDO_DEVICE_ANNCE};
+        use crate::nwk::{
+            encrypt_nwk_frame, NwkAuxSecHeader, NwkFrameControl, NwkHeader,
+            NWK_BROADCAST_RX_ON_IDLE,
+        };
+        use ieee802154_core::frame::{
+            build_frame, AddrMode, FrameBuilder, FrameControl, FrameVersion, MAX_PSDU_LEN,
+        };
+        use ieee802154_core::spinel::{
+            encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
+        };
+
+        let mut aps =
+            ApsHeader::zdo(ApsDeliveryMode::Broadcast, ZDO_DEVICE_ANNCE, nwk_seq, false).encode();
+        aps.extend_from_slice(&annce.encode());
+
+        let mut fc = NwkFrameControl::data_secured();
+        fc.src_ieee = nwk_src_ieee.is_some();
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: fc,
+            dst_addr: NWK_BROADCAST_RX_ON_IDLE,
+            src_addr: nwk_src,
+            radius: 10,
+            seq_num: nwk_seq,
+            dst_ieee: None,
+            src_ieee: nwk_src_ieee,
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(frame_counter, auth_src_ieee, 0);
+        let enc_nwk = encrypt_nwk_frame(&nwk_hdr, &aux, &aps, &TEST_NWK_KEY).unwrap();
+
+        let mac_builder = FrameBuilder {
+            fcf: FrameControl {
+                frame_type: FrameType::Data,
+                security_enabled: false,
+                frame_pending: false,
+                ack_request: false,
+                pan_id_compression: true,
+                seq_num_suppression: false,
+                ie_present: false,
+                dst_addr_mode: AddrMode::Short,
+                frame_version: FrameVersion::Ieee2003,
+                src_addr_mode: AddrMode::Short,
+            },
+            seq_num: Some(nwk_seq),
+            dst_pan_id: Some(TEST_PAN_ID),
+            dst_addr: Addr::Short(crate::host::MAC_BROADCAST_ADDR),
+            src_pan_id: None,
+            src_addr: Addr::Short(mac_src),
+            aux_security: None,
+            header_ies: &[],
+            payload: &enc_nwk,
+        };
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let psdu_len = build_frame(&mac_builder, &mut psdu).unwrap();
+
+        let sp = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &psdu[..psdu_len],
+        };
+        let mut raw = vec![0u8; psdu_len + 16];
+        let sp_len = encode_spinel_frame(&sp, &mut raw).unwrap();
+        raw.truncate(sp_len);
+        raw
+    }
+
+    #[test]
+    fn flooded_device_annce_does_not_overwrite_existing_one_hop_source_route() {
+        use crate::host::ZigbeeHostConfig;
+
+        let cfg = ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        let router_a = 0x1001u16;
+        let router_a_ieee = 0x0015_8D00_0001_1001u64;
+        let router_b = 0x1002u16;
+        let router_b_ieee = 0x0015_8D00_0001_1002u64;
+        let leaf = 0x2001u16;
+        let leaf_ieee = 0x0015_8D00_0002_2001u64;
+
+        host.import_backup_device(router_a, router_a_ieee, None);
+        host.import_backup_device(router_b, router_b_ieee, None);
+        host.import_backup_device(leaf, leaf_ieee, None);
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: router_b,
+            ext_addr: Some(router_b_ieee),
+            device_type: DeviceType::Router,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+            age: 0,
+            lqi: 200,
+            last_seen_us: 1_000,
+        });
+        host.source_routes.insert_slice(leaf, &[router_a], 1_000);
+
+        let annce = DeviceAnnce {
+            tsn: 1,
+            nwk_addr: leaf,
+            ieee_addr: leaf_ieee,
+            capability: 0b0000_1110,
+        };
+        let rx = build_relayed_device_annce_spinel_rx(
+            router_b,
+            leaf,
+            Some(leaf_ieee),
+            router_b_ieee,
+            annce,
+            1,
+            1,
+        );
+        let ev = host.handle_spinel_rx(&rx, 2_000_000).unwrap();
+        assert_eq!(ev, HostEvent::DeviceAnnounced(annce));
+        assert_eq!(
+            host.source_routes.get_relays(leaf),
+            Some(&[router_a][..]),
+            "flooded Device_annce rebroadcast by Router B must not overwrite valid 1-hop source route [Router A]"
+        );
+    }
+
+    #[test]
+    fn relayed_device_annce_roamed_child_fallback_route_requires_outgoing_cost() {
+        use crate::host::ZigbeeHostConfig;
+
+        let cfg = ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        // Case 1: relaying router has outgoing_cost == 0 (not proven 1-hop reachable) ->
+        // roamed child state is still evicted, but no fallback source route is seeded.
+        let rtr_unproven = 0x3001u16;
+        let rtr_unproven_ieee = 0x0015_8D00_0003_3001u64;
+        let sed_a = 0x3010u16;
+        let sed_a_ieee = 0x0015_8D00_0003_3010u64;
+        host.import_backup_device(rtr_unproven, rtr_unproven_ieee, None);
+        host.import_backup_device(sed_a, sed_a_ieee, None);
+        assert!(host.mark_backup_end_device(sed_a, false));
+
+        let annce_a = DeviceAnnce {
+            tsn: 1,
+            nwk_addr: sed_a,
+            ieee_addr: sed_a_ieee,
+            capability: 0x80,
+        };
+        let rx_a = build_relayed_device_annce_spinel_rx(
+            rtr_unproven,
+            sed_a,
+            Some(sed_a_ieee),
+            rtr_unproven_ieee,
+            annce_a,
+            1,
+            1,
+        );
+        let ev_a = host.handle_spinel_rx(&rx_a, 1_000_000).unwrap();
+        assert_eq!(ev_a, HostEvent::DeviceAnnounced(annce_a));
+        assert!(
+            host.neighbors.get(sed_a).is_none(),
+            "roamed direct end-device child must still be evicted from neighbors"
+        );
+        assert_eq!(
+            host.source_routes.get_relays(sed_a),
+            None,
+            "fallback source route must not be seeded when mac_hop lacks outgoing_cost > 0"
+        );
+
+        // Case 2: relaying router has outgoing_cost > 0 -> roamed child evicted AND
+        // fallback source route via mac_hop is seeded.
+        let rtr_proven = 0x3002u16;
+        let rtr_proven_ieee = 0x0015_8D00_0003_3002u64;
+        let sed_b = 0x3020u16;
+        let sed_b_ieee = 0x0015_8D00_0003_3020u64;
+        host.import_backup_device(rtr_proven, rtr_proven_ieee, None);
+        host.import_backup_device(sed_b, sed_b_ieee, None);
+        assert!(host.mark_backup_end_device(sed_b, false));
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: rtr_proven,
+            ext_addr: Some(rtr_proven_ieee),
+            device_type: DeviceType::Router,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+            age: 0,
+            lqi: 210,
+            last_seen_us: 1_000_000,
+        });
+
+        let annce_b = DeviceAnnce {
+            tsn: 2,
+            nwk_addr: sed_b,
+            ieee_addr: sed_b_ieee,
+            capability: 0x80,
+        };
+        let rx_b = build_relayed_device_annce_spinel_rx(
+            rtr_proven,
+            sed_b,
+            Some(sed_b_ieee),
+            rtr_proven_ieee,
+            annce_b,
+            2,
+            1,
+        );
+        let ev_b = host.handle_spinel_rx(&rx_b, 2_000_000).unwrap();
+        assert_eq!(ev_b, HostEvent::DeviceAnnounced(annce_b));
+        assert!(host.neighbors.get(sed_b).is_none());
+        assert_eq!(
+            host.source_routes.get_relays(sed_b),
+            Some(&[rtr_proven][..]),
+            "fallback source route should be seeded when mac_hop has outgoing_cost > 0"
+        );
     }
 }

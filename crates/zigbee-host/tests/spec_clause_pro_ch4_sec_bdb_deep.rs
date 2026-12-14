@@ -3584,8 +3584,9 @@ fn bdb_10_1_register_install_code_key_direct_overrides_global_key_and_precedence
     assert_eq!(host.initial_join_link_key(DEV_IEEE), ic_key);
     assert!(!host.has_verified_tclk(DEV_IEEE));
 
-    // After Verify-Key promotes DEV_TCLK, device_link_key returns DEV_TCLK while
-    // initial_join_link_key continues to return ic_key for factory-reset re-pairing!
+    // After Verify-Key promotes DEV_TCLK, device_link_key returns DEV_TCLK and the
+    // consumed install-code slot is freed so initial_join_link_key reverts to the
+    // global fallback key.
     host.import_backup_device(DEV_SHORT, DEV_IEEE, None);
     host.register_pending_tclk(DEV_IEEE, DEV_TCLK);
     let vk = VerifyKeyCommand::for_tclk(DEV_IEEE, &DEV_TCLK);
@@ -3610,7 +3611,7 @@ fn bdb_10_1_register_install_code_key_direct_overrides_global_key_and_precedence
     );
     assert!(host.has_verified_tclk(DEV_IEEE));
     assert_eq!(host.device_link_key(DEV_IEEE), DEV_TCLK);
-    assert_eq!(host.initial_join_link_key(DEV_IEEE), ic_key);
+    assert_eq!(host.initial_join_link_key(DEV_IEEE), ZIGBEE_ALLIANCE_09_KEY);
 }
 
 #[test]

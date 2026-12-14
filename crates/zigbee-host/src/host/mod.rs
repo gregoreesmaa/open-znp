@@ -684,13 +684,7 @@ impl<'a, K, V> SmallMapEntry<'a, K, V> {
     where
         V: Default,
     {
-        match self {
-            Self::Occupied { entries, idx } => &mut entries[idx].1,
-            Self::Vacant { entries, idx, key } => {
-                entries.insert(idx, (key, V::default()));
-                &mut entries[idx].1
-            }
-        }
+        self.or_insert_with(V::default)
     }
 
     #[inline]
@@ -1145,6 +1139,21 @@ impl DeviceRecord {
     }
 }
 
+#[derive(Clone)]
+struct InstallCodeEntry {
+    seq: u32,
+    key: Zeroizing<[u8; 16]>,
+}
+
+impl core::ops::Deref for InstallCodeEntry {
+    type Target = [u8; 16];
+
+    #[inline]
+    fn deref(&self) -> &[u8; 16] {
+        &self.key
+    }
+}
+
 /// Pure-Rust Zigbee PRO Coordinator Host state machine speaking Multi-IID Spinel (`IID 1`).
 pub struct ZigbeeHost {
     config: ZigbeeHostConfig,
@@ -1190,7 +1199,8 @@ pub struct ZigbeeHost {
     gp_dup: Option<Box<crate::green_power::GpDuplicateTable>>,
     end_device_timeouts: SmallSortedMap<u16, u8>,
     sleepy_neighbors: SmallSortedSet<u16>,
-    install_code_keys: SmallSortedMap<u64, Zeroizing<[u8; 16]>>,
+    install_code_keys: SmallSortedMap<u64, InstallCodeEntry>,
+    install_code_seq: u32,
     pending_tclk_keys: SmallSortedMap<u64, (u32, u64, Zeroizing<[u8; 16]>)>,
     pending_tclk_seq: u32,
     pending_join_timeouts: SmallSortedMap<u64, PendingJoinTimeout>,
@@ -1366,6 +1376,7 @@ impl ZigbeeHost {
             end_device_timeouts: SmallSortedMap::new(),
             sleepy_neighbors: SmallSortedSet::new(),
             install_code_keys: SmallSortedMap::new(),
+            install_code_seq: 0,
             pending_tclk_keys: SmallSortedMap::new(),
             pending_tclk_seq: 0,
             pending_join_timeouts: SmallSortedMap::new(),

@@ -429,7 +429,7 @@ impl ZigbeeHost {
         src_ep: u8,
         cluster_id: u16,
         profile_id: u16,
-        payload: Vec<u8>,
+        payload: impl Into<crate::storm_shaper::InlinePayload>,
     ) -> bool {
         self.shaper
             .enqueue_unicast(dst_addr, dst_ep, src_ep, cluster_id, profile_id, payload)
@@ -447,7 +447,7 @@ impl ZigbeeHost {
         profile_id: u16,
         ack_request: bool,
         radius: u8,
-        payload: Vec<u8>,
+        payload: impl Into<crate::storm_shaper::InlinePayload>,
     ) -> Option<u8> {
         self.shaper.enqueue_unicast_with_options(
             dst_addr,
@@ -474,7 +474,7 @@ impl ZigbeeHost {
         ack_request: bool,
         skip_routing: bool,
         radius: u8,
-        payload: Vec<u8>,
+        payload: impl Into<crate::storm_shaper::InlinePayload>,
     ) -> Option<u8> {
         self.shaper.enqueue_unicast_with_skip_routing(
             dst_addr,

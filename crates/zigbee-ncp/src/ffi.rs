@@ -536,16 +536,24 @@ pub struct ZigbeeNcpHandle {
     znp_tx_ctx: *mut c_void,
     spinel_tx_cb: ZigbeeNcpTxFn,
     spinel_tx_ctx: *mut c_void,
+    znp_tx_batching: bool,
 }
 
 impl ZigbeeNcpHandle {
     fn flush_outputs(&mut self) {
         if let Some(cb) = self.znp_tx_cb {
             let ctx = self.znp_tx_ctx;
-            self.ncp.drain_znp_tx_with(|frame| {
-                // SAFETY: `frame` is valid for `frame.len()` bytes during callback.
-                unsafe { cb(frame.as_ptr(), frame.len(), ctx) };
-            });
+            if self.znp_tx_batching {
+                self.ncp.drain_znp_tx_contiguous(|bytes| {
+                    // SAFETY: `bytes` is valid for `bytes.len()` bytes during callback.
+                    unsafe { cb(bytes.as_ptr(), bytes.len(), ctx) };
+                });
+            } else {
+                self.ncp.drain_znp_tx_with(|frame| {
+                    // SAFETY: `frame` is valid for `frame.len()` bytes during callback.
+                    unsafe { cb(frame.as_ptr(), frame.len(), ctx) };
+                });
+            }
         } else {
             self.ncp.clear_znp_tx();
         }
@@ -602,6 +610,7 @@ pub unsafe extern "C" fn zigbee_ncp_create(
         znp_tx_ctx,
         spinel_tx_cb,
         spinel_tx_ctx,
+        znp_tx_batching: false,
     });
     Box::into_raw(handle)
 }
@@ -735,6 +744,29 @@ pub unsafe extern "C" fn zigbee_ncp_set_ot_stream_raw_meta(
     // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &mut *handle };
     h.ncp.set_ot_stream_raw_meta(enabled);
+}
+
+/// Enable or disable contiguous ZNP TX batching in `znp_tx_cb`.
+///
+/// When `enabled` is `false` (default), `znp_tx_cb` is invoked once per queued ZNP MT frame.
+/// When `enabled` is `true`, all ZNP MT frames queued during a single `zigbee_ncp_*` call
+/// are delivered as one contiguous byte slice in a single `znp_tx_cb` invocation.
+///
+/// # Safety
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
+#[cold]
+#[no_mangle]
+pub unsafe extern "C" fn zigbee_ncp_set_znp_tx_batching(
+    handle: *mut ZigbeeNcpHandle,
+    enabled: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
+    let h = unsafe { &mut *handle };
+    h.znp_tx_batching = enabled;
 }
 
 #[cfg(test)]
@@ -920,5 +952,77 @@ mod tests {
             })
         };
         assert_eq!(store_none.try_len(0x00, 0x0090, 0), Err(()));
+    }
+
+    #[test]
+    fn ffi_znp_tx_batching_combines_multiple_frames_into_one_callback() {
+        struct TxCapture {
+            calls: Vec<Vec<u8>>,
+        }
+        unsafe extern "C" fn capture_tx(data: *const u8, len: usize, ctx: *mut c_void) {
+            let cap = unsafe { &mut *(ctx as *mut TxCapture) };
+            let slice = unsafe { slice::from_raw_parts(data, len) };
+            cap.calls.push(slice.to_vec());
+        }
+
+        // Null handle is a safe no-op.
+        unsafe { zigbee_ncp_set_znp_tx_batching(core::ptr::null_mut(), true) };
+
+        let mut cap = TxCapture { calls: Vec::new() };
+        let nv = ZigbeeNcpNvVtable {
+            ctx: core::ptr::null_mut(),
+            get: None,
+            set: None,
+            del: None,
+            len: None,
+        };
+        let handle = unsafe {
+            zigbee_ncp_create(
+                0x0012_4B00_0000_0001,
+                core::ptr::null(),
+                nv,
+                Some(capture_tx),
+                (&mut cap as *mut TxCapture).cast(),
+                None,
+                core::ptr::null_mut(),
+            )
+        };
+        assert!(!handle.is_null());
+
+        // Default (`znp_tx_batching == false`): 2 frames -> 2 callbacks.
+        let f1 = zigbee_znp::MtFrameRef::new(
+            zigbee_znp::MtCmdType::Srsp,
+            zigbee_znp::MtSubsys::Af,
+            0x01,
+            &[0x00],
+        );
+        let f2 = zigbee_znp::MtFrameRef::new(
+            zigbee_znp::MtCmdType::Areq,
+            zigbee_znp::MtSubsys::Af,
+            0x80,
+            &[0x00, 0x01, 0x07],
+        );
+        unsafe {
+            let h = &mut *handle;
+            h.ncp.push_znp_frame_ref(f1);
+            h.ncp.push_znp_frame_ref(f2);
+            h.flush_outputs();
+        }
+        assert_eq!(cap.calls.len(), 2);
+        let expected_concat: Vec<u8> = cap.calls.concat();
+
+        // Enabled (`znp_tx_batching == true`): 2 frames -> 1 contiguous callback.
+        cap.calls.clear();
+        unsafe {
+            zigbee_ncp_set_znp_tx_batching(handle, true);
+            let h = &mut *handle;
+            h.ncp.push_znp_frame_ref(f1);
+            h.ncp.push_znp_frame_ref(f2);
+            h.flush_outputs();
+        }
+        assert_eq!(cap.calls.len(), 1);
+        assert_eq!(cap.calls[0], expected_concat);
+
+        unsafe { zigbee_ncp_destroy(handle) };
     }
 }

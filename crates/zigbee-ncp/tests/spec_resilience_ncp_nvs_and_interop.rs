@@ -986,7 +986,10 @@ fn post_key_rotation_power_loss_reboot_never_reuses_nonce_and_preserves_sec_mate
     ncp.host_mut().unwrap().raise_nwk_frame_counter(600);
     ncp.tick(t0 + 300_000);
 
-    // EX_NWK_SEC_MATERIAL_TABLE[0..4] MUST preserve its monotonic high-water mark (10_000)!
+    // EX_NWK_SEC_MATERIAL_TABLE[0..4] resets on key rotation (to 1) so pre-rotation
+    // high FCs from KEY_0 do not poison the new KEY_1 backup/reboot FC, while cold
+    // reboot still jumps strictly ahead of KEY_1's persisted FC (600 + safety jump)
+    // to guarantee zero nonce reuse!
     let stored_sec_after = ncp
         .server()
         .nv()
@@ -999,8 +1002,8 @@ fn post_key_rotation_power_loss_reboot_never_reuses_nonce_and_preserves_sec_mate
         stored_sec_after[3],
     ]);
     assert_eq!(
-        hwm_after, 10_000,
-        "EX_NWK_SEC_MATERIAL_TABLE HWM must never regress after key rotation"
+        hwm_after, 1,
+        "EX_NWK_SEC_MATERIAL_TABLE must reset to new key's FC (1) upon key rotation"
     );
 
     // Update NV_NWK_ACTIVE_KEY_INFO to KEY_1 (seq 1) as coordinator key rotation persists active key.
@@ -1017,9 +1020,9 @@ fn post_key_rotation_power_loss_reboot_never_reuses_nonce_and_preserves_sec_mate
     let rebooted = cold_reboot_from(nv, t0 + 5_000_000);
     let restored_fc = rebooted.host().unwrap().nwk_frame_counter();
     assert!(
-        restored_fc >= 10_000 + SNAPSHOT_FC_SAFETY_JUMP,
-        "restored FC ({restored_fc}) must be strictly ahead of HWM + safety jump ({})",
-        10_000 + SNAPSHOT_FC_SAFETY_JUMP
+        restored_fc >= 600 + SNAPSHOT_FC_SAFETY_JUMP,
+        "restored FC ({restored_fc}) must be strictly ahead of new key's persisted FC + safety jump ({})",
+        600 + SNAPSHOT_FC_SAFETY_JUMP
     );
 }
 
@@ -1110,13 +1113,13 @@ fn post_key_rotation_double_rotation_and_seq_wraparound_255_to_0_monotonic_fc() 
     ncp.tick(t0 + 400_000);
     assert_eq!(read_nv_host_fc(ncp.server().nv()).unwrap().0, 1);
 
-    // Reboot and verify monotonic HWM (20_000 + 1024) is preserved.
+    // Reboot and verify restored FC is strictly ahead of KEY_2's persisted FC (1 + safety jump).
     let nv = ncp.server().nv().clone_persisted_state();
     drop(ncp);
     let rebooted = cold_reboot_from(nv, t0 + 1_000_000);
     assert!(
-        rebooted.host().unwrap().nwk_frame_counter() >= 20_000 + SNAPSHOT_FC_SAFETY_JUMP,
-        "reboot after seq wraparound must preserve HWM + safety jump"
+        rebooted.host().unwrap().nwk_frame_counter() > SNAPSHOT_FC_SAFETY_JUMP,
+        "reboot after seq wraparound must jump strictly ahead of new key's persisted FC + safety jump"
     );
 }
 

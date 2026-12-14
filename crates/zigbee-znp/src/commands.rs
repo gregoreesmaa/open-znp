@@ -146,9 +146,13 @@ pub mod zdo_cmd {
     pub const STARTUP_FROM_APP: u8 = 0x40;
     pub const EXT_ROUTE_DISC: u8 = 0x45;
     pub const EXT_ROUTE_CHECK: u8 = 0x46;
+    pub const EXT_REMOVE_GROUP: u8 = 0x47;
     pub const EXT_FIND_GROUP: u8 = 0x4A;
     pub const EXT_ADD_GROUP: u8 = 0x4B;
-    pub const EXT_REMOVE_GROUP: u8 = 0x47;
+    /// `ZDO_EXT_SEC_APS_REMOVE_REQ` (`0x2551`, SWRA198 / Z-Stack 3.x).
+    pub const EXT_SEC_APS_REMOVE_REQ: u8 = 0x51;
+    pub const EXT_UPDATE_NWK_KEY: u8 = 0x4E;
+    pub const EXT_SWITCH_NWK_KEY: u8 = 0x4F;
     pub const EXT_NWK_INFO: u8 = 0x50;
     pub const NWK_ADDR_RSP: u8 = 0x80;
     pub const IEEE_ADDR_RSP: u8 = 0x81;

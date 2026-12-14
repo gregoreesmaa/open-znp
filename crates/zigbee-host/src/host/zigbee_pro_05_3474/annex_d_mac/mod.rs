@@ -29,6 +29,12 @@ use crate::host::{
 };
 use crate::nwk::{encode_zigbee_beacon_payload, DeviceType, NeighborEntry, ZigbeeBeaconPayload};
 
+/// Extended indirect TX persistence window (`65 s`) for aged-out SED
+/// `NWK Leave(request=1, rejoin=1)` frames (`05-3474-23` §3.6.10.4). Real battery SEDs poll every
+/// 10–60 s and sleep after receiving `FP = 0` on poll #1, so the standard `7.68 s`
+/// `macTransactionPersistenceTime` would always expire the queued `Leave` before poll #2 arrives.
+pub(in crate::host) const AGED_OUT_LEAVE_PERSISTENCE_TIME_US: u64 = 65_000_000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::host) struct IndirectTxEntry {
     pub(in crate::host) enqueued_at_us: u64,
@@ -36,7 +42,29 @@ pub(in crate::host) struct IndirectTxEntry {
     pub(in crate::host) is_denied: bool,
     pub(in crate::host) is_broadcast: bool,
     pub(in crate::host) is_forwarded: bool,
+    pub(in crate::host) is_aged_out_leave: bool,
     pub(in crate::host) psdu: Vec<u8>,
+}
+
+impl IndirectTxEntry {
+    #[inline]
+    pub(in crate::host) fn persistence_us(&self) -> u64 {
+        if self.is_aged_out_leave {
+            AGED_OUT_LEAVE_PERSISTENCE_TIME_US
+        } else {
+            MAC_TRANSACTION_PERSISTENCE_TIME_US
+        }
+    }
+
+    #[inline]
+    pub(in crate::host) fn is_expired(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.enqueued_at_us) >= self.persistence_us()
+    }
+
+    #[inline]
+    pub(in crate::host) fn expires_at_us(&self) -> u64 {
+        self.enqueued_at_us.saturating_add(self.persistence_us())
+    }
 }
 
 impl ZigbeeHost {
@@ -162,8 +190,7 @@ impl ZigbeeHost {
                     if has_indirect_slot && will_preserve_verified_existing {
                         if self.indirect_tx_queue.contains_key(&device_ieee) {
                             self.retain_indirect_tx_for_ieee(device_ieee, true, |e| {
-                                now_us.saturating_sub(e.enqueued_at_us)
-                                    < MAC_TRANSACTION_PERSISTENCE_TIME_US
+                                !e.is_expired(now_us)
                             });
                             if let Some(q) = self.indirect_tx_queue.get(&device_ieee) {
                                 // LL1-2: Stale `is_denied` entries are evicted on accepted retry,
@@ -489,9 +516,7 @@ impl ZigbeeHost {
                     Some(queue) => {
                         let mut popped = None;
                         while let Some(entry) = queue.pop_front() {
-                            if now_us.saturating_sub(entry.enqueued_at_us)
-                                >= MAC_TRANSACTION_PERSISTENCE_TIME_US
-                            {
+                            if entry.is_expired(now_us) {
                                 if let Some(cnt) = entry.aps_counter {
                                     expired_aps.push(cnt);
                                 }
@@ -502,9 +527,7 @@ impl ZigbeeHost {
                             break;
                         }
                         while let Some(front) = queue.front() {
-                            if now_us.saturating_sub(front.enqueued_at_us)
-                                >= MAC_TRANSACTION_PERSISTENCE_TIME_US
-                            {
+                            if front.is_expired(now_us) {
                                 if let Some(dropped) = queue.pop_front() {
                                     if let Some(cnt) = dropped.aps_counter {
                                         expired_aps.push(cnt);
@@ -527,9 +550,7 @@ impl ZigbeeHost {
                             // follow-up frames (e.g. `Transport-Key(NWK)`) directly right after
                             // Association Response instead of trapping them in `indirect_tx_queue`.
                             while let Some(entry) = queue.pop_front() {
-                                if now_us.saturating_sub(entry.enqueued_at_us)
-                                    < MAC_TRANSACTION_PERSISTENCE_TIME_US
-                                {
+                                if !entry.is_expired(now_us) {
                                     direct_followup.push(entry.psdu);
                                 }
                             }
@@ -871,6 +892,7 @@ impl ZigbeeHost {
             is_denied,
             is_broadcast,
             false,
+            false,
         )
     }
 
@@ -884,6 +906,7 @@ impl ZigbeeHost {
         is_denied: bool,
         is_broadcast: bool,
         is_forwarded: bool,
+        is_aged_out_leave: bool,
     ) -> bool {
         if psdu.len() > MAX_PSDU_LEN {
             return false;
@@ -978,15 +1001,17 @@ impl ZigbeeHost {
                 queue.pop_front();
             }
         }
-        queue.push_back(IndirectTxEntry {
+        let entry = IndirectTxEntry {
             enqueued_at_us: now_us,
             aps_counter,
             is_denied,
             is_broadcast,
             is_forwarded,
+            is_aged_out_leave,
             psdu,
-        });
-        let expiry = now_us.saturating_add(MAC_TRANSACTION_PERSISTENCE_TIME_US);
+        };
+        let expiry = entry.expires_at_us();
+        queue.push_back(entry);
         self.next_indirect_tx_expiry_us = self.next_indirect_tx_expiry_us.min(expiry);
         true
     }
@@ -1032,9 +1057,8 @@ impl ZigbeeHost {
     ) -> bool {
         let mut emptied_expired = false;
         if is_denied {
-            emptied_expired = self.retain_indirect_tx_for_ieee(ieee, false, |e| {
-                now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
-            });
+            emptied_expired =
+                self.retain_indirect_tx_for_ieee(ieee, false, |e| !e.is_expired(now_us));
             let allowed = if let Some(q) = self.indirect_tx_queue.get(&ieee) {
                 let denied_count = q.iter().filter(|e| e.is_denied).count();
                 denied_count < MAX_DENIED_INDIRECT_TX_PER_DEVICE
@@ -1074,6 +1098,33 @@ impl ZigbeeHost {
                 self.push_src_match_remove_immediate(ieee);
             }
             false
+        }
+    }
+
+    pub(in crate::host) fn enqueue_aged_out_leave_indirect_spinel(
+        &mut self,
+        device_ieee: u64,
+        mut spinel_frame: Vec<u8>,
+        now_us: u64,
+    ) {
+        if spinel_frame.len() > 3 {
+            spinel_frame.drain(..3);
+            let was_empty = self.indirect_tx_len(device_ieee) == 0;
+            if self.enqueue_indirect_tx_with_all_flags(
+                device_ieee,
+                spinel_frame,
+                now_us,
+                None,
+                true,
+                false,
+                false,
+                true,
+            ) && was_empty
+            {
+                self.push_src_match_insert_immediate(device_ieee);
+            }
+        } else {
+            self.push_immediate_tx(spinel_frame);
         }
     }
 
@@ -1201,6 +1252,7 @@ impl ZigbeeHost {
                     false,
                     false,
                     true,
+                    false,
                 ) && was_empty
                 {
                     self.push_src_match_insert_immediate(dst_ieee);
@@ -1222,9 +1274,8 @@ impl ZigbeeHost {
         now_us: u64,
     ) {
         let is_sleepy = self.is_sleepy_direct_neighbor(short_addr);
-        let emptied = self.retain_indirect_tx_for_ieee(device_ieee, false, |e| {
-            now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
-        });
+        let emptied =
+            self.retain_indirect_tx_for_ieee(device_ieee, false, |e| !e.is_expired(now_us));
         let has_pending = self.indirect_tx_queue.contains_key(&device_ieee);
         if (has_pending || is_sleepy) && spinel_frame.len() > 3 {
             self.enqueue_indirect_spinel_for_ieee(device_ieee, spinel_frame, now_us);
@@ -1300,10 +1351,9 @@ impl ZigbeeHost {
         now_us: u64,
     ) -> bool {
         self.indirect_tx_queue.get(&dst_ieee).is_some_and(|queue| {
-            queue.iter().any(|e| {
-                e.aps_counter == Some(aps_counter)
-                    && now_us.saturating_sub(e.enqueued_at_us) < MAC_TRANSACTION_PERSISTENCE_TIME_US
-            })
+            queue
+                .iter()
+                .any(|e| e.aps_counter == Some(aps_counter) && !e.is_expired(now_us))
         })
     }
 
@@ -1395,14 +1445,9 @@ impl ZigbeeHost {
         self.indirect_tx_queue.retain(|&dst_ieee, queue| {
             let had_entries = !queue.is_empty();
             queue.retain(|entry| {
-                let keep = now_us.saturating_sub(entry.enqueued_at_us)
-                    < MAC_TRANSACTION_PERSISTENCE_TIME_US;
+                let keep = !entry.is_expired(now_us);
                 if keep {
-                    next_expiry = next_expiry.min(
-                        entry
-                            .enqueued_at_us
-                            .saturating_add(MAC_TRANSACTION_PERSISTENCE_TIME_US),
-                    );
+                    next_expiry = next_expiry.min(entry.expires_at_us());
                 } else if let Some(aps_counter) = entry.aps_counter {
                     expired_aps.push((dst_ieee, aps_counter));
                 }

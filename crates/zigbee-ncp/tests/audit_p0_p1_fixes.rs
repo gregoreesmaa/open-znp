@@ -1355,7 +1355,7 @@ fn sec6_stormshaper_frag_gp_interpan_and_relayed_device_annce() {
         .iter()
         .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::INCOMING_MSG_EXT));
 
-    // 6. Relayed Device_annce via Router B updates stale [Router A] source route to [Router B].
+    // 6. Flooded relayed Device_annce via Router B must NOT overwrite existing [Router A] source route.
     let rtr_a = 0x7001u16;
     let rtr_b = 0x7002u16;
     let rtr_b_ieee = 0x0015_8D00_0000_7002u64;
@@ -1447,8 +1447,8 @@ fn sec6_stormshaper_frag_gp_interpan_and_relayed_device_annce() {
     let _ = ncp.feed_spinel_frame(&wrap_spinel_rx(&annce_psdu_buf[..annce_psdu_len]), 35_000);
     assert_eq!(
         ncp.host().unwrap().source_routes().get_relays(leaf),
-        Some(&[rtr_b][..]),
-        "relayed Device_annce via Router B must update stale [Router A] route to [Router B]"
+        Some(&[rtr_a][..]),
+        "flooded relayed Device_annce via Router B must NOT overwrite existing [Router A] source route"
     );
 
     // Verify RxApsMeta carries profile_id field (compile/runtime check).

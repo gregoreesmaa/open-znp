@@ -17,9 +17,10 @@ use zigbee_host::aps_zcl::{
     ZIGBEE_ALLIANCE_09_KEY,
 };
 use zigbee_host::nwk::{
-    build_network_status_cmd, build_route_reply_cmd, build_zigbee_nonce, encrypt_nwk_frame,
-    NetworkStatusCmd, NwkAuxSecHeader, NwkDiscoverRoute, NwkFrameControl, NwkFrameType, NwkHeader,
-    RouteReplyCmd, SourceRouteSubframe, NWK_BROADCAST_ALL, NWK_CMD_ROUTE_RECORD,
+    build_link_status_cmd, build_network_status_cmd, build_route_reply_cmd, build_zigbee_nonce,
+    encrypt_nwk_frame, LinkStatusEntry, NetworkStatusCmd, NwkAuxSecHeader, NwkDiscoverRoute,
+    NwkFrameControl, NwkFrameType, NwkHeader, RouteReplyCmd, SourceRouteSubframe,
+    NWK_BROADCAST_ALL, NWK_BROADCAST_ROUTERS, NWK_CMD_ROUTE_RECORD,
     NWK_STATUS_SOURCE_ROUTE_FAILURE,
 };
 use zigbee_host::{HostEvent, ZigbeeHost, ZigbeeHostConfig};
@@ -236,6 +237,39 @@ fn oo11_1_relayed_device_annce_evicts_roamed_direct_end_device() {
     host.import_backup_device(sed_short, sed_ieee, None);
     assert!(host.mark_backup_end_device(sed_short, false));
     assert!(host.neighbors().get(sed_short).is_some());
+
+    // Seed a healthy bidirectional neighbor entry (outgoing_cost > 0) for `router_short`
+    // via a NWK Link Status command reporting a healthy link to the coordinator.
+    let ls_cmd = build_link_status_cmd(
+        &[LinkStatusEntry {
+            neighbor_addr: COORD_SHORT,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+        }],
+        true,
+        true,
+    );
+    let ls_rx = build_secured_nwk_rx(
+        Addr::Short(router_short),
+        Addr::Short(0xFFFF),
+        router_short,
+        NWK_BROADCAST_ROUTERS,
+        router_ieee,
+        None,
+        None,
+        NwkFrameType::Command,
+        0,
+        0,
+        5,
+        &ls_cmd,
+    );
+    let _ = host.handle_spinel_rx(&ls_rx, 150_000).expect("link_status");
+    assert!(
+        host.neighbors()
+            .get(router_short)
+            .is_some_and(|n| n.outgoing_cost > 0),
+        "router_short must have a healthy neighbor entry (outgoing_cost > 0)"
+    );
 
     let aps = build_device_annce_aps(1, 1, sed_short, sed_ieee, 0x80);
     let rx = build_secured_nwk_rx(

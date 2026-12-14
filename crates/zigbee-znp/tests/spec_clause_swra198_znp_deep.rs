@@ -2045,6 +2045,7 @@ fn swra198_3_2_1_1_af_register_endpoint_range_0_to_255() {
 
     // Valid endpoints 1..=240 and 242 succeed once, and second registration returns DuplicateEntry (0xB8).
     // Reserved endpoints 241 and 243..=254 must be rejected with InvalidParam.
+    let mut valid_count = 0usize;
     for ep in 1u8..=254 {
         if matches!(ep, 1..=240 | 242) {
             assert_eq!(
@@ -2057,6 +2058,15 @@ fn swra198_3_2_1_1_af_register_endpoint_range_0_to_255() {
                 ZnpStatus::DuplicateEntry.as_u8(),
                 "dup ep={ep}"
             );
+            // Delete endpoint to stay within MAX_AF_ENDPOINTS (32) while exhaustively testing 1..=254.
+            let del_out =
+                server.handle_frame(&MtFrame::sreq(MtSubsys::Af, af_cmd::DELETE, vec![ep]));
+            assert_eq!(
+                del_out.responses[0].payload[0],
+                ZnpStatus::Success.as_u8(),
+                "del ep={ep}"
+            );
+            valid_count += 1;
         } else {
             assert_eq!(
                 register_endpoint(&mut server, ep, 0x0104, vec![0x0000], vec![0x0019]),
@@ -2065,7 +2075,8 @@ fn swra198_3_2_1_1_af_register_endpoint_range_0_to_255() {
             );
         }
     }
-    assert_eq!(server.endpoints().len(), 241);
+    assert_eq!(valid_count, 241);
+    assert!(server.endpoints().is_empty());
 }
 
 #[test]

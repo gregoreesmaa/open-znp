@@ -150,17 +150,45 @@ impl ZigbeeHost {
     /// (e.g. ZNP `APP_CNF_BDB_ADD_INSTALLCODE` with `format == 0x02`).
     pub fn register_install_code_key(&mut self, device_ieee: u64, mut key: [u8; 16]) {
         const MAX_INSTALL_CODE_KEYS: usize = 32;
+        self.install_code_seq = self.install_code_seq.wrapping_add(1);
+        let seq = self.install_code_seq;
         if !self.install_code_keys.contains_key(&device_ieee)
             && self.install_code_keys.len() >= MAX_INSTALL_CODE_KEYS
         {
-            let evict_ieee = self.install_code_keys.keys().next().copied();
+            let evict_ieee = self
+                .install_code_keys
+                .iter()
+                .filter(|(&ieee, _)| self.has_verified_tclk(ieee))
+                .max_by_key(|(_, entry)| seq.wrapping_sub(entry.seq))
+                .map(|(&ieee, _)| ieee)
+                .or_else(|| {
+                    self.install_code_keys
+                        .iter()
+                        .filter(|(&ieee, _)| {
+                            !self.pending_join_timeouts.contains_key(&ieee)
+                                && !self.pending_tclk_keys.contains_key(&ieee)
+                        })
+                        .max_by_key(|(_, entry)| seq.wrapping_sub(entry.seq))
+                        .map(|(&ieee, _)| ieee)
+                })
+                .or_else(|| {
+                    self.install_code_keys
+                        .iter()
+                        .max_by_key(|(_, entry)| seq.wrapping_sub(entry.seq))
+                        .map(|(&ieee, _)| ieee)
+                });
             if let Some(evict_ieee) = evict_ieee {
                 self.install_code_keys.remove(&evict_ieee);
                 self.invalidate_tclk_cipher_cache(evict_ieee);
             }
         }
-        self.install_code_keys
-            .insert(device_ieee, Zeroizing::new(key));
+        self.install_code_keys.insert(
+            device_ieee,
+            super::super::InstallCodeEntry {
+                seq,
+                key: Zeroizing::new(key),
+            },
+        );
         key.zeroize();
         self.invalidate_tclk_cipher_cache(device_ieee);
     }
@@ -397,7 +425,7 @@ impl ZigbeeHost {
                 .pending_tclk_keys
                 .iter()
                 .filter(|(&k, _)| !self.is_prioritized_tclk_device(k, now_us))
-                .min_by_key(|(_, (s, _, _))| *s)
+                .max_by_key(|(_, (s, _, _))| seq.wrapping_sub(*s))
                 .map(|(&k, _)| k);
             if let Some(oldest_ieee) = evict_unprioritized {
                 self.pending_tclk_keys.remove(&oldest_ieee);
@@ -405,7 +433,7 @@ impl ZigbeeHost {
                 if let Some(oldest_ieee) = self
                     .pending_tclk_keys
                     .iter()
-                    .min_by_key(|(_, (s, _, _))| *s)
+                    .max_by_key(|(_, (s, _, _))| seq.wrapping_sub(*s))
                     .map(|(&k, _)| k)
                 {
                     self.pending_tclk_keys.remove(&oldest_ieee);
@@ -779,6 +807,7 @@ impl ZigbeeHost {
                     rec.link_key = Some(*promoted);
                     rec.incoming_aps_fc = 0;
                     rec.flags &= !DEV_FLAG_HAS_APS_FC;
+                    self.install_code_keys.remove(&cmd.src_ieee);
                     self.addr_table_dirty = true;
                     self.rx_fc_dirty = true;
                     self.invalidate_tclk_cipher_cache(cmd.src_ieee);
@@ -1533,5 +1562,185 @@ impl ZigbeeHost {
                 None,
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::ZigbeeHostConfig;
+
+    fn test_host() -> ZigbeeHost {
+        let cfg = ZigbeeHostConfig::new(0x1A62, 0x0012_4B00_0000_0001, [0x5Au8; 16], 15);
+        ZigbeeHost::new(cfg)
+    }
+
+    #[test]
+    fn pending_tclk_seq_wraparound_evicts_genuinely_oldest_entry() {
+        // Unprioritized branch: seq wraps u32::MAX -> 0.
+        let mut host = test_host();
+        host.pending_tclk_seq = u32::MAX - 2;
+        let now_us = 1_000_000;
+        for i in 1..=(MAX_PENDING_TCLK as u64) {
+            let key = [i as u8; 16];
+            assert!(host.stage_pending_tclk(i, &key, now_us));
+        }
+        assert_eq!(host.pending_tclk_keys.len(), MAX_PENDING_TCLK);
+        assert_eq!(host.pending_tclk_keys.get(&1).unwrap().0, u32::MAX - 1);
+        assert_eq!(host.pending_tclk_keys.get(&2).unwrap().0, u32::MAX);
+        assert_eq!(host.pending_tclk_keys.get(&3).unwrap().0, 0);
+
+        // Next insert must evict ieee=1 (seq = u32::MAX - 1), NOT ieee=3 (seq = 0).
+        let next_ieee = (MAX_PENDING_TCLK as u64) + 1;
+        assert!(host.stage_pending_tclk(next_ieee, &[0xAA; 16], now_us));
+        assert!(!host.pending_tclk_keys.contains_key(&1));
+        assert!(host.pending_tclk_keys.contains_key(&2));
+        assert!(host.pending_tclk_keys.contains_key(&3));
+        assert!(host.pending_tclk_keys.contains_key(&next_ieee));
+
+        // Second insert after wraparound must evict ieee=2 (seq = u32::MAX), keeping ieee=3 (seq = 0).
+        let next_ieee_2 = next_ieee + 1;
+        assert!(host.stage_pending_tclk(next_ieee_2, &[0xBB; 16], now_us));
+        assert!(!host.pending_tclk_keys.contains_key(&2));
+        assert!(host.pending_tclk_keys.contains_key(&3));
+        assert!(host.pending_tclk_keys.contains_key(&next_ieee_2));
+
+        // Prioritized branch: all entries prioritized, seq wraps u32::MAX -> 0.
+        let mut host = test_host();
+        host.pending_tclk_seq = u32::MAX - 1;
+        for i in 1..=(MAX_PENDING_TCLK as u64) {
+            host.record_pending_join_timeout(i, 0x1000 + (i as u16 / 8), 0x2000 + i as u16, now_us);
+            assert!(host.stage_pending_tclk(i, &[i as u8; 16], now_us));
+        }
+        assert_eq!(host.pending_tclk_keys.get(&1).unwrap().0, u32::MAX);
+        assert_eq!(host.pending_tclk_keys.get(&2).unwrap().0, 0);
+
+        let prio_next = (MAX_PENDING_TCLK as u64) + 1;
+        host.register_install_code_key(prio_next, [0xCC; 16]);
+        assert!(host.stage_pending_tclk(prio_next, &[0xDD; 16], now_us));
+        assert!(!host.pending_tclk_keys.contains_key(&1));
+        assert!(host.pending_tclk_keys.contains_key(&2));
+        assert!(host.pending_tclk_keys.contains_key(&prio_next));
+    }
+
+    #[test]
+    fn verify_key_cleans_up_install_code_entry_on_tclk_promotion() {
+        let mut host = test_host();
+        let dev_ieee = 0x0015_8D00_1234_5678u64;
+        let dev_short = 0x3456u16;
+        let ic_key = [0x33u8; 16];
+        let new_tclk = [0x77u8; 16];
+
+        host.register_install_code_key(dev_ieee, ic_key);
+        host.register_pending_tclk(dev_ieee, new_tclk);
+        assert!(host.install_code_keys.contains_key(&dev_ieee));
+        assert!(!host.has_verified_tclk(dev_ieee));
+
+        // Failed Verify-Key must NOT remove the install code entry.
+        let bad_verify = VerifyKeyCommand {
+            key_type: REQUEST_KEY_TYPE_TC_LINK_KEY,
+            src_ieee: dev_ieee,
+            initiator_hash: [0x00u8; 16],
+        };
+        let (verified, _) = host.handle_tclk_verify_key(dev_short, &bad_verify).unwrap();
+        assert!(!verified);
+        assert!(host.install_code_keys.contains_key(&dev_ieee));
+        assert!(!host.has_verified_tclk(dev_ieee));
+
+        // Successful Verify-Key promotes pending TCLK and frees the install-code slot.
+        let good_verify = VerifyKeyCommand::for_tclk(dev_ieee, &new_tclk);
+        let (verified, confirm_frame) = host
+            .handle_tclk_verify_key(dev_short, &good_verify)
+            .unwrap();
+        assert!(verified);
+        assert!(!confirm_frame.is_empty());
+        assert!(host.has_verified_tclk(dev_ieee));
+        assert_eq!(host.device_link_key(dev_ieee), new_tclk);
+        assert!(!host.install_code_keys.contains_key(&dev_ieee));
+        assert_eq!(host.initial_join_link_key(dev_ieee), ZIGBEE_ALLIANCE_09_KEY);
+    }
+
+    #[test]
+    fn install_code_eviction_prefers_verified_tclk_entry_over_lowest_ieee() {
+        let mut host = test_host();
+        for i in 1..=32u64 {
+            host.register_install_code_key(i, [i as u8; 16]);
+        }
+        assert_eq!(host.install_code_keys.len(), 32);
+
+        // Mark ieee=20 as already having a verified TCLK in `devices`.
+        host.ensure_device_entry_mut(20).unwrap().link_key = Some([0x99u8; 16]);
+
+        // Inserting a 33rd install code must evict ieee=20 rather than lowest unverified ieee=1.
+        host.register_install_code_key(33, [0xEEu8; 16]);
+        assert_eq!(host.install_code_keys.len(), 32);
+        assert!(!host.install_code_keys.contains_key(&20));
+        assert!(host.install_code_keys.contains_key(&1));
+        assert!(host.install_code_keys.contains_key(&33));
+    }
+
+    #[test]
+    fn install_code_eviction_uses_true_fifo_insertion_order_within_tiers() {
+        let mut host = test_host();
+        // Insert descending IEEEs so the oldest entry has the HIGHEST IEEE (1000)
+        // and the newest entry has the LOWEST IEEE (969).
+        for offset in 0..32u64 {
+            let ieee = 1000 - offset;
+            host.register_install_code_key(ieee, [offset as u8; 16]);
+        }
+        assert_eq!(host.install_code_keys.len(), 32);
+
+        // Tier 1 (verified TCLK): mark ieee=980 (older) and ieee=970 (newer) as verified.
+        // Eviction must pick 980 (older), NOT 970 (lower IEEE).
+        host.ensure_device_entry_mut(980).unwrap().link_key = Some([0x11u8; 16]);
+        host.ensure_device_entry_mut(970).unwrap().link_key = Some([0x22u8; 16]);
+        host.register_install_code_key(2001, [0xAAu8; 16]);
+        assert!(!host.install_code_keys.contains_key(&980));
+        assert!(host.install_code_keys.contains_key(&970));
+        assert!(host.install_code_keys.contains_key(&2001));
+
+        // Next eviction removes remaining Tier 1 entry 970.
+        host.register_install_code_key(2002, [0xBBu8; 16]);
+        assert!(!host.install_code_keys.contains_key(&970));
+        assert!(host.install_code_keys.contains_key(&2002));
+
+        // Tier 2 (idle, not in pending_join_timeouts or pending_tclk_keys):
+        // Oldest remaining idle entry is ieee=1000 (highest IEEE), not 969 (lowest IEEE).
+        host.register_install_code_key(2003, [0xCCu8; 16]);
+        assert!(!host.install_code_keys.contains_key(&1000));
+        assert!(host.install_code_keys.contains_key(&969));
+        assert!(host.install_code_keys.contains_key(&2003));
+
+        // Tier 3 (all entries active in pending_join_timeouts / pending_tclk_keys):
+        let now_us = 1_000_000;
+        let all_ieees: Vec<u64> = host.install_code_keys.keys().copied().collect();
+        for ieee in all_ieees {
+            host.register_pending_tclk(ieee, [0x55u8; 16]);
+            host.record_pending_join_timeout(ieee, 0x0000, (ieee & 0xFFFF) as u16, now_us);
+        }
+        // Oldest remaining entry is ieee=999 (inserted right after 1000).
+        host.register_install_code_key(2004, [0xDDu8; 16]);
+        assert!(!host.install_code_keys.contains_key(&999));
+        assert!(host.install_code_keys.contains_key(&969));
+        assert!(host.install_code_keys.contains_key(&2004));
+    }
+
+    #[test]
+    fn install_code_seq_wraparound_evicts_genuinely_oldest_entry() {
+        let mut host = test_host();
+        host.install_code_seq = u32::MAX - 2;
+        // Insert descending IEEEs across u32::MAX -> 0 wraparound.
+        for offset in 0..32u64 {
+            let ieee = 500 - offset;
+            host.register_install_code_key(ieee, [offset as u8; 16]);
+        }
+        assert_eq!(host.install_code_keys.len(), 32);
+
+        // Oldest entry is ieee=500 (seq = u32::MAX - 1); newest is ieee=469 (seq = 29).
+        host.register_install_code_key(999, [0xFFu8; 16]);
+        assert!(!host.install_code_keys.contains_key(&500));
+        assert!(host.install_code_keys.contains_key(&499));
+        assert!(host.install_code_keys.contains_key(&469));
+        assert!(host.install_code_keys.contains_key(&999));
     }
 }

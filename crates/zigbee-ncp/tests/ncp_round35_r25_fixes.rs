@@ -465,6 +465,7 @@ fn dd5_1_live_device_evicted_from_assoc_devices_keeps_group_membership() {
             .import_backup_device(short, ieee, Some([0x51; 16]));
         ncp.server_mut()
             .register_device_addr(ieee.to_le_bytes(), short);
+        ncp.server_mut().set_assoc_node_relation(short, 0x05);
     }
     let dev118_short = 0x2000 + 118u16;
     let dev118_ieee = 0x0015_8D00_DD51_0000 + 118u64;

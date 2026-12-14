@@ -485,7 +485,7 @@ pub(crate) fn handle_send_af_data(
                     ack_req,
                     skip_routing,
                     req.radius,
-                    req.data.to_vec(),
+                    req.data,
                 ) {
                     if ack_req {
                         async_confirm = Some((dst_short, aps_cnt));

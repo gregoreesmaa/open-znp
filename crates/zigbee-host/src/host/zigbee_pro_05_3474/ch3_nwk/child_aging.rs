@@ -144,7 +144,7 @@ impl ZigbeeHost {
             &leave_bytes,
         ) {
             self.record_orphan_leave_sent(device_ieee, now_us);
-            self.enqueue_indirect_spinel_for_ieee_with_denied(device_ieee, frame, now_us, true);
+            self.enqueue_aged_out_leave_indirect_spinel(device_ieee, frame, now_us);
         }
     }
 

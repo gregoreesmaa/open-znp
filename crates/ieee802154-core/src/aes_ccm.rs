@@ -41,6 +41,48 @@ extern "C" {
         out_blocks: *mut u8,
         num_blocks: usize,
     );
+
+    /// Perform a full-frame IEEE 802.15.4 / RFC 3610 AES-128-CCM* (`L = 2`) encrypt or
+    /// decrypt + MIC generation under a single ESP32-S3 hardware AES lock acquisition and
+    /// key load.
+    ///
+    /// - `key`: 16-byte AES-128 key.
+    /// - `nonce`: 13-byte CCM* nonce (`L = 2`).
+    /// - `aad`/`aad_len`: additional authenticated data (`aad` must not be dereferenced when
+    ///   `aad_len == 0`).
+    /// - `buf`/`buf_len`: payload encrypted/decrypted in place (`buf` must not be dereferenced
+    ///   when `buf_len == 0`).
+    /// - `mic_len`: MIC length in bytes (`0`, `4`, `8`, or `16`).
+    /// - `encrypt`: `true` to authenticate plaintext + encrypt `buf` in place and write the
+    ///   encrypted MIC to `mic_out`; `false` to decrypt `buf` in place, authenticate the
+    ///   recovered plaintext, and write the computed MIC to `mic_out` (caller verifies MIC in
+    ///   constant time and zeroes `buf` on mismatch).
+    /// - `mic_out`: writable buffer of at least `mic_len` bytes, or `NULL` when `mic_len == 0`.
+    ///
+    /// Exact C ABI signature to implement in ESP-IDF firmware:
+    /// ```c
+    /// void esp32s3_hw_aes128_ccm_star_crypt(
+    ///     const uint8_t key[16],
+    ///     const uint8_t nonce[13],
+    ///     const uint8_t *aad,
+    ///     size_t aad_len,
+    ///     uint8_t *buf,
+    ///     size_t buf_len,
+    ///     uint8_t mic_len,
+    ///     bool encrypt,
+    ///     uint8_t *mic_out);
+    /// ```
+    fn esp32s3_hw_aes128_ccm_star_crypt(
+        key: *const u8,
+        nonce: *const u8,
+        aad: *const u8,
+        aad_len: usize,
+        buf: *mut u8,
+        buf_len: usize,
+        mic_len: u8,
+        encrypt: bool,
+        mic_out: *mut u8,
+    );
 }
 
 /// Abstraction over an AES-128 block cipher (encryption direction) for CCM*.
@@ -76,6 +118,24 @@ pub trait Aes128BlockCipher {
         _sec_level: SecurityLevel,
     ) -> bool {
         false
+    }
+
+    /// Optionally perform an entire CCM* decrypt/verify operation in hardware.
+    ///
+    /// Returns `Some(Ok(()))` if handled and authentication succeeded,
+    /// `Some(Err(CcmError::AuthFailed))` if handled and MIC verification failed
+    /// (with `payload` zeroed on encrypted levels), or `None` to fall back to the
+    /// software CTR/CBC-MAC loop.
+    #[inline]
+    fn ccm_star_decrypt_hw(
+        &self,
+        _nonce: &[u8; 13],
+        _aad: &[u8],
+        _payload: &mut [u8],
+        _mic: &[u8],
+        _sec_level: SecurityLevel,
+    ) -> Option<Result<(), CcmError>> {
+        None
     }
 }
 
@@ -168,6 +228,95 @@ impl Aes128BlockCipher for OneshotAes128Enc {
             in_buf.zeroize();
             out_buf.zeroize();
         }
+    }
+
+    #[cfg(feature = "esp32s3-hw-aes")]
+    fn ccm_star_encrypt_hw(
+        &self,
+        nonce: &[u8; 13],
+        aad: &[u8],
+        payload: &mut [u8],
+        mic_out: &mut [u8],
+        sec_level: SecurityLevel,
+    ) -> bool {
+        // MIC-only levels with non-empty payload authenticate `aad || payload` with `m = []`;
+        // fall back to `cbc_mac_auth_only` which handles two-slice AAD without copying.
+        if !sec_level.is_encrypted() && !payload.is_empty() {
+            return false;
+        }
+        let mic_len = mic_out.len();
+        let mic_ptr = if mic_len > 0 {
+            mic_out.as_mut_ptr()
+        } else {
+            core::ptr::null_mut()
+        };
+        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad` and `payload`
+        // are valid slices (C shim must not dereference when length is 0), and `mic_ptr`
+        // points to `mic_len` writable bytes (or NULL when `mic_len == 0`).
+        unsafe {
+            esp32s3_hw_aes128_ccm_star_crypt(
+                self.0.as_ptr(),
+                nonce.as_ptr(),
+                aad.as_ptr(),
+                aad.len(),
+                payload.as_mut_ptr(),
+                payload.len(),
+                mic_len as u8,
+                true,
+                mic_ptr,
+            );
+        }
+        true
+    }
+
+    #[cfg(feature = "esp32s3-hw-aes")]
+    fn ccm_star_decrypt_hw(
+        &self,
+        nonce: &[u8; 13],
+        aad: &[u8],
+        payload: &mut [u8],
+        mic: &[u8],
+        sec_level: SecurityLevel,
+    ) -> Option<Result<(), CcmError>> {
+        // MIC-only levels with non-empty payload authenticate `aad || payload` with `m = []`;
+        // fall back to `cbc_mac_auth_only` which handles two-slice AAD without copying.
+        if !sec_level.is_encrypted() && !payload.is_empty() {
+            return None;
+        }
+        let mic_len = mic.len();
+        let mut computed_mic = [0u8; 16];
+        let mic_ptr = if mic_len > 0 {
+            computed_mic.as_mut_ptr()
+        } else {
+            core::ptr::null_mut()
+        };
+        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad` and `payload`
+        // are valid slices (C shim must not dereference when length is 0), and `mic_ptr`
+        // points to `mic_len <= 16` writable bytes (or NULL when `mic_len == 0`).
+        unsafe {
+            esp32s3_hw_aes128_ccm_star_crypt(
+                self.0.as_ptr(),
+                nonce.as_ptr(),
+                aad.as_ptr(),
+                aad.len(),
+                payload.as_mut_ptr(),
+                payload.len(),
+                mic_len as u8,
+                false,
+                mic_ptr,
+            );
+        }
+        if mic_len > 0 {
+            let ok = bool::from(computed_mic[..mic_len].ct_eq(mic));
+            computed_mic.zeroize();
+            if !ok {
+                if sec_level.is_encrypted() {
+                    payload.zeroize();
+                }
+                return Some(Err(CcmError::AuthFailed));
+            }
+        }
+        Some(Ok(()))
     }
 }
 
@@ -273,6 +422,32 @@ impl Aes128BlockCipher for Aes128 {
 
     fn encrypt_two_blocks(&self, b0: &mut [u8; 16], b1: &mut [u8; 16]) {
         Aes128::encrypt_two_blocks(self, b0, b1);
+    }
+
+    #[inline]
+    fn ccm_star_encrypt_hw(
+        &self,
+        nonce: &[u8; 13],
+        aad: &[u8],
+        payload: &mut [u8],
+        mic_out: &mut [u8],
+        sec_level: SecurityLevel,
+    ) -> bool {
+        self.cipher
+            .ccm_star_encrypt_hw(nonce, aad, payload, mic_out, sec_level)
+    }
+
+    #[inline]
+    fn ccm_star_decrypt_hw(
+        &self,
+        nonce: &[u8; 13],
+        aad: &[u8],
+        payload: &mut [u8],
+        mic: &[u8],
+        sec_level: SecurityLevel,
+    ) -> Option<Result<(), CcmError>> {
+        self.cipher
+            .ccm_star_decrypt_hw(nonce, aad, payload, mic, sec_level)
     }
 }
 
@@ -887,6 +1062,10 @@ fn ccm_star_decrypt_validated<C: Aes128BlockCipher>(
     mic: &[u8],
     sec_level: SecurityLevel,
 ) -> Result<(), CcmError> {
+    if let Some(res) = cipher.ccm_star_decrypt_hw(nonce, aad, payload, mic, sec_level) {
+        return res;
+    }
+
     let mic_len = mic.len();
     let a_base = build_a_base(nonce);
 
@@ -2091,6 +2270,90 @@ mod tests {
         static SINGLE_CALLS: AtomicUsize = AtomicUsize::new(0);
         static BATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
         static BATCH_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+        static CCM_STAR_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        struct SwAes128(Aes128Enc);
+
+        impl Aes128BlockCipher for SwAes128 {
+            fn encrypt_block(&self, block: &mut [u8; 16]) {
+                self.0.encrypt_block(GenericArray::from_mut_slice(block));
+            }
+        }
+
+        #[no_mangle]
+        pub unsafe extern "C" fn esp32s3_hw_aes128_ccm_star_crypt(
+            key: *const u8,
+            nonce: *const u8,
+            aad: *const u8,
+            aad_len: usize,
+            buf: *mut u8,
+            buf_len: usize,
+            mic_len: u8,
+            encrypt: bool,
+            mic_out: *mut u8,
+        ) {
+            CCM_STAR_CALLS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: Caller passes valid key (16B), nonce (13B), aad/buf slices (non-deref when
+            // empty), and mic_out (mic_len bytes when mic_len > 0).
+            let (key_slice, nonce_arr, aad_slice, buf_slice, mic_slice) = unsafe {
+                let key_slice = core::slice::from_raw_parts(key, 16);
+                let mut nonce_arr = [0u8; 13];
+                nonce_arr.copy_from_slice(core::slice::from_raw_parts(nonce, 13));
+                let aad_slice = if aad_len == 0 {
+                    &[][..]
+                } else {
+                    core::slice::from_raw_parts(aad, aad_len)
+                };
+                let buf_slice = if buf_len == 0 {
+                    &mut [][..]
+                } else {
+                    core::slice::from_raw_parts_mut(buf, buf_len)
+                };
+                let mic_slice = if mic_len == 0 {
+                    &mut [][..]
+                } else {
+                    core::slice::from_raw_parts_mut(mic_out, mic_len as usize)
+                };
+                (key_slice, nonce_arr, aad_slice, buf_slice, mic_slice)
+            };
+            let sec_level = match mic_len {
+                0 => SecurityLevel::Enc,
+                4 => SecurityLevel::EncMic32,
+                8 => SecurityLevel::EncMic64,
+                16 => SecurityLevel::EncMic128,
+                other => {
+                    panic!("unexpected mic_len in mock esp32s3_hw_aes128_ccm_star_crypt: {other}")
+                }
+            };
+            let sw = SwAes128(Aes128Enc::new(GenericArray::from_slice(key_slice)));
+            if encrypt {
+                ccm_star_encrypt_with_backend(
+                    &sw, &nonce_arr, aad_slice, buf_slice, sec_level, mic_slice,
+                )
+                .unwrap();
+            } else {
+                // Decrypt payload in place via CTR (Enc is symmetric), then compute MIC over
+                // the recovered plaintext into `mic_slice` without modifying `buf_slice`.
+                if !buf_slice.is_empty() {
+                    ccm_star_encrypt_with_backend(
+                        &sw,
+                        &nonce_arr,
+                        &[],
+                        buf_slice,
+                        SecurityLevel::Enc,
+                        &mut [],
+                    )
+                    .unwrap();
+                }
+                if mic_len > 0 {
+                    let mut tmp = buf_slice.to_vec();
+                    ccm_star_encrypt_with_backend(
+                        &sw, &nonce_arr, aad_slice, &mut tmp, sec_level, mic_slice,
+                    )
+                    .unwrap();
+                }
+            }
+        }
 
         #[no_mangle]
         pub unsafe extern "C" fn esp32s3_hw_aes128_ecb_encrypt(
@@ -2183,6 +2446,9 @@ mod tests {
             let mut payload = *b"hello esp32s3 hardware aes ccm*!";
             let orig = payload;
             let mut mic = [0u8; 4];
+
+            let ccm_before = CCM_STAR_CALLS.load(Ordering::Relaxed);
+
             ccm_star_encrypt(
                 &key,
                 &nonce,
@@ -2193,6 +2459,24 @@ mod tests {
             )
             .unwrap();
             assert_ne!(payload, orig);
+
+            // Tampered MIC must fail with AuthFailed and zero out decrypted plaintext.
+            let mut bad_payload = payload;
+            let mut bad_mic = mic;
+            bad_mic[0] ^= 0x01;
+            assert_eq!(
+                ccm_star_decrypt(
+                    &key,
+                    &nonce,
+                    aad,
+                    &mut bad_payload,
+                    &bad_mic,
+                    SecurityLevel::EncMic32,
+                ),
+                Err(CcmError::AuthFailed)
+            );
+            assert!(bad_payload.iter().all(|&b| b == 0));
+
             ccm_star_decrypt(
                 &key,
                 &nonce,
@@ -2204,6 +2488,24 @@ mod tests {
             .unwrap();
             assert_eq!(payload, orig);
 
+            // Also verify pre-keyed Aes128::ccm_star_* routes through full-frame HW CCM* hook
+            // with zero per-block ECB lock acquisitions.
+            let mut payload2 = orig;
+            let mut mic2 = [0u8; 4];
+            aes.ccm_star_encrypt(
+                &nonce,
+                aad,
+                &mut payload2,
+                SecurityLevel::EncMic32,
+                &mut mic2,
+            )
+            .unwrap();
+            assert_eq!(mic2, mic);
+            aes.ccm_star_decrypt(&nonce, aad, &mut payload2, &mic2, SecurityLevel::EncMic32)
+                .unwrap();
+            assert_eq!(payload2, orig);
+
+            assert!(CCM_STAR_CALLS.load(Ordering::Relaxed) >= ccm_before + 5);
             assert!(SINGLE_CALLS.load(Ordering::Relaxed) >= before_single + 2);
             assert!(BATCH_CALLS.load(Ordering::Relaxed) > before_batch);
             assert!(BATCH_BLOCKS.load(Ordering::Relaxed) >= before_blocks + 2);

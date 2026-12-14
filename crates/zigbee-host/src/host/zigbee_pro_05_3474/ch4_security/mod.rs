@@ -928,6 +928,91 @@ impl ZigbeeHost {
         Ok(())
     }
 
+    /// Enqueue a `Transport-Key` (Standard Network Key) command for network key distribution
+    /// (`05-3474-23` §4.7.3.12.4, p. 522; §4.4.1.3 Table 4-7, p. 429):
+    /// - Broadcast (`dst_addr >= 0xFFF8`, e.g. `0xFFFF` / `0xFFFD`): APS-unencrypted
+    ///   (`delivery_mode = Broadcast, security = false, ack_request = false`) with
+    ///   `dst_ieee = 0xFFFF_FFFF_FFFF_FFFF`, NWK-encrypted under the current active network key,
+    ///   enqueued via the StormShaper broadcast queue (`enqueue_aps_broadcast`).
+    /// - Unicast (`dst_addr < 0xFFF8`): APS-encrypted under the target device's Trust Center Link
+    ///   Key (derived KTK) AND NWK-encrypted under the current active network key, enqueued via
+    ///   `enqueue_reply_spinel_slice`.
+    #[cold]
+    pub fn enqueue_update_nwk_key(
+        &mut self,
+        dst_addr: u16,
+        key_seq_num: u8,
+        mut key: [u8; 16],
+        now_us: u64,
+    ) -> Result<(), HostError> {
+        let key_z = Zeroizing::new(key);
+        key.zeroize();
+        if bool::from(key_z.ct_eq(&[0u8; 16])) {
+            return Err(HostError::Nwk(NwkError::Crypto(CcmError::AuthFailed)));
+        }
+        if dst_addr >= 0xFFF8 {
+            let bcast_dst =
+                if dst_addr == 0xFFFF || dst_addr == NWK_BROADCAST_RX_ON_IDLE || dst_addr == 0xFFFC
+                {
+                    dst_addr
+                } else {
+                    NWK_BROADCAST_RX_ON_IDLE
+                };
+            let cmd = TransportKeyCommand {
+                network_key: *key_z,
+                key_seq_num,
+                dst_ieee: u64::MAX,
+                src_ieee: self.config.ext_addr,
+            };
+            let aps_cnt = self.shaper.alloc_aps_counter();
+            let mut hdr = ApsHeader::command(aps_cnt, false, false);
+            hdr.delivery_mode = ApsDeliveryMode::Broadcast;
+            let mut hdr_buf = [0u8; 2];
+            let hdr_len = hdr.encode_into(&mut hdr_buf);
+            let cmd_bytes = Zeroizing::new(cmd.encode());
+            let mut aps_bytes = Vec::with_capacity(hdr_len + cmd_bytes.len());
+            aps_bytes.extend_from_slice(&hdr_buf[..hdr_len]);
+            aps_bytes.extend_from_slice(&cmd_bytes[..]);
+            if !self.enqueue_aps_broadcast(bcast_dst, 30, aps_bytes) {
+                return Err(HostError::Frame(FrameError::BufferTooSmall));
+            }
+            Ok(())
+        } else {
+            let dst_ieee = self
+                .short_to_ieee
+                .get(&dst_addr)
+                .copied()
+                .ok_or(HostError::ApsZcl(ApsZclError::Crypto(CcmError::AuthFailed)))?;
+            let cmd = TransportKeyCommand {
+                network_key: *key_z,
+                key_seq_num,
+                dst_ieee,
+                src_ieee: self.config.ext_addr,
+            };
+            let aps_cnt = self.shaper.alloc_aps_counter();
+            let aps_fc = self.alloc_aps_frame_counter()?;
+            let mut link_key = Zeroizing::new(self.device_link_key(dst_ieee));
+            let mut aps_buf = Zeroizing::new([0u8; 64]);
+            let aps_len = build_transport_key_aps_into(
+                &cmd,
+                aps_cnt,
+                aps_fc,
+                &link_key,
+                aps_buf.as_mut_slice(),
+            )?;
+            link_key.zeroize();
+            let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+            let len = self.build_encrypted_nwk_data_spinel_into(
+                dst_addr,
+                true,
+                &aps_buf[..aps_len],
+                &mut spinel_buf,
+            )?;
+            self.enqueue_reply_spinel_slice(dst_addr, &spinel_buf[..len], now_us);
+            Ok(())
+        }
+    }
+
     /// Build a Spinel `IID 1` `StreamRaw` frame carrying an NWK-encrypted broadcast (`0xFFFD`)
     /// APS `Switch-Key` (`0x09`) command announcing `key_seq_num` (`05-3474-23` §4.4.11.5 p. 467,
     /// §4.4.1.3 Table 4-7 p. 429, §4.7.3.12.5 p. 523).
@@ -1154,5 +1239,72 @@ mod tests {
             decide_aps_fc_rollback(false, true, false),
             ApsFcPostAction::Rollback
         );
+    }
+
+    #[test]
+    fn enqueue_update_nwk_key_broadcast_unicast_and_rejections() {
+        use crate::aps_zcl::{parse_transport_key_aps, ApsFrameType};
+        use crate::nwk::decrypt_nwk_frame;
+        use ieee802154_core::frame::parse_frame;
+        use ieee802154_core::spinel::decode_spinel_frame;
+
+        let active_key = [0x11; 16];
+        let new_key = [0x22; 16];
+        let coord_ieee = 0x0012_4B00_0000_0001;
+        let cfg = ZigbeeHostConfig::new(0x1A62, coord_ieee, active_key, 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        // Zero key must be rejected.
+        assert!(host
+            .enqueue_update_nwk_key(NWK_BROADCAST_RX_ON_IDLE, 1, [0u8; 16], 1_000)
+            .is_err());
+
+        // Unknown unicast destination must be rejected.
+        assert!(host
+            .enqueue_update_nwk_key(0x2345, 1, new_key, 1_000)
+            .is_err());
+
+        // Broadcast update: NWK-encrypted, APS-unencrypted Transport-Key(Standard NWK Key).
+        host.enqueue_update_nwk_key(0xFFFF, 2, new_key, 2_000)
+            .expect("broadcast update_nwk_key");
+        let frames = host.tick(2_000);
+        assert_eq!(frames.len(), 1);
+        let sp = decode_spinel_frame(&frames[0]).expect("spinel");
+        let mac = parse_frame(sp.payload).expect("mac");
+        let dec =
+            decrypt_nwk_frame(mac.payload, &active_key, Some(coord_ieee)).expect("nwk decrypt");
+        assert_eq!(dec.header.dst_addr, 0xFFFF);
+        let (aps_hdr, aps_len) = ApsHeader::parse(&dec.payload).expect("aps hdr");
+        assert_eq!(aps_hdr.frame_type, ApsFrameType::Command);
+        assert_eq!(aps_hdr.delivery_mode, ApsDeliveryMode::Broadcast);
+        assert!(!aps_hdr.security);
+        let cmd = TransportKeyCommand::parse(&dec.payload[aps_len..]).expect("transport key");
+        assert_eq!(cmd.network_key, new_key);
+        assert_eq!(cmd.key_seq_num, 2);
+        assert_eq!(cmd.dst_ieee, u64::MAX);
+        assert_eq!(cmd.src_ieee, coord_ieee);
+
+        // Unicast update: NWK-encrypted AND APS-encrypted under device's verified TCLK.
+        let dev_short = 0x3456;
+        let dev_ieee = 0x0015_8D00_0000_3456;
+        let dev_tclk = [0x77; 16];
+        host.import_backup_device(dev_short, dev_ieee, Some(dev_tclk));
+        host.enqueue_update_nwk_key(dev_short, 3, new_key, 3_000)
+            .expect("unicast update_nwk_key");
+        let uframes = host.tick(3_000);
+        assert_eq!(uframes.len(), 1);
+        let usp = decode_spinel_frame(&uframes[0]).expect("spinel");
+        let umac = parse_frame(usp.payload).expect("mac");
+        let udec =
+            decrypt_nwk_frame(umac.payload, &active_key, Some(coord_ieee)).expect("nwk decrypt");
+        assert_eq!(udec.header.dst_addr, dev_short);
+        let (uaps_hdr, _aps_fc, ucmd) =
+            parse_transport_key_aps(&udec.payload, &dev_tclk, Some(coord_ieee))
+                .expect("aps decrypt under device TCLK");
+        assert!(uaps_hdr.security);
+        assert_eq!(ucmd.network_key, new_key);
+        assert_eq!(ucmd.key_seq_num, 3);
+        assert_eq!(ucmd.dst_ieee, dev_ieee);
+        assert_eq!(ucmd.src_ieee, coord_ieee);
     }
 }
