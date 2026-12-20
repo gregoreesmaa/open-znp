@@ -1167,6 +1167,7 @@ fn make_test_snapshot(device_count: u16) -> CoordinatorSnapshot {
         devices,
         gp_keys: Vec::new(),
         gp_replay: Vec::new(),
+        source_routes: Vec::new(),
     }
 }
 

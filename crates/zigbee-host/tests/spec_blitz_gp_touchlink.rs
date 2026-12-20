@@ -1828,6 +1828,7 @@ fn gp_persist_snapshot_roundtrip_gp_keys_and_replay_tables() {
                 last_fc: 42,
             },
         ],
+        source_routes: Vec::new(),
     };
 
     let encoded = encode_snapshot(&snap);

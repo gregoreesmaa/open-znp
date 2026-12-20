@@ -227,8 +227,8 @@ pub use nwk::{
 pub use persist::{
     decode_snapshot, encode_snapshot, encode_snapshot_into, snapshot_encoded_len,
     CoordinatorSnapshot, DeviceSnapshotEntry, GpKeySnapshotEntry, GpReplaySnapshotEntry,
-    MemNvStore, NvError, NvStore, MAX_SNAPSHOT_GP_KEYS, MAX_SNAPSHOT_GP_REPLAY, SNAPSHOT_MAGIC,
-    SNAPSHOT_VERSION,
+    MemNvStore, NvError, NvStore, SourceRouteSnapshotEntry, MAX_SNAPSHOT_GP_KEYS,
+    MAX_SNAPSHOT_GP_REPLAY, MAX_SNAPSHOT_SOURCE_ROUTES, SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
 pub use storm_shaper::{
     BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaper, StormShaperConfig,
@@ -10515,6 +10515,7 @@ mod tests {
             devices,
             gp_keys: Vec::new(),
             gp_replay: Vec::new(),
+            source_routes: Vec::new(),
         };
 
         let expected_len = snapshot_encoded_len(&snap);
@@ -16625,6 +16626,7 @@ mod tests {
                     last_fc,
                 })
                 .collect(),
+            source_routes: Vec::new(),
         };
         let blob = encode_snapshot(&snap);
         assert_eq!(blob.len(), snapshot_encoded_len(&snap));

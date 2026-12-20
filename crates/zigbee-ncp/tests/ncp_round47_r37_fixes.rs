@@ -132,6 +132,7 @@ fn pp6_1_snapshot_fc_preserved_across_pan_or_key_change() {
         devices: vec![],
         gp_keys: vec![],
         gp_replay: vec![],
+        source_routes: vec![],
     };
     nv.set(
         NV_SYS_ID_INTERNAL,

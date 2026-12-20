@@ -1227,6 +1227,7 @@ fn r4_d5_d6_d8_shaper_tclk_rebase_snapshot_v2_and_caps() {
         devices: Vec::new(),
         gp_keys: Vec::new(),
         gp_replay: Vec::new(),
+        source_routes: Vec::new(),
     };
     let v2_blob = encode_snapshot(&snap);
     assert_eq!(&v2_blob[0..4], &SNAPSHOT_MAGIC);

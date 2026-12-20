@@ -2410,6 +2410,7 @@ fn gp_persist_snapshot_max_32_gp_keys_and_32_gp_replay_entries_roundtrip() {
         devices: Vec::new(),
         gp_keys,
         gp_replay,
+        source_routes: Vec::new(),
     };
 
     let bytes = encode_snapshot(&snap);

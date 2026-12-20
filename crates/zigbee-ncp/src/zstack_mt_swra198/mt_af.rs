@@ -1079,6 +1079,93 @@ mod tests {
     }
 
     #[test]
+    fn soft_reset_persists_source_routes_and_avoids_nwk_no_route_on_first_unicast() {
+        let mut ncp = new_formed_ncp();
+        {
+            let h = ncp.host_mut().unwrap();
+            // Multi-hop router (e.g. Philips LWA024 0x3CF5 via 0x1680)
+            h.seed_source_route(0x3CF5, &[0x1680], 10_000);
+            // Direct 1-hop router (e.g. IKEA bulb 0x1059, 0-hop route)
+            h.seed_source_route(0x1059, &[], 10_000);
+        }
+
+        // Simulate ZHA restart: SYS_RESET_REQ (soft reset) -> ZDO_STARTUP_FROM_APP -> AF_REGISTER.
+        let reset_req = MtFrame::new(
+            MtCmdType::Areq,
+            MtSubsys::Sys,
+            zigbee_znp::sys_cmd::RESET_REQ,
+            vec![0x01],
+        );
+        ncp.feed_znp_bytes(&reset_req.encode(), 50_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        let startup = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::Zdo,
+            zigbee_znp::zdo_cmd::STARTUP_FROM_APP,
+            vec![0x00, 0x00],
+        );
+        ncp.feed_znp_bytes(&startup.encode(), 100_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        let af_reg = zigbee_znp::AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![],
+            out_clusters: vec![],
+        };
+        ncp.feed_znp_bytes(&af_reg.to_frame().encode(), 110_000);
+        let _ = ncp.drain_znp_tx();
+
+        // First unicast to multi-hop router 0x3CF5 with SUPPRESS_ROUTE_DISC_NETWORK (0x20)
+        // must transmit immediately without returning NWK_NO_ROUTE (0xCD).
+        let req_multihop = AfDataRequest {
+            dst_addr: 0x3CF5,
+            dst_endpoint: 11,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x41,
+            options: 0x20,
+            radius: 30,
+            data: vec![0x01, 0x41, 0x01],
+        };
+        ncp.feed_znp_bytes(&req_multihop.to_frame().encode(), 120_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected for 0x3CF5");
+        assert_eq!(cfm.status, ZnpStatus::Success.as_u8());
+        assert!(
+            !ncp.drain_spinel_tx().is_empty(),
+            "first unicast to restored multi-hop router must emit Spinel TX"
+        );
+
+        // First unicast to direct 1-hop router 0x1059 with SUPPRESS_ROUTE_DISC_NETWORK (0x20)
+        // must also transmit immediately without returning NWK_NO_ROUTE (0xCD).
+        let req_direct = AfDataRequest {
+            dst_addr: 0x1059,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x42,
+            options: 0x20,
+            radius: 30,
+            data: vec![0x01, 0x42, 0x01],
+        };
+        ncp.feed_znp_bytes(&req_direct.to_frame().encode(), 200_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected for 0x1059");
+        assert_eq!(cfm.status, ZnpStatus::Success.as_u8());
+        assert!(
+            !ncp.drain_spinel_tx().is_empty(),
+            "first unicast to restored direct router must emit Spinel TX"
+        );
+    }
+
+    #[test]
     fn zh9_af_opt_en_security_encrypts_with_verified_tclk_and_fails_closed_without() {
         let mut ncp = new_formed_ncp();
         let dev_no_key = 0x3001u16;

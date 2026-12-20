@@ -1825,6 +1825,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         if host.take_rx_fc_dirty() {
                             self.rx_fc_snapshot_dirty = true;
                         }
+                        if host.has_persistable_routes() {
+                            self.snapshot_dirty = true;
+                        }
                     }
                     if self.snapshot_dirty || self.rx_fc_snapshot_dirty {
                         self.save_snapshot_now(now_us);

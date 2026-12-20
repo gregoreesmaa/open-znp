@@ -1034,6 +1034,7 @@ fn fuzz_coordinator_snapshot_roundtrip_and_adversarial() {
             devices,
             gp_keys,
             gp_replay,
+            source_routes: Vec::new(),
         };
 
         let expected_len = snapshot_encoded_len(&snap);

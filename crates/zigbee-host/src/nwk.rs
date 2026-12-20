@@ -1978,6 +1978,27 @@ impl SourceRouteCache {
         })
     }
 
+    /// Return `true` if no cached source routes are stored.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.routes.is_empty()
+    }
+
+    /// Remove all cached source routes.
+    pub fn clear(&mut self) {
+        self.routes.clear();
+    }
+
+    /// Rebase all cached source-route timestamps onto `now_us` (used after restoring
+    /// persisted routes before [`crate::ZigbeeHost::sync_clock`]).
+    pub fn rebase_timestamps(&mut self, now_us: u64) {
+        for list in self.routes.values_mut() {
+            for entry in list.as_mut_slice() {
+                entry.updated_us = now_us;
+            }
+        }
+    }
+
     /// Expire cached source routes older than `max_age_us`.
     pub fn expire_stale(&mut self, now_us: u64, max_age_us: u64) {
         self.routes.retain(|_, list| {

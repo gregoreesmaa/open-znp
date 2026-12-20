@@ -300,6 +300,7 @@ impl ZigbeeHost {
     #[inline(never)]
     pub fn tick_link_status(&mut self, now_us: u64) -> bool {
         self.rebase_restored_children(now_us);
+        self.rebase_restored_routes(now_us);
         if let Some(due_us) = self.next_link_status_due_us {
             if now_us < due_us {
                 return false;

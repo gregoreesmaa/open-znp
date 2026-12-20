@@ -1278,6 +1278,7 @@ pub struct ZigbeeHost {
     permit_join_until_us: Option<u64>,
     join_uses_install_code_key: bool,
     restored_children_need_rebase: bool,
+    restored_routes_need_rebase: bool,
     end_device_children: Vec<u64>,
     child_keepalive_received: SmallSortedSet<u64>,
     current_end_device_children: u8,
@@ -1457,6 +1458,7 @@ impl ZigbeeHost {
             permit_join_until_us: None,
             join_uses_install_code_key: false,
             restored_children_need_rebase: false,
+            restored_routes_need_rebase: false,
             end_device_children: Vec::new(),
             child_keepalive_received: SmallSortedSet::new(),
             current_end_device_children: 0,
@@ -2104,6 +2106,7 @@ impl ZigbeeHost {
     pub fn sync_clock(&mut self, now_us: u64) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.rebase_restored_children(now_us);
+        self.rebase_restored_routes(now_us);
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
                 if slot.in_use

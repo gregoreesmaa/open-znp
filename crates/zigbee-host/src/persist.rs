@@ -44,6 +44,7 @@ const TAG_OUTGOING_APS_FC: u8 = 0x0A;
 const TAG_DEVICE_ENTRY: u8 = 0x10;
 const TAG_GP_KEY: u8 = 0x11;
 const TAG_GP_REPLAY: u8 = 0x12;
+const TAG_SOURCE_ROUTE: u8 = 0x13;
 const TAG_CRC32: u8 = 0xFE;
 
 /// Maximum number of device entries decoded from a [`CoordinatorSnapshot`].
@@ -52,6 +53,8 @@ pub const MAX_SNAPSHOT_DEVICES: usize = crate::host::MAX_DEVICES;
 pub const MAX_SNAPSHOT_GP_KEYS: usize = 32;
 /// Maximum number of Green Power replay counter entries decoded from a [`CoordinatorSnapshot`].
 pub const MAX_SNAPSHOT_GP_REPLAY: usize = 32;
+/// Maximum number of primary source route entries decoded from a [`CoordinatorSnapshot`].
+pub const MAX_SNAPSHOT_SOURCE_ROUTES: usize = crate::nwk::MAX_SOURCE_ROUTE_DESTS;
 
 /// 16-entry nibble lookup table for IEEE 802.3 CRC-32 (`0xEDB88320`, 64 B flash, 0 B SRAM).
 const CRC32_NIBBLE_TABLE: [u32; 16] = {
@@ -367,6 +370,16 @@ pub struct GpReplaySnapshotEntry {
     pub last_fc: u32,
 }
 
+/// Per-destination primary source route persisted inside a [`CoordinatorSnapshot`]
+/// so routers and multi-hop targets remain immediately routable after coordinator
+/// soft-reset or reboot without triggering a `NWK_NO_ROUTE` route-discovery stall.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceRouteSnapshotEntry {
+    pub dst_addr: u16,
+    /// Relay hops in Zigbee NWK destination->coordinator order (empty for direct 1-hop routers).
+    pub relays: Vec<u16>,
+}
+
 /// Full `#![no_std]` coordinator persistence snapshot for NV flash / database serialization.
 #[derive(Clone, Eq)]
 pub struct CoordinatorSnapshot {
@@ -383,6 +396,7 @@ pub struct CoordinatorSnapshot {
     pub devices: Vec<DeviceSnapshotEntry>,
     pub gp_keys: Vec<GpKeySnapshotEntry>,
     pub gp_replay: Vec<GpReplaySnapshotEntry>,
+    pub source_routes: Vec<SourceRouteSnapshotEntry>,
 }
 
 impl PartialEq for CoordinatorSnapshot {
@@ -400,6 +414,7 @@ impl PartialEq for CoordinatorSnapshot {
             && self.devices == other.devices
             && self.gp_keys == other.gp_keys
             && self.gp_replay == other.gp_replay
+            && self.source_routes == other.source_routes
     }
 }
 
@@ -419,6 +434,7 @@ impl fmt::Debug for CoordinatorSnapshot {
             .field("devices", &self.devices)
             .field("gp_keys", &self.gp_keys)
             .field("gp_replay", &self.gp_replay)
+            .field("source_routes", &self.source_routes)
             .finish()
     }
 }
@@ -460,6 +476,15 @@ pub fn snapshot_encoded_len(snap: &CoordinatorSnapshot) -> usize {
     for entry in &snap.gp_replay {
         let val_len = 13 + usize::from(entry.endpoint != 0);
         total += TLV_HEADER_LEN + val_len;
+    }
+    // dst_addr(2) + relay_count(1) + relays(2 * relay_count).
+    for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
+        if sr.dst_addr != 0x0000
+            && sr.dst_addr < 0xFFF8
+            && sr.relays.len() <= crate::nwk::MAX_SOURCE_ROUTE_HOPS
+        {
+            total += TLV_HEADER_LEN + 3 + sr.relays.len() * 2;
+        }
     }
     // Trailing CRC-32 integrity TLV: tag(1) + len(2) + crc32(4).
     total += TLV_HEADER_LEN + 4;
@@ -615,6 +640,27 @@ fn encode_snapshot_into_precomputed(
         }
         pos += entry_len;
     }
+    for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
+        if sr.dst_addr == 0x0000
+            || sr.dst_addr >= 0xFFF8
+            || sr.relays.len() > crate::nwk::MAX_SOURCE_ROUTE_HOPS
+        {
+            continue;
+        }
+        let val_len = 3 + sr.relays.len() * 2;
+        let entry_len = TLV_HEADER_LEN + val_len;
+        let dst = &mut out[pos..pos + entry_len];
+        dst[0] = TAG_SOURCE_ROUTE;
+        dst[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut dst[TLV_HEADER_LEN..];
+        body[0..2].copy_from_slice(&sr.dst_addr.to_le_bytes());
+        body[2] = sr.relays.len() as u8;
+        for (i, &hop) in sr.relays.iter().enumerate() {
+            let off = 3 + i * 2;
+            body[off..off + 2].copy_from_slice(&hop.to_le_bytes());
+        }
+        pos += entry_len;
+    }
     let crc = crc32_ieee(&out[..pos]);
     write_tlv(out, &mut pos, TAG_CRC32, &crc.to_le_bytes());
     debug_assert_eq!(pos, needed);
@@ -669,6 +715,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
     let mut est_devs = 0usize;
     let mut est_gp_keys = 0usize;
     let mut est_gp_replay = 0usize;
+    let mut est_source_routes = 0usize;
     let mut saw_crc32 = false;
     let mut scan = SNAPSHOT_HEADER_LEN;
     while scan < end {
@@ -688,6 +735,11 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
             est_gp_keys += 1;
         } else if tag == TAG_GP_REPLAY && est_gp_replay < MAX_SNAPSHOT_GP_REPLAY {
             est_gp_replay += 1;
+        } else if tag == TAG_SOURCE_ROUTE
+            && len >= 3
+            && est_source_routes < MAX_SNAPSHOT_SOURCE_ROUTES
+        {
+            est_source_routes += 1;
         } else if tag == TAG_CRC32 {
             if len != 4 || saw_crc32 || scan + len != end {
                 return Err(NvError::BackendError);
@@ -708,6 +760,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
     let mut devices = Vec::with_capacity(est_devs);
     let mut gp_keys = Vec::with_capacity(est_gp_keys);
     let mut gp_replay = Vec::with_capacity(est_gp_replay);
+    let mut source_routes = Vec::with_capacity(est_source_routes);
 
     let mut pos = SNAPSHOT_HEADER_LEN;
     while pos < end {
@@ -873,6 +926,32 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
                     });
                 }
             }
+            TAG_SOURCE_ROUTE => {
+                if len < 3 {
+                    return Err(NvError::BackendError);
+                }
+                let dst_addr = u16::from_le_bytes([val[0], val[1]]);
+                let relay_count = usize::from(val[2]);
+                if dst_addr == 0x0000
+                    || dst_addr >= 0xFFF8
+                    || relay_count > crate::nwk::MAX_SOURCE_ROUTE_HOPS
+                    || len != 3 + relay_count * 2
+                {
+                    return Err(NvError::BackendError);
+                }
+                let mut relays = Vec::with_capacity(relay_count);
+                for i in 0..relay_count {
+                    let off = 3 + i * 2;
+                    let hop = u16::from_le_bytes([val[off], val[off + 1]]);
+                    if hop == 0x0000 || hop >= 0xFFF8 || hop == dst_addr || relays.contains(&hop) {
+                        return Err(NvError::BackendError);
+                    }
+                    relays.push(hop);
+                }
+                if source_routes.len() < MAX_SNAPSHOT_SOURCE_ROUTES {
+                    source_routes.push(SourceRouteSnapshotEntry { dst_addr, relays });
+                }
+            }
             TAG_CRC32 if len == 4 => {
                 // Already validated in pre-scan before allocation.
             }
@@ -906,6 +985,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
         devices,
         gp_keys,
         gp_replay,
+        source_routes,
     })
 }
 
@@ -1017,6 +1097,7 @@ mod tests {
             devices: Vec::new(),
             gp_keys: gp_entries.clone(),
             gp_replay: Vec::new(),
+            source_routes: Vec::new(),
         };
         let encoded = encode_snapshot(&snap);
         assert_eq!(encoded.len(), snapshot_encoded_len(&snap));
@@ -1074,6 +1155,7 @@ mod tests {
             devices: Vec::new(),
             gp_keys: Vec::new(),
             gp_replay: Vec::new(),
+            source_routes: Vec::new(),
         };
         let mut blob = encode_snapshot(&snap);
         let orig_payload_len = u32::from_le_bytes([blob[6], blob[7], blob[8], blob[9]]);
@@ -1087,5 +1169,85 @@ mod tests {
             blob.extend_from_slice(&0u16.to_le_bytes());
         }
         assert_eq!(decode_snapshot(&blob), Err(NvError::BackendError));
+    }
+
+    #[test]
+    fn snapshot_source_routes_tlv_roundtrip_and_validation() {
+        let routes = alloc::vec![
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x1059,
+                relays: Vec::new(),
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x3CF5,
+                relays: alloc::vec![0x1680],
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x4C64,
+                relays: alloc::vec![0x83D1, 0x6B84],
+            },
+        ];
+        let snap = CoordinatorSnapshot {
+            pan_id: 0x1A62,
+            extended_pan_id: 0x0012_4B00_14A5_0001,
+            ext_addr: 0x0012_4B00_14A5_0001,
+            channel: 15,
+            nwk_update_id: 1,
+            network_key: [0xAA; 16],
+            network_key_seq_num: 0,
+            outgoing_nwk_fc: 100,
+            tc_link_key: [0xBB; 16],
+            outgoing_aps_fc: 200,
+            devices: Vec::new(),
+            gp_keys: Vec::new(),
+            gp_replay: Vec::new(),
+            source_routes: routes.clone(),
+        };
+        let encoded = encode_snapshot(&snap);
+        assert_eq!(encoded.len(), snapshot_encoded_len(&snap));
+        let decoded = decode_snapshot(&encoded).unwrap();
+        assert_eq!(decoded, snap);
+        assert_eq!(decoded.source_routes, routes);
+
+        // Helper to inject a raw TAG_SOURCE_ROUTE before the trailing TAG_CRC32 and recompute CRC32.
+        let with_raw_sr_tlv = |payload: &[u8]| -> Vec<u8> {
+            let mut base_snap = snap.clone();
+            base_snap.source_routes.clear();
+            let mut blob = encode_snapshot(&base_snap);
+            let crc_tlv_len = TLV_HEADER_LEN + 4;
+            let body_end = blob.len() - crc_tlv_len;
+            blob.truncate(body_end);
+            blob.push(TAG_SOURCE_ROUTE);
+            blob.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+            blob.extend_from_slice(payload);
+            let new_payload_len = (blob.len() - SNAPSHOT_HEADER_LEN + crc_tlv_len) as u32;
+            blob[6..10].copy_from_slice(&new_payload_len.to_le_bytes());
+            let crc = crc32_ieee(&blob);
+            blob.push(TAG_CRC32);
+            blob.extend_from_slice(&4u16.to_le_bytes());
+            blob.extend_from_slice(&crc.to_le_bytes());
+            blob
+        };
+
+        // Truncated TAG_SOURCE_ROUTE (< 3 bytes) rejected.
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0x59, 0x10])),
+            Err(NvError::BackendError)
+        );
+        // Mismatched relay_count vs byte length rejected.
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0xF5, 0x3C, 2, 0x80, 0x16])),
+            Err(NvError::BackendError)
+        );
+        // Duplicate hop in relay list rejected.
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0xF5, 0x3C, 2, 0x80, 0x16, 0x80, 0x16])),
+            Err(NvError::BackendError)
+        );
+        // Self-loop hop (hop == dst_addr) rejected.
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0xF5, 0x3C, 1, 0xF5, 0x3C])),
+            Err(NvError::BackendError)
+        );
     }
 }

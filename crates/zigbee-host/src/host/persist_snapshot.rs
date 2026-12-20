@@ -12,8 +12,10 @@ use super::{
     DEV_FLAG_SENT_EXT_NONCE, MAX_DEVICES, SNAPSHOT_FC_SAFETY_JUMP,
 };
 use crate::aps_zcl::ZIGBEE_ALLIANCE_09_KEY;
-use crate::nwk::{DeviceType, NeighborEntry};
-use crate::persist::{CoordinatorSnapshot, DeviceSnapshotEntry};
+use crate::nwk::{DeviceType, NeighborEntry, MAX_SOURCE_ROUTE_HOPS};
+use crate::persist::{
+    CoordinatorSnapshot, DeviceSnapshotEntry, SourceRouteSnapshotEntry, MAX_SNAPSHOT_SOURCE_ROUTES,
+};
 
 impl ZigbeeHost {
     /// Import a device's short<->IEEE binding and optional verified custom TCLK (e.g. from a
@@ -330,6 +332,26 @@ impl ZigbeeHost {
         }
     }
 
+    /// Return `true` if `self` holds any active source routes or symmetric direct router
+    /// neighbors that should be captured in a [`CoordinatorSnapshot`] on soft reset.
+    pub fn has_persistable_routes(&self) -> bool {
+        !self.source_routes.is_empty()
+            || self
+                .neighbors
+                .iter()
+                .any(|n| n.device_type == DeviceType::Router && n.outgoing_cost > 0)
+    }
+
+    /// Rebase timestamps of snapshot-restored source routes onto `now_us` so they are not
+    /// prematurely expired by the first `tick_link_status` when `now_us > SOURCE_ROUTE_MAX_AGE_US`.
+    pub(in crate::host) fn rebase_restored_routes(&mut self, now_us: u64) {
+        if !self.restored_routes_need_rebase {
+            return;
+        }
+        self.restored_routes_need_rebase = false;
+        self.source_routes.rebase_timestamps(now_us);
+    }
+
     /// Export a versioned [`CoordinatorSnapshot`] of all persistent coordinator state and device
     /// table entries (sorted by IEEE address) for NV storage.
     pub fn export_snapshot(&self) -> CoordinatorSnapshot {
@@ -363,6 +385,58 @@ impl ZigbeeHost {
             .collect();
         debug_assert!(devices.windows(2).all(|w| w[0].ieee_addr < w[1].ieee_addr));
 
+        let mut source_routes: Vec<SourceRouteSnapshotEntry> = Vec::new();
+        for entry in self.source_routes.iter_primary() {
+            if source_routes.len() >= MAX_SNAPSHOT_SOURCE_ROUTES {
+                break;
+            }
+            if entry.dst_addr == COORDINATOR_SHORT_ADDR
+                || entry.dst_addr >= 0xFFF8
+                || entry.relays.len() > MAX_SOURCE_ROUTE_HOPS
+            {
+                continue;
+            }
+            let is_direct_ed = self
+                .short_to_ieee
+                .get(&entry.dst_addr)
+                .is_some_and(|ieee| self.end_device_children.contains(ieee));
+            if is_direct_ed {
+                continue;
+            }
+            source_routes.push(SourceRouteSnapshotEntry {
+                dst_addr: entry.dst_addr,
+                relays: entry.relays.as_slice().to_vec(),
+            });
+        }
+        // Also persist symmetric 1-hop router neighbors without an explicit Route Record
+        // as 0-hop direct routes so post-reboot unicasts with SUPPRESS_ROUTE_DISC_NETWORK
+        // transmit directly instead of fast-failing with NWK_NO_ROUTE.
+        for nb in self.neighbors.iter() {
+            if source_routes.len() >= MAX_SNAPSHOT_SOURCE_ROUTES {
+                break;
+            }
+            if nb.device_type != DeviceType::Router
+                || nb.outgoing_cost == 0
+                || nb.short_addr == COORDINATOR_SHORT_ADDR
+                || nb.short_addr >= 0xFFF8
+                || self.source_routes.get(nb.short_addr).is_some()
+            {
+                continue;
+            }
+            let is_direct_ed = self
+                .short_to_ieee
+                .get(&nb.short_addr)
+                .is_some_and(|ieee| self.end_device_children.contains(ieee));
+            if is_direct_ed {
+                continue;
+            }
+            source_routes.push(SourceRouteSnapshotEntry {
+                dst_addr: nb.short_addr,
+                relays: Vec::new(),
+            });
+        }
+        source_routes.sort_unstable_by_key(|sr| sr.dst_addr);
+
         CoordinatorSnapshot {
             pan_id: self.config.pan_id,
             extended_pan_id: self.config.extended_pan_id,
@@ -377,6 +451,7 @@ impl ZigbeeHost {
             devices,
             gp_keys: Vec::new(),
             gp_replay: Vec::new(),
+            source_routes,
         }
     }
 
@@ -424,6 +499,8 @@ impl ZigbeeHost {
             }
         }
         self.child_keepalive_received.clear();
+        self.source_routes.clear();
+        self.restored_routes_need_rebase = false;
         for slot in self.tclk_cipher_cache.iter_mut() {
             *slot = None;
         }
@@ -493,6 +570,37 @@ impl ZigbeeHost {
                 if let Some(idx) = dev.end_device_timeout_idx {
                     self.end_device_timeouts.insert(dev.short_addr, idx);
                 }
+            }
+        }
+        for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
+            if sr.dst_addr == COORDINATOR_SHORT_ADDR
+                || sr.dst_addr >= 0xFFF8
+                || sr.relays.len() > MAX_SOURCE_ROUTE_HOPS
+            {
+                continue;
+            }
+            let is_direct_ed = self
+                .short_to_ieee
+                .get(&sr.dst_addr)
+                .is_some_and(|ieee| self.end_device_children.contains(ieee));
+            if is_direct_ed {
+                continue;
+            }
+            let mut valid = true;
+            for (i, &hop) in sr.relays.iter().enumerate() {
+                if hop == COORDINATOR_SHORT_ADDR
+                    || hop >= 0xFFF8
+                    || hop == sr.dst_addr
+                    || sr.relays[..i].contains(&hop)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid {
+                self.source_routes
+                    .insert_slice(sr.dst_addr, &sr.relays, self.last_tick_us);
+                self.restored_routes_need_rebase = true;
             }
         }
     }
@@ -609,6 +717,77 @@ mod tests {
         assert!(
             host.pending_link_status_chunks.is_empty(),
             "restore_snapshot must clear pending_link_status_chunks"
+        );
+    }
+
+    #[test]
+    fn export_and_restore_snapshot_preserves_source_routes_and_direct_routers_with_rebase() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let mut host = ZigbeeHost::new(cfg.clone());
+        host.import_backup_device(0x3CF5, 0x0017_8801_0DC9_6052, None);
+        host.import_backup_device(0x1059, 0x60B6_47FF_FE26_6E91, None);
+        host.import_backup_device(0x2222, 0x0015_8D00_0000_2222, None);
+        host.import_backup_device(0x3333, 0x0015_8D00_0000_3333, None);
+        assert!(host.mark_backup_end_device(0x2222, false));
+
+        // 1. Multi-hop source route for 0x3CF5 via 0x1680.
+        host.seed_source_route(0x3CF5, &[0x1680], 10_000);
+        // 2. Symmetric 1-hop direct router 0x1059 (no explicit Route Record).
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: 0x1059,
+            ext_addr: Some(0x60B6_47FF_FE26_6E91),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost: 2,
+            age: 0,
+            lqi: 130,
+            last_seen_us: 10_000,
+        });
+        // 3. Asymmetric 1-hop router 0x3333 (outgoing_cost == 0) must NOT be persisted as 0-hop.
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: 0x3333,
+            ext_addr: Some(0x0015_8D00_0000_3333),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost: 0,
+            age: 0,
+            lqi: 100,
+            last_seen_us: 10_000,
+        });
+
+        assert!(host.has_persistable_routes());
+        let snap = host.export_snapshot();
+        assert_eq!(snap.source_routes.len(), 2);
+        assert_eq!(snap.source_routes[0].dst_addr, 0x1059);
+        assert!(snap.source_routes[0].relays.is_empty());
+        assert_eq!(snap.source_routes[1].dst_addr, 0x3CF5);
+        assert_eq!(snap.source_routes[1].relays.as_slice(), &[0x1680]);
+
+        // Restore into a fresh host whose clock is 0, then advance clock past 30-min route TTL
+        // (simulating long-uptime ESP32-S3 soft reset).
+        let mut restored = ZigbeeHost::new(cfg);
+        restored.restore_snapshot(&snap);
+        let long_uptime_us = 3_600_000_000u64; // 60 minutes > SOURCE_ROUTE_MAX_AGE_US (30 min)
+        restored.sync_clock(long_uptime_us);
+        let _ = restored.tick_link_status(long_uptime_us);
+
+        let sr_direct = restored
+            .source_routes()
+            .get(0x1059)
+            .expect("0-hop direct router route must survive restore + clock rebase");
+        assert!(sr_direct.relays.is_empty());
+        assert_eq!(
+            restored.source_routes().get_relays(0x3CF5),
+            Some(&[0x1680][..]),
+            "multi-hop source route must survive restore + clock rebase"
+        );
+        assert!(
+            restored.source_routes().get(0x2222).is_none(),
+            "direct end-device child must not be placed in source_routes"
+        );
+        assert!(
+            restored.source_routes().get(0x3333).is_none(),
+            "asymmetric router must not be persisted as a 0-hop route"
         );
     }
 }

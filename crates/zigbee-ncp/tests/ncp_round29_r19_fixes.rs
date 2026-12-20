@@ -406,6 +406,7 @@ fn r19_x8_1_gp_key_sec_key_type_persisted_across_snapshot_and_reboot() {
             },
         ],
         gp_replay: vec![],
+        source_routes: vec![],
     };
     let encoded = encode_snapshot(&snap);
     assert_eq!(encoded.len(), snapshot_encoded_len(&snap));

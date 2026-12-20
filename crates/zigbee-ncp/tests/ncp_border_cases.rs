@@ -817,6 +817,7 @@ fn tlv_snapshot_zero_device_encode_decode_and_truncation() {
         devices: Vec::new(),
         gp_keys: Vec::new(),
         gp_replay: Vec::new(),
+        source_routes: Vec::new(),
     };
 
     let expected_len = snapshot_encoded_len(&snap);
