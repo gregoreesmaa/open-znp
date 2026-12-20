@@ -937,4 +937,31 @@ mod frame_queue_tests {
         assert!(q.buf.is_empty());
         assert!(q.lens.is_empty());
     }
+
+    #[test]
+    fn zh15_frame_queue_clear_shrinks_oversized_capacity() {
+        let mut q = FrameQueue::new();
+        let payload = [0xABu8; 100];
+        let frame = MtFrameRef::new(MtCmdType::Areq, MtSubsys::Af, 0x81, &payload);
+        // Push 80 frames (> 64 lens threshold and > 4096 bytes buf threshold).
+        for _ in 0..80 {
+            q.push_znp_frame_ref(frame);
+        }
+        assert!(q.buf.capacity() > 4096);
+        assert!(q.lens.capacity() > 64);
+
+        q.clear();
+        assert!(q.buf.is_empty());
+        assert!(q.lens.is_empty());
+        assert!(
+            q.buf.capacity() <= 4096,
+            "oversized FrameQueue buf capacity {} must shrink to <= 4096",
+            q.buf.capacity()
+        );
+        assert!(
+            q.lens.capacity() <= 64,
+            "oversized FrameQueue lens capacity {} must shrink to <= 64",
+            q.lens.capacity()
+        );
+    }
 }

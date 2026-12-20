@@ -1,16 +1,21 @@
 //! Regression tests for Wave 7 `zigbee-ncp` fixes:
-//! `ZH-02`, `ZH-05`, `ZH-09`, `ZH-11`, `ZH-12`, `ZH-14`, `W4-01`, `W6-03`/`ZH-15`, `W6-04`, `W7-04`.
+//! `ZH-02`, `ZH-05`, `ZH-09`, `ZH-11`, `ZH-12`, `ZH-14`, `W4-01`, `W6-01`, `W6-03`/`ZH-15`, `W6-04`, `W7-04`.
 
 use ieee802154_core::frame::{
-    build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion, MAX_PSDU_LEN,
+    build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
+    MAX_PSDU_LEN,
 };
 use ieee802154_core::spinel::{
     decode_spinel_frame, encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader,
     SpinelProp, RADIO_CAPS_ENERGY_SCAN,
 };
+use zigbee_host::nwk_layer::{
+    build_network_report_cmd, NetworkReportCmd, NWK_REPORT_TYPE_PAN_ID_CONFLICT,
+};
 use zigbee_host::{
-    encrypt_nwk_frame, ApsDeliveryMode, ApsFrameType, ApsHeader, NwkAuxSecHeader, NwkFrameControl,
-    NwkHeader, CLUSTER_ON_OFF, PROFILE_HA, SNAPSHOT_FC_SAFETY_JUMP,
+    decrypt_nwk_frame, encrypt_nwk_frame, ApsDeliveryMode, ApsFrameType, ApsHeader,
+    NwkAuxSecHeader, NwkFrameControl, NwkHeader, CLUSTER_ON_OFF, PROFILE_HA,
+    SNAPSHOT_FC_SAFETY_JUMP,
 };
 use zigbee_ncp::ncp::NV_ITEM_HOST_FC;
 use zigbee_ncp::ZigbeeNcp;
@@ -590,4 +595,277 @@ fn zh14_ffi_create_rejects_partial_or_null_vtable_without_fallback() {
         )
     };
     assert!(h.is_null());
+}
+
+fn build_pan_id_conflict_report_spinel(pan_id: u16, epid: u64, fc: u32, seq: u8) -> Vec<u8> {
+    let rpt_bytes = build_network_report_cmd(&NetworkReportCmd {
+        report_type: NWK_REPORT_TYPE_PAN_ID_CONFLICT,
+        epid,
+        pan_ids: vec![pan_id],
+    });
+    let nwk = NwkHeader {
+        frame_ctrl: NwkFrameControl::command_secured(),
+        dst_addr: 0x0000,
+        src_addr: ROUTER_SHORT,
+        radius: 30,
+        seq_num: seq,
+        dst_ieee: None,
+        src_ieee: Some(ROUTER_IEEE),
+        multicast_ctrl: None,
+        source_route: None,
+    };
+    let aux = NwkAuxSecHeader::network_key(fc, ROUTER_IEEE, 0);
+    let enc_nwk = encrypt_nwk_frame(&nwk, &aux, &rpt_bytes, &TEST_NWK_KEY).unwrap();
+
+    let builder = FrameBuilder {
+        fcf: FrameControl {
+            frame_type: FrameType::Data,
+            security_enabled: false,
+            frame_pending: false,
+            ack_request: false,
+            pan_id_compression: true,
+            seq_num_suppression: false,
+            ie_present: false,
+            dst_addr_mode: AddrMode::Short,
+            frame_version: FrameVersion::Ieee2003,
+            src_addr_mode: AddrMode::Short,
+        },
+        seq_num: Some(seq),
+        dst_pan_id: Some(pan_id),
+        dst_addr: Addr::Short(0x0000),
+        src_pan_id: None,
+        src_addr: Addr::Short(ROUTER_SHORT),
+        aux_security: None,
+        header_ies: &[],
+        payload: &enc_nwk,
+    };
+    let mut psdu = [0u8; MAX_PSDU_LEN];
+    let psdu_len = build_frame(&builder, &mut psdu).unwrap();
+    wrap_spinel_rx_psdu(&psdu[..psdu_len])
+}
+
+#[test]
+fn zh09_pending_pan_id_switch_cleared_on_soft_reset_and_form_network() {
+    let mut ncp = form_test_network();
+    let initial_pan_id = ncp.host().unwrap().config().pan_id;
+    let epid = ncp.host().unwrap().config().extended_pan_id;
+
+    // 1. Trigger a PAN ID conflict so `pending_pan_id_switch` is armed for +9 s.
+    let conflict_rx = build_pan_id_conflict_report_spinel(initial_pan_id, epid, 10, 1);
+    let _ = ncp.feed_spinel_frame(&conflict_rx, 100_000).unwrap();
+    let upd_tx = ncp.drain_spinel_tx();
+    assert!(
+        upd_tx.iter().any(|raw| {
+            decode_spinel_frame(raw).is_ok_and(|sp| sp.prop == Some(SpinelProp::StreamRaw))
+        }),
+        "PAN ID conflict must broadcast NWK_CMD_NETWORK_UPDATE and arm pending_pan_id_switch"
+    );
+
+    // 2. Issue SYS_RESET_REQ (soft reset) and re-form before the 9 s timer fires.
+    let _ = send_znp(
+        &mut ncp,
+        &SysResetReq { reset_type: 0x01 }.to_frame(),
+        1_000_000,
+    );
+    let _ = send_znp(
+        &mut ncp,
+        &AppCnfBdbStartCommissioningReq {
+            mode: bdb_mode::NETWORK_FORMATION,
+        }
+        .to_frame(),
+        1_010_000,
+    );
+    let _ = ncp.drain_spinel_tx();
+    let reformed_pan_id = ncp.host().unwrap().config().pan_id;
+
+    // 3. Advance virtual clock past 9 s and assert the new network's PAN ID is NOT overwritten.
+    ncp.tick(12_000_000);
+    assert_eq!(
+        ncp.host().unwrap().config().pan_id,
+        reformed_pan_id,
+        "stale pending_pan_id_switch from before SoftReset/FormNetwork must not overwrite PAN ID"
+    );
+    let post_tick_tx = ncp.drain_spinel_tx();
+    assert!(
+        !post_tick_tx.iter().any(|raw| {
+            decode_spinel_frame(raw).is_ok_and(|sp| sp.prop == Some(SpinelProp::Mac154PanId))
+        }),
+        "no delayed Mac154PanId switch should be emitted after SoftReset/FormNetwork"
+    );
+}
+
+#[test]
+fn w6_01_aps_encrypted_af_data_request_with_ack_confirms_immediately() {
+    let mut ncp = form_test_network();
+    let pan_id = ncp.host().unwrap().config().pan_id;
+    let router_tclk: [u8; 16] = [
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F,
+        0x30,
+    ];
+    ncp.host_mut()
+        .unwrap()
+        .import_backup_device(ROUTER_SHORT, ROUTER_IEEE, Some(router_tclk));
+    assert!(ncp
+        .host()
+        .unwrap()
+        .has_verified_link_key_short(ROUTER_SHORT));
+
+    // Send AF_DATA_REQUEST with AF_OPT_EN_SECURITY (0x40) | AF_OPT_ACK_REQUEST (0x10).
+    let znp_rsps = send_znp(
+        &mut ncp,
+        &AfDataRequest {
+            dst_addr: ROUTER_SHORT,
+            dst_endpoint: 1,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x77,
+            options: 0x40 | 0x10,
+            radius: 30,
+            data: vec![0x11, 0x01, 0x01],
+        }
+        .to_frame(),
+        1_000_000,
+    );
+    assert_eq!(znp_rsps[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert!(
+        !znp_rsps
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "AF_DATA_CONFIRM must wait for APS Data ACK"
+    );
+
+    // Extract the transmitted APS counter from the outbound Spinel StreamRaw frame.
+    let tx_frames = ncp.drain_spinel_tx();
+    let stream_raw = tx_frames
+        .iter()
+        .find_map(|raw| {
+            let sp = decode_spinel_frame(raw).ok()?;
+            (sp.prop == Some(SpinelProp::StreamRaw)).then_some(sp.payload.to_vec())
+        })
+        .expect("expected outbound StreamRaw frame for APS-encrypted AF_DATA_REQUEST");
+    let mac = parse_frame(&stream_raw)
+        .or_else(|_| {
+            let psdu_len = u16::from_le_bytes([stream_raw[0], stream_raw[1]]) as usize;
+            parse_frame(&stream_raw[2..2 + psdu_len])
+        })
+        .expect("parse outbound 802.15.4 frame");
+    let dec_nwk = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, Some(COORD_IEEE)).unwrap();
+    let (tx_aps, _) = ApsHeader::parse(&dec_nwk.payload).unwrap();
+    assert!(
+        tx_aps.security,
+        "outbound APS frame must have APS security enabled"
+    );
+    assert!(
+        tx_aps.ack_request,
+        "outbound APS frame must request APS ACK"
+    );
+
+    // Feed back a matching APS Data ACK via Spinel RX.
+    let ack_aps = ApsHeader {
+        frame_type: ApsFrameType::Ack,
+        delivery_mode: ApsDeliveryMode::Unicast,
+        ack_format: false,
+        security: false,
+        ack_request: false,
+        extended_header: false,
+        dst_endpoint: Some(1),
+        group_id: None,
+        cluster_id: Some(CLUSTER_ON_OFF),
+        profile_id: Some(PROFILE_HA),
+        src_endpoint: Some(1),
+        aps_counter: tx_aps.aps_counter,
+        ext_hdr: None,
+    };
+    let ack_nwk = NwkHeader {
+        frame_ctrl: NwkFrameControl::data_secured(),
+        dst_addr: 0x0000,
+        src_addr: ROUTER_SHORT,
+        radius: 30,
+        seq_num: 1,
+        dst_ieee: None,
+        src_ieee: Some(ROUTER_IEEE),
+        multicast_ctrl: None,
+        source_route: None,
+    };
+    let ack_aux = NwkAuxSecHeader::network_key(20, ROUTER_IEEE, 0);
+    let enc_ack = encrypt_nwk_frame(&ack_nwk, &ack_aux, &ack_aps.encode(), &TEST_NWK_KEY).unwrap();
+    let ack_builder = FrameBuilder {
+        fcf: FrameControl {
+            frame_type: FrameType::Data,
+            security_enabled: false,
+            frame_pending: false,
+            ack_request: false,
+            pan_id_compression: true,
+            seq_num_suppression: false,
+            ie_present: false,
+            dst_addr_mode: AddrMode::Short,
+            frame_version: FrameVersion::Ieee2003,
+            src_addr_mode: AddrMode::Short,
+        },
+        seq_num: Some(1),
+        dst_pan_id: Some(pan_id),
+        dst_addr: Addr::Short(0x0000),
+        src_pan_id: None,
+        src_addr: Addr::Short(ROUTER_SHORT),
+        aux_security: None,
+        header_ies: &[],
+        payload: &enc_ack,
+    };
+    let mut ack_psdu = [0u8; MAX_PSDU_LEN];
+    let ack_psdu_len = build_frame(&ack_builder, &mut ack_psdu).unwrap();
+    let ack_spinel = wrap_spinel_rx_psdu(&ack_psdu[..ack_psdu_len]);
+
+    let _ = ncp.feed_spinel_frame(&ack_spinel, 1_050_000).unwrap();
+    let znp_after_ack = decode_znp_frames(&ncp.drain_znp_tx());
+    let confirm = znp_after_ack
+        .iter()
+        .find(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM)
+        .expect("expected immediate AF_DATA_CONFIRM upon matching APS Data ACK");
+    let dec_confirm = AfDataConfirm::decode(&confirm.payload).unwrap();
+    assert_eq!(dec_confirm.status, ZnpStatus::Success.as_u8());
+    assert_eq!(dec_confirm.trans_id, 0x77);
+
+    // Advancing past 15 s must NOT emit a spurious ApsNoAck (0xB7) timeout confirm.
+    ncp.tick(20_000_000);
+    let znp_late = decode_znp_frames(&ncp.drain_znp_tx());
+    assert!(
+        !znp_late
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "no spurious AF_DATA_CONFIRM timeout after immediate APS ACK confirmation"
+    );
+}
+
+#[test]
+fn zh15_interpan_off_channel_gates_pan_id_conflict_report() {
+    let mut ncp = form_test_network();
+    let initial_pan_id = ncp.host().unwrap().config().pan_id;
+    let epid = ncp.host().unwrap().config().extended_pan_id;
+
+    // Switch Inter-PAN off-channel (channel 20 != home channel 15).
+    let _ = send_znp(
+        &mut ncp,
+        &AfInterPanCtlReq {
+            cmd: InterPanCtlCmd::Set.as_u8(),
+            data: [20, 0, 0, 0],
+            data_len: 1,
+        }
+        .to_frame(),
+        10_000,
+    );
+    let _ = ncp.drain_spinel_tx();
+
+    // Feed an authenticated PAN ID conflict report while off-channel.
+    let conflict_rx = build_pan_id_conflict_report_spinel(initial_pan_id, epid, 10, 1);
+    let _ = ncp.feed_spinel_frame(&conflict_rx, 100_000).unwrap();
+
+    // Must NOT emit NWK_CMD_NETWORK_UPDATE while interpan_off_channel == true.
+    assert!(
+        ncp.drain_spinel_tx().is_empty(),
+        "handle_pan_id_conflict_reported must not emit NWK_CMD_NETWORK_UPDATE while interpan_off_channel == true"
+    );
+
+    // Advancing past 9 s must NOT switch PAN ID.
+    ncp.tick(12_000_000);
+    assert_eq!(ncp.host().unwrap().config().pan_id, initial_pan_id);
 }
