@@ -17,11 +17,17 @@ jobs:
 
       - name: Build libzigbee_ncp.a for xtensa-esp32s3-none-elf
         run: |
+          mkdir -p "${{ github.workspace }}/dist"
+          chmod 777 "${{ github.workspace }}/dist" "${{ github.workspace }}/firmware/esp32s3-zigbee-ncp-shim"
+          if [ -f "${{ github.workspace }}/firmware/esp32s3-zigbee-ncp-shim/Cargo.lock" ]; then
+            chmod 666 "${{ github.workspace }}/firmware/esp32s3-zigbee-ncp-shim/Cargo.lock"
+          fi
           docker run --rm \
+            -e CARGO_TARGET_DIR=/tmp/cargo-target \
             -v "${{ github.workspace }}:/work" \
             -w /work/firmware/esp32s3-zigbee-ncp-shim \
             espressif/idf-rust:esp32s3_1.92.0.0 \
-            bash -lc 'source /home/esp/export-esp.sh && cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,alloc'
+            bash -lc 'source /home/esp/export-esp.sh && cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,alloc && cp /tmp/cargo-target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a /work/dist/libzigbee_ncp.a'
 
       - name: Package release archive and SHA256SUMS.txt
         env:
@@ -31,7 +37,7 @@ jobs:
           STAGE="$(mktemp -d)"
           OUT="$(mktemp -d)"
           mkdir -p "${STAGE}/include"
-          cp firmware/esp32s3-zigbee-ncp-shim/target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a "${STAGE}/libzigbee_ncp.a"
+          cp dist/libzigbee_ncp.a "${STAGE}/libzigbee_ncp.a"
           cp crates/zigbee-ncp/include/zigbee_ncp_ffi.h "${STAGE}/include/zigbee_ncp_ffi.h"
           printf '%s\n%s\n' "${TAG}" "${COMMIT_SHA}" > "${STAGE}/VERSION"
 
