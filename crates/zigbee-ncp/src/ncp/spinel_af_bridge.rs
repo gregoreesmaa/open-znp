@@ -16,6 +16,7 @@ use super::{FrameQueue, ZigbeeNcp};
 
 /// OpenThread `SPINEL_STATUS_*` values matching `specs/openthread-spinel.h` and `open-multipan`.
 const SPINEL_STATUS_OK: u32 = 0;
+const SPINEL_STATUS_PROP_NOT_FOUND: u32 = 13;
 const SPINEL_STATUS_DROPPED: u32 = 14;
 const SPINEL_STATUS_NO_ACK: u32 = 17;
 const SPINEL_STATUS_CCA_FAILURE: u32 = 18;
@@ -236,7 +237,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         self.handle_spinel_tx_status(sp.header.tid, status, now_us);
                     } else if sp.header.tid == 0
                         && sp.payload.len() == 1
-                        && matches!(status, 2 | 3 | 4 | 6)
+                        && matches!(status, 2 | 3 | 4 | 6 | SPINEL_STATUS_PROP_NOT_FOUND)
                         && self.pending_ed_scan.is_some()
                     {
                         self.finish_pending_ed_scan(0x84);
@@ -1108,6 +1109,37 @@ mod ed_scan_tests {
         assert_eq!(cb_to.seq_num, 0x52);
         assert_eq!(cb_to.data[0], 0x84);
         assert_eq!(&cb_to.data[10..], &[0]);
+
+        // 3. Spinel PROP_NOT_FOUND (status 13) on TID=0 aborts immediately with 0x84 instead of
+        // hanging until timeout.
+        send_af_ed_scan(&mut ncp, 0x53, mask, 1, 2_000_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        assert!(ncp.pending_ed_scan.is_some());
+
+        let mut st13_buf = [0u8; 4];
+        let st13_len = encode_uint21(super::SPINEL_STATUS_PROP_NOT_FOUND, &mut st13_buf).unwrap();
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::LastStatus, &st13_buf[..st13_len]),
+            2_001_000,
+        )
+        .unwrap();
+        assert!(
+            ncp.pending_ed_scan.is_none(),
+            "LastStatus(13) PROP_NOT_FOUND must abort pending_ed_scan immediately"
+        );
+        let znp_nf = decode_znp_frames(ncp.drain_znp_tx());
+        let cb_nf = ZdoMsgCbIncoming::decode(
+            &znp_nf
+                .iter()
+                .find(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::MSG_CB_INCOMING)
+                .expect("expected 0x84 fallback on LastStatus(13) PROP_NOT_FOUND")
+                .payload,
+        )
+        .unwrap();
+        assert_eq!(cb_nf.seq_num, 0x53);
+        assert_eq!(cb_nf.data[0], 0x84);
+        assert_eq!(&cb_nf.data[10..], &[0]);
     }
 
     #[test]

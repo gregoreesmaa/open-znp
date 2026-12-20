@@ -1458,6 +1458,31 @@ impl NeighborTable {
         count
     }
 
+    /// Zero-allocation fast path for [`Self::all_router_link_status_entries`]: fills `out` and
+    /// returns `Some(count)` when at most [`LINK_STATUS_MAX_ENTRIES`] (20) routers are present,
+    /// or `None` when more than 20 routers require multi-frame chunking.
+    pub fn fill_all_router_link_status_entries(
+        &self,
+        out: &mut [LinkStatusEntry; LINK_STATUS_MAX_ENTRIES],
+    ) -> Option<usize> {
+        let mut count = 0usize;
+        for e in &self.entries {
+            if e.device_type != DeviceType::Router {
+                continue;
+            }
+            if count >= LINK_STATUS_MAX_ENTRIES {
+                return None;
+            }
+            out[count] = LinkStatusEntry {
+                neighbor_addr: e.short_addr,
+                incoming_cost: e.incoming_cost,
+                outgoing_cost: e.outgoing_cost,
+            };
+            count += 1;
+        }
+        Some(count)
+    }
+
     /// Collect all active router neighbors as [`LinkStatusEntry`] values, sorted ascending by
     /// short address per Zigbee PRO `05-3474-23` §3.4.8 (`ZH-01` multi-frame Link Status).
     pub fn all_router_link_status_entries(&self) -> Vec<LinkStatusEntry> {

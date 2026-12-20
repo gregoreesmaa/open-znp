@@ -1598,9 +1598,15 @@ impl StormShaper {
 
         // If unicast_queue backpressure retained any unflushed targets back in
         // `pending_on_off`/`pending_zcl`, re-arm the coalescing window so they are
-        // retried on a subsequent tick instead of being silently dropped.
+        // retried on a subsequent tick instead of being silently dropped. When
+        // `coalesce_window_us == 0`, push the re-arm strictly into the future so
+        // `next_wakeup_us(now_us)` cannot busy-spin at `now_us`.
         if !self.pending_on_off.is_empty() || !self.pending_zcl.is_empty() {
-            self.coalesce_window_start_us = Some(now_us);
+            self.coalesce_window_start_us = Some(if self.config.coalesce_window_us == 0 {
+                now_us.saturating_add(self.config.unicast_pacing_us.max(1_000))
+            } else {
+                now_us
+            });
         }
     }
 

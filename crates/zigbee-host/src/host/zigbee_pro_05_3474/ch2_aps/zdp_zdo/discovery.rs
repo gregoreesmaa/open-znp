@@ -170,7 +170,9 @@ impl ZigbeeHost {
                     if let Some(rec) = self.devices.get_mut(&annce.ieee_addr) {
                         if rec.link_key.is_some() {
                             rec.incoming_nwk_fc = 0;
-                            rec.flags &= !crate::host::DEV_FLAG_HAS_NWK_FC;
+                            rec.flags &= !(crate::host::DEV_FLAG_HAS_NWK_FC
+                                | crate::host::DEV_FLAG_SENT_EXT_NONCE);
+                            self.prev_nwk_incoming_fc.remove(&annce.ieee_addr);
                             self.rx_fc_dirty = true;
                         }
                     }
@@ -196,7 +198,9 @@ impl ZigbeeHost {
                     if let Some(rec) = self.devices.get_mut(&annce.ieee_addr) {
                         if rec.link_key.is_some() {
                             rec.incoming_nwk_fc = 0;
-                            rec.flags &= !crate::host::DEV_FLAG_HAS_NWK_FC;
+                            rec.flags &= !(crate::host::DEV_FLAG_HAS_NWK_FC
+                                | crate::host::DEV_FLAG_SENT_EXT_NONCE);
+                            self.prev_nwk_incoming_fc.remove(&annce.ieee_addr);
                             self.rx_fc_dirty = true;
                         }
                     }
@@ -235,6 +239,7 @@ impl ZigbeeHost {
             false
         };
         self.clear_pending_tunnel_retry(annce.ieee_addr);
+        self.clear_pending_direct_followup(annce.ieee_addr);
         if !already_bound
             && !self.bind_short_to_ieee_with_eviction(annce.nwk_addr, annce.ieee_addr, true)
             && !(self.short_to_ieee.get(&annce.nwk_addr) == Some(&annce.ieee_addr)

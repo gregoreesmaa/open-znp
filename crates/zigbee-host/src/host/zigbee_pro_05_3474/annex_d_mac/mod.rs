@@ -568,10 +568,13 @@ impl ZigbeeHost {
                 if let Some(dst_addr) = self.ieee_to_short(device_ieee) {
                     for cnt in expired_aps {
                         self.shaper.abort_in_flight(dst_addr, cnt);
+                        self.cancel_pending_aps_enc_ack(dst_addr, cnt);
                         self.expired_indirect_tx_confirms.push((dst_addr, cnt));
                     }
                     if let Some(cnt) = popped_aps {
-                        if self.shaper.get_in_flight(dst_addr, cnt).is_none() {
+                        if self.shaper.get_in_flight(dst_addr, cnt).is_none()
+                            && !self.has_pending_aps_enc_ack(dst_addr, cnt)
+                        {
                             self.shaper.record_canceled_tx_confirm(
                                 crate::storm_shaper::CanceledTxConfirm {
                                     is_ack: false,
@@ -756,12 +759,14 @@ impl ZigbeeHost {
                     self.pending_join_timeouts.remove(&device_ieee);
                     self.pending_rejoin_sleepy.remove(&device_ieee);
                     self.clear_indirect_tx_and_aliases(device_ieee);
+                    self.clear_pending_direct_followup(device_ieee);
                     if let Some(s) = short_addr {
                         self.neighbors.remove(s);
                         self.neighbor_link_costs.remove(&s);
                         self.source_routes.invalidate_addr(s);
                         self.shaper.purge_device(s);
                         self.pending_tclk_cmd_retries.retain(|r| r.src_short != s);
+                        self.pending_aps_enc_acks.retain(|r| r.dst_short != s);
                         self.clear_aps_frag_slots_for(s, Some(device_ieee));
                         child_state_changed |= self.sleepy_neighbors.remove(&s);
                         child_state_changed |= self.end_device_timeouts.remove(&s).is_some();
@@ -1467,6 +1472,7 @@ impl ZigbeeHost {
         for (dst_ieee, aps_counter) in expired_aps {
             if let Some(dst_addr) = self.ieee_to_short(dst_ieee) {
                 self.shaper.abort_in_flight(dst_addr, aps_counter);
+                self.cancel_pending_aps_enc_ack(dst_addr, aps_counter);
                 self.expired_indirect_tx_confirms
                     .push((dst_addr, aps_counter));
             }

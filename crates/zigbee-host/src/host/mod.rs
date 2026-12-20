@@ -692,6 +692,9 @@ impl Drop for PendingDirectFollowup {
 pub(in crate::host) struct PendingApsEncAck {
     pub(in crate::host) dst_short: u16,
     pub(in crate::host) aps_counter: u8,
+    pub(in crate::host) cluster_id: u16,
+    pub(in crate::host) src_ep: u8,
+    pub(in crate::host) dst_ep: u8,
     pub(in crate::host) skip_routing: bool,
     pub(in crate::host) radius: u8,
     pub(in crate::host) aps_bytes: Vec<u8>,
@@ -1904,10 +1907,14 @@ impl ZigbeeHost {
     }
 
     /// Track an APS-ACK-requested APS-encrypted unicast for bounded retries (`W6-01`).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn record_pending_aps_enc_ack(
         &mut self,
         dst_short: u16,
         aps_counter: u8,
+        cluster_id: u16,
+        src_ep: u8,
+        dst_ep: u8,
         skip_routing: bool,
         radius: u8,
         aps_bytes: Vec<u8>,
@@ -1916,11 +1923,20 @@ impl ZigbeeHost {
         self.pending_aps_enc_acks
             .retain(|r| !(r.dst_short == dst_short && r.aps_counter == aps_counter));
         if self.pending_aps_enc_acks.len() >= MAX_PENDING_APS_ENC_ACKS {
-            self.pending_aps_enc_acks.remove(0);
+            let evicted = self.pending_aps_enc_acks.remove(0);
+            self.record_aps_tx_failure(evicted.dst_short, evicted.aps_counter);
+            if let Some(&dst_ieee) = self.short_to_ieee.get(&evicted.dst_short) {
+                self.retain_indirect_tx_for_ieee(dst_ieee, true, |entry| {
+                    entry.aps_counter != Some(evicted.aps_counter)
+                });
+            }
         }
         self.pending_aps_enc_acks.push(PendingApsEncAck {
             dst_short,
             aps_counter,
+            cluster_id,
+            src_ep,
+            dst_ep,
             skip_routing,
             radius,
             aps_bytes,
@@ -1932,7 +1948,7 @@ impl ZigbeeHost {
     /// Match an incoming APS ACK against pending APS-encrypted unicasts (`W6-01`).
     ///
     /// Returns `true` and clears the matching pending retry entry (and any buffered indirect copy)
-    /// when found. Intended to be invoked from `ch2_aps/mod.rs` on APS Data ACK receipt.
+    /// when found.
     pub fn on_aps_enc_ack(&mut self, src_addr: u16, aps_counter: u8) -> bool {
         let before = self.pending_aps_enc_acks.len();
         self.pending_aps_enc_acks
@@ -1946,6 +1962,45 @@ impl ZigbeeHost {
             }
         }
         matched
+    }
+
+    /// Strict match of an incoming APS Data ACK against pending APS-encrypted unicasts,
+    /// validating `(src_addr, aps_counter, cluster_id, src_ep, dst_ep)` so unrelated ACKs
+    /// cannot falsely complete a pending APS-encrypted unicast or short-circuit `StormShaper`.
+    pub fn on_aps_enc_ack_matched(
+        &mut self,
+        src_addr: u16,
+        aps_counter: u8,
+        cluster_id: u16,
+        src_ep: u8,
+        dst_ep: u8,
+    ) -> bool {
+        let before = self.pending_aps_enc_acks.len();
+        self.pending_aps_enc_acks.retain(|r| {
+            !(r.dst_short == src_addr
+                && r.aps_counter == aps_counter
+                && r.cluster_id == cluster_id
+                && r.dst_ep == src_ep
+                && r.src_ep == dst_ep)
+        });
+        let matched = self.pending_aps_enc_acks.len() != before;
+        if matched {
+            if let Some(&dst_ieee) = self.short_to_ieee.get(&src_addr) {
+                self.retain_indirect_tx_for_ieee(dst_ieee, true, |entry| {
+                    entry.aps_counter != Some(aps_counter)
+                });
+            }
+        }
+        matched
+    }
+
+    /// Return whether a pending APS-encrypted unicast ACK entry is currently active for
+    /// `(dst_short, aps_counter)`.
+    #[inline]
+    pub(in crate::host) fn has_pending_aps_enc_ack(&self, dst_short: u16, aps_counter: u8) -> bool {
+        self.pending_aps_enc_acks
+            .iter()
+            .any(|r| r.dst_short == dst_short && r.aps_counter == aps_counter)
     }
 
     /// Cancel a pending APS-encrypted unicast ACK entry without recording a failure.
@@ -2687,9 +2742,6 @@ impl ZigbeeHost {
         if !self.pending_direct_followups.is_empty() {
             self.tick_pending_direct_followups(now_us);
         }
-        if !self.pending_aps_enc_acks.is_empty() {
-            self.tick_pending_aps_enc_acks(now_us);
-        }
         if !self.end_device_children.is_empty() && now_us >= self.next_child_aging_due_us {
             self.tick_child_aging(now_us);
         }
@@ -2714,6 +2766,9 @@ impl ZigbeeHost {
             } else {
                 Vec::new()
             };
+        if !self.pending_aps_enc_acks.is_empty() {
+            self.tick_pending_aps_enc_acks(now_us);
+        }
 
         let drained_first = self
             .immediate_tx
@@ -2928,17 +2983,25 @@ impl ZigbeeHost {
                                     && !self.pending_link_status_chunks.is_empty()
                                 {
                                     let next_payload = self.pending_link_status_chunks.remove(0);
-                                    let _ = self.shaper.enqueue_broadcast(
+                                    if !self.shaper.enqueue_broadcast(
                                         crate::storm_shaper::BroadcastTx {
                                             dst_addr: crate::nwk::NWK_BROADCAST_ROUTERS,
                                             is_nwk_command: true,
                                             radius: 1,
                                             payload: next_payload,
                                         },
-                                    );
+                                    ) {
+                                        self.pending_link_status_chunks.clear();
+                                    }
                                 }
                             }
                             Err(_) => {
+                                if bcast.is_nwk_command
+                                    && bcast.payload.first()
+                                        == Some(&crate::nwk::NWK_CMD_LINK_STATUS)
+                                {
+                                    self.pending_link_status_chunks.clear();
+                                }
                                 if let Some(cnt) = aps_counter {
                                     self.shaper.record_canceled_tx_confirm(
                                         crate::storm_shaper::CanceledTxConfirm {
@@ -3151,8 +3214,6 @@ impl ZigbeeHost {
         self.pending_join_timeouts.remove(&device_ieee);
         self.clear_pending_tunnel_retry(device_ieee);
         self.clear_pending_direct_followup(device_ieee);
-        self.pending_aps_enc_acks
-            .retain(|r| r.dst_short != short_addr);
         self.clear_aged_out_child(device_ieee);
         self.aged_out_leave_last_us.remove(&device_ieee);
         let removed_rec = self.devices.remove(&device_ieee);
@@ -3173,6 +3234,7 @@ impl ZigbeeHost {
             self.clear_aps_frag_slots_for(s, Some(device_ieee));
             self.shaper.purge_device(s);
             self.pending_tclk_cmd_retries.retain(|r| r.src_short != s);
+            self.pending_aps_enc_acks.retain(|r| r.dst_short != s);
             self.last_confirm_keys.retain(|&(short, _, _)| short != s);
         }
         if short_addr < 0xFFF8
@@ -3195,6 +3257,8 @@ impl ZigbeeHost {
             self.shaper.purge_device(short_addr);
             self.pending_tclk_cmd_retries
                 .retain(|r| r.src_short != short_addr);
+            self.pending_aps_enc_acks
+                .retain(|r| r.dst_short != short_addr);
             self.last_confirm_keys
                 .retain(|&(short, _, _)| short != short_addr);
         } else if mapped_short != Some(short_addr) {
@@ -3649,5 +3713,1064 @@ mod auto_bootstrap_tests {
             }
             other => panic!("expected PAN_AT_CAPACITY on rebooted router network, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn aps_enc_ack_mismatched_cluster_or_endpoints_does_not_complete_and_reaches_shaper() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        let mut host = ZigbeeHost::new(cfg);
+        let dst_short = 0x5555u16;
+        let dst_ieee = 0x0015_8D00_5555_0001u64;
+        host.import_backup_device(dst_short, dst_ieee, Some([0xCC; 16]));
+
+        // Enqueue a normal StormShaper unicast with ACK requested to (dst_short, dst_ep=3, src_ep=1, cluster=0x0008).
+        let shaper_cnt = host
+            .enqueue_unicast_with_options(
+                dst_short,
+                3,
+                1,
+                0x0008,
+                0x0104,
+                true,
+                30,
+                &[0x01u8, 0x01, 0x00][..],
+            )
+            .unwrap();
+        let _ = host.tick(1_000);
+
+        // Record a pending APS-encrypted unicast to the SAME dst_short & SAME aps_counter,
+        // but different (cluster_id=0x0006, src_ep=1, dst_ep=2).
+        host.record_pending_aps_enc_ack(
+            dst_short,
+            shaper_cnt,
+            0x0006,
+            1,
+            2,
+            false,
+            30,
+            alloc::vec![0xAA, 0xBB],
+            1_000,
+        );
+        assert_eq!(host.pending_aps_enc_ack_count(), 1);
+
+        // Build an incoming APS Data ACK from dst_short matching StormShaper (cluster=0x0008, src_ep=3, dst_ep=1),
+        // which mismatches PendingApsEncAck.
+        let ack_aps = crate::aps_zcl::ApsHeader {
+            frame_type: crate::aps_zcl::ApsFrameType::Ack,
+            delivery_mode: crate::aps_zcl::ApsDeliveryMode::Unicast,
+            ack_format: false,
+            security: false,
+            ack_request: false,
+            extended_header: false,
+            dst_endpoint: Some(1),
+            group_id: None,
+            cluster_id: Some(0x0008),
+            profile_id: Some(0x0104),
+            src_endpoint: Some(3),
+            aps_counter: shaper_cnt,
+            ext_hdr: None,
+        };
+        let mut aps_buf = [0u8; 32];
+        let aps_len = ack_aps.try_encode_into(&mut aps_buf).unwrap();
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl {
+                frame_type: NwkFrameType::Data,
+                protocol_version: 2,
+                discover_route: NwkDiscoverRoute::Suppress,
+                multicast: false,
+                security: true,
+                source_route: false,
+                dst_ieee: false,
+                src_ieee: false,
+                end_device_initiator: false,
+            },
+            dst_addr: COORDINATOR_SHORT_ADDR,
+            src_addr: dst_short,
+            radius: 10,
+            seq_num: 1,
+            dst_ieee: None,
+            src_ieee: None,
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(1, dst_ieee, 0);
+        let secured_nwk = encrypt_nwk_frame(&nwk_hdr, &aux, &aps_buf[..aps_len], &NWK_KEY).unwrap();
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let psdu_len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::Data,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: true,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(1),
+                dst_pan_id: Some(PAN_ID),
+                dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                src_pan_id: None,
+                src_addr: Addr::Short(dst_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &secured_nwk,
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        let spinel = wrap_stream_raw(&psdu[..psdu_len]);
+
+        match host.handle_spinel_rx(&spinel, 2_000).unwrap() {
+            HostEvent::ApsAck {
+                src_addr,
+                aps_counter,
+                matched_in_flight,
+            } => {
+                assert_eq!(src_addr, dst_short);
+                assert_eq!(aps_counter, shaper_cnt);
+                assert!(
+                    matched_in_flight,
+                    "mismatched APS Data ACK must fall through to StormShaper"
+                );
+            }
+            other => panic!("expected HostEvent::ApsAck, got {other:?}"),
+        }
+        assert_eq!(
+            host.pending_aps_enc_ack_count(),
+            1,
+            "mismatched (cluster_id, src_ep, dst_ep) ACK must NOT complete PendingApsEncAck"
+        );
+
+        // Verify strict matcher rejects each mismatched field and accepts exact match.
+        assert!(!host.on_aps_enc_ack_matched(dst_short, shaper_cnt, 0x0008, 2, 1));
+        assert!(!host.on_aps_enc_ack_matched(dst_short, shaper_cnt, 0x0006, 3, 1));
+        assert!(!host.on_aps_enc_ack_matched(dst_short, shaper_cnt, 0x0006, 2, 4));
+        assert!(host.on_aps_enc_ack_matched(dst_short, shaper_cnt, 0x0006, 2, 1));
+        assert_eq!(host.pending_aps_enc_ack_count(), 0);
+    }
+
+    #[test]
+    fn record_pending_aps_enc_ack_overflow_eviction_records_failure_and_purges_indirect_tx() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        let mut host = ZigbeeHost::new(cfg);
+        let dst_short = 0x6000u16;
+        let dst_ieee = 0x0015_8D00_6000_0001u64;
+        host.import_backup_device(dst_short, dst_ieee, Some([0xDD; 16]));
+
+        assert!(host.enqueue_indirect_tx_inner(dst_ieee, alloc::vec![0x11; 10], 1_000, Some(10)));
+        assert!(host.enqueue_indirect_tx_inner(dst_ieee, alloc::vec![0x22; 10], 1_000, Some(99)));
+        assert_eq!(host.indirect_tx_len(dst_ieee), 2);
+
+        // Insert initial entry (dst_short=0x6000, aps_counter=10) at index 0.
+        host.record_pending_aps_enc_ack(
+            dst_short,
+            10,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0x01],
+            1_000,
+        );
+        // Fill remaining slots + 1 more to evict index 0.
+        for i in 0..MAX_PENDING_APS_ENC_ACKS {
+            host.record_pending_aps_enc_ack(
+                0x6100 + i as u16,
+                20 + i as u8,
+                0x0006,
+                1,
+                1,
+                false,
+                30,
+                alloc::vec![0x02],
+                2_000 + i as u64,
+            );
+        }
+
+        assert_eq!(host.pending_aps_enc_ack_count(), MAX_PENDING_APS_ENC_ACKS);
+        assert_eq!(
+            host.drain_aps_tx_failures(),
+            alloc::vec![(dst_short, 10)],
+            "overflow eviction must record APS TX failure for evicted entry"
+        );
+        assert_eq!(
+            host.indirect_tx_len(dst_ieee),
+            1,
+            "overflow eviction must purge matching indirect TX entry while retaining unrelated ones"
+        );
+        assert!(
+            !host.has_unexpired_indirect_aps_counter(dst_ieee, 10, 3_000),
+            "evicted aps_counter must be purged from indirect_tx_queue"
+        );
+        assert!(
+            host.has_unexpired_indirect_aps_counter(dst_ieee, 99, 3_000),
+            "unrelated indirect TX entry must remain queued"
+        );
+    }
+
+    #[test]
+    fn link_status_chunk_chaining_clears_staged_chunks_on_backpressure_and_tx_error() {
+        let make_router = |i: u16| crate::nwk::NeighborEntry {
+            short_addr: 0x1000 + i,
+            ext_addr: Some(0x0015_8D00_1000_0000 + u64::from(i)),
+            device_type: crate::nwk::DeviceType::Router,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+            age: 0,
+            lqi: 200,
+            last_seen_us: 1_000,
+        };
+
+        // Part A: `build_broadcast_spinel_into` Err(_) on Link Status clears remaining staged chunks.
+        let mut cfg_err = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        cfg_err.shaper.max_broadcast_queue = 1;
+        let mut host_err = ZigbeeHost::new(cfg_err);
+        for i in 0..45u16 {
+            host_err.neighbors.upsert(make_router(i));
+        }
+        assert!(host_err.enqueue_link_status());
+        assert_eq!(host_err.pending_link_status_chunks.len(), 2);
+        host_err.nwk_frame_counter = u32::MAX;
+        let _ = host_err.tick(1_000_000);
+        assert!(
+            host_err.pending_link_status_chunks.is_empty(),
+            "build_broadcast_spinel_into Err(_) on Link Status must clear remaining staged chunks"
+        );
+
+        // Part B: Broadcast-queue backpressure when chaining chunk 1 clears remaining staged chunks.
+        let mut cfg_bp = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        cfg_bp.shaper.max_broadcast_queue = 1;
+        let mut host_bp = ZigbeeHost::new(cfg_bp);
+        for i in 0..45u16 {
+            host_bp.neighbors.upsert(make_router(i));
+        }
+        let target = 0x3333u16;
+        host_bp.import_backup_device(target, 0x0015_8D00_3333_0001, None);
+        let _ = host_bp
+            .enqueue_unicast_with_options(
+                target,
+                1,
+                1,
+                0x0006,
+                0x0104,
+                true,
+                30,
+                &[0x01u8, 0x01, 0x01][..],
+            )
+            .unwrap();
+        let _ = host_bp.tick(10_000);
+        // Advance past retry #1 (+1.6s) first; RouteFailover fires on retry #2 (+3.2s).
+        let _ = host_bp.tick(10_000 + 1_600_000);
+        // Enqueue Link Status right before retry #2 triggers RouteFailover -> MTORR,
+        // which occupies the sole broadcast_queue slot (cap=1) before chunk0 chains chunk1.
+        assert!(host_bp.enqueue_link_status());
+        assert_eq!(host_bp.pending_link_status_chunks.len(), 2);
+        let _ = host_bp.tick(10_000 + 3_200_000);
+        assert!(
+            host_bp.pending_link_status_chunks.is_empty(),
+            "broadcast-queue backpressure on Link Status chunk chaining must clear remaining staged chunks"
+        );
+        assert!(
+            host_bp.shaper.stats().broadcasts_throttled >= 1,
+            "expected chunk1 enqueue to hit broadcast_queue backpressure"
+        );
+    }
+
+    #[test]
+    fn r2_purge_device_state_pending_aps_enc_acks_ownership_and_mapped_short() {
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let mut host = ZigbeeHost::new(ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL));
+        let stale_ieee = 0x0015_8D00_AAAA_0001u64;
+        let stale_mapped_short = 0x2201u16;
+        let other_ieee = 0x0015_8D00_BBBB_0002u64;
+        let reassigned_short = 0x2202u16;
+
+        host.import_backup_device(stale_mapped_short, stale_ieee, None);
+        host.import_backup_device(reassigned_short, other_ieee, Some([0xBB; 16]));
+
+        // Pending APS-encrypted ACKs for both `other_ieee` (at `reassigned_short`) and
+        // `stale_ieee` (at `stale_mapped_short`).
+        host.record_pending_aps_enc_ack(
+            reassigned_short,
+            10,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0xAA],
+            1_000,
+        );
+        host.record_pending_aps_enc_ack(
+            stale_mapped_short,
+            11,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0xBB],
+            1_000,
+        );
+        assert_eq!(host.pending_aps_enc_ack_count(), 2);
+
+        // (a) Calling `purge_device_state(reassigned_short, stale_ieee)` must NOT drop
+        // `other_ieee`'s pending APS-encrypted ACK at `reassigned_short`, while still
+        // purging `stale_ieee`'s own `mapped_short` entry.
+        host.purge_device_state(reassigned_short, stale_ieee);
+        assert_eq!(
+            host.pending_aps_enc_ack_count(),
+            1,
+            "purge_device_state with reassigned short must preserve other_ieee's pending_aps_enc_acks"
+        );
+        assert_eq!(host.pending_aps_enc_acks[0].dst_short, reassigned_short);
+
+        // (b) Calling `purge_device_state(0xFFFF, other_ieee)` must purge `other_ieee`'s
+        // `pending_aps_enc_acks` via its `mapped_short`.
+        host.purge_device_state(SHORT_ADDR_UNKNOWN, other_ieee);
+        assert_eq!(
+            host.pending_aps_enc_ack_count(),
+            0,
+            "purge_device_state(0xFFFF, ieee) must purge pending_aps_enc_acks for mapped_short"
+        );
+    }
+
+    #[test]
+    fn r2_verified_tclk_leave_update_device_and_disassoc_cleanup() {
+        use crate::aps_zcl::{UpdateDeviceCommand, UpdateDeviceStatus};
+        use crate::nwk::{build_leave_cmd, LeaveCmd, NwkAuxSecHeader, NwkFrameControl, NwkHeader};
+        use ieee802154_core::frame::{
+            build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType,
+            FrameVersion,
+        };
+
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let target_ieee = 0x0015_8D00_1111_0001u64;
+        let target_short = 0x3101u16;
+        let other_ieee = 0x0015_8D00_2222_0002u64;
+        let other_short = 0x3102u16;
+
+        let setup_host = |allow_disassoc: bool| {
+            let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+            cfg.allow_unauthenticated_mac_disassoc = allow_disassoc;
+            let mut host = ZigbeeHost::new(cfg);
+            host.import_backup_device(target_short, target_ieee, Some([0x11; 16]));
+            host.import_backup_device(other_short, other_ieee, Some([0x22; 16]));
+            host.record_pending_aps_enc_ack(
+                target_short,
+                1,
+                0x0006,
+                1,
+                1,
+                false,
+                30,
+                alloc::vec![0xAA],
+                1_000,
+            );
+            host.record_pending_aps_enc_ack(
+                other_short,
+                2,
+                0x0006,
+                1,
+                1,
+                false,
+                30,
+                alloc::vec![0xBB],
+                1_000,
+            );
+            host.enqueue_pending_direct_followup(target_ieee, alloc::vec![0x01; 12], 1_000);
+            host.enqueue_pending_direct_followup(other_ieee, alloc::vec![0x02; 12], 1_000);
+            host
+        };
+
+        // (1) Verified-TCLK NWK Leave (`rejoin = false`, preserves verified TCLK).
+        {
+            let mut host = setup_host(false);
+            let nwk_hdr = NwkHeader {
+                frame_ctrl: NwkFrameControl::command_secured(),
+                dst_addr: COORDINATOR_SHORT_ADDR,
+                src_addr: target_short,
+                radius: 1,
+                seq_num: 1,
+                dst_ieee: None,
+                src_ieee: Some(target_ieee),
+                multicast_ctrl: None,
+                source_route: None,
+            };
+            let aux = NwkAuxSecHeader::network_key(1, target_ieee, 0);
+            let leave_payload = build_leave_cmd(&LeaveCmd {
+                rejoin: false,
+                request: false,
+                remove_children: false,
+            });
+            let secured_nwk =
+                crate::nwk::encrypt_nwk_frame(&nwk_hdr, &aux, &leave_payload, &NWK_KEY).unwrap();
+            let mut psdu = [0u8; MAX_PSDU_LEN];
+            let psdu_len = build_frame(
+                &FrameBuilder {
+                    fcf: FrameControl {
+                        frame_type: FrameType::Data,
+                        security_enabled: false,
+                        frame_pending: false,
+                        ack_request: true,
+                        pan_id_compression: true,
+                        seq_num_suppression: false,
+                        ie_present: false,
+                        dst_addr_mode: AddrMode::Short,
+                        frame_version: FrameVersion::Ieee2003,
+                        src_addr_mode: AddrMode::Short,
+                    },
+                    seq_num: Some(1),
+                    dst_pan_id: Some(PAN_ID),
+                    dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                    src_pan_id: None,
+                    src_addr: Addr::Short(target_short),
+                    aux_security: None,
+                    header_ies: &[],
+                    payload: &secured_nwk,
+                },
+                &mut psdu,
+            )
+            .unwrap();
+            let spinel = wrap_stream_raw(&psdu[..psdu_len]);
+            let ev = host.handle_spinel_rx(&spinel, 2_000).unwrap();
+            assert!(matches!(
+                ev,
+                HostEvent::DeviceLeft {
+                    short_addr,
+                    ieee,
+                    rejoin: false
+                } if short_addr == target_short && ieee == target_ieee
+            ));
+            assert!(
+                host.devices
+                    .get(&target_ieee)
+                    .is_some_and(|r| r.link_key.is_some()),
+                "verified TCLK must be preserved on NWK Leave"
+            );
+            assert_eq!(host.pending_aps_enc_acks.len(), 1);
+            assert_eq!(host.pending_aps_enc_acks[0].dst_short, other_short);
+            assert_eq!(host.pending_direct_followups.len(), 1);
+            assert_eq!(host.pending_direct_followups[0].device_ieee, other_ieee);
+        }
+
+        // (2) Verified-TCLK `Update-Device(DeviceLeft)`.
+        {
+            let mut host = setup_host(false);
+            let ev = host
+                .handle_update_device(
+                    0x4001,
+                    UpdateDeviceCommand {
+                        device_ieee: target_ieee,
+                        device_short: target_short,
+                        status: UpdateDeviceStatus::DeviceLeft,
+                    },
+                    2_000,
+                )
+                .unwrap();
+            assert!(matches!(
+                ev,
+                HostEvent::DeviceLeft {
+                    short_addr,
+                    ieee,
+                    rejoin: false
+                } if short_addr == target_short && ieee == target_ieee
+            ));
+            assert!(
+                host.devices
+                    .get(&target_ieee)
+                    .is_some_and(|r| r.link_key.is_some()),
+                "verified TCLK must be preserved on Update-Device(DeviceLeft)"
+            );
+            assert_eq!(host.pending_aps_enc_acks.len(), 1);
+            assert_eq!(host.pending_aps_enc_acks[0].dst_short, other_short);
+            assert_eq!(host.pending_direct_followups.len(), 1);
+            assert_eq!(host.pending_direct_followups[0].device_ieee, other_ieee);
+        }
+
+        // (3) Verified-TCLK MAC Disassociation Notification.
+        {
+            let mut host = setup_host(true);
+            let fcf = FrameControl {
+                frame_type: FrameType::MacCommand,
+                security_enabled: false,
+                frame_pending: false,
+                ack_request: true,
+                pan_id_compression: true,
+                seq_num_suppression: false,
+                ie_present: false,
+                dst_addr_mode: AddrMode::Short,
+                frame_version: FrameVersion::Ieee2003,
+                src_addr_mode: AddrMode::Extended,
+            };
+            let mut psdu = [0u8; 64];
+            let len = build_frame(
+                &FrameBuilder {
+                    fcf,
+                    seq_num: Some(7),
+                    dst_pan_id: Some(PAN_ID),
+                    dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                    src_pan_id: None,
+                    src_addr: Addr::Extended(target_ieee),
+                    aux_security: None,
+                    header_ies: &[],
+                    payload: &[MAC_CMD_DISASSOCIATION_NOTIFICATION, 0x02],
+                },
+                &mut psdu,
+            )
+            .unwrap();
+            let parsed = parse_frame(&psdu[..len]).unwrap();
+            let (ev, _) = host
+                .handle_mac_command_rx(&parsed, Some(200), 1, 200, 2_000)
+                .unwrap();
+            assert!(matches!(
+                ev,
+                HostEvent::Disassociated {
+                    device_ieee,
+                    short_addr: Some(s),
+                    reason: 0x02
+                } if device_ieee == target_ieee && s == target_short
+            ));
+            assert_eq!(host.pending_aps_enc_acks.len(), 1);
+            assert_eq!(host.pending_aps_enc_acks[0].dst_short, other_short);
+            assert_eq!(host.pending_direct_followups.len(), 1);
+            assert_eq!(host.pending_direct_followups[0].device_ieee, other_ieee);
+        }
+    }
+
+    #[test]
+    fn r3_sleepy_poll_aps_enc_ack_no_premature_confirm_and_clean_ack() {
+        use ieee802154_core::frame::{
+            build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType,
+            FrameVersion,
+        };
+
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        let mut host = ZigbeeHost::new(cfg);
+        let child_short = 0x5101u16;
+        let child_ieee = 0x0015_8D00_5101_0001u64;
+        host.import_backup_device(child_short, child_ieee, Some([0xAA; 16]));
+        host.sleepy_neighbors.insert(child_short);
+
+        let aps_cnt = 42u8;
+        assert!(host.enqueue_indirect_tx_inner(
+            child_ieee,
+            alloc::vec![0x61, 0x88, 0x01, 0x62, 0x1A, 0x01, 0x51, 0x00, 0x00, 0x00, 0x00],
+            1_000,
+            Some(aps_cnt),
+        ));
+        host.record_pending_aps_enc_ack(
+            child_short,
+            aps_cnt,
+            0x0006,
+            1,
+            2,
+            false,
+            30,
+            alloc::vec![0xDE, 0xAD],
+            1_000,
+        );
+        assert!(host.has_pending_aps_enc_ack(child_short, aps_cnt));
+
+        // Sleepy child polls with MAC Data Request -> pops the indirect TX.
+        let mut poll_psdu = [0u8; 64];
+        let poll_len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::MacCommand,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: true,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(1),
+                dst_pan_id: Some(PAN_ID),
+                dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                src_pan_id: None,
+                src_addr: Addr::Short(child_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &[MAC_CMD_DATA_REQUEST],
+            },
+            &mut poll_psdu,
+        )
+        .unwrap();
+        let parsed = parse_frame(&poll_psdu[..poll_len]).unwrap();
+        let _ = host
+            .handle_mac_command_rx(&parsed, Some(200), 1, 200, 2_000)
+            .unwrap();
+
+        assert_eq!(host.indirect_tx_len(child_ieee), 0);
+        assert!(
+            host.shaper.take_canceled_tx_confirms().is_empty(),
+            "popping an APS-encrypted ACK-requested indirect TX on poll must NOT emit premature CanceledTxConfirm"
+        );
+        assert!(host.has_pending_aps_enc_ack(child_short, aps_cnt));
+
+        // Subsequent matching APS ACK completes it cleanly.
+        assert!(host.on_aps_enc_ack_matched(child_short, aps_cnt, 0x0006, 2, 1));
+        assert!(!host.has_pending_aps_enc_ack(child_short, aps_cnt));
+        assert_eq!(host.pending_aps_enc_ack_count(), 0);
+    }
+
+    #[test]
+    fn r3_indirect_tx_expiry_cancels_pending_aps_enc_ack() {
+        use ieee802154_core::frame::{
+            build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType,
+            FrameVersion,
+        };
+
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let child_short = 0x5201u16;
+        let child_ieee = 0x0015_8D00_5201_0001u64;
+
+        // (1) Active expiry via `expire_indirect_tx`.
+        {
+            let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+            let mut host = ZigbeeHost::new(cfg);
+            host.import_backup_device(child_short, child_ieee, Some([0xBB; 16]));
+            host.sleepy_neighbors.insert(child_short);
+
+            let aps_cnt = 55u8;
+            assert!(host.enqueue_indirect_tx_inner(
+                child_ieee,
+                alloc::vec![0x61, 0x88, 0x01, 0x62, 0x1A, 0x01, 0x52, 0x00, 0x00, 0x00, 0x00],
+                1_000,
+                Some(aps_cnt),
+            ));
+            host.record_pending_aps_enc_ack(
+                child_short,
+                aps_cnt,
+                0x0006,
+                1,
+                1,
+                false,
+                30,
+                alloc::vec![0xAB],
+                1_000,
+            );
+            let expired_at = 1_000 + MAC_TRANSACTION_PERSISTENCE_TIME_US + 1;
+            let _ = host.expire_indirect_tx(expired_at);
+
+            assert_eq!(
+                host.pending_aps_enc_ack_count(),
+                0,
+                "expire_indirect_tx must cancel pending_aps_enc_acks for expired indirect TX"
+            );
+            assert_eq!(
+                host.drain_expired_indirect_tx_confirms(),
+                alloc::vec![(child_short, aps_cnt)]
+            );
+            // Advancing timers far into the future must not emit phantom retries or duplicate failures.
+            let _ = host.tick(expired_at + 60_000_000);
+            assert!(host.shaper.take_canceled_tx_confirms().is_empty());
+            assert!(host.drain_expired_indirect_tx_confirms().is_empty());
+        }
+
+        // (2) Lazy expiry on sleepy child MAC Data Request poll.
+        {
+            let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+            let mut host = ZigbeeHost::new(cfg);
+            host.import_backup_device(child_short, child_ieee, Some([0xBB; 16]));
+            host.sleepy_neighbors.insert(child_short);
+
+            let aps_cnt = 56u8;
+            assert!(host.enqueue_indirect_tx_inner(
+                child_ieee,
+                alloc::vec![0x61, 0x88, 0x01, 0x62, 0x1A, 0x01, 0x52, 0x00, 0x00, 0x00, 0x00],
+                1_000,
+                Some(aps_cnt),
+            ));
+            host.record_pending_aps_enc_ack(
+                child_short,
+                aps_cnt,
+                0x0006,
+                1,
+                1,
+                false,
+                30,
+                alloc::vec![0xAC],
+                1_000,
+            );
+
+            let mut poll_psdu = [0u8; 64];
+            let poll_len = build_frame(
+                &FrameBuilder {
+                    fcf: FrameControl {
+                        frame_type: FrameType::MacCommand,
+                        security_enabled: false,
+                        frame_pending: false,
+                        ack_request: true,
+                        pan_id_compression: true,
+                        seq_num_suppression: false,
+                        ie_present: false,
+                        dst_addr_mode: AddrMode::Short,
+                        frame_version: FrameVersion::Ieee2003,
+                        src_addr_mode: AddrMode::Short,
+                    },
+                    seq_num: Some(2),
+                    dst_pan_id: Some(PAN_ID),
+                    dst_addr: Addr::Short(COORDINATOR_SHORT_ADDR),
+                    src_pan_id: None,
+                    src_addr: Addr::Short(child_short),
+                    aux_security: None,
+                    header_ies: &[],
+                    payload: &[MAC_CMD_DATA_REQUEST],
+                },
+                &mut poll_psdu,
+            )
+            .unwrap();
+            let parsed = parse_frame(&poll_psdu[..poll_len]).unwrap();
+            let expired_at = 1_000 + MAC_TRANSACTION_PERSISTENCE_TIME_US + 1;
+            let _ = host
+                .handle_mac_command_rx(&parsed, Some(200), 1, 200, expired_at)
+                .unwrap();
+
+            assert_eq!(
+                host.pending_aps_enc_ack_count(),
+                0,
+                "lazy indirect TX expiry on poll must cancel pending_aps_enc_acks"
+            );
+            assert_eq!(
+                host.drain_expired_indirect_tx_confirms(),
+                alloc::vec![(child_short, aps_cnt)]
+            );
+            let _ = host.tick(expired_at + 60_000_000);
+            assert!(host.shaper.take_canceled_tx_confirms().is_empty());
+            assert!(host.drain_expired_indirect_tx_confirms().is_empty());
+        }
+    }
+
+    #[test]
+    fn r3_unsecured_join_via_router_same_short_clears_pending_queues() {
+        use crate::aps_zcl::{UpdateDeviceCommand, UpdateDeviceStatus};
+
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        let mut host = ZigbeeHost::new(cfg);
+        host.permit_join(60, 1_000);
+
+        let router_short = 0x4001u16;
+        let router_ieee = 0x0015_8D00_4001_0001u64;
+        let dev_short = 0x5301u16;
+        let dev_ieee = 0x0015_8D00_5301_0001u64;
+        let other_short = 0x5302u16;
+        let other_ieee = 0x0015_8D00_5302_0002u64;
+
+        host.import_backup_device(router_short, router_ieee, Some([0x10; 16]));
+        host.import_backup_device(dev_short, dev_ieee, None);
+        host.import_backup_device(other_short, other_ieee, Some([0x22; 16]));
+
+        // Populate all three pending queues for both `dev` and `other`.
+        host.record_pending_aps_enc_ack(
+            dev_short,
+            10,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0xAA],
+            1_000,
+        );
+        host.record_pending_aps_enc_ack(
+            other_short,
+            11,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0xBB],
+            1_000,
+        );
+        host.pending_tclk_cmd_retries.push(PendingTclkCmdRetry {
+            src_short: dev_short,
+            aps_counter: 12,
+            aps_bytes: alloc::vec![0xCC],
+            next_retry_us: 2_000,
+            retries_left: 2,
+            relay_override: [0u16; crate::nwk::MAX_SOURCE_ROUTE_HOPS],
+            relay_override_len: 0,
+            prioritized: false,
+        });
+        host.pending_tclk_cmd_retries.push(PendingTclkCmdRetry {
+            src_short: other_short,
+            aps_counter: 13,
+            aps_bytes: alloc::vec![0xDD],
+            next_retry_us: 2_000,
+            retries_left: 2,
+            relay_override: [0u16; crate::nwk::MAX_SOURCE_ROUTE_HOPS],
+            relay_override_len: 0,
+            prioritized: false,
+        });
+        host.enqueue_pending_direct_followup(dev_ieee, alloc::vec![0x01; 12], 1_000);
+        host.enqueue_pending_direct_followup(other_ieee, alloc::vec![0x02; 12], 1_000);
+
+        let ev = host
+            .handle_update_device(
+                router_short,
+                UpdateDeviceCommand {
+                    device_ieee: dev_ieee,
+                    device_short: dev_short,
+                    status: UpdateDeviceStatus::StandardUnsecuredJoin,
+                },
+                2_000,
+            )
+            .unwrap();
+        assert!(matches!(ev, HostEvent::UpdateDevice { .. }));
+
+        assert_eq!(host.pending_aps_enc_acks.len(), 1);
+        assert_eq!(host.pending_aps_enc_acks[0].dst_short, other_short);
+        assert_eq!(host.pending_tclk_cmd_retries.len(), 1);
+        assert_eq!(host.pending_tclk_cmd_retries[0].src_short, other_short);
+        assert_eq!(host.pending_direct_followups.len(), 1);
+        assert_eq!(host.pending_direct_followups[0].device_ieee, other_ieee);
+    }
+
+    #[test]
+    fn r3_relayed_device_annce_clears_direct_followup_and_zh04_fc_reset_parity() {
+        use crate::aps_zcl::{
+            ApsDeliveryMode, ApsFrameType, ApsHeader, UpdateDeviceCommand, UpdateDeviceStatus,
+        };
+        use crate::nwk::{
+            NwkAuxSecHeader, NwkDiscoverRoute, NwkFrameControl, NwkFrameType, NwkHeader,
+        };
+        use ieee802154_core::frame::{
+            build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
+        };
+
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        let mut host = ZigbeeHost::new(cfg);
+
+        let router_short = 0x4001u16;
+        let router_ieee = 0x0015_8D00_4001_0001u64;
+        let dev_short = 0x5401u16;
+        let dev_ieee = 0x0015_8D00_5401_0001u64;
+        host.import_backup_device(router_short, router_ieee, Some([0x10; 16]));
+        host.import_backup_device(dev_short, dev_ieee, Some([0x11; 16]));
+
+        // Simulate prior NWK FC + SENT_EXT_NONCE + prev_nwk_incoming_fc + stale direct followup.
+        {
+            let rec = host.devices.get_mut(&dev_ieee).unwrap();
+            rec.incoming_nwk_fc = 500;
+            rec.flags |= DEV_FLAG_HAS_NWK_FC | DEV_FLAG_SENT_EXT_NONCE;
+        }
+        host.prev_nwk_incoming_fc.insert(dev_ieee, 499);
+        host.enqueue_pending_direct_followup(dev_ieee, alloc::vec![0x55; 12], 1_000);
+
+        // Authenticated router reports `Update-Device(TrustCenterRejoin)` for `dev`.
+        let _ = host
+            .handle_update_device(
+                router_short,
+                UpdateDeviceCommand {
+                    device_ieee: dev_ieee,
+                    device_short: dev_short,
+                    status: UpdateDeviceStatus::TrustCenterRejoin,
+                },
+                2_000,
+            )
+            .unwrap();
+
+        // Router relays `Device_annce` broadcast (1-hop MAC src = router_short != dev_short).
+        let mut zdp_payload = [0u8; 12];
+        zdp_payload[0] = 0x01; // ZDP seq
+        zdp_payload[1..3].copy_from_slice(&dev_short.to_le_bytes());
+        zdp_payload[3..11].copy_from_slice(&dev_ieee.to_le_bytes());
+        zdp_payload[11] = 0x8E; // FFD router capability
+        let aps_hdr = ApsHeader {
+            frame_type: ApsFrameType::Data,
+            delivery_mode: ApsDeliveryMode::Broadcast,
+            ack_format: false,
+            security: false,
+            ack_request: false,
+            extended_header: false,
+            dst_endpoint: Some(0),
+            group_id: None,
+            cluster_id: Some(0x0013),
+            profile_id: Some(0x0000),
+            src_endpoint: Some(0),
+            aps_counter: 1,
+            ext_hdr: None,
+        };
+        let mut aps_buf = [0u8; 64];
+        let aps_len = aps_hdr.try_encode_into(&mut aps_buf).unwrap();
+        aps_buf[aps_len..aps_len + zdp_payload.len()].copy_from_slice(&zdp_payload);
+        let nwk_hdr = NwkHeader {
+            frame_ctrl: NwkFrameControl {
+                frame_type: NwkFrameType::Data,
+                protocol_version: 2,
+                discover_route: NwkDiscoverRoute::Suppress,
+                multicast: false,
+                security: true,
+                source_route: false,
+                dst_ieee: false,
+                src_ieee: false,
+                end_device_initiator: false,
+            },
+            dst_addr: 0xFFFD,
+            src_addr: dev_short,
+            radius: 10,
+            seq_num: 1,
+            dst_ieee: None,
+            src_ieee: None,
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        let aux = NwkAuxSecHeader::network_key(1, router_ieee, 0);
+        let secured_nwk = crate::nwk::encrypt_nwk_frame(
+            &nwk_hdr,
+            &aux,
+            &aps_buf[..aps_len + zdp_payload.len()],
+            &NWK_KEY,
+        )
+        .unwrap();
+        let mut psdu = [0u8; MAX_PSDU_LEN];
+        let psdu_len = build_frame(
+            &FrameBuilder {
+                fcf: FrameControl {
+                    frame_type: FrameType::Data,
+                    security_enabled: false,
+                    frame_pending: false,
+                    ack_request: false,
+                    pan_id_compression: true,
+                    seq_num_suppression: false,
+                    ie_present: false,
+                    dst_addr_mode: AddrMode::Short,
+                    frame_version: FrameVersion::Ieee2003,
+                    src_addr_mode: AddrMode::Short,
+                },
+                seq_num: Some(1),
+                dst_pan_id: Some(PAN_ID),
+                dst_addr: Addr::Short(0xFFFF),
+                src_pan_id: None,
+                src_addr: Addr::Short(router_short),
+                aux_security: None,
+                header_ies: &[],
+                payload: &secured_nwk,
+            },
+            &mut psdu,
+        )
+        .unwrap();
+        let spinel = wrap_stream_raw(&psdu[..psdu_len]);
+        let ev = host.handle_spinel_rx(&spinel, 3_000).unwrap();
+        assert!(matches!(ev, HostEvent::DeviceAnnounced { .. }));
+
+        assert!(
+            host.pending_direct_followups.is_empty(),
+            "Device_annce must clear pending_direct_followups for the announcing device"
+        );
+        let rec = host.devices.get(&dev_ieee).unwrap();
+        assert_eq!(rec.incoming_nwk_fc, 0);
+        assert_eq!(rec.flags & DEV_FLAG_HAS_NWK_FC, 0);
+        assert_eq!(
+            rec.flags & DEV_FLAG_SENT_EXT_NONCE,
+            0,
+            "ZH-04 FC reset must clear DEV_FLAG_SENT_EXT_NONCE"
+        );
+        assert!(
+            !host.prev_nwk_incoming_fc.contains_key(&dev_ieee),
+            "ZH-04 FC reset must remove prev_nwk_incoming_fc"
+        );
+    }
+
+    #[test]
+    fn r4_tick_expires_unpolled_sleepy_aps_enc_ack_before_retry() {
+        const PAN_ID: u16 = 0x1A62;
+        const COORD_IEEE: u64 = 0x0012_4B00_CAFE_BABE;
+        const NWK_KEY: [u8; 16] = [0x42; 16];
+        const CHANNEL: u8 = 15;
+
+        let child_short = 0x5202u16;
+        let child_ieee = 0x0015_8D00_5202_0002u64;
+        let aps_cnt = 77u8;
+
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, NWK_KEY, CHANNEL);
+        let mut host = ZigbeeHost::new(cfg);
+        host.import_backup_device(child_short, child_ieee, Some([0xBB; 16]));
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: child_short,
+            ext_addr: Some(child_ieee),
+            device_type: crate::nwk::DeviceType::EndDevice,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+            age: 0,
+            lqi: 200,
+            last_seen_us: 0,
+        });
+        host.sleepy_neighbors.insert(child_short);
+        assert!(host.is_sleepy_reply_target(child_short, 0));
+
+        assert!(host.enqueue_indirect_tx_inner(
+            child_ieee,
+            alloc::vec![0x61, 0x88, 0x01, 0x62, 0x1A, 0x02, 0x52, 0x00, 0x00, 0x00, 0x00],
+            0,
+            Some(aps_cnt),
+        ));
+        host.record_pending_aps_enc_ack(
+            child_short,
+            aps_cnt,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0x00, 0x01, 0x06, 0x00, 0x04, 0x01, 0x01, aps_cnt, 0xAB],
+            0,
+        );
+
+        for &ts in &[1_600_000u64, 3_200_000, 4_800_000, 6_400_000] {
+            let _ = host.tick(ts);
+            assert_eq!(host.indirect_tx_len(child_ieee), 1);
+            assert_eq!(host.pending_aps_enc_ack_count(), 1);
+            assert!(host.drain_expired_indirect_tx_confirms().is_empty());
+        }
+
+        // At 8_000_000 us (> MAC_TRANSACTION_PERSISTENCE_TIME_US = 7_680_000 us),
+        // `expire_indirect_tx` must run before `tick_pending_aps_enc_acks` so the
+        // unpolled indirect frame expires cleanly instead of being re-enqueued.
+        let _ = host.tick(8_000_000);
+        assert_eq!(host.indirect_tx_len(child_ieee), 0);
+        assert_eq!(host.pending_aps_enc_ack_count(), 0);
+        assert_eq!(
+            host.drain_expired_indirect_tx_confirms(),
+            alloc::vec![(child_short, aps_cnt)]
+        );
     }
 }

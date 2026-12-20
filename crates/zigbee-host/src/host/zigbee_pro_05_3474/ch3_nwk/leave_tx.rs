@@ -78,8 +78,11 @@ impl ZigbeeHost {
             self.clear_aps_frag_slots_for(src_addr, Some(device_ieee));
             self.pending_tclk_cmd_retries
                 .retain(|r| r.src_short != src_addr);
+            self.pending_aps_enc_acks
+                .retain(|r| r.dst_short != src_addr);
             self.last_confirm_keys.retain(|&(s, _, _)| s != src_addr);
             self.clear_pending_tunnel_retry(device_ieee);
+            self.clear_pending_direct_followup(device_ieee);
             self.pending_join_timeouts.remove(&device_ieee);
             if !leave.rejoin {
                 self.shaper.purge_device(src_addr);
@@ -640,6 +643,9 @@ impl ZigbeeHost {
             self.record_pending_aps_enc_ack(
                 dst_short,
                 aps_counter,
+                cluster_id,
+                src_ep,
+                dst_ep,
                 skip_routing,
                 radius,
                 aps_buf[..total_aps_len].to_vec(),

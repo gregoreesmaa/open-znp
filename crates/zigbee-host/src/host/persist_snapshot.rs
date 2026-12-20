@@ -414,6 +414,9 @@ impl ZigbeeHost {
         self.pending_join_timeouts.clear();
         self.pending_tclk_cmd_retries.clear();
         self.pending_tunnel_retries.clear();
+        self.pending_direct_followups.clear();
+        self.pending_aps_enc_acks.clear();
+        self.pending_link_status_chunks.clear();
         self.last_confirm_keys.clear();
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
@@ -565,6 +568,47 @@ mod tests {
         assert!(
             host3.prev_network_key.is_none(),
             "restore_snapshot whose seq matches prev_seq must clear prev_network_key"
+        );
+    }
+
+    #[test]
+    fn restore_snapshot_clears_pending_followups_aps_enc_acks_and_link_status_chunks() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let mut host = ZigbeeHost::new(cfg);
+        let snap = host.export_snapshot();
+
+        host.enqueue_pending_direct_followup(0x1122_3344_5566_7788, alloc::vec![0xAA, 0xBB], 1_000);
+        host.record_pending_aps_enc_ack(
+            0x1234,
+            7,
+            0x0006,
+            1,
+            2,
+            false,
+            30,
+            alloc::vec![0xCC, 0xDD],
+            1_000,
+        );
+        host.pending_link_status_chunks
+            .push(alloc::vec![crate::nwk::NWK_CMD_LINK_STATUS, 0x20]);
+
+        assert!(!host.pending_direct_followups.is_empty());
+        assert!(!host.pending_aps_enc_acks.is_empty());
+        assert!(!host.pending_link_status_chunks.is_empty());
+
+        host.restore_snapshot(&snap);
+
+        assert!(
+            host.pending_direct_followups.is_empty(),
+            "restore_snapshot must clear pending_direct_followups"
+        );
+        assert!(
+            host.pending_aps_enc_acks.is_empty(),
+            "restore_snapshot must clear pending_aps_enc_acks"
+        );
+        assert!(
+            host.pending_link_status_chunks.is_empty(),
+            "restore_snapshot must clear pending_link_status_chunks"
         );
     }
 }

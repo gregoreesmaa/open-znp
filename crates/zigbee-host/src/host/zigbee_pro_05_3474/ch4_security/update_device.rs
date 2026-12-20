@@ -101,12 +101,15 @@ impl ZigbeeHost {
                         self.clear_aps_frag_slots_for(upd.device_short, Some(upd.device_ieee));
                         self.pending_tclk_cmd_retries
                             .retain(|r| r.src_short != upd.device_short);
+                        self.pending_aps_enc_acks
+                            .retain(|r| r.dst_short != upd.device_short);
                         self.last_confirm_keys
                             .retain(|&(s, _, _)| s != upd.device_short);
                     } else {
                         self.clear_aps_frag_slots_for(SHORT_ADDR_UNKNOWN, Some(upd.device_ieee));
                     }
                     self.clear_pending_tunnel_retry(upd.device_ieee);
+                    self.clear_pending_direct_followup(upd.device_ieee);
                     self.pending_join_timeouts.remove(&upd.device_ieee);
                     if child_state_changed {
                         self.addr_table_dirty = true;
@@ -267,6 +270,11 @@ impl ZigbeeHost {
                     self.pending_tclk_keys.remove(&upd.device_ieee);
                     self.aps_dup_table.remove_src(upd.device_short);
                     self.shaper.purge_device(upd.device_short);
+                    self.pending_aps_enc_acks
+                        .retain(|r| r.dst_short != upd.device_short);
+                    self.pending_tclk_cmd_retries
+                        .retain(|r| r.src_short != upd.device_short);
+                    self.clear_pending_direct_followup(upd.device_ieee);
                 }
                 self.record_pending_join_timeout(
                     upd.device_ieee,

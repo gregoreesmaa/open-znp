@@ -110,35 +110,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 return;
             }
 
-            // APP_CNF_SET_ALLOWREJOIN_TC_POLICY (0x2F03): independent of BDB_SET_TC_REQUIRE_KEY_EXCHANGE.
-            if frame.cmd_type == MtCmdType::Sreq
-                && frame.subsys == MtSubsys::AppCnf
-                && frame.cmd1 == app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY
-            {
-                let status = match zigbee_znp::commands::AppCnfSetAllowRejoinTcPolicyReq::decode(
-                    frame.payload,
-                ) {
-                    Ok(req) => {
-                        self.server
-                            .set_allow_rejoin_tc_policy(Some(req.allow_rejoin));
-                        if let Some(h) = self.host.as_mut() {
-                            h.set_allow_rejoins_with_well_known_key(req.allow_rejoin);
-                        }
-                        ZnpStatus::Success.as_u8()
-                    }
-                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
-                };
-                push_znp_frame_ref_into(
-                    &mut self.znp_tx,
-                    MtFrameRef::srsp(
-                        MtSubsys::AppCnf,
-                        app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
-                        &[status],
-                    ),
-                );
-                return;
-            }
-
             // Track ZDO_EXT_ADD_GROUP (subsys=Zdo, cmd1=0x4B: ep(1) + group_id(2))
             // and prune empty entries on ZDO_EXT_REMOVE_GROUP (0x47) / ZDO_EXT_REMOVE_ALL_GROUPS (0x48).
             if frame.subsys == MtSubsys::Zdo {

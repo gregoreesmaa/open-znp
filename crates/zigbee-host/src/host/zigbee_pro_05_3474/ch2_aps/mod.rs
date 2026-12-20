@@ -106,15 +106,20 @@ impl ZigbeeHost {
                             // must never fall through and falsely complete an unfragmented TX.
                             false
                         } else {
-                            self.on_aps_enc_ack(src_addr, aps.aps_counter)
-                                || self.shaper.on_aps_data_ack_at(
-                                    src_addr,
-                                    aps.aps_counter,
-                                    cluster_id,
-                                    src_ep,
-                                    dst_ep,
-                                    now_us,
-                                )
+                            self.on_aps_enc_ack_matched(
+                                src_addr,
+                                aps.aps_counter,
+                                cluster_id,
+                                src_ep,
+                                dst_ep,
+                            ) || self.shaper.on_aps_data_ack_at(
+                                src_addr,
+                                aps.aps_counter,
+                                cluster_id,
+                                src_ep,
+                                dst_ep,
+                                now_us,
+                            )
                         }
                     }
                     _ => false,

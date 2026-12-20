@@ -158,6 +158,9 @@ impl<N: NvStore> ZnpServer<N> {
                     payload: frame.payload,
                 });
             }
+            // SWRA198 §3.12.1.37–38 define 4-byte payloads (`dst_addr(2) + options/rt_status(1)
+            // + radius/options(1)`), but we permissively accept `>= 2` bytes and default omitted
+            // trailing fields for legacy callers (covered by `znp_protocol_compliance`).
             zdo_cmd::EXT_ROUTE_DISC => {
                 if frame.payload.len() < 2 {
                     emit_status_srsp(

@@ -404,7 +404,7 @@ impl StormShaper {
         // 1. Flush multi-bulb coalescing window if elapsed (before retry timeout checks so
         //    any superseded CLUSTER_ON_OFF in-flight unicast is cancelled before retrying).
         if let Some(start) = self.coalesce_window_start_us {
-            if now_us.saturating_sub(start) >= self.config.coalesce_window_us {
+            if now_us >= start.saturating_add(self.config.coalesce_window_us) {
                 self.flush_coalescer(now_us);
             }
         }
@@ -889,5 +889,96 @@ mod tests {
             }
             other => panic!("expected verification probe unicast, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn r2_coalescer_backpressure_zero_window_next_wakeup_no_busyspin() {
+        // Case A: `coalesce_window_us == 0`, `unicast_pacing_us == 40_000`, `max_unicast_queue == 1`.
+        let mut shaper = StormShaper::new(StormShaperConfig {
+            coalesce_window_us: 0,
+            unicast_pacing_us: 40_000,
+            max_unicast_queue: 1,
+            ..StormShaperConfig::default()
+        });
+        shaper.register_group(0x1002, [0x2003, 0x2004]);
+        let now_us = 1_000_000u64;
+        // Send one unicast at `now_us` so `last_unicast_tx_us = Some(now_us)` and fill the
+        // single `unicast_queue` slot with a second unicast.
+        assert!(shaper.enqueue_unicast(
+            0x2001,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            InlinePayload::from_slice(&[0x01, 0x01, 0x01]),
+        ));
+        assert_eq!(shaper.tick(now_us).len(), 1);
+        assert!(shaper.enqueue_unicast(
+            0x2002,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            InlinePayload::from_slice(&[0x01, 0x02, 0x01]),
+        ));
+
+        // Enqueue a coalesced light command and tick at `now_us`: `unicast_queue` is full, so
+        // `flush_coalescer` retains the entry in `pending_on_off` and re-arms the coalescer.
+        assert!(shaper.enqueue_light_on_off(0x2003, true, now_us));
+        let out = shaper.tick(now_us);
+        assert!(out.is_empty());
+
+        let wake = shaper
+            .next_wakeup_us(now_us)
+            .expect("retained coalescer target must schedule a wakeup");
+        assert!(
+            wake > now_us,
+            "next_wakeup_us must be strictly > now_us under backpressure with coalesce_window_us=0 (now={now_us}, wake={wake})"
+        );
+        assert_eq!(wake, now_us + 40_000);
+
+        // Ticking before the backoff expires must not spin or flush prematurely.
+        assert!(shaper.tick(now_us + 10_000).is_empty());
+        assert_eq!(
+            shaper.next_wakeup_us(now_us + 10_000),
+            Some(now_us + 40_000)
+        );
+
+        // Case B: `coalesce_window_us == 0` AND `unicast_pacing_us == 0` still uses the 1 ms floor.
+        let mut shaper_zero = StormShaper::new(StormShaperConfig {
+            coalesce_window_us: 0,
+            unicast_pacing_us: 0,
+            max_unicast_queue: 1,
+            ..StormShaperConfig::default()
+        });
+        shaper_zero.register_group(0x1001, [0x3001, 0x3002]);
+        shaper_zero.register_group(0x1003, [0x3099, 0x309A]);
+        let t = 2_000_000u64;
+        // Hold a pending groupcast for group 0x1001 in `pending_groupcasts` (throttled via recent
+        // BTT history) so the queued unicast to 0x3001 stays blocked in `unicast_queue` (cap=1).
+        for i in 0..8u64 {
+            shaper_zero.record_multihop_bcast(t.saturating_sub((8 - i) * 50_000));
+        }
+        assert!(shaper_zero.enqueue_light_on_off(0x3001, true, t));
+        assert!(shaper_zero.enqueue_light_on_off(0x3002, true, t));
+        assert!(shaper_zero.tick(t).is_empty());
+        assert_eq!(shaper_zero.pending_groupcasts.len(), 1);
+        assert!(shaper_zero.enqueue_unicast(
+            0x3001,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            InlinePayload::from_slice(&[0x01, 0x03, 0x01]),
+        ));
+        assert!(shaper_zero.enqueue_light_on_off(0x3099, true, t));
+        let _ = shaper_zero.tick(t);
+        let wake_zero = shaper_zero
+            .next_wakeup_us(t)
+            .expect("retained coalescer target must schedule a wakeup when pacing=0");
+        assert!(
+            wake_zero >= t + 1_000,
+            "next_wakeup_us must respect 1 ms floor when coalesce_window_us=0 and unicast_pacing_us=0 (t={t}, wake={wake_zero})"
+        );
     }
 }
