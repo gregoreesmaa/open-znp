@@ -67,7 +67,21 @@ cargo check --target thumbv8m.main-none-eabihf --no-default-features \
 
 # 5. Host release binary
 cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
+
+# 6. Dual-client ZHA (zigpy-znp) + Z2M E2E suite (T1–T26, no hardware required)
+cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
+pip install -r tests/zigpy_znp_compat/requirements.txt
+pytest -v tests/zigpy_znp_compat/
 ```
+
+### Test Coverage Summary
+
+The workspace ships with **2,641 Rust tests** (`0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) plus a **26-test zero-hardware dual-client Python E2E suite** (`tests/zigpy_znp_compat/`, `T1–T26`, run in CI via the `zigpy-znp-e2e` job):
+
+| Suite | Coverage |
+| :--- | :--- |
+| **Rust Workspace (`2,641` tests)** | `ieee802154-core` (MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite), `zigbee-host` (NWK routing/MTORR/Link Status, APS/ZCL, outbound APS frag TX, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, `CoordinatorSnapshot` v2 persistence, Two-Gear BTT `StormShaper`, clause-by-clause spec & adversarial regression suites), `zigbee-znp` (MT framing/FCS, Z-Stack 3.30 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance), and `zigbee-ncp` (ZNP ↔ Spinel E2E, `zigpy-znp` ZHA + Z2M dual-client wire compatibility, backup restore/export, Spinel ED scan, `zigbee-ncp-host` `std` daemon tests) |
+| **`tests/zigpy_znp_compat` (`26` E2E tests, `T1–T26`)** | Zero-hardware `zigpy-znp` (ZHA) & `zigbee-herdsman` (Z2M) dual-client E2E: probe/boot, `auto_form` + restart, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer (Aqara/IKEA/Hue) interview, permit-join/ZDO, and behavioral/wire regressions (`zigpy-znp-e2e` CI job) |
 
 ---
 

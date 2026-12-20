@@ -93,6 +93,21 @@ All protocol behavior is implemented directly from public specifications: **IEEE
 
 ---
 
+## Onboard `StormShaper` & MultiPAN Airtime Discipline
+
+`zigbee_host::storm_shaper` (`btt_governor`, `groupcast_coalescer`, `unicast_queue`, `types`) shapes outbound coordinator traffic directly inside the stack so both **Home Assistant ZHA** and **Zigbee2MQTT** get smooth MultiPAN airtime sharing with zero host plugins:
+
+- **Two-Gear 9 s BTT sliding-window governor** — caps coordinator multi-hop broadcasts at `<= 7` per 9 s Broadcast Transaction Table window (leaving `>= 2` of 9 minimum router BTT slots free for mesh RREQs):
+  - **50 ms** spacing for 1-hop `Link Status`
+  - **250 ms** spacing for priority `Off`/`On`
+  - **550 ms** (Gear 1) / **1.2 s** (Gear 2) spacing for interactive `Level`/`Color` drags, with a **400 ms** finger-lift settle borrow on Slot 7
+  - **`< 5` active BTT / 550 ms** spacing for general broadcasts
+- **Absolute-only semantic Groupcast coalescing** — collapses **100 ms** multi-bulb `On`/`Off` stampedes and full-group absolute `Level`/`Color` commands into single APS Groupcasts while preserving relative commands (`Step`/`Move`/`Toggle`), with optional staggered unicast verification sweeps.
+- **State-aware deduplication & paced APS unicast queue** — skips redundant `On`/`Off` commands within a **30 s** dedup TTL, enforces **20 ms** inter-frame unicast spacing, tracks APS ACKs, and bounds retries to **max 3 retries** with a **1,500 ms** timeout.
+- **MultiPAN-native defaults** — `MAX_END_DEVICE_CHILDREN = 0` (`end_device_capacity = false` in beacons) steers new sleepy children onto mains routers while restored direct SEDs (`EX_DEVICE_LIST`) still receive indirect TX (capped at `MAX_INDIRECT_TX_PER_DEVICE = 16` per dead sleepy child); cold-boot (`+2 s`) and rate-limited failover `MTORR` rebuild source routes automatically, and ZCL `disable_default_response = true` cuts routine airtime by ~40%.
+
+---
+
 ## Clean-Room C FFI Contract (`zigbee_ncp_ffi.h`)
 
 The C ABI in [`crates/zigbee-ncp/include/zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h) is intentionally minimal, callback-driven, and single-threaded (no background threads or OS primitives required). The host firmware drives the NCP via 6 core lifecycle/IO functions (plus 2 optional framing/batching toggles):
