@@ -5,6 +5,39 @@
 //!
 //! All core NCP logic in [`ncp`] is 100% safe Rust. Unsafe code is strictly
 //! confined to the optional C ABI module [`ffi`] (enabled via the `ffi` feature).
+//!
+//! # Example: Handling a ZNP `SYS_PING` frame
+//!
+//! ```rust
+//! use zigbee_ncp::ZigbeeNcp;
+//! use zigbee_znp::{mt_cap, sys_cmd, InMemoryNvStore, MtCmdType, MtFrameDecoder, MtSubsys, SysPingRsp};
+//!
+//! let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4B00_1234_5678, None);
+//!
+//! // Feed a Z-Stack MT `SYS_PING` SREQ (`FE 00 21 01 20`).
+//! ncp.feed_znp_bytes(&[0xFE, 0x00, 0x21, 0x01, 0x20], 0);
+//!
+//! // Drain and decode the `SYS_PING` SRSP response.
+//! let mut decoder = MtFrameDecoder::new();
+//! let mut frames = Vec::new();
+//! for raw in ncp.drain_znp_tx() {
+//!     for byte in raw {
+//!         if let Some(frame) = decoder.push_byte(byte) {
+//!             frames.push(frame);
+//!         }
+//!     }
+//! }
+//! assert_eq!(frames.len(), 1);
+//! assert_eq!(frames[0].cmd_type, MtCmdType::Srsp);
+//! assert_eq!(frames[0].subsys, MtSubsys::Sys);
+//! assert_eq!(frames[0].cmd1, sys_cmd::PING);
+//!
+//! let ping = SysPingRsp::decode(&frames[0].payload).unwrap();
+//! assert_eq!(ping.capabilities, mt_cap::DEFAULT);
+//!
+//! // Advance periodic timers (monotonic clock in microseconds).
+//! ncp.tick(100_000);
+//! ```
 
 #![no_std]
 #![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]

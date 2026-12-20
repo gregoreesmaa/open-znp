@@ -29,7 +29,8 @@ When fixing a bug or adding interoperability for a real-world COTS device (IKEA,
 
 ### 3. `#![no_std]` and `#![forbid(unsafe_code)]`
 
-- `ieee802154-core`, `zigbee-host`, and `zigbee-znp` **must** compile with `#![no_std]` and `#![forbid(unsafe_code)]`.
+- `zigbee-host` and `zigbee-znp` **must** compile with `#![no_std]` and `#![forbid(unsafe_code)]`.
+- `ieee802154-core` **must** compile with `#![no_std]` and `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]`: default/software-AES builds forbid `unsafe` entirely, while the optional `esp32s3-hw-aes` feature confines `unsafe` strictly to the three `extern "C"` ESP32-S3 hardware AES-128 hooks (with `#![cfg_attr(feature = "esp32s3-hw-aes", deny(unsafe_op_in_unsafe_fn))]` and mandatory `// SAFETY:` comments).
 - `zigbee-ncp` confines all `unsafe` strictly to the optional `ffi` module (`#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]`). Every `unsafe` block must carry a `// SAFETY:` comment.
 - Do not introduce `std`-only dependencies into library crates without gating them behind a `std` feature flag.
 

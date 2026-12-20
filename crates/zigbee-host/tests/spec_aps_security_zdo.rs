@@ -1449,7 +1449,7 @@ fn bdb_tclk_retries_not_suppressed_by_aps_dup_table_and_recorded_in_diag() {
     let (confirm_nwk_hdr, confirm_payload) = decode_outgoing_nwk(&vtx1[1]);
     assert_eq!(
         confirm_nwk_hdr.src_ieee, None,
-        "Confirm-Key omits NWK src_ieee (matches Transport-Key(TCLK) and zigbee-on-host)"
+        "Confirm-Key omits NWK src_ieee (matches Transport-Key(TCLK) and Nerivec's zigbee-on-host reference stack)"
     );
     assert_eq!(
         confirm_nwk_hdr.dst_ieee, None,

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report (Private)
+    url: https://github.com/gregoreesmaa/zigbee-host/security/advisories/new
+    about: Report cryptographic, key-management, replay-protection, or FFI memory-safety vulnerabilities privately (see SECURITY.md).
+  - name: Troubleshooting Guide
+    url: https://github.com/gregoreesmaa/zigbee-host/blob/main/docs/TROUBLESHOOTING.md
+    about: Check common ZHA / Z2M, Spinel, NVS, and commissioning diagnostics before opening a bug report.
+  - name: ZBT-2 Firmware, Flashing & RF / MultiPAN Issues
+    url: https://github.com/gregoreesmaa/open-multipan/issues
+    about: Report MG24 RCP, ESP32-S3 flashing, USB-CDC, or RF/Thread+Zigbee coexistence issues in open-multipan.

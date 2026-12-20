@@ -1,6 +1,7 @@
 # zigbee-host
 
 [![CI](https://github.com/gregoreesmaa/zigbee-host/actions/workflows/ci.yml/badge.svg)](https://github.com/gregoreesmaa/zigbee-host/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/gregoreesmaa/zigbee-host)](https://github.com/gregoreesmaa/zigbee-host/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 [![no_std](https://img.shields.io/badge/no__std-compatible-brightgreen.svg)](#workspace-crates)
@@ -8,7 +9,20 @@
 
 **One clean-room `#![no_std]` Rust Zigbee 3.0 coordinator stack — run it on a host or flash it straight to silicon.**
 
-`zigbee-host` speaks **OpenThread Multi-IID Spinel (`IID 1`)** on the radio side and exposes a clean-room **Z-Stack 3.30 ZNP** interface on the controller side, with verified **dual-client compatibility** for both **stock Zigbee2MQTT (`adapter: zstack`)** and **stock Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** over the same wire protocol.
+`zigbee-host` speaks **OpenThread Multi-IID Spinel (`IID 1`)** on the radio side and exposes a clean-room **Z-Stack 3.30 ZNP** interface on the controller side, with verified **dual-client compatibility** for both **stock Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** and **stock Zigbee2MQTT (`adapter: zstack`)** over the same wire protocol.
+
+> **Which repo do I need?**
+> - **End-user wanting prebuilt ZBT-2 MultiPAN firmware** (ready-to-flash EFR32MG24 + ESP32-S3 images) → go to [`gregoreesmaa/open-multipan`](https://github.com/gregoreesmaa/open-multipan).
+> - **Developer or tinkerer** wanting the pure-Rust `#![no_std]` Zigbee 3.0 coordinator stack, Linux/macOS/Windows host daemon (`zigbee-ncp-host`), Rust crates, or C/ESP-IDF static library (`libzigbee_ncp.a`) → you are in the right place (`gregoreesmaa/zigbee-host`).
+
+## Feature Matrix
+
+| Area | Capabilities |
+| :--- | :--- |
+| **Zigbee 3.0 Stack & Clusters** | IEEE 802.15.4-2015 MAC, Zigbee PRO (`05-3474-23`), BDB (`13-0402`), ZCL r8 (On/Off, Level, Color, Groups), Zigbee Green Power (`14-0563`, EP 242 GP Proxy Basic), Inter-PAN / Touchlink, outbound APS fragmentation TX (`apscWindowSize=1`, up to 230 B), real Spinel Energy Detection (ED) scan (`Mgmt_NWK_Update_req`), NWK key rotation, APS-encrypted `Remove-Device` |
+| **Controller Compatibility** | **Home Assistant ZHA** (`zigpy-znp`, `radio_type: znp`) and **Zigbee2MQTT** (`adapter: zstack`) as equal first-class peers over stock Z-Stack 3.30 ZNP; `open-coordinator-backup` v1 JSON restore & symmetric export; zero-re-pair Z2M ↔ ZHA migration (`reuse_settings`) |
+| **Embedded Footprint & Acceleration** | `#![no_std]` + `alloc` core, `small-crc` flash-saving tables, optional ESP32-S3 hardware AES-128-CCM\* one-shot acceleration (`esp32s3-hw-aes`), contiguous ZNP TX batching (`zigbee_ncp_set_znp_tx_batching`), zero host daemons when linked into silicon |
+| **Persistence & Security** | `CoordinatorSnapshot` v2 CRC32-verified TLV schema (v1 backward-compatible), primary source-route & direct-router persistence across reboots, 30-min RX FC coalescing for NOR flash wear leveling, fail-closed monotonic NWK/APS frame counters & TCLK seed hygiene (`zeroize`) |
 
 ---
 
@@ -97,12 +111,18 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
    - Filtering RFDs, evicting stale routers after 3 missed Link Status cycles, and capping Link Status payloads to Top-20 sorted by short address
    - Capping dead sleepy-child indirect TX queues at `MAX_INDIRECT_TX_PER_DEVICE` (16)
 
-3. **Onboard `StormShaper` & MultiPAN airtime discipline.** Built directly into `zigbee-host` so both Z2M and ZHA benefit with zero host plugins:
-   - **Two-Gear 9 s BTT sliding-window governor** — caps coordinator multi-hop broadcasts at `<= 7` per 9 s Broadcast Transaction Table window (leaving `>= 2` of 9 minimum router BTT slots free for mesh RREQs): 50 ms spacing for 1-hop `Link Status`, 250 ms for priority `Off`/`On`, 550 ms Gear 1 / 1.2 s Gear 2 for interactive `Level`/`Color` drags (with 400 ms finger-lift settle borrow on Slot 7), and `< 5` active BTT / 550 ms spacing for general broadcasts — eliminating multi-second group dimming lag.
-   - **Absolute-only semantic Groupcast coalescing** — collapses 100 ms multi-bulb `On`/`Off` stampedes and full-group absolute `Level`/`Color` commands into single APS Groupcasts while preserving relative commands (`Step`/`Move`/`Toggle`), with optional staggered unicast verification sweeps.
-   - **State-aware deduplication** (30 s TTL) & **paced APS unicast queue** — skips redundant `On`/`Off` commands, enforces 20 ms inter-frame unicast spacing, tracks APS ACKs, and bounds retries (max 3 retries, 1,500 ms timeout).
-   - **MultiPAN-native defaults, direct SED hardening & rapid route recovery** — `MAX_END_DEVICE_CHILDREN = 0` (`end_device_capacity = false` in beacons) steers new sleepy children onto mains routers while restored direct SEDs (`EX_DEVICE_LIST`) still receive indirect TX (with `EndDeviceTimeoutReq` / `Rejoin` / `Device_annce` router & non-sleepy protection and transition-only `addr_table_dirty` persistence); cold-boot (`+2 s`) and rate-limited failover `MTORR` rebuild source routes automatically, and ZCL `disable_default_response = true` cuts routine airtime by ~40%.
-   - **Verified single-PHY MultiPAN scale (`2026-12-13` live ZBT-2 production):** On a shared-channel MultiPAN radio, **shared 250 kbps RF airtime, packet rate & broadcast chatter** — not raw node count or firmware table capacity (`zigbee-host` `MAX_DEVICES = 256`, `MAX_NEIGHBORS = 256`, `MAX_SOURCE_ROUTE_DESTS = 256`; MG24 `SourceMatchTable<256>` direct sleepy children) — is the true bottleneck (quiet sleepy sensors/bulbs barely consume airtime, whereas chatty power-metering plugs or offline-node broadcast storms matter far more). Running onboard ESP32-S3 `zigbee-ncp` + Z2M alongside OTBR on shared Ch 15 at `6 dBm`, a live **76-device aggregate fleet** (**42 Thread + 34 Zigbee**) operates cleanly at **`0.16%` CCA fail**, **`99.92%` Thread unicast MAC ACK**, **`0` Zigbee `APS_NO_ACK` (`0xB7`)**, and **`0` RCP resets** even under `~15 MAC pkt/s` Thread traffic (~75% broadcast chatter from offline-node retries + 2 chatty power plugs). On a clean channel free of Wi-Fi Ch 1/6/11 overlap, expect **~150–200 aggregate devices** (`~200` confident ceiling for typical smart-home fleets) when steady-state traffic stays well-behaved (`< 10–15 pkt/s` combined, `< 5%` CCA fail — `0.16%` CCA fail at 76 live devices leaves wide headroom); split onto dual orthogonal radios if sustained CCA failures reach `>= 5%`, broadcast storms / dense high-rate telemetry persist, or single-PHY half-duplex RX deafness / autonomous router CSMA-CA contention degrades latency.
+3. **Onboard `StormShaper` & MultiPAN airtime discipline.** Built directly into `zigbee-host` so both **Home Assistant ZHA** and **Zigbee2MQTT** benefit with zero host plugins (proven in live ZBT-2 MultiPAN production on both ZHA and Z2M).
+
+<details>
+<summary><strong>Deep dive: StormShaper BTT governor, MultiPAN defaults &amp; 76-device live RF telemetry</strong></summary>
+
+- **Two-Gear 9 s BTT sliding-window governor** — caps coordinator multi-hop broadcasts at `<= 7` per 9 s Broadcast Transaction Table window (leaving `>= 2` of 9 minimum router BTT slots free for mesh RREQs): 50 ms spacing for 1-hop `Link Status`, 250 ms for priority `Off`/`On`, 550 ms Gear 1 / 1.2 s Gear 2 for interactive `Level`/`Color` drags (with 400 ms finger-lift settle borrow on Slot 7), and `< 5` active BTT / 550 ms spacing for general broadcasts — eliminating multi-second group dimming lag.
+- **Absolute-only semantic Groupcast coalescing** — collapses 100 ms multi-bulb `On`/`Off` stampedes and full-group absolute `Level`/`Color` commands into single APS Groupcasts while preserving relative commands (`Step`/`Move`/`Toggle`), with optional staggered unicast verification sweeps.
+- **State-aware deduplication** (30 s TTL) & **paced APS unicast queue** — skips redundant `On`/`Off` commands, enforces 20 ms inter-frame unicast spacing, tracks APS ACKs, and bounds retries (max 3 retries, 1,500 ms timeout).
+- **MultiPAN-native defaults, direct SED hardening & rapid route recovery** — `MAX_END_DEVICE_CHILDREN = 0` (`end_device_capacity = false` in beacons) steers new sleepy children onto mains routers while restored direct SEDs (`EX_DEVICE_LIST`) still receive indirect TX (with `EndDeviceTimeoutReq` / `Rejoin` / `Device_annce` router & non-sleepy protection and transition-only `addr_table_dirty` persistence); cold-boot (`+2 s`) and rate-limited failover `MTORR` rebuild source routes automatically (with primary source routes & direct routers persisted in `CoordinatorSnapshot` v2), and ZCL `disable_default_response = true` cuts routine airtime by ~40%.
+- **Verified single-PHY MultiPAN scale (live ZBT-2 production — both Z2M & ZHA):** On a shared-channel MultiPAN radio, **shared 250 kbps RF airtime, packet rate & broadcast chatter** — not raw node count or firmware table capacity (`zigbee-host` `MAX_DEVICES = 256`, `MAX_NEIGHBORS = 256`, `MAX_SOURCE_ROUTE_DESTS = 256`; MG24 `SourceMatchTable<256>` direct sleepy children) — is the true bottleneck. Running onboard ESP32-S3 `zigbee-ncp` alongside OTBR on shared Ch 15 at `6 dBm` (verified live under both Zigbee2MQTT and zero-re-pair migrated Home Assistant ZHA), a **76-device aggregate fleet** (**42 Thread + 34–35 Zigbee**) operates cleanly at **`0.16%` CCA fail**, **`99.92%` Thread unicast MAC ACK**, **`0` Zigbee `APS_NO_ACK` (`0xB7`)**, and **`0` RCP resets** even under `~15 MAC pkt/s` Thread traffic (~75% broadcast chatter from offline-node retries + 2 chatty power plugs). On a clean channel free of Wi-Fi Ch 1/6/11 overlap, expect **~150–200 aggregate devices** (`~200` confident ceiling for typical smart-home fleets) when steady-state traffic stays well-behaved (`< 10–15 pkt/s` combined, `< 5%` CCA fail); split onto dual orthogonal radios if sustained CCA failures reach `>= 5%` or dense high-rate telemetry degrades latency.
+
+</details>
 
 ---
 
@@ -110,7 +130,7 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 
 | Crate | `no_std` | Unsafe Policy | Role |
 | :--- | :---: | :---: | :--- |
-| [`crates/ieee802154-core`](crates/ieee802154-core) | Yes | `#![forbid(unsafe_code)]` | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16, and OpenThread Multi-IID Spinel / HDLC-Lite codec |
+| [`crates/ieee802154-core`](crates/ieee802154-core) | Yes | `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]` (unsafe FFI externs only when `esp32s3-hw-aes` is enabled) | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16, and OpenThread Multi-IID Spinel / HDLC-Lite codec |
 | [`crates/zigbee-host`](crates/zigbee-host) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | Zigbee PRO (`05-3474`), BDB (`13-0402` + Inter-PAN/Touchlink), Green Power (`14-0563`), ZCL r8, NWK/APS security, ZDO, NV persistence, and `StormShaper` |
 | [`crates/zigbee-znp`](crates/zigbee-znp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | `#![no_std]` Z-Stack 3.x.0 Monitor & Test (MT) / ZNP serial wire protocol server and `NvStore` trait (with `zeroize` for key hygiene) |
 | [`crates/zigbee-ncp`](crates/zigbee-ncp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` core (`unsafe` isolated to `ffi`) | Wires `ZnpServer` to `ZigbeeHost`, exports C FFI ([`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)), and builds `zigbee-ncp-host` (`std` feature) |
@@ -122,24 +142,50 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 
 ### As a Rust Dependency (Cargo)
 
-Pin to the `v0.1.1` release tag in your `Cargo.toml`:
+Pin to the `v0.2.4` release tag in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.1", default-features = false, features = ["ffi", "small-crc"] }
+zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4", default-features = false, features = ["ffi", "small-crc"] }
 # Or depend on the lower-level crates directly:
-zigbee-host = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.1.1", default-features = false }
+zigbee-host = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4", default-features = false }
+```
+
+#### Rust Library Quickstart
+
+Drive `ZigbeeNcp` directly from any `#![no_std]` or `std` event loop (see the runnable example in [`crates/zigbee-ncp/examples/minimal_ncp.rs`](crates/zigbee-ncp/examples/minimal_ncp.rs)):
+
+```rust
+use zigbee_ncp::ZigbeeNcp;
+use zigbee_znp::InMemoryNvStore;
+
+let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4b00_0000_0001, None);
+
+// Feed incoming ZNP serial bytes (e.g., SYS_PING) and advance timers (microseconds):
+ncp.feed_znp_bytes(&[0xFE, 0x00, 0x21, 0x01, 0x20], 0);
+ncp.tick(1_000_000);
+
+// Drain outbound ZNP MT responses and Spinel IID 1 radio frames:
+let znp_responses = ncp.drain_znp_tx();
+let spinel_frames = ncp.drain_spinel_tx();
 ```
 
 ### As a Prebuilt C / ESP-IDF Static Library (ESP32-S3)
 
-Download the prebuilt `zigbee-ncp-esp32s3-v0.1.1.tar.gz` archive (and verify with `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.1.1). The archive contains:
+Download the prebuilt `zigbee-ncp-esp32s3-v0.2.4.tar.gz` archive (and verify with `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.2.4). The archive contains:
 
-- `libzigbee_ncp.a` — `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, fail-closed NV)
+- `libzigbee_ncp.a` — `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, `esp32s3-hw-aes`, fail-closed NV)
 - `include/zigbee_ncp_ffi.h` — C ABI header
 - `VERSION` — release tag and exact git commit SHA
 
 Link `libzigbee_ncp.a` into your ESP-IDF component (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a` in `open-multipan`) and `#include "zigbee_ncp_ffi.h"`.
+
+> **Required external C symbols for `esp32s3-hw-aes`:** The prebuilt ESP32-S3 `libzigbee_ncp.a` enables `ieee802154-core/esp32s3-hw-aes` for hardware AES-128-CCM\* one-shot acceleration, so your firmware must provide three C linker symbols (exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)):
+> - `esp32s3_hw_aes128_ecb_encrypt`
+> - `esp32s3_hw_aes128_ecb_encrypt_blocks`
+> - `esp32s3_hw_aes128_ccm_star_crypt`
+>
+> **Building a pure-Rust software-AES `libzigbee_ncp.a` (non-ESP32-S3 targets):** Omit `esp32s3-hw-aes` (for example, remove `"esp32s3-hw-aes"` from `ieee802154-core` features in `firmware/esp32s3-zigbee-ncp-shim/Cargo.toml` or depend on `zigbee-ncp` with `default-features = false, features = ["ffi", "small-crc"]`). No external AES symbols are required and `ieee802154-core` compiles under `#![forbid(unsafe_code)]`.
 
 ---
 
@@ -333,6 +379,9 @@ ZigbeeNcpHandle *ncp = zigbee_ncp_create(
 /* Optional: enable OpenThread StreamRaw TX metadata framing on outbound Spinel frames: */
 zigbee_ncp_set_ot_stream_raw_meta(ncp, true);
 
+/* Optional: coalesce multiple ZNP MT replies from one call into a single znp_tx_cb slice: */
+zigbee_ncp_set_znp_tx_batching(ncp, true);
+
 /* Feed incoming bytes/frames and advance periodic timers (microseconds): */
 zigbee_ncp_feed_znp_bytes(ncp, rx_buf, rx_len, now_us);
 zigbee_ncp_feed_spinel_frame(ncp, spinel_frame, frame_len, now_us);
@@ -351,16 +400,16 @@ zigbee_ncp_destroy(ncp);
 
 ## Testing & Verification
 
-The workspace ships with **2,474 tests** under `cargo test --workspace` (**2,480 tests** under `cargo test --workspace --all-features`, `0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) plus a **7-test zero-hardware dual-client Python E2E suite** (`tests/zigpy_znp_compat/`, `T1–T7`, run in CI via the `zigpy-znp-e2e` job) driving real `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire flows against `zigbee-ncp-host` and `MockSpinelRcpServer`:
+The workspace ships with **2,641 Rust tests** (`0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) plus a **26-test zero-hardware dual-client Python E2E suite** (`tests/zigpy_znp_compat/`, `T1–T26`, run in CI via the `zigpy-znp-e2e` job) driving real `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire flows against `zigbee-ncp-host` and `MockSpinelRcpServer`:
 
 ```bash
-# Run all 2,480 workspace tests (all features, including zigbee-ncp-host std daemon tests)
+# Run all 2,641 workspace tests (including zigbee-ncp-host std daemon tests)
 cargo test --workspace --all-features
 
-# Run all 2,474 default-feature workspace tests
+# Run default-feature workspace tests
 cargo test --workspace
 
-# Run the T1–T7 dual-client ZHA (zigpy-znp) + Z2M E2E suite (no hardware required)
+# Run the T1–T26 dual-client ZHA (zigpy-znp) + Z2M E2E suite (no hardware required)
 cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
 pip install -r tests/zigpy_znp_compat/requirements.txt
 pytest -v tests/zigpy_znp_compat/
@@ -373,20 +422,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-| Crate / Suite | Default Tests | `--all-features` Tests | Focus |
-| :--- | :---: | :---: | :--- |
-| `ieee802154-core` | 74 | 74 | 802.15.4 MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite clean-room spec vectors |
-| `zigbee-host` | 1,674 | 1,674 | NWK routing/MTORR/Link Status, APS/ZCL, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, NV persistence, Two-Gear BTT `StormShaper`, clause-by-clause spec & resilience suites |
-| `zigbee-ncp` | 495 | 501 | ZNP ↔ Spinel E2E, `zigpy-znp` ZHA + Z2M dual-client wire compatibility (`zigpy_znp_compat`), backup restore/export, GP/Inter-PAN channel metadata, SED & MTORR hardening, storm/scale, multi-round regression suite (+6 `zigbee-ncp-host` `std` daemon tests) |
-| `zigbee-znp` | 231 | 231 | MT framing/FCS, Z-Stack 3.30 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance |
-| **Rust Total** | **2,474** | **2,480** | **0 warnings, 0 failures** |
-| `tests/zigpy_znp_compat` (`T1–T7`) | — | **7 E2E** | Zero-hardware `zigpy-znp` (ZHA) & Z2M dual-client E2E: probe/boot, `auto_form` + restart, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer (Aqara/IKEA/Hue) interview, permit-join/ZDO, and Z2M wire regressions (`zigpy-znp-e2e` CI job) |
+| Suite | Coverage |
+| :--- | :--- |
+| **Rust Workspace (`2,641` tests)** | `ieee802154-core` (MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite), `zigbee-host` (NWK routing/MTORR/Link Status, APS/ZCL, outbound APS frag TX, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, `CoordinatorSnapshot` v2 persistence, Two-Gear BTT `StormShaper`, clause-by-clause spec & adversarial regression suites), `zigbee-znp` (MT framing/FCS, Z-Stack 3.30 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance), and `zigbee-ncp` (ZNP ↔ Spinel E2E, `zigpy-znp` ZHA + Z2M dual-client wire compatibility, backup restore/export, Spinel ED scan, `zigbee-ncp-host` `std` daemon tests) |
+| **`tests/zigpy_znp_compat` (`26` E2E tests, `T1–T26`)** | Zero-hardware `zigpy-znp` (ZHA) & `zigbee-herdsman` (Z2M) dual-client E2E: probe/boot, `auto_form` + restart, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer (Aqara/IKEA/Hue) interview, permit-join/ZDO, and behavioral/wire regressions (`zigpy-znp-e2e` CI job) |
 
 ---
 
 ## Documentation & Related Projects
 
 - [Architecture Guide](ARCHITECTURE.md) — deep dive into layering, MultiPAN Spinel `IID 1`, security, and persistence
+- [Troubleshooting Guide](docs/TROUBLESHOOTING.md) — common ZHA/Z2M, Spinel, flashing, and RF diagnostics
 - [Specification Reference Index](specs/INDEX.md) — public CSA/IEEE/TI/OpenThread document IDs and sections mapped to workspace modules
 - [Changelog](CHANGELOG.md) — release history
 - [Contributing Guide](CONTRIBUTING.md) — development workflow, spec-first conventions, and `// EDGE-CASE:` policy

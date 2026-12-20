@@ -186,6 +186,52 @@ void zigbee_ncp_set_ot_stream_raw_meta(ZigbeeNcpHandle *handle, bool enabled);
  */
 void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
 
+/**
+ * External C Linker Contract for `ieee802154-core/esp32s3-hw-aes`
+ *
+ * When linking a `libzigbee_ncp.a` static library built with the
+ * `ieee802154-core/esp32s3-hw-aes` Cargo feature enabled (such as
+ * `firmware/esp32s3-zigbee-ncp-shim`), the host firmware MUST provide the
+ * following three ESP32-S3 hardware AES-128 C symbols:
+ *
+ *   void esp32s3_hw_aes128_ecb_encrypt(
+ *       const uint8_t key[16],
+ *       const uint8_t input[16],
+ *       uint8_t output[16]);
+ *
+ *   void esp32s3_hw_aes128_ecb_encrypt_blocks(
+ *       const uint8_t key[16],
+ *       const uint8_t *in_blocks,
+ *       uint8_t *out_blocks,
+ *       size_t num_blocks);
+ *
+ *   void esp32s3_hw_aes128_ccm_star_crypt(
+ *       const uint8_t key[16],
+ *       const uint8_t nonce[13],
+ *       const uint8_t *aad,
+ *       size_t aad_len,
+ *       uint8_t *buf,
+ *       size_t buf_len,
+ *       uint8_t mic_len,
+ *       bool encrypt,
+ *       uint8_t *mic_out);
+ *
+ * Contract for `esp32s3_hw_aes128_ccm_star_crypt`:
+ * - Implements RFC 3610 / IEEE 802.15.4 AES-128-CCM* (`L = 2`, `mic_len` in
+ *   `{0, 4, 8, 16}`) under a single hardware AES peripheral lock acquisition
+ *   and key load.
+ * - Must NOT dereference `aad` when `aad_len == 0`, `buf` when `buf_len == 0`,
+ *   or `mic_out` when `mic_len == 0` (`mic_out` is `NULL` when `mic_len == 0`).
+ * - When `encrypt == true`, authenticates `aad` + plaintext `buf`, encrypts
+ *   `buf` in place, and writes `mic_len` bytes to `mic_out`.
+ * - When `encrypt == false`, decrypts `buf` in place, authenticates `aad` +
+ *   recovered plaintext `buf`, and writes `mic_len` bytes to `mic_out` (Rust
+ *   performs constant-time MIC verification and zeroes `buf` on failure).
+ *
+ * Note: Builds without `ieee802154-core/esp32s3-hw-aes` use pure-Rust software
+ * AES-128 and do NOT require any of these external symbols.
+ */
+
 #ifdef __cplusplus
 }
 #endif

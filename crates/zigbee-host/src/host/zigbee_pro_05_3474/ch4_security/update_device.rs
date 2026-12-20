@@ -388,7 +388,7 @@ impl ZigbeeHost {
                 // Zigbee PRO `05-3474-23` §4.7.3 Table 4-42 (pp. 511–512) & §4.7.3.2 (p. 516):
                 // Allow TC Rejoin for devices with a unique/install-code key, or for already-joined
                 // HA 1.2 / non-TCLK devices in `self.devices` when `allow_rejoins_with_well_known_key`
-                // is enabled (default `true`, matching EmberZNet/Z-Stack/`zigbee-on-host`).
+                // is enabled (default `true`, matching EmberZNet/Z-Stack and Nerivec's `zigbee-on-host` reference stack).
                 let has_unique_key = self.device_custom_link_key_ref(upd.device_ieee).is_some();
                 let is_known_well_known = self.config.allow_rejoins_with_well_known_key
                     && !self.join_uses_install_code_key

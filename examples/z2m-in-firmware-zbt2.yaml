@@ -11,7 +11,7 @@
 #   ls -l /dev/serial/by-id/*ZBT-2*
 
 serial:
-  # Replace <SERIAL> with your ZBT-2's USB serial number (e.g. DCB4D90CC4DC).
+  # Replace <SERIAL> with your ZBT-2's USB serial number (e.g. 0123456789AB).
   port: /dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02
   adapter: zstack
   baudrate: 460800

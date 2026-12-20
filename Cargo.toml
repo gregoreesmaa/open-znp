@@ -11,10 +11,11 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.4"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
+homepage = "https://github.com/gregoreesmaa/zigbee-host"
 repository = "https://github.com/gregoreesmaa/zigbee-host"
 authors = ["Gregor Eesmaa"]
 keywords = ["zigbee", "zigbee3", "znp", "no-std", "embedded"]

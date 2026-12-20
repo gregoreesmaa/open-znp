@@ -2,10 +2,12 @@
 
 [package]
 name = "esp32s3-zigbee-ncp-shim"
-version = "0.1.1"
+version = "0.2.4"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/gregoreesmaa/zigbee-host"
+authors = ["zigbee-host contributors"]
 publish = false
 description = "no_std ESP32-S3 ESP-IDF staticlib shim for the onboard Rust zigbee-ncp"
 

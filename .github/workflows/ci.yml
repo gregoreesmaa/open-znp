@@ -121,6 +121,6 @@ jobs:
         run: pip install -r tests/zigpy_znp_compat/requirements.txt
       - name: Build zigbee-ncp-host binary
         run: cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
-      - name: Run T1-T7 dual-client E2E suite
+      - name: Run T1-T26 dual-client ZHA/Z2M E2E suite
         working-directory: tests/zigpy_znp_compat
         run: pytest -v --tb=short
