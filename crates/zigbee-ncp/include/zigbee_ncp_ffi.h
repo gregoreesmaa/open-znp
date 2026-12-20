@@ -233,7 +233,7 @@ void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
  * `extern` prototypes for compile-time signature verification.
  *
  * Reference ESP-IDF C implementation:
- * https://github.com/gregoreesmaa/open-multipan/tree/main/firmware/zbt2-stock-multipan/esp32s3/main
+ * https://github.com/gregoreesmaa/open-multipan/blob/main/firmware/zbt2-stock-multipan/esp32s3/main/zigbee_ncp_task.c
  *
  * Contract for `esp32s3_hw_aes128_ccm_star_crypt`:
  * - Implements RFC 3610 / IEEE 802.15.4 AES-128-CCM* (`L = 2`, `mic_len` in

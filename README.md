@@ -188,7 +188,7 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(${COMPONENT_LIB} PRIVATE zigbee_ncp)
 ```
 
-> **Required external C symbols for `esp32s3-hw-aes`:** In addition to standard libc `malloc`, `memalign`, `free`, `realloc`, and `abort`, the prebuilt ESP32-S3 `libzigbee_ncp.a` enables `ieee802154-core/esp32s3-hw-aes` for hardware AES-128-CCM\* one-shot acceleration, so your firmware must provide three C linker symbols (exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h); see the reference ESP-IDF implementation in [`open-multipan/firmware/zbt2-stock-multipan/esp32s3/main`](https://github.com/gregoreesmaa/open-multipan/tree/main/firmware/zbt2-stock-multipan/esp32s3/main)):
+> **Required external C symbols for `esp32s3-hw-aes`:** In addition to standard libc `malloc`, `memalign`, `free`, `realloc`, and `abort`, the prebuilt ESP32-S3 `libzigbee_ncp.a` enables `ieee802154-core/esp32s3-hw-aes` for hardware AES-128-CCM\* one-shot acceleration, so your firmware must provide three C linker symbols (exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h); see the reference ESP-IDF implementation in [`open-multipan/firmware/zbt2-stock-multipan/esp32s3/main/zigbee_ncp_task.c`](https://github.com/gregoreesmaa/open-multipan/blob/main/firmware/zbt2-stock-multipan/esp32s3/main/zigbee_ncp_task.c)):
 > - `esp32s3_hw_aes128_ecb_encrypt`
 > - `esp32s3_hw_aes128_ecb_encrypt_blocks`
 > - `esp32s3_hw_aes128_ccm_star_crypt`
