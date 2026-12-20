@@ -351,7 +351,7 @@ impl ZigbeeHost {
 
     /// Upsert a caller-provided source route for `dst_short` into the source route cache.
     pub fn seed_source_route(&mut self, dst_short: u16, relays: &[u16], now_us: u64) {
-        if dst_short != COORDINATOR_SHORT_ADDR && dst_short < 0xFFF8 {
+        if crate::persist::is_valid_source_route(dst_short, relays) {
             self.source_routes.insert_slice(dst_short, relays, now_us);
         }
     }
@@ -451,15 +451,22 @@ impl ZigbeeHost {
     fn demote_routes_with_asymmetric_first_hop(&mut self, first_hop: u16, now_us: u64) {
         let mut affected_dsts = Vec::new();
         for entry in self.source_routes.iter_primary() {
-            if entry.relays.as_slice().last() == Some(&first_hop) {
-                affected_dsts.push(entry.dst_addr);
+            if entry
+                .relays
+                .as_slice()
+                .last()
+                .copied()
+                .unwrap_or(entry.dst_addr)
+                == first_hop
+            {
+                affected_dsts.push((entry.dst_addr, !entry.relays.is_empty()));
             }
         }
         if affected_dsts.is_empty() {
             return;
         }
         let mut need_mtorr = false;
-        for dst_addr in affected_dsts {
+        for (dst_addr, was_multi_hop) in affected_dsts {
             self.prune_asymmetric_backups_for(dst_addr);
             let is_sym_neighbor = self
                 .neighbors
@@ -470,7 +477,7 @@ impl ZigbeeHost {
             } else {
                 self.source_routes.failover_non_empty(dst_addr)
             };
-            if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
+            if was_multi_hop && !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
                 need_mtorr = true;
             }
         }
@@ -485,8 +492,8 @@ impl ZigbeeHost {
         self.prune_asymmetric_backups_for(dst_addr);
         let primary_first_hop_asymmetric = self
             .source_routes
-            .get_relays(dst_addr)
-            .and_then(|r| r.last().copied())
+            .get(dst_addr)
+            .map(|e| e.relays.as_slice().last().copied().unwrap_or(dst_addr))
             .is_some_and(|first_hop| {
                 self.neighbors
                     .get(first_hop)

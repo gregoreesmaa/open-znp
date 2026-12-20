@@ -231,6 +231,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         NV_ITEM_HOST_SNAPSHOT,
                         NV_SUB_HOST_SNAPSHOT,
                     );
+                    self.snapshot_had_routes = false;
                 }
             }
 
@@ -1806,6 +1807,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     );
                     self.snapshot_dirty = false;
                     self.rx_fc_snapshot_dirty = false;
+                    self.snapshot_had_routes = false;
                     self.gp_replay = None;
                     self.gp_keys.clear();
                     self.gp_commissioning_until_us = None;
@@ -1825,7 +1827,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         if host.take_rx_fc_dirty() {
                             self.rx_fc_snapshot_dirty = true;
                         }
-                        if host.has_persistable_routes() {
+                        if host.has_persistable_routes() || self.snapshot_had_routes {
                             self.snapshot_dirty = true;
                         }
                     }

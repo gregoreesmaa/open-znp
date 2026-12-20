@@ -382,6 +382,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     tx_power_dbm: Option<i8>,
     pub(crate) snapshot_dirty: bool,
     pub(crate) rx_fc_snapshot_dirty: bool,
+    pub(crate) snapshot_had_routes: bool,
     last_snapshot_save_us: u64,
     last_saved_snapshot_hash: Option<NonZeroU64>,
     snapshot_fail_until_us: Option<NonZeroU64>,
@@ -514,6 +515,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             tx_power_dbm: None,
             snapshot_dirty: false,
             rx_fc_snapshot_dirty: false,
+            snapshot_had_routes: false,
             last_snapshot_save_us: 0,
             last_saved_snapshot_hash: None,
             snapshot_fail_until_us: None,
@@ -559,6 +561,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
             if host.take_rx_fc_dirty() {
                 self.rx_fc_snapshot_dirty = true;
+            }
+            if host.has_persistable_routes() || self.snapshot_had_routes {
+                self.snapshot_dirty = true;
             }
             if self.snapshot_dirty || self.rx_fc_snapshot_dirty {
                 self.save_snapshot_now(now_us);

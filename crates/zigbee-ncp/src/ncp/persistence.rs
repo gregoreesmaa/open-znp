@@ -113,10 +113,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let snap_has_routes = !snap.source_routes.is_empty();
             let mut encoded = encode_snapshot(&snap);
             let snap_hash = fxhash64(&encoded);
             if self.last_saved_snapshot_hash == Some(snap_hash) {
                 encoded.zeroize();
+                self.snapshot_had_routes = snap_has_routes;
                 self.snapshot_dirty = false;
                 self.rx_fc_snapshot_dirty = false;
                 self.last_snapshot_save_us = now_us;
@@ -130,6 +132,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             );
             encoded.zeroize();
             if persisted {
+                self.snapshot_had_routes = snap_has_routes;
                 self.last_saved_snapshot_hash = Some(snap_hash);
                 self.snapshot_fail_until_us = None;
                 self.snapshot_dirty = false;

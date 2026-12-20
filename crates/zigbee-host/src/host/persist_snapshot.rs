@@ -7,14 +7,16 @@ use ieee802154_core::aes_ccm::Aes128;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
+use super::zigbee_pro_05_3474::ch3_nwk::routing::SOURCE_ROUTE_MAX_AGE_US;
 use super::{
     ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_APS_FC, DEV_FLAG_HAS_NWK_FC,
     DEV_FLAG_SENT_EXT_NONCE, MAX_DEVICES, SNAPSHOT_FC_SAFETY_JUMP,
 };
 use crate::aps_zcl::ZIGBEE_ALLIANCE_09_KEY;
-use crate::nwk::{DeviceType, NeighborEntry, MAX_SOURCE_ROUTE_HOPS};
+use crate::nwk::{DeviceType, NeighborEntry};
 use crate::persist::{
-    CoordinatorSnapshot, DeviceSnapshotEntry, SourceRouteSnapshotEntry, MAX_SNAPSHOT_SOURCE_ROUTES,
+    is_valid_source_route, CoordinatorSnapshot, DeviceSnapshotEntry, SourceRouteSnapshotEntry,
+    MAX_SNAPSHOT_SOURCE_ROUTES,
 };
 
 impl ZigbeeHost {
@@ -390,10 +392,12 @@ impl ZigbeeHost {
             if source_routes.len() >= MAX_SNAPSHOT_SOURCE_ROUTES {
                 break;
             }
-            if entry.dst_addr == COORDINATOR_SHORT_ADDR
-                || entry.dst_addr >= 0xFFF8
-                || entry.relays.len() > MAX_SOURCE_ROUTE_HOPS
+            if !self.restored_routes_need_rebase
+                && self.last_tick_us.saturating_sub(entry.updated_us) > SOURCE_ROUTE_MAX_AGE_US
             {
+                continue;
+            }
+            if !is_valid_source_route(entry.dst_addr, entry.relays.as_slice()) {
                 continue;
             }
             let is_direct_ed = self
@@ -417,9 +421,8 @@ impl ZigbeeHost {
             }
             if nb.device_type != DeviceType::Router
                 || nb.outgoing_cost == 0
-                || nb.short_addr == COORDINATOR_SHORT_ADDR
-                || nb.short_addr >= 0xFFF8
-                || self.source_routes.get(nb.short_addr).is_some()
+                || !is_valid_source_route(nb.short_addr, &[])
+                || source_routes.iter().any(|sr| sr.dst_addr == nb.short_addr)
             {
                 continue;
             }
@@ -573,10 +576,7 @@ impl ZigbeeHost {
             }
         }
         for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
-            if sr.dst_addr == COORDINATOR_SHORT_ADDR
-                || sr.dst_addr >= 0xFFF8
-                || sr.relays.len() > MAX_SOURCE_ROUTE_HOPS
-            {
+            if !is_valid_source_route(sr.dst_addr, &sr.relays) {
                 continue;
             }
             let is_direct_ed = self
@@ -586,22 +586,9 @@ impl ZigbeeHost {
             if is_direct_ed {
                 continue;
             }
-            let mut valid = true;
-            for (i, &hop) in sr.relays.iter().enumerate() {
-                if hop == COORDINATOR_SHORT_ADDR
-                    || hop >= 0xFFF8
-                    || hop == sr.dst_addr
-                    || sr.relays[..i].contains(&hop)
-                {
-                    valid = false;
-                    break;
-                }
-            }
-            if valid {
-                self.source_routes
-                    .insert_slice(sr.dst_addr, &sr.relays, self.last_tick_us);
-                self.restored_routes_need_rebase = true;
-            }
+            self.source_routes
+                .insert_slice(sr.dst_addr, &sr.relays, self.last_tick_us);
+            self.restored_routes_need_rebase = true;
         }
     }
 }
@@ -789,5 +776,111 @@ mod tests {
             restored.source_routes().get(0x3333).is_none(),
             "asymmetric router must not be persisted as a 0-hop route"
         );
+    }
+
+    #[test]
+    fn tick_rebases_restored_routes_without_sync_clock_and_preserves_new_route_timestamps() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let mut host = ZigbeeHost::new(cfg.clone());
+        host.seed_source_route(0x3CF5, &[0x1680], 10_000);
+        let snap = host.export_snapshot();
+
+        // Restore into a fresh host and drive it directly via `tick(now_us)` without `sync_clock`.
+        let mut restored = ZigbeeHost::new(cfg);
+        restored.set_periodic_link_status(true);
+        restored.restore_snapshot(&snap);
+        let long_uptime_us = 3_600_000_000u64; // 60 min > SOURCE_ROUTE_MAX_AGE_US
+        let _ = restored.tick(long_uptime_us);
+
+        let entry = restored
+            .source_routes()
+            .get(0x3CF5)
+            .expect("restored route must be rebased by tick() before tick_link_status()");
+        assert_eq!(entry.relays.as_slice(), &[0x1680]);
+        assert_eq!(entry.updated_us, long_uptime_us);
+        assert!(
+            !restored.restored_routes_need_rebase,
+            "tick() must clear restored_routes_need_rebase"
+        );
+
+        // A newly learned route must NOT have its timestamp overwritten by later sync_clock/tick.
+        let t_new = long_uptime_us + 10_000_000;
+        restored.seed_source_route(0x4001, &[0x1680], t_new);
+        restored.sync_clock(t_new + 50_000_000);
+        let _ = restored.tick(t_new + 60_000_000);
+        assert_eq!(
+            restored.source_routes().get(0x4001).unwrap().updated_us,
+            t_new,
+            "newly learned route timestamp must not be overwritten after initial rebase"
+        );
+    }
+
+    #[test]
+    fn export_snapshot_skips_expired_source_routes() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let mut host = ZigbeeHost::new(cfg);
+        host.seed_source_route(0x3CF5, &[0x1680], 10_000);
+        host.seed_source_route(0x4001, &[0x1680], 10_000 + SOURCE_ROUTE_MAX_AGE_US);
+        // Advance clock past 0x3CF5's TTL without running tick_link_status.
+        host.sync_clock(10_000 + SOURCE_ROUTE_MAX_AGE_US + 1);
+
+        let snap = host.export_snapshot();
+        assert_eq!(snap.source_routes.len(), 1);
+        assert_eq!(snap.source_routes[0].dst_addr, 0x4001);
+        assert_eq!(snap.source_routes[0].relays.as_slice(), &[0x1680]);
+    }
+
+    #[test]
+    fn seed_source_route_rejects_invalid_routes() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let mut host = ZigbeeHost::new(cfg);
+        // Invalid dst_addr
+        host.seed_source_route(0x0000, &[], 1_000);
+        host.seed_source_route(0xFFF8, &[], 1_000);
+        // Invalid hops: coordinator, broadcast, self-loop, duplicate, > MAX_SOURCE_ROUTE_HOPS
+        host.seed_source_route(0x1111, &[0x0000], 1_000);
+        host.seed_source_route(0x1112, &[0xFFF8], 1_000);
+        host.seed_source_route(0x1113, &[0x1113], 1_000);
+        host.seed_source_route(0x1114, &[0x2001, 0x2001], 1_000);
+        let too_long: Vec<u16> = (0x3001..=0x300D).collect();
+        host.seed_source_route(0x1115, &too_long, 1_000);
+        assert!(host.source_routes().is_empty());
+
+        // Valid route still accepted.
+        host.seed_source_route(0x3CF5, &[0x1680], 1_000);
+        assert_eq!(host.source_routes().get_relays(0x3CF5), Some(&[0x1680][..]));
+    }
+
+    #[test]
+    fn export_snapshot_exports_live_1hop_router_when_cached_route_expired() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let mut host = ZigbeeHost::new(cfg);
+        let router = 0x1059u16;
+        let router_ieee = 0x60B6_47FF_FE26_6E91u64;
+        host.import_backup_device(router, router_ieee, None);
+        // Seed a multi-hop cached route that will expire, while keeping router as a live
+        // symmetric 1-hop neighbor.
+        host.seed_source_route(router, &[0x1680], 10_000);
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: router,
+            ext_addr: Some(router_ieee),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost: 2,
+            age: 0,
+            lqi: 140,
+            last_seen_us: 10_000 + SOURCE_ROUTE_MAX_AGE_US,
+        });
+        // Advance clock past the cached route's TTL without running tick_link_status.
+        host.sync_clock(10_000 + SOURCE_ROUTE_MAX_AGE_US + 1);
+
+        let snap = host.export_snapshot();
+        assert_eq!(
+            snap.source_routes.len(),
+            1,
+            "live symmetric 1-hop router whose cached source route expired must still be exported as a 0-hop route"
+        );
+        assert_eq!(snap.source_routes[0].dst_addr, router);
+        assert!(snap.source_routes[0].relays.is_empty());
     }
 }

@@ -574,7 +574,10 @@ impl ZigbeeHost {
                                     .neighbors
                                     .get(src_addr)
                                     .is_none_or(|n| n.outgoing_cost == 0)
-                                && self.source_routes.get_relays(src_addr).is_none()
+                                && self
+                                    .source_routes
+                                    .get_relays(src_addr)
+                                    .is_none_or(|r| r.is_empty())
                             {
                                 self.source_routes
                                     .insert_slice(src_addr, &[mac_src], now_us);

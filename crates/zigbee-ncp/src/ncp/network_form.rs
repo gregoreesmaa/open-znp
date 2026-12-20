@@ -65,6 +65,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.last_saved_snapshot_hash = None;
         self.snapshot_dirty = false;
         self.rx_fc_snapshot_dirty = false;
+        self.snapshot_had_routes = false;
         let nwk_cfg_io_err = !self.server.reconcile_nwk_cfg();
         // LL5-2 / MM6-1: Refresh local pan_id / extended_pan_id / channel_mask after `reconcile_nwk_cfg()`.
         let channel_mask = if !nwk_cfg_io_err {
@@ -341,6 +342,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     .max(self.init_nwk_fc);
                 snap.outgoing_aps_fc = snap.outgoing_aps_fc.max(fc_aps).max(self.init_aps_fc);
                 host.restore_snapshot(&snap);
+                self.snapshot_had_routes = !snap.source_routes.is_empty();
                 let _ = host.take_addr_table_dirty();
                 let _ = host.take_rx_fc_dirty();
                 for dev in &snap.devices {

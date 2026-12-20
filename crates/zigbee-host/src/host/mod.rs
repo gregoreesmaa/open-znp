@@ -2725,6 +2725,7 @@ impl ZigbeeHost {
     ) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.rebase_restored_children(now_us);
+        self.rebase_restored_routes(now_us);
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
                 if slot.in_use
@@ -2814,8 +2815,8 @@ impl ZigbeeHost {
                         self.prune_asymmetric_backups_for(dst_addr);
                         let primary_first_hop_asymmetric = self
                             .source_routes
-                            .get_relays(dst_addr)
-                            .and_then(|r| r.last().copied())
+                            .get(dst_addr)
+                            .map(|e| e.relays.as_slice().last().copied().unwrap_or(dst_addr))
                             .is_some_and(|first_hop| {
                                 self.neighbors
                                     .get(first_hop)

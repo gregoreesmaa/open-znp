@@ -289,8 +289,11 @@ impl ZigbeeHost {
                     true
                 };
                 if allow_neighbor {
-                    let has_seeded_source_route =
-                        annce.is_ffd() && self.source_routes.get_relays(annce.nwk_addr).is_some();
+                    let has_seeded_source_route = annce.is_ffd()
+                        && self
+                            .source_routes
+                            .get_relays(annce.nwk_addr)
+                            .is_some_and(|r| !r.is_empty());
                     if !has_seeded_source_route {
                         self.source_routes.remove(annce.nwk_addr);
                     }

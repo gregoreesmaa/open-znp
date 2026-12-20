@@ -1266,3 +1266,170 @@ fn r4_d5_d6_d8_shaper_tclk_rebase_snapshot_v2_and_caps() {
     // Verify ZclHeader import is used cleanly (compile sanity).
     let _ = ZclHeader::cluster_cmd(1, 0);
 }
+
+/// Restored 0-hop direct router entries (`relays == []`) must be handled cleanly by all 4
+/// `source_routes` consumers:
+/// 1. `demote_routes_with_asymmetric_first_hop` (triggered by Link Status with outgoing_cost == 0)
+/// 2. `handle_mac_no_ack_for_dst` (immediate dead-route drop when outgoing_cost == 0)
+/// 3. Routed-RX fallback source-route seeding (`&[mac_src]` overrides stale empty 0-hop route)
+/// 4. `Device_annce` neighbor upsert (preserves `outgoing_cost == 1` for a direct 0-hop router)
+#[test]
+fn restored_zero_hop_direct_router_handled_by_all_source_route_consumers() {
+    let router_short = 0x1059u16;
+    let router_ieee = 0x60B6_47FF_FE26_6E91u64;
+    let relay_short = 0x2222u16;
+    let relay_ieee = 0x0015_8D00_0000_2222u64;
+
+    // Helper: create a host with a restored 0-hop direct router route (`relays == []`) via snapshot.
+    let make_restored_host = || {
+        let mut h = new_host();
+        h.import_backup_device(router_short, router_ieee, None);
+        h.import_backup_device(relay_short, relay_ieee, None);
+        let mut snap = h.export_snapshot();
+        snap.source_routes
+            .push(zigbee_host::SourceRouteSnapshotEntry {
+                dst_addr: router_short,
+                relays: Vec::new(),
+            });
+        let mut restored = new_host();
+        restored.restore_snapshot(&snap);
+        restored.sync_clock(1_000);
+        assert!(
+            restored
+                .source_routes()
+                .get(router_short)
+                .is_some_and(|e| e.relays.is_empty()),
+            "restored 0-hop entry must exist with empty relays"
+        );
+        restored
+    };
+
+    // 1. Asymmetric demotion via Link Status omitting coordinator (outgoing_cost == 0):
+    //    0-hop primary first hop is `dst_addr == router_short`, so route must be demoted/dropped.
+    {
+        let mut host = make_restored_host();
+        // Link Status command: cmd=0x08, opts=0x60 (first_frame | last_frame, count=0 -> coord omitted).
+        let ls_rx = build_nwk_rx(
+            router_short,
+            router_short,
+            NWK_BROADCAST_ROUTERS,
+            router_ieee,
+            Some(router_ieee),
+            NwkFrameType::Command,
+            1,
+            1,
+            1,
+            &[0x08, 0x60],
+        );
+        host.handle_spinel_rx(&ls_rx, 2_000).unwrap();
+        assert_eq!(host.neighbors().get(router_short).unwrap().outgoing_cost, 0);
+        assert!(
+            host.source_routes().get(router_short).is_none(),
+            "asymmetric Link Status (outgoing_cost == 0) must demote/drop 0-hop direct route"
+        );
+    }
+
+    // 2. Immediate dead-route drop on MAC_NO_ACK when outgoing_cost == 0:
+    {
+        let mut host = make_restored_host();
+        // Establish asymmetric neighbor (outgoing_cost == 0) via Link Status omitting coordinator,
+        // then restore the 0-hop route via snapshot (preserving the asymmetric neighbor entry)
+        // and deliver MAC_NO_ACK.
+        let ls_rx = build_nwk_rx(
+            router_short,
+            router_short,
+            NWK_BROADCAST_ROUTERS,
+            router_ieee,
+            Some(router_ieee),
+            NwkFrameType::Command,
+            1,
+            1,
+            1,
+            &[0x08, 0x60],
+        );
+        host.handle_spinel_rx(&ls_rx, 1_500).unwrap();
+        assert_eq!(host.neighbors().get(router_short).unwrap().outgoing_cost, 0);
+        let mut snap = host.export_snapshot();
+        snap.source_routes
+            .push(zigbee_host::SourceRouteSnapshotEntry {
+                dst_addr: router_short,
+                relays: Vec::new(),
+            });
+        host.restore_snapshot(&snap);
+        assert!(
+            host.source_routes()
+                .get(router_short)
+                .is_some_and(|e| e.relays.is_empty()),
+            "restored 0-hop entry must exist with empty relays"
+        );
+        host.handle_mac_no_ack_for_dst(router_short, 2_000);
+        assert!(
+            host.source_routes().get(router_short).is_none(),
+            "MAC_NO_ACK for 0-hop route with outgoing_cost == 0 must drop dead sole route immediately"
+        );
+    }
+
+    // 3. Routed-RX fallback seeding `&[mac_src]` overrides stale empty 0-hop route:
+    {
+        let mut host = make_restored_host();
+        let zcl = build_zcl_on_off(1, OnOffCmd::On);
+        let mut aps = ApsHeader::unicast_ha(1, 1, CLUSTER_ON_OFF, 1, false).encode();
+        aps.extend_from_slice(&zcl);
+        let routed_rx = build_nwk_rx(
+            relay_short,
+            router_short,
+            COORDINATOR_SHORT_ADDR,
+            relay_ieee,
+            Some(router_ieee),
+            NwkFrameType::Data,
+            30,
+            1,
+            1,
+            &aps,
+        );
+        host.handle_spinel_rx(&routed_rx, 3_000).unwrap();
+        assert_eq!(
+            host.source_routes().get_relays(router_short),
+            Some(&[relay_short][..]),
+            "routed RX from router with stale 0-hop route must seed &[mac_src]"
+        );
+    }
+
+    // 4. Direct-hop FFD Device_annce preserves outgoing_cost == 1 for a direct 0-hop router:
+    {
+        let mut host = make_restored_host();
+        let mut annce_aps =
+            ApsHeader::zdo(ApsDeliveryMode::Broadcast, ZDO_DEVICE_ANNCE, 1, false).encode();
+        annce_aps.extend_from_slice(
+            &DeviceAnnce {
+                tsn: 1,
+                nwk_addr: router_short,
+                ieee_addr: router_ieee,
+                capability: 0b0000_1110, // FFD + rx_on_when_idle
+            }
+            .encode(),
+        );
+        let annce_rx = build_nwk_rx(
+            router_short,
+            router_short,
+            NWK_BROADCAST_RX_ON_IDLE,
+            router_ieee,
+            Some(router_ieee),
+            NwkFrameType::Data,
+            30,
+            1,
+            1,
+            &annce_aps,
+        );
+        host.handle_spinel_rx(&annce_rx, 4_000).unwrap();
+        assert_eq!(
+            host.neighbors().get(router_short).unwrap().outgoing_cost,
+            1,
+            "direct-hop FFD Device_annce for 0-hop router must preserve outgoing_cost == 1"
+        );
+        assert!(
+            host.source_routes().get(router_short).is_none(),
+            "redundant 0-hop source route should be cleared once direct symmetric neighbor is upserted"
+        );
+    }
+}

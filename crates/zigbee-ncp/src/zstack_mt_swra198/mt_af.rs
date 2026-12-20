@@ -1166,6 +1166,149 @@ mod tests {
     }
 
     #[test]
+    fn soft_reset_does_not_resurrect_cleared_or_expired_source_routes() {
+        let mut ncp = new_formed_ncp();
+        {
+            let h = ncp.host_mut().unwrap();
+            h.seed_source_route(0x3CF5, &[0x1680], 10_000);
+        }
+
+        let reset_req = MtFrame::new(
+            MtCmdType::Areq,
+            MtSubsys::Sys,
+            zigbee_znp::sys_cmd::RESET_REQ,
+            vec![0x01],
+        );
+        let startup = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::Zdo,
+            zigbee_znp::zdo_cmd::STARTUP_FROM_APP,
+            vec![0x00, 0x00],
+        );
+        let af_reg = zigbee_znp::AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![],
+            out_clusters: vec![],
+        };
+
+        // SoftReset #1 + startup: persists 0x3CF5 route into NVS, then restores it.
+        ncp.feed_znp_bytes(&reset_req.encode(), 50_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        ncp.feed_znp_bytes(&startup.encode(), 100_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        assert_eq!(
+            ncp.host().unwrap().source_routes().get_relays(0x3CF5),
+            Some(&[0x1680][..]),
+            "route must be restored after SoftReset #1"
+        );
+
+        // Expire/invalidate the route without touching addr_table_dirty or rx_fc_dirty.
+        let expired_ts = 100_000 + 2_000_000_000; // > 30 min SOURCE_ROUTE_MAX_AGE_US
+        let _ = ncp.host_mut().unwrap().tick_link_status(expired_ts);
+        assert!(
+            ncp.host().unwrap().source_routes().get(0x3CF5).is_none(),
+            "route must be cleared after expiry"
+        );
+        assert!(
+            !ncp.host().unwrap().has_persistable_routes(),
+            "host has no remaining persistable routes"
+        );
+
+        // SoftReset #2 + startup: must overwrite NVS snapshot with empty routes so 0x3CF5 is NOT resurrected.
+        ncp.feed_znp_bytes(&reset_req.encode(), expired_ts + 10_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        ncp.feed_znp_bytes(&startup.encode(), expired_ts + 20_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        ncp.feed_znp_bytes(&af_reg.to_frame().encode(), expired_ts + 30_000);
+        let _ = ncp.drain_znp_tx();
+
+        assert!(
+            ncp.host().unwrap().source_routes().get(0x3CF5).is_none(),
+            "SoftReset #2 must NOT resurrect cleared/expired route from NVS"
+        );
+        let req = AfDataRequest {
+            dst_addr: 0x3CF5,
+            dst_endpoint: 11,
+            src_endpoint: 1,
+            cluster_id: CLUSTER_ON_OFF,
+            trans_id: 0x43,
+            options: 0x20, // SUPPRESS_ROUTE_DISC_NETWORK
+            radius: 30,
+            data: vec![0x01, 0x43, 0x01],
+        };
+        ncp.feed_znp_bytes(&req.to_frame().encode(), expired_ts + 40_000);
+        let rsps = decode_znp(&ncp.drain_znp_tx());
+        let cfm = find_af_confirm(&rsps).expect("AF_DATA_CONFIRM expected");
+        assert_eq!(cfm.status, ZnpStatus::NwkNoRoute.as_u8());
+        assert!(ncp.drain_spinel_tx().is_empty());
+    }
+
+    #[test]
+    fn flush_persistence_persists_new_routes_and_clears_invalidated_routes() {
+        use zigbee_znp::NvStore;
+        const NV_SYS_ID_INTERNAL: u8 = 0xFE;
+        const NV_ITEM_HOST_SNAPSHOT: u16 = 0x0001;
+        const NV_SUB_HOST_SNAPSHOT: u16 = 0x0000;
+
+        let mut ncp = new_formed_ncp();
+        ncp.flush_persistence(10_000);
+
+        // Learn a new route without touching addr_table_dirty or rx_fc_dirty.
+        ncp.host_mut()
+            .unwrap()
+            .seed_source_route(0x3CF5, &[0x1680], 20_000);
+        ncp.flush_persistence(30_000);
+
+        let snap_bytes = ncp
+            .server()
+            .nv()
+            .get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+            )
+            .expect("snapshot must be present in NV after flush_persistence");
+        let snap_with_route =
+            zigbee_host::decode_snapshot(&snap_bytes).expect("snapshot must decode");
+        assert_eq!(snap_with_route.source_routes.len(), 1);
+        assert_eq!(snap_with_route.source_routes[0].dst_addr, 0x3CF5);
+        assert_eq!(
+            snap_with_route.source_routes[0].relays.as_slice(),
+            &[0x1680]
+        );
+
+        // Expire/invalidate the route without touching addr_table_dirty or rx_fc_dirty.
+        let expired_ts = 30_000 + 2_000_000_000; // > 30 min SOURCE_ROUTE_MAX_AGE_US
+        let _ = ncp.host_mut().unwrap().tick_link_status(expired_ts);
+        assert!(!ncp.host().unwrap().has_persistable_routes());
+
+        ncp.flush_persistence(expired_ts + 10_000);
+        let snap_bytes_cleared = ncp
+            .server()
+            .nv()
+            .get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+            )
+            .expect("snapshot must be present in NV after clearing routes");
+        let snap_cleared =
+            zigbee_host::decode_snapshot(&snap_bytes_cleared).expect("snapshot must decode");
+        assert!(
+            snap_cleared.source_routes.is_empty(),
+            "flush_persistence must clear invalidated routes from NVS snapshot"
+        );
+    }
+
+    #[test]
     fn zh9_af_opt_en_security_encrypts_with_verified_tclk_and_fails_closed_without() {
         let mut ncp = new_formed_ncp();
         let dev_no_key = 0x3001u16;

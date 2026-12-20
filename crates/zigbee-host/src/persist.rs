@@ -446,6 +446,22 @@ impl Drop for CoordinatorSnapshot {
     }
 }
 
+/// Return `true` if `(dst_addr, relays)` is a structurally valid Zigbee source route:
+/// non-coordinator unicast destination (`0x0001..=0xFFF7`), at most [`crate::nwk::MAX_SOURCE_ROUTE_HOPS`]
+/// relays, and every relay hop is a unique non-coordinator unicast address distinct from `dst_addr`.
+pub(crate) fn is_valid_source_route(dst_addr: u16, relays: &[u16]) -> bool {
+    if dst_addr == 0x0000 || dst_addr >= 0xFFF8 || relays.len() > crate::nwk::MAX_SOURCE_ROUTE_HOPS
+    {
+        return false;
+    }
+    for (i, &hop) in relays.iter().enumerate() {
+        if hop == 0x0000 || hop >= 0xFFF8 || hop == dst_addr || relays[..i].contains(&hop) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Compute the exact encoded byte length of `snap` before writing, preventing buffer overflows
 /// at any device count.
 pub fn snapshot_encoded_len(snap: &CoordinatorSnapshot) -> usize {
@@ -479,10 +495,7 @@ pub fn snapshot_encoded_len(snap: &CoordinatorSnapshot) -> usize {
     }
     // dst_addr(2) + relay_count(1) + relays(2 * relay_count).
     for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
-        if sr.dst_addr != 0x0000
-            && sr.dst_addr < 0xFFF8
-            && sr.relays.len() <= crate::nwk::MAX_SOURCE_ROUTE_HOPS
-        {
+        if is_valid_source_route(sr.dst_addr, &sr.relays) {
             total += TLV_HEADER_LEN + 3 + sr.relays.len() * 2;
         }
     }
@@ -641,10 +654,7 @@ fn encode_snapshot_into_precomputed(
         pos += entry_len;
     }
     for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
-        if sr.dst_addr == 0x0000
-            || sr.dst_addr >= 0xFFF8
-            || sr.relays.len() > crate::nwk::MAX_SOURCE_ROUTE_HOPS
-        {
+        if !is_valid_source_route(sr.dst_addr, &sr.relays) {
             continue;
         }
         let val_len = 3 + sr.relays.len() * 2;
@@ -932,24 +942,23 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
                 }
                 let dst_addr = u16::from_le_bytes([val[0], val[1]]);
                 let relay_count = usize::from(val[2]);
-                if dst_addr == 0x0000
-                    || dst_addr >= 0xFFF8
-                    || relay_count > crate::nwk::MAX_SOURCE_ROUTE_HOPS
-                    || len != 3 + relay_count * 2
-                {
+                if relay_count > crate::nwk::MAX_SOURCE_ROUTE_HOPS || len != 3 + relay_count * 2 {
                     return Err(NvError::BackendError);
                 }
-                let mut relays = Vec::with_capacity(relay_count);
-                for i in 0..relay_count {
+                let mut relays_buf = [0u16; crate::nwk::MAX_SOURCE_ROUTE_HOPS];
+                for (i, slot) in relays_buf[..relay_count].iter_mut().enumerate() {
                     let off = 3 + i * 2;
-                    let hop = u16::from_le_bytes([val[off], val[off + 1]]);
-                    if hop == 0x0000 || hop >= 0xFFF8 || hop == dst_addr || relays.contains(&hop) {
-                        return Err(NvError::BackendError);
-                    }
-                    relays.push(hop);
+                    *slot = u16::from_le_bytes([val[off], val[off + 1]]);
+                }
+                let relays_slice = &relays_buf[..relay_count];
+                if !is_valid_source_route(dst_addr, relays_slice) {
+                    return Err(NvError::BackendError);
                 }
                 if source_routes.len() < MAX_SNAPSHOT_SOURCE_ROUTES {
-                    source_routes.push(SourceRouteSnapshotEntry { dst_addr, relays });
+                    source_routes.push(SourceRouteSnapshotEntry {
+                        dst_addr,
+                        relays: relays_slice.to_vec(),
+                    });
                 }
             }
             TAG_CRC32 if len == 4 => {
@@ -1249,5 +1258,89 @@ mod tests {
             decode_snapshot(&with_raw_sr_tlv(&[0xF5, 0x3C, 1, 0xF5, 0x3C])),
             Err(NvError::BackendError)
         );
+        // Coordinator (0x0000) and broadcast/reserved (0xFFF8) dst_addr rejected on decode.
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0x00, 0x00, 0])),
+            Err(NvError::BackendError)
+        );
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0xF8, 0xFF, 0])),
+            Err(NvError::BackendError)
+        );
+        // Coordinator (0x0000) and broadcast/reserved (0xFFF8) relay hop rejected on decode.
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0xF5, 0x3C, 1, 0x00, 0x00])),
+            Err(NvError::BackendError)
+        );
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&[0xF5, 0x3C, 1, 0xF8, 0xFF])),
+            Err(NvError::BackendError)
+        );
+        // relay_count == 13 (> MAX_SOURCE_ROUTE_HOPS == 12) rejected on decode.
+        let mut too_many_hops = alloc::vec![0xF5, 0x3C, 13];
+        for i in 1u16..=13 {
+            too_many_hops.extend_from_slice(&(0x1000 + i).to_le_bytes());
+        }
+        assert_eq!(
+            decode_snapshot(&with_raw_sr_tlv(&too_many_hops)),
+            Err(NvError::BackendError)
+        );
+
+        // encode_snapshot filters invalid-hop entries so decode_snapshot(&encode_snapshot(&snap))
+        // always round-trips cleanly.
+        let mut mixed_snap = snap.clone();
+        mixed_snap.source_routes = alloc::vec![
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x0000,
+                relays: Vec::new(),
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0xFFF8,
+                relays: Vec::new(),
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x1111,
+                relays: alloc::vec![0x0000],
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x1112,
+                relays: alloc::vec![0xFFF8],
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x1113,
+                relays: alloc::vec![0x1113],
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x1114,
+                relays: alloc::vec![0x2001, 0x2001],
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x1115,
+                relays: (0x3001u16..=0x300D).collect(),
+            },
+            SourceRouteSnapshotEntry {
+                dst_addr: 0x3CF5,
+                relays: alloc::vec![0x1680],
+            },
+        ];
+        let mixed_encoded = encode_snapshot(&mixed_snap);
+        assert_eq!(mixed_encoded.len(), snapshot_encoded_len(&mixed_snap));
+        let mixed_decoded = decode_snapshot(&mixed_encoded)
+            .expect("encoded snapshot with filtered invalid routes must always decode");
+        assert_eq!(
+            mixed_decoded.source_routes,
+            alloc::vec![SourceRouteSnapshotEntry {
+                dst_addr: 0x3CF5,
+                relays: alloc::vec![0x1680],
+            }]
+        );
+
+        // Backward-compat: decoding a v2 snapshot without any TAG_SOURCE_ROUTE yields empty source_routes.
+        let mut v2_no_routes = snap;
+        v2_no_routes.source_routes.clear();
+        let v2_blob = encode_snapshot(&v2_no_routes);
+        let v2_decoded = decode_snapshot(&v2_blob).expect("v2 snapshot without TAG_SOURCE_ROUTE");
+        assert!(v2_decoded.source_routes.is_empty());
+        assert_eq!(v2_decoded, v2_no_routes);
     }
 }
