@@ -11,11 +11,12 @@ use crate::nwk::{
     build_link_status_cmd, build_mtorr_cmd, build_rejoin_response_cmd, build_route_reply_cmd_into,
     build_route_request_cmd, find_link_status_entry_for_addr, parse_network_status_cmd,
     parse_route_record_cmd_into, parse_route_reply_cmd, parse_route_request_cmd, DeviceType,
-    LinkStatusEntry, NeighborEntry, NwkHeader, RejoinResponseCmd, RouteReplyCmd, RouteRequestCmd,
-    SourceRouteCache, LINK_STATUS_MAX_ENTRIES, LINK_STATUS_MAX_MISSED, LINK_STATUS_PERIOD_US,
-    MAX_SOURCE_ROUTE_HOPS, NWK_BROADCAST_ROUTERS, NWK_STATUS_ADDRESS_CONFLICT,
-    NWK_STATUS_LEGACY_LINK_FAILURE, NWK_STATUS_LINK_FAILURE, NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE,
-    NWK_STATUS_NO_ROUTE_AVAILABLE, NWK_STATUS_SOURCE_ROUTE_FAILURE,
+    NeighborEntry, NwkHeader, RejoinResponseCmd, RouteReplyCmd, RouteRequestCmd, SourceRouteCache,
+    LINK_STATUS_MAX_ENTRIES, LINK_STATUS_MAX_MISSED, LINK_STATUS_PERIOD_US, MAX_SOURCE_ROUTE_HOPS,
+    NWK_BROADCAST_ROUTERS, NWK_STATUS_ADDRESS_CONFLICT, NWK_STATUS_LEGACY_LINK_FAILURE,
+    NWK_STATUS_LINK_FAILURE, NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE, NWK_STATUS_NO_ROUTE_AVAILABLE,
+    NWK_STATUS_PARENT_LINK_FAILURE, NWK_STATUS_SOURCE_ROUTE_FAILURE,
+    NWK_STATUS_TARGET_ADDRESS_UNALLOCATED, NWK_STATUS_TARGET_DEVICE_UNAVAILABLE,
 };
 use crate::storm_shaper::BroadcastTx;
 
@@ -534,23 +535,49 @@ impl ZigbeeHost {
         }
     }
 
-    /// Enqueue a Zigbee PRO `Link Status` (`0x08`) broadcast built from the Top-20 FFD router table
-    /// sorted ascending by short address (Zigbee PRO §3.4.8).
+    /// Enqueue one or more Zigbee PRO `Link Status` (`0x08`) broadcasts covering all active FFD
+    /// router neighbors sorted ascending by short address (`05-3474-23` §3.4.8, `ZH-01`).
+    ///
+    /// When more than [`LINK_STATUS_MAX_ENTRIES`] (20) routers are present, the sorted table is
+    /// split across multiple frames with `first_frame = (chunk_idx == 0)` and
+    /// `last_frame = (chunk_idx + 1 == num_chunks)`.
     pub fn enqueue_link_status(&mut self) -> bool {
-        let mut entries = [LinkStatusEntry {
-            neighbor_addr: 0,
-            incoming_cost: 0,
-            outgoing_cost: 0,
-        }; LINK_STATUS_MAX_ENTRIES];
-        let count = self.neighbors.fill_link_status_entries(&mut entries);
-        let payload = build_link_status_cmd(&entries[..count], true, true);
+        self.pending_link_status_chunks.clear();
+        let entries = self.neighbors.all_router_link_status_entries();
+        if entries.is_empty() {
+            let payload = build_link_status_cmd(&[], true, true);
+            // Zigbee PRO spec 3.4.8: Link Status (0x08) MUST be transmitted with NWK radius = 1 (single-hop).
+            return self.shaper.enqueue_broadcast(BroadcastTx {
+                dst_addr: NWK_BROADCAST_ROUTERS,
+                is_nwk_command: true,
+                radius: 1,
+                payload,
+            });
+        }
+        let num_chunks = entries.len().div_ceil(LINK_STATUS_MAX_ENTRIES);
+        let mut chunks = entries.chunks(LINK_STATUS_MAX_ENTRIES).enumerate();
+        let Some((0, first_chunk)) = chunks.next() else {
+            return false;
+        };
+        let first_payload = build_link_status_cmd(first_chunk, true, num_chunks == 1);
         // Zigbee PRO spec 3.4.8: Link Status (0x08) MUST be transmitted with NWK radius = 1 (single-hop).
-        self.shaper.enqueue_broadcast(BroadcastTx {
+        let enqueued = self.shaper.enqueue_broadcast(BroadcastTx {
             dst_addr: NWK_BROADCAST_ROUTERS,
             is_nwk_command: true,
             radius: 1,
-            payload,
-        })
+            payload: first_payload,
+        });
+        if enqueued {
+            // Stage remaining chunks (>20 routers) so StormShaper's single-slot Link Status
+            // coalescer does not overwrite chunk 0 before it transmits; each subsequent chunk is
+            // fed into the broadcast governor as soon as the prior chunk drains (`ZH-01`).
+            for (chunk_idx, chunk) in chunks {
+                let last_frame = chunk_idx + 1 == num_chunks;
+                self.pending_link_status_chunks
+                    .push(build_link_status_cmd(chunk, false, last_frame));
+            }
+        }
+        enqueued
     }
 
     pub(in crate::host) fn fill_fallback_source_route_from_parent(
@@ -968,6 +995,9 @@ impl ZigbeeHost {
             NWK_STATUS_NO_ROUTE_AVAILABLE
             | NWK_STATUS_LEGACY_LINK_FAILURE
             | NWK_STATUS_LINK_FAILURE
+            | NWK_STATUS_TARGET_DEVICE_UNAVAILABLE
+            | NWK_STATUS_TARGET_ADDRESS_UNALLOCATED
+            | NWK_STATUS_PARENT_LINK_FAILURE
             | NWK_STATUS_SOURCE_ROUTE_FAILURE
             | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE => {
                 if let Some(target_addr) = status.target_addr {
@@ -1185,7 +1215,7 @@ mod tests {
 
     use super::*;
     use crate::host::{RxContext, ZigbeeHostConfig};
-    use crate::nwk::{build_network_status_cmd, NetworkStatusCmd};
+    use crate::nwk::{build_network_status_cmd, LinkStatusEntry, NetworkStatusCmd};
 
     const TEST_COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
     const TEST_NWK_KEY: [u8; 16] = [0x42; 16];

@@ -21,7 +21,8 @@ use crate::host::{HostError, HostEvent, ZigbeeHost, COORDINATOR_SHORT_ADDR};
 
 impl ZigbeeHost {
     /// Emit Spinel `IID 1` (`Iid::Zigbee`) configuration frames for initializing the RCP:
-    /// `PhyChan`, `Mac154PanId`, `Mac154Saddr`, `Mac154Laddr`, `MaxChildren`, and
+    /// `PhyChan`, `Mac154PanId`, `Mac154Saddr`, `Mac154Laddr`, `MaxChildren`, clearing
+    /// `MacSrcMatchShortEntries` / `MacSrcMatchExtEntries` (`W5-09`), and
     /// `MacSrcMatchEnabled` (`[1]`).
     pub fn init_spinel_frames(&mut self) -> Vec<Vec<u8>> {
         let pan = self.config.pan_id.to_le_bytes();
@@ -37,6 +38,8 @@ impl ZigbeeHost {
             self.encode_spinel_set(SpinelProp::Mac154Saddr, &saddr),
             self.encode_spinel_set(SpinelProp::Mac154Laddr, &laddr),
             self.encode_spinel_set(SpinelProp::MaxChildren, &max_children),
+            self.encode_spinel_set(SpinelProp::MacSrcMatchShortEntries, &[]),
+            self.encode_spinel_set(SpinelProp::MacSrcMatchExtEntries, &[]),
             self.encode_spinel_set(SpinelProp::MacSrcMatchEnabled, &src_match_enabled),
         ]
     }

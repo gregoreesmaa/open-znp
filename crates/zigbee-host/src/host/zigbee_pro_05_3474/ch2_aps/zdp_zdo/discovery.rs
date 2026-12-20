@@ -157,14 +157,52 @@ impl ZigbeeHost {
                 return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
             }
             self.seed_fallback_source_route_from_parent(parent_short, annce.nwk_addr, now_us);
+            let mut consume_entry = is_direct_hop;
             if let Some(entry) = self.pending_tc_rejoin_fc_reset.get_mut(&annce.ieee_addr) {
                 entry.tc_rejoin_new_short = None;
+                // ZH-04: Multi-hop TC Rejoin of a verified-TCLK device via an authenticated router
+                // `Update-Device(TrustCenterRejoin)` followed by a valid relayed `Device_annce`:
+                // the device's own NWK FC was not seen at the 1-hop NWK layer (which authenticated
+                // the relaying router), so perform a one-shot reset of `incoming_nwk_fc` /
+                // `DEV_FLAG_HAS_NWK_FC` and consume the entry to prevent permanent 1-hop
+                // `ReplayDetected` blackholing.
+                if !is_direct_hop && entry.allow_fc_reset && entry.authenticated_router_tc_rejoin {
+                    if let Some(rec) = self.devices.get_mut(&annce.ieee_addr) {
+                        if rec.link_key.is_some() {
+                            rec.incoming_nwk_fc = 0;
+                            rec.flags &= !crate::host::DEV_FLAG_HAS_NWK_FC;
+                            self.rx_fc_dirty = true;
+                        }
+                    }
+                    consume_entry = true;
+                }
             }
-            if is_direct_hop {
+            if consume_entry {
                 self.pending_tc_rejoin_fc_reset.remove(&annce.ieee_addr);
             }
             true
         } else {
+            if !is_direct_hop {
+                let should_reset_fc = self
+                    .pending_tc_rejoin_fc_reset
+                    .get(&annce.ieee_addr)
+                    .is_some_and(|e| {
+                        e.allow_fc_reset
+                            && e.authenticated_router_tc_rejoin
+                            && now_us.saturating_sub(e.ts_us)
+                                <= crate::host::PENDING_TC_REJOIN_FC_RESET_TTL_US
+                    });
+                if should_reset_fc {
+                    if let Some(rec) = self.devices.get_mut(&annce.ieee_addr) {
+                        if rec.link_key.is_some() {
+                            rec.incoming_nwk_fc = 0;
+                            rec.flags &= !crate::host::DEV_FLAG_HAS_NWK_FC;
+                            self.rx_fc_dirty = true;
+                        }
+                    }
+                    self.pending_tc_rejoin_fc_reset.remove(&annce.ieee_addr);
+                }
+            }
             if let Some(old_short) = self
                 .ieee_to_short(annce.ieee_addr)
                 .filter(|&s| s != annce.nwk_addr)

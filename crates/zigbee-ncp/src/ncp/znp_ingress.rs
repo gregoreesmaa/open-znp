@@ -119,6 +119,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     frame.payload,
                 ) {
                     Ok(req) => {
+                        self.server
+                            .set_allow_rejoin_tc_policy(Some(req.allow_rejoin));
                         if let Some(h) = self.host.as_mut() {
                             h.set_allow_rejoins_with_well_known_key(req.allow_rejoin);
                         }
@@ -822,7 +824,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                     h.set_tc_require_key_exchange(require);
                                 }
                             }
-                            ZnpActionRef::AssocRemove { .. } | ZnpActionRef::AssocAdd { .. } => {}
+                            ZnpActionRef::SetAllowRejoinTcPolicy(allow) => {
+                                if let Some(h) = host.as_mut() {
+                                    h.set_allow_rejoins_with_well_known_key(allow);
+                                }
+                            }
+                            ZnpActionRef::ExtRouteDisc { .. }
+                            | ZnpActionRef::ExtRouteCheck { .. }
+                            | ZnpActionRef::AssocRemove { .. }
+                            | ZnpActionRef::AssocAdd { .. } => {}
                         },
                     );
                 }
@@ -997,13 +1007,21 @@ impl<N: NvStore> ZigbeeNcp<N> {
     #[cold]
     #[inline(never)]
     fn compute_nv_fc_overlay(&self, payload: &[u8]) -> Option<(u16, [u8; 4])> {
-        let host = self.host.as_ref()?;
         let req = SysNvReadReq::decode(payload).ok()?;
         if req.sys_id == NV_SYS_ID_ZSTACK
             && req.item_id == EX_NWK_SEC_MATERIAL_TABLE
             && req.sub_id == 0
             && req.offset < 4
         {
+            let live_or_persisted = if let Some(host) = self.host.as_ref() {
+                host.nwk_frame_counter()
+            } else {
+                let (persisted_nwk_fc, _, _) = self.read_persisted_fcs();
+                if persisted_nwk_fc == 0 {
+                    return None;
+                }
+                persisted_nwk_fc.saturating_add(zigbee_host::SNAPSHOT_FC_SAFETY_JUMP)
+            };
             let mut sec_buf = [0u8; 12];
             let stored_fc = if self
                 .server
@@ -1015,7 +1033,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             } else {
                 0
             };
-            let effective = stored_fc.max(host.nwk_frame_counter());
+            let effective = stored_fc.max(live_or_persisted);
             Some((req.offset, effective.to_le_bytes()))
         } else {
             None
@@ -1137,7 +1155,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             zdo_cmd::EXT_SWITCH_NWK_KEY => {
                 if frame.payload.len() < 3 {
                     ZnpStatus::InvalidParam.as_u8()
-                } else if fc_persist_blocked || self.host.is_none() {
+                } else if fc_persist_blocked || interpan_off_channel || self.host.is_none() {
                     ZnpStatus::Failure.as_u8()
                 } else {
                     let _dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
@@ -1356,7 +1374,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
             ) {
                 let decoded = zigbee_host::decode_snapshot(&raw).ok();
                 zeroize::Zeroize::zeroize(raw.as_mut_slice());
-                if let Some(snap) = decoded {
+                if let Some(mut snap) = decoded {
+                    let (persisted_nwk_fc, persisted_aps_fc, _) = self.read_persisted_fcs();
+                    if persisted_nwk_fc > 0 {
+                        snap.outgoing_nwk_fc = snap.outgoing_nwk_fc.max(persisted_nwk_fc);
+                    }
+                    if persisted_aps_fc > 0 {
+                        snap.outgoing_aps_fc = snap.outgoing_aps_fc.max(persisted_aps_fc);
+                    }
                     let mut cfg = zigbee_host::ZigbeeHostConfig::new(
                         snap.pan_id,
                         snap.ext_addr,
@@ -1844,6 +1869,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.boot_mtorr_due_us = None;
                 self.interpan_set_at_us = None;
                 self.pending_channel_switch = None;
+                self.pending_pan_id_switch = None;
+                self.last_pan_id_conflict_us = None;
                 self.persisted_nwk_fc = 0;
                 self.persisted_aps_fc = 0;
                 self.last_saved_snapshot_hash = None;
@@ -1863,6 +1890,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.pending_af_confirms.clear();
                 self.pending_spinel_tx.clear();
                 self.pending_non_ack_af_confirms.clear();
+                if self.pending_ed_scan.take().is_some() {
+                    self.push_spinel_set(
+                        SpinelProp::MacScanState,
+                        &[super::spinel_af_bridge::SPINEL_SCAN_STATE_IDLE],
+                    );
+                }
                 self.push_spinel_soft_reset_iid();
             }
         }

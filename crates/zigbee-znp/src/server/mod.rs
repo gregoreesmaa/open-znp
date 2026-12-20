@@ -178,6 +178,20 @@ pub enum ZnpActionRef<'a> {
     SetJoinUsesInstallCodeKey(bool),
     /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
     SetTcRequireKeyExchange(bool),
+    /// Enable or disable well-known-key rejoins (`APP_CNF_SET_ALLOWREJOIN_TC_POLICY`).
+    SetAllowRejoinTcPolicy(bool),
+    /// Initiate route discovery (`ZDO_EXT_ROUTE_DISC`, `0x2545`).
+    ExtRouteDisc {
+        dst_addr: u16,
+        options: u8,
+        radius: u8,
+    },
+    /// Check route status (`ZDO_EXT_ROUTE_CHECK`, `0x2546`).
+    ExtRouteCheck {
+        dst_addr: u16,
+        rt_status: u8,
+        options: u8,
+    },
     /// Remove a device from the coordinator association/child table (`UTIL_ASSOC_REMOVE`).
     AssocRemove { ext_addr: [u8; 8] },
     /// Add/update a device in the coordinator association/child table (`UTIL_ASSOC_ADD`).
@@ -247,6 +261,25 @@ impl<'a> ZnpActionRef<'a> {
                 ZnpAction::SetJoinUsesInstallCodeKey(*enabled)
             }
             Self::SetTcRequireKeyExchange(require) => ZnpAction::SetTcRequireKeyExchange(*require),
+            Self::SetAllowRejoinTcPolicy(allow) => ZnpAction::SetAllowRejoinTcPolicy(*allow),
+            Self::ExtRouteDisc {
+                dst_addr,
+                options,
+                radius,
+            } => ZnpAction::ExtRouteDisc {
+                dst_addr: *dst_addr,
+                options: *options,
+                radius: *radius,
+            },
+            Self::ExtRouteCheck {
+                dst_addr,
+                rt_status,
+                options,
+            } => ZnpAction::ExtRouteCheck {
+                dst_addr: *dst_addr,
+                rt_status: *rt_status,
+                options: *options,
+            },
             Self::AssocRemove { ext_addr } => ZnpAction::AssocRemove {
                 ext_addr: *ext_addr,
             },
@@ -306,6 +339,20 @@ pub enum ZnpAction {
     SetJoinUsesInstallCodeKey(bool),
     /// Enable or disable BDB `bdbTrustCenterRequireKeyExchange` (`APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE`).
     SetTcRequireKeyExchange(bool),
+    /// Enable or disable well-known-key rejoins (`APP_CNF_SET_ALLOWREJOIN_TC_POLICY`).
+    SetAllowRejoinTcPolicy(bool),
+    /// Initiate route discovery (`ZDO_EXT_ROUTE_DISC`, `0x2545`).
+    ExtRouteDisc {
+        dst_addr: u16,
+        options: u8,
+        radius: u8,
+    },
+    /// Check route status (`ZDO_EXT_ROUTE_CHECK`, `0x2546`).
+    ExtRouteCheck {
+        dst_addr: u16,
+        rt_status: u8,
+        options: u8,
+    },
     /// Remove a device from the coordinator association/child table (`UTIL_ASSOC_REMOVE`).
     AssocRemove { ext_addr: [u8; 8] },
     /// Add/update a device in the coordinator association/child table (`UTIL_ASSOC_ADD`).
@@ -354,6 +401,7 @@ pub struct ZnpServer<N: NvStore> {
     device_state: ZdoDeviceState,
     tx_power: i8,
     tc_require_key_exchange: bool,
+    allow_rejoin_tc_policy: Option<bool>,
     join_uses_install_code_key: bool,
     version: SysVersionRsp,
     capabilities: u16,
@@ -392,6 +440,7 @@ impl<N: NvStore> ZnpServer<N> {
             device_state: ZdoDeviceState::Hold,
             tx_power: DEFAULT_TX_POWER_DBM,
             tc_require_key_exchange: false,
+            allow_rejoin_tc_policy: None,
             join_uses_install_code_key: false,
             version: SysVersionRsp::zstack_3x0_default(),
             capabilities: mt_cap::DEFAULT,
@@ -647,6 +696,18 @@ impl<N: NvStore> ZnpServer<N> {
     #[inline]
     pub const fn tx_power(&self) -> i8 {
         self.tx_power
+    }
+
+    /// Explicit `APP_CNF_SET_ALLOWREJOIN_TC_POLICY` override if set since last reset.
+    #[inline]
+    pub const fn allow_rejoin_tc_policy(&self) -> Option<bool> {
+        self.allow_rejoin_tc_policy
+    }
+
+    /// Update the explicit `APP_CNF_SET_ALLOWREJOIN_TC_POLICY` override.
+    #[inline]
+    pub fn set_allow_rejoin_tc_policy(&mut self, allow: Option<bool>) {
+        self.allow_rejoin_tc_policy = allow;
     }
 
     /// Whether Trust Center link key exchange is required.

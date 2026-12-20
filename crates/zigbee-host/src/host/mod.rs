@@ -561,8 +561,8 @@ const DEV_FLAG_HAS_APS_FC: u8 = 1 << 1;
 /// `Transport-Key`) to this peer (or its `Link Status` reported `0x0000` with `outgoing_cost > 0`).
 const DEV_FLAG_SENT_EXT_NONCE: u8 = 1 << 2;
 
-/// Maximum concurrent APS fragmented RX reassembly transactions (`#![no_std]` fixed capacity).
-pub(in crate::host) const APS_FRAG_MAX_SLOTS: usize = 4;
+/// Maximum concurrent APS fragmented RX+TX transactions (`#![no_std]` fixed capacity).
+pub(in crate::host) const APS_FRAG_MAX_SLOTS: usize = 6;
 /// Maximum number of fragments per APS fragmented RX transaction.
 pub(in crate::host) const APS_FRAG_MAX_BLOCKS: u8 = 6;
 /// Maximum reassembled APS payload size in bytes (bounded by MT `AF_INCOMING_MSG` max ASDU).
@@ -582,6 +582,21 @@ pub(in crate::host) const MAX_PENDING_TCLK_CMD_RETRIES: usize = 4;
 pub(in crate::host) const TUNNEL_DATA_RETRY_INTERVAL_US: u64 = 700_000;
 /// Maximum concurrent pending multi-hop `Tunnel-Data(Transport-Key)` retry slots.
 pub(in crate::host) const MAX_PENDING_TUNNEL_RETRIES: usize = 4;
+/// Initial delay (60 ms) after direct FFD `Association Response` before sending staged
+/// `Transport-Key(NWK)` follow-up so the joining router finishes programming its MAC/NWK (`ZH-03`).
+pub(in crate::host) const DIRECT_FOLLOWUP_DELAY_US: u64 = 60_000;
+/// Bounded retry interval (500 ms) for direct FFD `Transport-Key(NWK)` follow-ups (`ZH-03`).
+pub(in crate::host) const DIRECT_FOLLOWUP_RETRY_INTERVAL_US: u64 = 500_000;
+/// Maximum bounded retries (2×) after the initial delayed direct FFD follow-up TX (`ZH-03`).
+pub(in crate::host) const DIRECT_FOLLOWUP_MAX_RETRIES: u8 = 2;
+/// Maximum concurrent pending direct FFD follow-up retry slots (`ZH-03`).
+pub(in crate::host) const MAX_PENDING_DIRECT_FOLLOWUPS: usize = 8;
+/// Retry interval (1.6 s, `apscAckWaitDuration`) for APS-encrypted unicast ACK tracking (`W6-01`).
+pub(in crate::host) const APS_ENC_ACK_RETRY_INTERVAL_US: u64 = 1_600_000;
+/// Maximum bounded retries (2×, `apscMaxFrameRetries`) for APS-encrypted unicasts (`W6-01`).
+pub(in crate::host) const APS_ENC_ACK_MAX_RETRIES: u8 = 2;
+/// Maximum concurrent pending APS-encrypted unicast ACK retry slots (`W6-01`).
+pub(in crate::host) const MAX_PENDING_APS_ENC_ACKS: usize = 8;
 /// Post-TCLK-promotion grace window (6 s) during which sleepy/multi-hop `Verify-Key` retries
 /// (e.g. 1.6 s / 3.2 s / 4.8 s) are not dropped as APS duplicates.
 pub(in crate::host) const VERIFY_KEY_RETRY_GRACE_US: u64 = 6_000_000;
@@ -651,6 +666,42 @@ pub(in crate::host) struct PendingTunnelRetry {
 impl Drop for PendingTunnelRetry {
     fn drop(&mut self) {
         self.outer_aps_bytes.zeroize();
+    }
+}
+
+/// Pending delayed direct FFD follow-up frame (e.g. `Transport-Key(NWK)`) after
+/// `Association Response` (`ZH-03`). Delayed ~60 ms and retried up to 2× until the device
+/// emits its first authenticated NWK frame.
+pub(in crate::host) struct PendingDirectFollowup {
+    pub(in crate::host) device_ieee: u64,
+    pub(in crate::host) psdu: Vec<u8>,
+    pub(in crate::host) next_tx_us: u64,
+    pub(in crate::host) retries_left: u8,
+    pub(in crate::host) initial_sent: bool,
+}
+
+impl Drop for PendingDirectFollowup {
+    fn drop(&mut self) {
+        self.psdu.zeroize();
+    }
+}
+
+/// Pending APS-ACK tracking & bounded retry for [`ZigbeeHost::send_aps_encrypted_unicast`] (`W6-01`).
+/// Stores the already-encrypted APS frame bytes so retries rebuild the outer NWK+MAC frame with
+/// fresh NWK FC/seq and current source routes while keeping identical APS counter & ciphertext.
+pub(in crate::host) struct PendingApsEncAck {
+    pub(in crate::host) dst_short: u16,
+    pub(in crate::host) aps_counter: u8,
+    pub(in crate::host) skip_routing: bool,
+    pub(in crate::host) radius: u8,
+    pub(in crate::host) aps_bytes: Vec<u8>,
+    pub(in crate::host) next_retry_us: u64,
+    pub(in crate::host) retries_left: u8,
+}
+
+impl Drop for PendingApsEncAck {
+    fn drop(&mut self) {
+        self.aps_bytes.zeroize();
     }
 }
 
@@ -1010,6 +1061,9 @@ pub(in crate::host) struct PendingTcRejoinEntry {
     /// first authenticated direct NWK frame from this device can promote `pending_rejoin_sleepy`
     /// even when Permit-Join was closed or a stale `source_routes` entry existed (LL11-3).
     pub(in crate::host) is_sleepy_direct_rejoin: bool,
+    /// `true` iff armed by an authenticated router (`originator_has_unique_key`) sending
+    /// `Update-Device(TrustCenterRejoin)` for a verified-TCLK child (`ZH-04`).
+    pub(in crate::host) authenticated_router_tc_rejoin: bool,
 }
 
 /// Relayed NWK broadcast queued for pseudo-random `0..=64_000` us jitter (`05-3474-23` §3.6.6).
@@ -1280,6 +1334,9 @@ pub struct ZigbeeHost {
     last_confirm_keys: Vec<(u16, Option<u8>, u64)>,
     pending_tclk_cmd_retries: Vec<PendingTclkCmdRetry>,
     pending_tunnel_retries: Vec<PendingTunnelRetry>,
+    pending_direct_followups: Vec<PendingDirectFollowup>,
+    pending_aps_enc_acks: Vec<PendingApsEncAck>,
+    pending_link_status_chunks: Vec<Vec<u8>>,
     last_device_left_flags: (bool, bool),
     last_route_record_accepted: bool,
     expired_indirect_tx_confirms: Vec<(u16, u8)>,
@@ -1456,6 +1513,9 @@ impl ZigbeeHost {
             last_confirm_keys: Vec::new(),
             pending_tclk_cmd_retries: Vec::new(),
             pending_tunnel_retries: Vec::new(),
+            pending_direct_followups: Vec::new(),
+            pending_aps_enc_acks: Vec::new(),
+            pending_link_status_chunks: Vec::new(),
             last_device_left_flags: (false, false),
             last_route_record_accepted: false,
             expired_indirect_tx_confirms: Vec::new(),
@@ -1814,6 +1874,94 @@ impl ZigbeeHost {
         }
     }
 
+    /// Schedule a delayed (~60 ms) direct FFD follow-up frame (`Transport-Key(NWK)`) with bounded
+    /// 2× retry (`ZH-03`).
+    pub(in crate::host) fn enqueue_pending_direct_followup(
+        &mut self,
+        device_ieee: u64,
+        psdu: Vec<u8>,
+        now_us: u64,
+    ) {
+        if self.pending_direct_followups.len() >= MAX_PENDING_DIRECT_FOLLOWUPS {
+            self.pending_direct_followups.remove(0);
+        }
+        self.pending_direct_followups.push(PendingDirectFollowup {
+            device_ieee,
+            psdu,
+            next_tx_us: now_us.saturating_add(DIRECT_FOLLOWUP_DELAY_US),
+            retries_left: DIRECT_FOLLOWUP_MAX_RETRIES,
+            initial_sent: false,
+        });
+    }
+
+    /// Clear any pending direct FFD follow-up retries for `device_ieee` (e.g. on first NWK frame).
+    #[inline]
+    pub(in crate::host) fn clear_pending_direct_followup(&mut self, device_ieee: u64) {
+        if !self.pending_direct_followups.is_empty() {
+            self.pending_direct_followups
+                .retain(|r| r.device_ieee != device_ieee);
+        }
+    }
+
+    /// Track an APS-ACK-requested APS-encrypted unicast for bounded retries (`W6-01`).
+    pub(in crate::host) fn record_pending_aps_enc_ack(
+        &mut self,
+        dst_short: u16,
+        aps_counter: u8,
+        skip_routing: bool,
+        radius: u8,
+        aps_bytes: Vec<u8>,
+        now_us: u64,
+    ) {
+        self.pending_aps_enc_acks
+            .retain(|r| !(r.dst_short == dst_short && r.aps_counter == aps_counter));
+        if self.pending_aps_enc_acks.len() >= MAX_PENDING_APS_ENC_ACKS {
+            self.pending_aps_enc_acks.remove(0);
+        }
+        self.pending_aps_enc_acks.push(PendingApsEncAck {
+            dst_short,
+            aps_counter,
+            skip_routing,
+            radius,
+            aps_bytes,
+            next_retry_us: now_us.saturating_add(APS_ENC_ACK_RETRY_INTERVAL_US),
+            retries_left: APS_ENC_ACK_MAX_RETRIES,
+        });
+    }
+
+    /// Match an incoming APS ACK against pending APS-encrypted unicasts (`W6-01`).
+    ///
+    /// Returns `true` and clears the matching pending retry entry (and any buffered indirect copy)
+    /// when found. Intended to be invoked from `ch2_aps/mod.rs` on APS Data ACK receipt.
+    pub fn on_aps_enc_ack(&mut self, src_addr: u16, aps_counter: u8) -> bool {
+        let before = self.pending_aps_enc_acks.len();
+        self.pending_aps_enc_acks
+            .retain(|r| !(r.dst_short == src_addr && r.aps_counter == aps_counter));
+        let matched = self.pending_aps_enc_acks.len() != before;
+        if matched {
+            if let Some(&dst_ieee) = self.short_to_ieee.get(&src_addr) {
+                self.retain_indirect_tx_for_ieee(dst_ieee, true, |entry| {
+                    entry.aps_counter != Some(aps_counter)
+                });
+            }
+        }
+        matched
+    }
+
+    /// Cancel a pending APS-encrypted unicast ACK entry without recording a failure.
+    #[inline]
+    pub(in crate::host) fn cancel_pending_aps_enc_ack(&mut self, dst_short: u16, aps_counter: u8) {
+        if !self.pending_aps_enc_acks.is_empty() {
+            self.pending_aps_enc_acks
+                .retain(|r| !(r.dst_short == dst_short && r.aps_counter == aps_counter));
+        }
+    }
+
+    /// Return the number of currently tracked pending APS-encrypted unicast ACKs (`W6-01`).
+    pub fn pending_aps_enc_ack_count(&self) -> usize {
+        self.pending_aps_enc_acks.len()
+    }
+
     /// Return the next outgoing NWK security frame counter for NV persistence across restarts.
     pub fn nwk_frame_counter(&self) -> u32 {
         self.nwk_frame_counter
@@ -2041,10 +2189,13 @@ impl ZigbeeHost {
         self.shaper.purge_device(short_addr);
         self.pending_join_timeouts.remove(&old_ieee);
         self.clear_pending_tunnel_retry(old_ieee);
+        self.clear_pending_direct_followup(old_ieee);
         self.pending_rejoin_sleepy.remove(&old_ieee);
         self.clear_aged_out_child(old_ieee);
         self.pending_tclk_cmd_retries
             .retain(|r| r.src_short != short_addr);
+        self.pending_aps_enc_acks
+            .retain(|r| r.dst_short != short_addr);
         self.last_confirm_keys.retain(|&(s, _, _)| s != short_addr);
         if self.remove_indirect_tx_entry(old_ieee) {
             if had_evicted_short || !self.indirect_tx_queue.contains_key(&device_ieee) {
@@ -2079,6 +2230,8 @@ impl ZigbeeHost {
         }
         self.pending_tclk_cmd_retries
             .retain(|r| r.src_short != old_short);
+        self.pending_aps_enc_acks
+            .retain(|r| r.dst_short != old_short);
         self.last_confirm_keys.retain(|&(s, _, _)| s != old_short);
         if self.remove_indirect_tx_entry(device_ieee) {
             self.push_spinel_remove_immediate(
@@ -2104,20 +2257,15 @@ impl ZigbeeHost {
 
     /// Cancel an in-flight APS-ACK-requested unicast (e.g., on direct 1-hop `MAC_NO_ACK`, LL11-5,
     /// or NCP 15 s `PendingAfConfirm` timeout) and purge any matching buffered indirect TX entry
-    /// so no phantom command is delivered after `ApsNoAck`.
+    /// (syncing RCP `MacSrcMatch` when emptied, `W5-08`) so no phantom command is delivered after
+    /// `ApsNoAck`.
     pub fn cancel_in_flight_unicast(&mut self, dst_addr: u16, aps_counter: u8) {
         self.shaper.abort_in_flight(dst_addr, aps_counter);
+        self.cancel_pending_aps_enc_ack(dst_addr, aps_counter);
         if let Some(&dst_ieee) = self.short_to_ieee.get(&dst_addr) {
-            let mut emptied = false;
-            if let Some(q) = self.indirect_tx_queue.get_mut(&dst_ieee) {
-                q.retain(|entry| entry.aps_counter != Some(aps_counter));
-                if q.is_empty() {
-                    emptied = true;
-                }
-            }
-            if emptied {
-                self.remove_indirect_tx_entry(dst_ieee);
-            }
+            self.retain_indirect_tx_for_ieee(dst_ieee, true, |entry| {
+                entry.aps_counter != Some(aps_counter)
+            });
         }
     }
 
@@ -2313,6 +2461,128 @@ impl ZigbeeHost {
 
     #[cold]
     #[inline(never)]
+    fn tick_pending_direct_followups(&mut self, now_us: u64) {
+        let mut idx = 0usize;
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        while idx < self.pending_direct_followups.len() {
+            if now_us >= self.pending_direct_followups[idx].next_tx_us {
+                if self.pending_direct_followups[idx].initial_sent
+                    && self.pending_direct_followups[idx].psdu.len() >= 5
+                {
+                    let dsn = self.alloc_mac_seq();
+                    let psdu = &mut self.pending_direct_followups[idx].psdu;
+                    let body_len = psdu.len() - 2;
+                    psdu[2] = dsn;
+                    let fcs = ieee802154_core::crc::ieee802154_fcs(&psdu[..body_len]);
+                    psdu[body_len..].copy_from_slice(&fcs.to_le_bytes());
+                }
+                let psdu_len = self.pending_direct_followups[idx].psdu.len();
+                let mut psdu_copy = [0u8; MAX_PSDU_LEN];
+                if psdu_len <= MAX_PSDU_LEN {
+                    psdu_copy[..psdu_len].copy_from_slice(&self.pending_direct_followups[idx].psdu);
+                    if let Ok(len) = self.encode_spinel_cmd_into(
+                        SpinelCmd::PropValueSet,
+                        SpinelProp::StreamRaw,
+                        &psdu_copy[..psdu_len],
+                        &mut spinel_buf,
+                    ) {
+                        self.push_immediate_tx_slice(&spinel_buf[..len]);
+                    }
+                    psdu_copy[..psdu_len].zeroize();
+                }
+                let entry = &mut self.pending_direct_followups[idx];
+                entry.initial_sent = true;
+                if entry.retries_left == 0 {
+                    self.pending_direct_followups.remove(idx);
+                    continue;
+                }
+                entry.retries_left -= 1;
+                entry.next_tx_us = now_us.saturating_add(DIRECT_FOLLOWUP_RETRY_INTERVAL_US);
+            }
+            idx += 1;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_pending_aps_enc_acks(&mut self, now_us: u64) {
+        let mut idx = 0usize;
+        let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
+        while idx < self.pending_aps_enc_acks.len() {
+            if now_us >= self.pending_aps_enc_acks[idx].next_retry_us {
+                let dst_short = self.pending_aps_enc_acks[idx].dst_short;
+                let aps_counter = self.pending_aps_enc_acks[idx].aps_counter;
+                let is_sleepy = self.is_sleepy_reply_target(dst_short, now_us);
+                if is_sleepy
+                    && self
+                        .short_to_ieee
+                        .get(&dst_short)
+                        .copied()
+                        .is_some_and(|dst_ieee| {
+                            self.has_unexpired_indirect_aps_counter(dst_ieee, aps_counter, now_us)
+                        })
+                {
+                    self.pending_aps_enc_acks[idx].next_retry_us =
+                        now_us.saturating_add(APS_ENC_ACK_RETRY_INTERVAL_US);
+                    idx += 1;
+                    continue;
+                }
+                if self.pending_aps_enc_acks[idx].retries_left == 0 {
+                    self.pending_aps_enc_acks.remove(idx);
+                    self.record_aps_tx_failure(dst_short, aps_counter);
+                    if let Some(&dst_ieee) = self.short_to_ieee.get(&dst_short) {
+                        self.retain_indirect_tx_for_ieee(dst_ieee, true, |entry| {
+                            entry.aps_counter != Some(aps_counter)
+                        });
+                    }
+                    continue;
+                }
+                self.pending_aps_enc_acks[idx].retries_left -= 1;
+                self.pending_aps_enc_acks[idx].next_retry_us =
+                    now_us.saturating_add(APS_ENC_ACK_RETRY_INTERVAL_US);
+                let skip_routing = self.pending_aps_enc_acks[idx].skip_routing;
+                let radius = self.pending_aps_enc_acks[idx].radius;
+                let aps_len = self.pending_aps_enc_acks[idx].aps_bytes.len();
+                let mut aps_copy = [0u8; MAX_PSDU_LEN];
+                if aps_len <= MAX_PSDU_LEN {
+                    aps_copy[..aps_len].copy_from_slice(&self.pending_aps_enc_acks[idx].aps_bytes);
+                    if let Ok(len) = self.build_encrypted_nwk_data_spinel_with_ieee_radius_inner(
+                        dst_short,
+                        None,
+                        None,
+                        true,
+                        skip_routing,
+                        None,
+                        radius,
+                        &aps_copy[..aps_len],
+                        &mut spinel_buf,
+                    ) {
+                        if is_sleepy && len > 3 {
+                            if let Some(&dst_ieee) = self.short_to_ieee.get(&dst_short) {
+                                let was_empty = self.indirect_tx_len(dst_ieee) == 0;
+                                if self.enqueue_indirect_tx_inner(
+                                    dst_ieee,
+                                    spinel_buf[3..len].to_vec(),
+                                    now_us,
+                                    Some(aps_counter),
+                                ) && was_empty
+                                {
+                                    self.push_src_match_insert_immediate(dst_ieee);
+                                }
+                            }
+                        } else {
+                            self.push_immediate_tx_slice(&spinel_buf[..len]);
+                        }
+                    }
+                    aps_copy[..aps_len].zeroize();
+                }
+            }
+            idx += 1;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     fn drain_delayed_broadcast_relays(
         &mut self,
         now_us: u64,
@@ -2413,6 +2683,12 @@ impl ZigbeeHost {
         }
         if !self.pending_tunnel_retries.is_empty() {
             self.tick_pending_tunnel_retries(now_us);
+        }
+        if !self.pending_direct_followups.is_empty() {
+            self.tick_pending_direct_followups(now_us);
+        }
+        if !self.pending_aps_enc_acks.is_empty() {
+            self.tick_pending_aps_enc_acks(now_us);
         }
         if !self.end_device_children.is_empty() && now_us >= self.next_child_aging_due_us {
             self.tick_child_aging(now_us);
@@ -2646,6 +2922,21 @@ impl ZigbeeHost {
                         ) {
                             Ok(len) => {
                                 emit(&spinel_buf[..len], SpinelTxMeta::Broadcast { aps_counter });
+                                if bcast.is_nwk_command
+                                    && bcast.payload.first()
+                                        == Some(&crate::nwk::NWK_CMD_LINK_STATUS)
+                                    && !self.pending_link_status_chunks.is_empty()
+                                {
+                                    let next_payload = self.pending_link_status_chunks.remove(0);
+                                    let _ = self.shaper.enqueue_broadcast(
+                                        crate::storm_shaper::BroadcastTx {
+                                            dst_addr: crate::nwk::NWK_BROADCAST_ROUTERS,
+                                            is_nwk_command: true,
+                                            radius: 1,
+                                            payload: next_payload,
+                                        },
+                                    );
+                                }
                             }
                             Err(_) => {
                                 if let Some(cnt) = aps_counter {
@@ -2859,6 +3150,9 @@ impl ZigbeeHost {
         self.pending_tc_rejoin_fc_reset.remove(&device_ieee);
         self.pending_join_timeouts.remove(&device_ieee);
         self.clear_pending_tunnel_retry(device_ieee);
+        self.clear_pending_direct_followup(device_ieee);
+        self.pending_aps_enc_acks
+            .retain(|r| r.dst_short != short_addr);
         self.clear_aged_out_child(device_ieee);
         self.aged_out_leave_last_us.remove(&device_ieee);
         let removed_rec = self.devices.remove(&device_ieee);

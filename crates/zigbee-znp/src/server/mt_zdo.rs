@@ -158,13 +158,55 @@ impl<N: NvStore> ZnpServer<N> {
                     payload: frame.payload,
                 });
             }
-            zdo_cmd::EXT_ROUTE_DISC | zdo_cmd::EXT_ROUTE_CHECK => {
-                emit_status_srsp(
-                    MtSubsys::Zdo,
-                    frame.cmd1,
-                    ZnpStatus::Success.as_u8(),
-                    on_response,
-                );
+            zdo_cmd::EXT_ROUTE_DISC => {
+                if frame.payload.len() < 2 {
+                    emit_status_srsp(
+                        MtSubsys::Zdo,
+                        zdo_cmd::EXT_ROUTE_DISC,
+                        ZnpStatus::InvalidParam.as_u8(),
+                        on_response,
+                    );
+                } else {
+                    let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                    let options = frame.payload.get(2).copied().unwrap_or(0);
+                    let radius = frame.payload.get(3).copied().unwrap_or(30);
+                    emit_status_srsp(
+                        MtSubsys::Zdo,
+                        zdo_cmd::EXT_ROUTE_DISC,
+                        ZnpStatus::Success.as_u8(),
+                        on_response,
+                    );
+                    on_action(ZnpActionRef::ExtRouteDisc {
+                        dst_addr,
+                        options,
+                        radius,
+                    });
+                }
+            }
+            zdo_cmd::EXT_ROUTE_CHECK => {
+                if frame.payload.len() < 2 {
+                    emit_status_srsp(
+                        MtSubsys::Zdo,
+                        zdo_cmd::EXT_ROUTE_CHECK,
+                        ZnpStatus::InvalidParam.as_u8(),
+                        on_response,
+                    );
+                } else {
+                    let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
+                    let rt_status = frame.payload.get(2).copied().unwrap_or(0);
+                    let options = frame.payload.get(3).copied().unwrap_or(0);
+                    emit_status_srsp(
+                        MtSubsys::Zdo,
+                        zdo_cmd::EXT_ROUTE_CHECK,
+                        ZnpStatus::Success.as_u8(),
+                        on_response,
+                    );
+                    on_action(ZnpActionRef::ExtRouteCheck {
+                        dst_addr,
+                        rt_status,
+                        options,
+                    });
+                }
             }
             zdo_cmd::EXT_FIND_GROUP => self.handle_zdo_ext_find_group(frame.payload, on_response),
             zdo_cmd::EXT_ADD_GROUP => {

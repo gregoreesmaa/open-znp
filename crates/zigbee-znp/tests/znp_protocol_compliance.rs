@@ -1941,15 +1941,41 @@ fn zdo_ext_groups_sys_stack_tune_zdo_reqs_and_install_code_key_flag() {
         );
     }
 
-    // Local-only ZDO route helpers return Status(0x00) without emitting SendZdo
-    for cmd1 in [zdo_cmd::EXT_ROUTE_DISC, zdo_cmd::EXT_ROUTE_CHECK] {
-        let out = wire_dispatch(
-            &mut server,
-            MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0x34, 0x12, 0x00]),
-        );
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-        assert!(out.actions.is_empty());
-    }
+    // ZDO route helpers return Status(0x00) and emit dedicated route actions (not SendZdo).
+    let disc = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_DISC,
+            vec![0x34, 0x12, 0x00],
+        ),
+    );
+    assert_eq!(disc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        disc.actions,
+        vec![ZnpAction::ExtRouteDisc {
+            dst_addr: 0x1234,
+            options: 0x00,
+            radius: 30,
+        }]
+    );
+    let chk = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_CHECK,
+            vec![0x34, 0x12, 0x00],
+        ),
+    );
+    assert_eq!(chk.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        chk.actions,
+        vec![ZnpAction::ExtRouteCheck {
+            dst_addr: 0x1234,
+            rt_status: 0x00,
+            options: 0x00,
+        }]
+    );
 }
 
 #[test]
@@ -2378,17 +2404,45 @@ fn review2_sys_nv_create_rejects_oversized_and_ext_route_cmds_local_only() {
     );
     assert_eq!(server.nv().len(NV_SYS_ID_ZSTACK, EX_TCLK_IC_TABLE, 7), None);
 
-    // ZDO_EXT_ROUTE_DISC and ZDO_EXT_ROUTE_CHECK reply locally with Success and emit no SendZdo.
-    for cmd1 in [zdo_cmd::EXT_ROUTE_DISC, zdo_cmd::EXT_ROUTE_CHECK] {
-        let out = wire_dispatch(
-            &mut server,
-            MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0x34, 0x12, 0x00, 0x05]),
-        );
-        assert_eq!(out.responses.len(), 1);
-        assert_eq!(out.responses[0].cmd1, cmd1);
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-        assert!(out.actions.is_empty());
-    }
+    // ZDO_EXT_ROUTE_DISC and ZDO_EXT_ROUTE_CHECK reply with Success and emit route actions (not SendZdo).
+    let disc = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_DISC,
+            vec![0x34, 0x12, 0x00, 0x05],
+        ),
+    );
+    assert_eq!(disc.responses.len(), 1);
+    assert_eq!(disc.responses[0].cmd1, zdo_cmd::EXT_ROUTE_DISC);
+    assert_eq!(disc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        disc.actions,
+        vec![ZnpAction::ExtRouteDisc {
+            dst_addr: 0x1234,
+            options: 0x00,
+            radius: 0x05,
+        }]
+    );
+    let chk = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_CHECK,
+            vec![0x34, 0x12, 0x00, 0x05],
+        ),
+    );
+    assert_eq!(chk.responses.len(), 1);
+    assert_eq!(chk.responses[0].cmd1, zdo_cmd::EXT_ROUTE_CHECK);
+    assert_eq!(chk.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        chk.actions,
+        vec![ZnpAction::ExtRouteCheck {
+            dst_addr: 0x1234,
+            rt_status: 0x00,
+            options: 0x05,
+        }]
+    );
 }
 
 // ===========================================================================

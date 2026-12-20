@@ -17,9 +17,13 @@
 //! 6. `FfiNvStore` vtable contract (`-1` vs `<= -2` negative caching, truncation,
 //!    `> 256 B` cache bypass, `> 512 B` blobs, zeroization) & C ABI lifecycle.
 
+#[cfg(feature = "ffi")]
 use core::ffi::c_void;
+#[cfg(feature = "ffi")]
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "ffi")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use ieee802154_core::crc::{
     crc16_ccitt_update, crc16_ccitt_update_slice, hdlc_fcs, hdlc_fcs_update, HDLC_FCS_GOOD,
@@ -49,6 +53,7 @@ use zigbee_host::{
     CLUSTER_GREEN_POWER, CLUSTER_ON_OFF, ENDPOINT_GREEN_POWER, NWK_CMD_ROUTE_RECORD, PROFILE_ZDO,
     SNAPSHOT_FC_SAFETY_JUMP,
 };
+#[cfg(feature = "ffi")]
 use zigbee_ncp::ffi::{
     zigbee_ncp_create, zigbee_ncp_destroy, zigbee_ncp_feed_spinel_frame, zigbee_ncp_feed_znp_bytes,
     zigbee_ncp_on_host_disconnect, zigbee_ncp_set_ot_stream_raw_meta, zigbee_ncp_tick, FfiNvStore,
@@ -3369,432 +3374,470 @@ fn e2e_sys_sreq_0xfe_tclk_diag_ring_before_and_after_form() {
 //            (crates/zigbee-ncp/src/ffi.rs, include/zigbee_ncp_ffi.h)
 // ===========================================================================
 
-struct MockNvBackend {
-    map: BTreeMap<(u8, u16, u16), Vec<u8>>,
-    get_calls: AtomicUsize,
-    set_calls: AtomicUsize,
-    del_calls: AtomicUsize,
-    len_calls: AtomicUsize,
-    inject_get_rc: AtomicI32,
-    inject_set_rc: AtomicI32,
-    inject_del_rc: AtomicI32,
-    inject_len_rc: AtomicI32,
-    oversized_get_ret: AtomicI32,
-    truncate_on_small_buf: bool,
-}
+#[cfg(feature = "ffi")]
+mod ffi_section {
+    use super::*;
 
-impl MockNvBackend {
-    fn new() -> Self {
-        Self {
-            map: BTreeMap::new(),
-            get_calls: AtomicUsize::new(0),
-            set_calls: AtomicUsize::new(0),
-            del_calls: AtomicUsize::new(0),
-            len_calls: AtomicUsize::new(0),
-            inject_get_rc: AtomicI32::new(0),
-            inject_set_rc: AtomicI32::new(0),
-            inject_del_rc: AtomicI32::new(0),
-            inject_len_rc: AtomicI32::new(0),
-            oversized_get_ret: AtomicI32::new(0),
-            truncate_on_small_buf: false,
+    struct MockNvBackend {
+        map: BTreeMap<(u8, u16, u16), Vec<u8>>,
+        get_calls: AtomicUsize,
+        set_calls: AtomicUsize,
+        del_calls: AtomicUsize,
+        len_calls: AtomicUsize,
+        inject_get_rc: AtomicI32,
+        inject_set_rc: AtomicI32,
+        inject_del_rc: AtomicI32,
+        inject_len_rc: AtomicI32,
+        oversized_get_ret: AtomicI32,
+        truncate_on_small_buf: bool,
+    }
+
+    impl MockNvBackend {
+        fn new() -> Self {
+            Self {
+                map: BTreeMap::new(),
+                get_calls: AtomicUsize::new(0),
+                set_calls: AtomicUsize::new(0),
+                del_calls: AtomicUsize::new(0),
+                len_calls: AtomicUsize::new(0),
+                inject_get_rc: AtomicI32::new(0),
+                inject_set_rc: AtomicI32::new(0),
+                inject_del_rc: AtomicI32::new(0),
+                inject_len_rc: AtomicI32::new(0),
+                oversized_get_ret: AtomicI32::new(0),
+                truncate_on_small_buf: false,
+            }
+        }
+
+        fn vtable(&mut self, with_len: bool) -> ZigbeeNcpNvVtable {
+            ZigbeeNcpNvVtable {
+                ctx: (self as *mut Self).cast(),
+                get: Some(mock_nv_get),
+                set: Some(mock_nv_set),
+                del: Some(mock_nv_del),
+                len: if with_len { Some(mock_nv_len) } else { None },
+            }
         }
     }
 
-    fn vtable(&mut self, with_len: bool) -> ZigbeeNcpNvVtable {
-        ZigbeeNcpNvVtable {
-            ctx: (self as *mut Self).cast(),
-            get: Some(mock_nv_get),
-            set: Some(mock_nv_set),
-            del: Some(mock_nv_del),
-            len: if with_len { Some(mock_nv_len) } else { None },
+    unsafe extern "C" fn mock_nv_get(
+        ctx: *mut c_void,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        out_buf: *mut u8,
+        buf_cap: usize,
+    ) -> i32 {
+        let b = unsafe { &*(ctx as *const MockNvBackend) };
+        b.get_calls.fetch_add(1, Ordering::Relaxed);
+        let inj = b.inject_get_rc.load(Ordering::Relaxed);
+        if inj < 0 {
+            return inj;
+        }
+        let Some(val) = b.map.get(&(sys_id, item_id, sub_id)) else {
+            return -1;
+        };
+        let over = b.oversized_get_ret.load(Ordering::Relaxed);
+        if over > 0 {
+            let copy_n = val.len().min(buf_cap);
+            unsafe { core::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, copy_n) };
+            return over;
+        }
+        if buf_cap < val.len() {
+            if b.truncate_on_small_buf {
+                unsafe { core::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, buf_cap) };
+                return buf_cap as i32;
+            }
+            return -2;
+        }
+        unsafe { core::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, val.len()) };
+        val.len() as i32
+    }
+
+    unsafe extern "C" fn mock_nv_set(
+        ctx: *mut c_void,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        data: *const u8,
+        len: usize,
+    ) -> i32 {
+        let b = unsafe { &mut *(ctx as *mut MockNvBackend) };
+        b.set_calls.fetch_add(1, Ordering::Relaxed);
+        let inj = b.inject_set_rc.load(Ordering::Relaxed);
+        if inj != 0 {
+            return inj;
+        }
+        let slice = if len == 0 {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(data, len) }
+        };
+        b.map.insert((sys_id, item_id, sub_id), slice.to_vec());
+        0
+    }
+
+    unsafe extern "C" fn mock_nv_del(
+        ctx: *mut c_void,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+    ) -> i32 {
+        let b = unsafe { &mut *(ctx as *mut MockNvBackend) };
+        b.del_calls.fetch_add(1, Ordering::Relaxed);
+        let inj = b.inject_del_rc.load(Ordering::Relaxed);
+        if inj < 0 {
+            return inj;
+        }
+        i32::from(b.map.remove(&(sys_id, item_id, sub_id)).is_some())
+    }
+
+    unsafe extern "C" fn mock_nv_len(
+        ctx: *mut c_void,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+    ) -> i32 {
+        let b = unsafe { &*(ctx as *const MockNvBackend) };
+        b.len_calls.fetch_add(1, Ordering::Relaxed);
+        let inj = b.inject_len_rc.load(Ordering::Relaxed);
+        if inj < 0 {
+            return inj;
+        }
+        match b.map.get(&(sys_id, item_id, sub_id)) {
+            Some(v) => v.len() as i32,
+            None => -1,
         }
     }
-}
 
-unsafe extern "C" fn mock_nv_get(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-    out_buf: *mut u8,
-    buf_cap: usize,
-) -> i32 {
-    let b = unsafe { &*(ctx as *const MockNvBackend) };
-    b.get_calls.fetch_add(1, Ordering::Relaxed);
-    let inj = b.inject_get_rc.load(Ordering::Relaxed);
-    if inj < 0 {
-        return inj;
+    #[test]
+    fn ffi_nv_not_found_minus_1_is_negative_cached_on_get_and_len() {
+        let mut backend = MockNvBackend::new();
+        let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        // First miss hits vtable.len (-1) and caches Missing.
+        assert_eq!(store.get(0x01, 0x0010, 0), None);
+        assert_eq!(backend.len_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
+
+        // Subsequent get, get_into, len, try_len, delete all hit negative cache (0 new calls).
+        assert_eq!(store.get(0x01, 0x0010, 0), None);
+        assert_eq!(store.get_into(0x01, 0x0010, 0, &mut [0u8; 8]), None);
+        assert_eq!(store.len(0x01, 0x0010, 0), None);
+        assert_eq!(store.try_len(0x01, 0x0010, 0), Ok(None));
+        assert!(!store.delete(0x01, 0x0010, 0));
+        assert_eq!(backend.len_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(backend.del_calls.load(Ordering::Relaxed), 0);
     }
-    let Some(val) = b.map.get(&(sys_id, item_id, sub_id)) else {
-        return -1;
-    };
-    let over = b.oversized_get_ret.load(Ordering::Relaxed);
-    if over > 0 {
-        let copy_n = val.len().min(buf_cap);
-        unsafe { core::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, copy_n) };
-        return over;
-    }
-    if buf_cap < val.len() {
-        if b.truncate_on_small_buf {
-            unsafe { core::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, buf_cap) };
-            return buf_cap as i32;
+
+    #[test]
+    fn ffi_nv_transient_io_error_le_minus_2_is_never_negative_cached() {
+        let mut backend = MockNvBackend::new();
+        backend
+            .map
+            .insert((0x01, 0x0020, 0), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        for err_rc in [-2i32, -3, -100, i32::MIN] {
+            backend.inject_len_rc.store(err_rc, Ordering::Relaxed);
+            assert_eq!(store.try_len(0x01, 0x0020, 0), Err(()));
+            assert_eq!(store.get(0x01, 0x0020, 0), None);
         }
-        return -2;
+        // Clear transient error -> retry must NOT be blocked by negative cache!
+        backend.inject_len_rc.store(0, Ordering::Relaxed);
+        assert_eq!(store.try_len(0x01, 0x0020, 0), Ok(Some(4)));
+        assert_eq!(
+            store.get(0x01, 0x0020, 0),
+            Some(vec![0xDE, 0xAD, 0xBE, 0xEF])
+        );
     }
-    unsafe { core::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, val.len()) };
-    val.len() as i32
-}
 
-unsafe extern "C" fn mock_nv_set(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-    data: *const u8,
-    len: usize,
-) -> i32 {
-    let b = unsafe { &mut *(ctx as *mut MockNvBackend) };
-    b.set_calls.fetch_add(1, Ordering::Relaxed);
-    let inj = b.inject_set_rc.load(Ordering::Relaxed);
-    if inj != 0 {
-        return inj;
+    #[test]
+    fn ffi_nv_delete_positive_zero_and_negative_cache_semantics() {
+        let mut backend = MockNvBackend::new();
+        backend.map.insert((0x01, 0x0030, 0), vec![1, 2, 3]);
+        backend.map.insert((0x01, 0x0031, 0), vec![4, 5, 6]);
+        let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        // Delete existing (rc == 1) -> true & caches Missing.
+        assert!(store.delete(0x01, 0x0030, 0));
+        assert_eq!(store.get(0x01, 0x0030, 0), None);
+        assert_eq!(backend.len_calls.load(Ordering::Relaxed), 0);
+
+        // Delete non-existent (rc == 0) -> false & caches Missing.
+        assert!(!store.delete(0x01, 0x0099, 0));
+        assert_eq!(store.get(0x01, 0x0099, 0), None);
+        assert_eq!(backend.len_calls.load(Ordering::Relaxed), 0);
+
+        // Delete I/O error (rc == -2) -> false & invalidates cache (does NOT cache Missing).
+        assert_eq!(store.get(0x01, 0x0031, 0), Some(vec![4, 5, 6]));
+        backend.inject_del_rc.store(-2, Ordering::Relaxed);
+        assert!(!store.delete(0x01, 0x0031, 0));
+        backend.inject_del_rc.store(0, Ordering::Relaxed);
+        // Must re-fetch from backend since cache entry was invalidated, not marked Missing.
+        assert_eq!(store.get(0x01, 0x0031, 0), Some(vec![4, 5, 6]));
     }
-    let slice = if len == 0 {
-        &[]
-    } else {
-        unsafe { core::slice::from_raw_parts(data, len) }
-    };
-    b.map.insert((sys_id, item_id, sub_id), slice.to_vec());
-    0
-}
 
-unsafe extern "C" fn mock_nv_del(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
-    let b = unsafe { &mut *(ctx as *mut MockNvBackend) };
-    b.del_calls.fetch_add(1, Ordering::Relaxed);
-    let inj = b.inject_del_rc.load(Ordering::Relaxed);
-    if inj < 0 {
-        return inj;
+    #[test]
+    fn ffi_nv_set_write_through_dedup_and_failure_invalidates_cache() {
+        let mut backend = MockNvBackend::new();
+        let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        assert!(store.try_set(0x01, 0x0040, 0, &[0x11, 0x22]));
+        assert_eq!(backend.set_calls.load(Ordering::Relaxed), 1);
+
+        // Identical write hits RAM cache and does NOT call vtable.set.
+        assert!(store.try_set(0x01, 0x0040, 0, &[0x11, 0x22]));
+        assert_eq!(backend.set_calls.load(Ordering::Relaxed), 1);
+
+        // Different write failing with rc != 0 invalidates cache entry.
+        backend.inject_set_rc.store(-5, Ordering::Relaxed);
+        assert!(!store.try_set(0x01, 0x0040, 0, &[0x33, 0x44]));
+        assert_eq!(backend.set_calls.load(Ordering::Relaxed), 2);
+
+        // Next get must go to backend (cache was invalidated).
+        let prev_gets = backend.get_calls.load(Ordering::Relaxed);
+        assert_eq!(store.get(0x01, 0x0040, 0), Some(vec![0x11, 0x22]));
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), prev_gets + 1);
     }
-    i32::from(b.map.remove(&(sys_id, item_id, sub_id)).is_some())
-}
 
-unsafe extern "C" fn mock_nv_len(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
-    let b = unsafe { &*(ctx as *const MockNvBackend) };
-    b.len_calls.fetch_add(1, Ordering::Relaxed);
-    let inj = b.inject_len_rc.load(Ordering::Relaxed);
-    if inj < 0 {
-        return inj;
+    #[test]
+    fn ffi_nv_item_at_256_bytes_is_cached_and_257_bytes_bypasses_cache() {
+        let mut backend = MockNvBackend::new();
+        let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        let blob_256 = vec![0xAA; 256];
+        let blob_257 = vec![0xBB; 257];
+        assert!(store.try_set(0x01, 0x0050, 0, &blob_256));
+        assert!(store.try_set(0x01, 0x0051, 0, &blob_257));
+
+        // 256 B item is cached -> 0 vtable.get calls.
+        assert_eq!(store.get(0x01, 0x0050, 0), Some(blob_256));
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
+
+        // 257 B item bypasses cache -> every get calls vtable.get.
+        assert_eq!(store.get(0x01, 0x0051, 0), Some(blob_257.clone()));
+        assert_eq!(store.get(0x01, 0x0051, 0), Some(blob_257));
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), 2);
     }
-    match b.map.get(&(sys_id, item_id, sub_id)) {
-        Some(v) => v.len() as i32,
-        None => -1,
+
+    #[test]
+    fn ffi_nv_blob_gt_512_bytes_with_len_fn_reads_full_blob() {
+        let mut backend = MockNvBackend::new();
+        let big: Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
+        backend.map.insert((0xFE, 0x0001, 0), big.clone());
+        let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        assert_eq!(store.try_len(0xFE, 0x0001, 0), Ok(Some(1024)));
+        assert_eq!(store.get(0xFE, 0x0001, 0), Some(big.clone()));
+
+        let mut out = vec![0u8; 1024];
+        assert_eq!(store.get_into(0xFE, 0x0001, 0, &mut out), Some(1024));
+        assert_eq!(out, big);
     }
-}
 
-#[test]
-fn ffi_nv_not_found_minus_1_is_negative_cached_on_get_and_len() {
-    let mut backend = MockNvBackend::new();
-    let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+    #[test]
+    fn ffi_nv_blob_gt_512_bytes_without_len_fn_truncates_to_512_and_bypasses_cache() {
+        let mut backend = MockNvBackend::new();
+        backend.truncate_on_small_buf = true;
+        let big: Vec<u8> = (0..700).map(|i| (i % 251) as u8).collect();
+        backend.map.insert((0xFE, 0x0001, 0), big.clone());
+        let store = unsafe { FfiNvStore::new(backend.vtable(false)) };
 
-    // First miss hits vtable.len (-1) and caches Missing.
-    assert_eq!(store.get(0x01, 0x0010, 0), None);
-    assert_eq!(backend.len_calls.load(Ordering::Relaxed), 1);
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
-
-    // Subsequent get, get_into, len, try_len, delete all hit negative cache (0 new calls).
-    assert_eq!(store.get(0x01, 0x0010, 0), None);
-    assert_eq!(store.get_into(0x01, 0x0010, 0, &mut [0u8; 8]), None);
-    assert_eq!(store.len(0x01, 0x0010, 0), None);
-    assert_eq!(store.try_len(0x01, 0x0010, 0), Ok(None));
-    assert!(!store.delete(0x01, 0x0010, 0));
-    assert_eq!(backend.len_calls.load(Ordering::Relaxed), 1);
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
-    assert_eq!(backend.del_calls.load(Ordering::Relaxed), 0);
-}
-
-#[test]
-fn ffi_nv_transient_io_error_le_minus_2_is_never_negative_cached() {
-    let mut backend = MockNvBackend::new();
-    backend
-        .map
-        .insert((0x01, 0x0020, 0), vec![0xDE, 0xAD, 0xBE, 0xEF]);
-    let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    for err_rc in [-2i32, -3, -100, i32::MIN] {
-        backend.inject_len_rc.store(err_rc, Ordering::Relaxed);
-        assert_eq!(store.try_len(0x01, 0x0020, 0), Err(()));
-        assert_eq!(store.get(0x01, 0x0020, 0), None);
+        let first = store.get(0xFE, 0x0001, 0).expect("truncated read");
+        assert_eq!(first.len(), 512);
+        assert_eq!(&first[..], &big[..512]);
+        // Because n == buf.len() (512) without len_fn, complete=false so it MUST NOT cache.
+        let _ = store.get(0xFE, 0x0001, 0);
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), 2);
     }
-    // Clear transient error -> retry must NOT be blocked by negative cache!
-    backend.inject_len_rc.store(0, Ordering::Relaxed);
-    assert_eq!(store.try_len(0x01, 0x0020, 0), Ok(Some(4)));
-    assert_eq!(
-        store.get(0x01, 0x0020, 0),
-        Some(vec![0xDE, 0xAD, 0xBE, 0xEF])
-    );
-}
 
-#[test]
-fn ffi_nv_delete_positive_zero_and_negative_cache_semantics() {
-    let mut backend = MockNvBackend::new();
-    backend.map.insert((0x01, 0x0030, 0), vec![1, 2, 3]);
-    backend.map.insert((0x01, 0x0031, 0), vec![4, 5, 6]);
-    let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+    #[test]
+    fn ffi_nv_get_into_small_buffer_truncates_and_returns_full_length() {
+        let mut backend = MockNvBackend::new();
+        backend.truncate_on_small_buf = true;
+        let payload: Vec<u8> = (0u8..80).collect();
+        backend.map.insert((0x01, 0x0060, 0), payload.clone());
+        let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
 
-    // Delete existing (rc == 1) -> true & caches Missing.
-    assert!(store.delete(0x01, 0x0030, 0));
-    assert_eq!(store.get(0x01, 0x0030, 0), None);
-    assert_eq!(backend.len_calls.load(Ordering::Relaxed), 0);
-
-    // Delete non-existent (rc == 0) -> false & caches Missing.
-    assert!(!store.delete(0x01, 0x0099, 0));
-    assert_eq!(store.get(0x01, 0x0099, 0), None);
-    assert_eq!(backend.len_calls.load(Ordering::Relaxed), 0);
-
-    // Delete I/O error (rc == -2) -> false & invalidates cache (does NOT cache Missing).
-    assert_eq!(store.get(0x01, 0x0031, 0), Some(vec![4, 5, 6]));
-    backend.inject_del_rc.store(-2, Ordering::Relaxed);
-    assert!(!store.delete(0x01, 0x0031, 0));
-    backend.inject_del_rc.store(0, Ordering::Relaxed);
-    // Must re-fetch from backend since cache entry was invalidated, not marked Missing.
-    assert_eq!(store.get(0x01, 0x0031, 0), Some(vec![4, 5, 6]));
-}
-
-#[test]
-fn ffi_nv_set_write_through_dedup_and_failure_invalidates_cache() {
-    let mut backend = MockNvBackend::new();
-    let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    assert!(store.try_set(0x01, 0x0040, 0, &[0x11, 0x22]));
-    assert_eq!(backend.set_calls.load(Ordering::Relaxed), 1);
-
-    // Identical write hits RAM cache and does NOT call vtable.set.
-    assert!(store.try_set(0x01, 0x0040, 0, &[0x11, 0x22]));
-    assert_eq!(backend.set_calls.load(Ordering::Relaxed), 1);
-
-    // Different write failing with rc != 0 invalidates cache entry.
-    backend.inject_set_rc.store(-5, Ordering::Relaxed);
-    assert!(!store.try_set(0x01, 0x0040, 0, &[0x33, 0x44]));
-    assert_eq!(backend.set_calls.load(Ordering::Relaxed), 2);
-
-    // Next get must go to backend (cache was invalidated).
-    let prev_gets = backend.get_calls.load(Ordering::Relaxed);
-    assert_eq!(store.get(0x01, 0x0040, 0), Some(vec![0x11, 0x22]));
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), prev_gets + 1);
-}
-
-#[test]
-fn ffi_nv_item_at_256_bytes_is_cached_and_257_bytes_bypasses_cache() {
-    let mut backend = MockNvBackend::new();
-    let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    let blob_256 = vec![0xAA; 256];
-    let blob_257 = vec![0xBB; 257];
-    assert!(store.try_set(0x01, 0x0050, 0, &blob_256));
-    assert!(store.try_set(0x01, 0x0051, 0, &blob_257));
-
-    // 256 B item is cached -> 0 vtable.get calls.
-    assert_eq!(store.get(0x01, 0x0050, 0), Some(blob_256));
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
-
-    // 257 B item bypasses cache -> every get calls vtable.get.
-    assert_eq!(store.get(0x01, 0x0051, 0), Some(blob_257.clone()));
-    assert_eq!(store.get(0x01, 0x0051, 0), Some(blob_257));
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), 2);
-}
-
-#[test]
-fn ffi_nv_blob_gt_512_bytes_with_len_fn_reads_full_blob() {
-    let mut backend = MockNvBackend::new();
-    let big: Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
-    backend.map.insert((0xFE, 0x0001, 0), big.clone());
-    let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    assert_eq!(store.try_len(0xFE, 0x0001, 0), Ok(Some(1024)));
-    assert_eq!(store.get(0xFE, 0x0001, 0), Some(big.clone()));
-
-    let mut out = vec![0u8; 1024];
-    assert_eq!(store.get_into(0xFE, 0x0001, 0, &mut out), Some(1024));
-    assert_eq!(out, big);
-}
-
-#[test]
-fn ffi_nv_blob_gt_512_bytes_without_len_fn_truncates_to_512_and_bypasses_cache() {
-    let mut backend = MockNvBackend::new();
-    backend.truncate_on_small_buf = true;
-    let big: Vec<u8> = (0..700).map(|i| (i % 251) as u8).collect();
-    backend.map.insert((0xFE, 0x0001, 0), big.clone());
-    let store = unsafe { FfiNvStore::new(backend.vtable(false)) };
-
-    let first = store.get(0xFE, 0x0001, 0).expect("truncated read");
-    assert_eq!(first.len(), 512);
-    assert_eq!(&first[..], &big[..512]);
-    // Because n == buf.len() (512) without len_fn, complete=false so it MUST NOT cache.
-    let _ = store.get(0xFE, 0x0001, 0);
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), 2);
-}
-
-#[test]
-fn ffi_nv_get_into_small_buffer_truncates_and_returns_full_length() {
-    let mut backend = MockNvBackend::new();
-    backend.truncate_on_small_buf = true;
-    let payload: Vec<u8> = (0u8..80).collect();
-    backend.map.insert((0x01, 0x0060, 0), payload.clone());
-    let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    let mut small = [0u8; 16];
-    let full = store.get_into(0x01, 0x0060, 0, &mut small);
-    assert_eq!(full, Some(80));
-    assert_eq!(&small[..], &payload[..16]);
-}
-
-#[test]
-fn ffi_nv_get_into_empty_slice_delegates_to_len() {
-    let mut backend = MockNvBackend::new();
-    backend.map.insert((0x01, 0x0061, 0), vec![1, 2, 3, 4, 5]);
-    let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    assert_eq!(store.get_into(0x01, 0x0061, 0, &mut []), Some(5));
-    assert_eq!(backend.len_calls.load(Ordering::Relaxed), 1);
-    assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
-}
-
-#[test]
-fn ffi_nv_cache_eviction_at_128_entries_prefers_missing_then_highest_key() {
-    let mut backend = MockNvBackend::new();
-    let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
-
-    // Populate 1 Missing entry + 127 Present entries = 128 entries (MAX_CACHE_ENTRIES).
-    assert_eq!(store.get(0x01, 0x0001, 0), None); // Missing
-    for i in 0u16..127 {
-        assert!(store.try_set(0x01, 0x1000 + i, 0, &[i as u8]));
+        let mut small = [0u8; 16];
+        let full = store.get_into(0x01, 0x0060, 0, &mut small);
+        assert_eq!(full, Some(80));
+        assert_eq!(&small[..], &payload[..16]);
     }
-    let len_calls_before = backend.len_calls.load(Ordering::Relaxed);
-    // Insert 129th entry -> must evict the Missing entry (0x0001) first.
-    assert!(store.try_set(0x01, 0x2000, 0, &[0xFF]));
-    // Probing 0x0001 again must now miss cache and invoke vtable.len.
-    assert_eq!(store.get(0x01, 0x0001, 0), None);
-    assert_eq!(
-        backend.len_calls.load(Ordering::Relaxed),
-        len_calls_before + 1
-    );
-}
 
-#[test]
-fn ffi_nv_fallback_to_in_memory_when_both_get_and_set_null() {
-    let mut store = unsafe {
-        FfiNvStore::new(ZigbeeNcpNvVtable {
+    #[test]
+    fn ffi_nv_get_into_empty_slice_delegates_to_len() {
+        let mut backend = MockNvBackend::new();
+        backend.map.insert((0x01, 0x0061, 0), vec![1, 2, 3, 4, 5]);
+        let store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        assert_eq!(store.get_into(0x01, 0x0061, 0, &mut []), Some(5));
+        assert_eq!(backend.len_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(backend.get_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn ffi_nv_cache_eviction_at_128_entries_prefers_missing_then_highest_key() {
+        let mut backend = MockNvBackend::new();
+        let mut store = unsafe { FfiNvStore::new(backend.vtable(true)) };
+
+        // Populate 1 Missing entry + 127 Present entries = 128 entries (MAX_CACHE_ENTRIES).
+        assert_eq!(store.get(0x01, 0x0001, 0), None); // Missing
+        for i in 0u16..127 {
+            assert!(store.try_set(0x01, 0x1000 + i, 0, &[i as u8]));
+        }
+        let len_calls_before = backend.len_calls.load(Ordering::Relaxed);
+        // Insert 129th entry -> must evict the Missing entry (0x0001) first.
+        assert!(store.try_set(0x01, 0x2000, 0, &[0xFF]));
+        // Probing 0x0001 again must now miss cache and invoke vtable.len.
+        assert_eq!(store.get(0x01, 0x0001, 0), None);
+        assert_eq!(
+            backend.len_calls.load(Ordering::Relaxed),
+            len_calls_before + 1
+        );
+    }
+
+    #[cfg(feature = "ffi-nv-fallback")]
+    #[test]
+    fn ffi_nv_fallback_to_in_memory_when_both_get_and_set_null() {
+        let mut store = unsafe {
+            FfiNvStore::new(ZigbeeNcpNvVtable {
+                ctx: core::ptr::null_mut(),
+                get: None,
+                set: None,
+                del: None,
+                len: None,
+            })
+        };
+        assert_eq!(store.try_len(0x01, 0x0001, 0), Ok(None));
+        assert!(store.try_set(0x01, 0x0001, 0, &[10, 20, 30]));
+        assert_eq!(store.get(0x01, 0x0001, 0), Some(vec![10, 20, 30]));
+        let mut buf = [0u8; 2];
+        assert_eq!(store.get_into(0x01, 0x0001, 0, &mut buf), Some(3));
+        assert_eq!(buf, [10, 20]);
+        assert!(store.delete(0x01, 0x0001, 0));
+        assert_eq!(store.get(0x01, 0x0001, 0), None);
+    }
+
+    #[test]
+    fn ffi_nv_partial_vtable_get_none_set_some_fails_closed() {
+        let mut backend = MockNvBackend::new();
+        let store = unsafe {
+            FfiNvStore::new(ZigbeeNcpNvVtable {
+                ctx: (&mut backend as *mut MockNvBackend).cast(),
+                get: None,
+                set: Some(mock_nv_set),
+                del: None,
+                len: None,
+            })
+        };
+        assert_eq!(store.get(0x01, 0x0001, 0), None);
+        assert_eq!(store.try_len(0x01, 0x0001, 0), Err(()));
+    }
+
+    #[test]
+    fn ffi_nv_get_clamps_malicious_oversized_return_value_to_buf_cap() {
+        let mut backend = MockNvBackend::new();
+        backend.map.insert((0x01, 0x0070, 0), vec![0x42; 16]);
+        backend.oversized_get_ret.store(9999, Ordering::Relaxed);
+        let store = unsafe { FfiNvStore::new(backend.vtable(false)) };
+
+        let got = store.get(0x01, 0x0070, 0).expect("clamped");
+        assert_eq!(got.len(), 512);
+        assert_eq!(&got[..16], &[0x42; 16]);
+    }
+
+    #[test]
+    fn ffi_c_abi_full_lifecycle_and_null_safety() {
+        struct Capture {
+            znp: Vec<Vec<u8>>,
+            spinel: Vec<Vec<u8>>,
+        }
+        unsafe extern "C" fn on_znp(data: *const u8, len: usize, ctx: *mut c_void) {
+            let cap = unsafe { &mut *(ctx as *mut Capture) };
+            let s = unsafe { core::slice::from_raw_parts(data, len) };
+            cap.znp.push(s.to_vec());
+        }
+        unsafe extern "C" fn on_spinel(data: *const u8, len: usize, ctx: *mut c_void) {
+            let cap = unsafe { &mut *(ctx as *mut Capture) };
+            let s = unsafe { core::slice::from_raw_parts(data, len) };
+            cap.spinel.push(s.to_vec());
+        }
+
+        // NULL handle safety for every C ABI entry point.
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(core::ptr::null_mut(), core::ptr::null(), 0, 0);
+            zigbee_ncp_feed_spinel_frame(core::ptr::null_mut(), core::ptr::null(), 0, 0);
+            zigbee_ncp_tick(core::ptr::null_mut(), 0);
+            zigbee_ncp_on_host_disconnect(core::ptr::null_mut());
+            zigbee_ncp_set_ot_stream_raw_meta(core::ptr::null_mut(), true);
+            zigbee_ncp_destroy(core::ptr::null_mut());
+        }
+
+        let mut cap = Capture {
+            znp: Vec::new(),
+            spinel: Vec::new(),
+        };
+        let mut backend = MockNvBackend::new();
+        let nv = backend.vtable(true);
+        let handle = unsafe {
+            zigbee_ncp_create(
+                COORD_IEEE,
+                TEST_TCLK_SEED.as_ptr(),
+                nv,
+                Some(on_znp),
+                (&mut cap as *mut Capture).cast(),
+                Some(on_spinel),
+                (&mut cap as *mut Capture).cast(),
+            )
+        };
+        assert!(!handle.is_null());
+
+        unsafe {
+            zigbee_ncp_set_ot_stream_raw_meta(handle, true);
+            // NULL data with len > 0 must be ignored safely.
+            zigbee_ncp_feed_znp_bytes(handle, core::ptr::null(), 4, 1_000);
+            zigbee_ncp_feed_spinel_frame(handle, core::ptr::null(), 4, 1_000);
+
+            let ping = MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]).encode();
+            zigbee_ncp_feed_znp_bytes(handle, ping.as_ptr(), ping.len(), 2_000);
+            zigbee_ncp_tick(handle, 3_000);
+            zigbee_ncp_on_host_disconnect(handle);
+            zigbee_ncp_destroy(handle);
+        }
+
+        let frames = decode_znp(&cap.znp);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].subsys, MtSubsys::Sys);
+        assert_eq!(frames[0].cmd1, sys_cmd::PING);
+    }
+
+    #[cfg(not(feature = "ffi-nv-fallback"))]
+    #[test]
+    fn ffi_create_rejects_null_vtable_without_fallback() {
+        let nv = ZigbeeNcpNvVtable {
             ctx: core::ptr::null_mut(),
             get: None,
             set: None,
             del: None,
             len: None,
-        })
-    };
-    assert_eq!(store.try_len(0x01, 0x0001, 0), Ok(None));
-    assert!(store.try_set(0x01, 0x0001, 0, &[10, 20, 30]));
-    assert_eq!(store.get(0x01, 0x0001, 0), Some(vec![10, 20, 30]));
-    let mut buf = [0u8; 2];
-    assert_eq!(store.get_into(0x01, 0x0001, 0, &mut buf), Some(3));
-    assert_eq!(buf, [10, 20]);
-    assert!(store.delete(0x01, 0x0001, 0));
-    assert_eq!(store.get(0x01, 0x0001, 0), None);
-}
-
-#[test]
-fn ffi_nv_partial_vtable_get_none_set_some_fails_closed() {
-    let mut backend = MockNvBackend::new();
-    let store = unsafe {
-        FfiNvStore::new(ZigbeeNcpNvVtable {
-            ctx: (&mut backend as *mut MockNvBackend).cast(),
-            get: None,
-            set: Some(mock_nv_set),
-            del: None,
-            len: None,
-        })
-    };
-    assert_eq!(store.get(0x01, 0x0001, 0), None);
-    assert_eq!(store.try_len(0x01, 0x0001, 0), Err(()));
-}
-
-#[test]
-fn ffi_nv_get_clamps_malicious_oversized_return_value_to_buf_cap() {
-    let mut backend = MockNvBackend::new();
-    backend.map.insert((0x01, 0x0070, 0), vec![0x42; 16]);
-    backend.oversized_get_ret.store(9999, Ordering::Relaxed);
-    let store = unsafe { FfiNvStore::new(backend.vtable(false)) };
-
-    let got = store.get(0x01, 0x0070, 0).expect("clamped");
-    assert_eq!(got.len(), 512);
-    assert_eq!(&got[..16], &[0x42; 16]);
-}
-
-#[test]
-fn ffi_c_abi_full_lifecycle_and_null_safety() {
-    struct Capture {
-        znp: Vec<Vec<u8>>,
-        spinel: Vec<Vec<u8>>,
+        };
+        let handle = unsafe {
+            zigbee_ncp_create(
+                COORD_IEEE,
+                TEST_TCLK_SEED.as_ptr(),
+                nv,
+                None,
+                core::ptr::null_mut(),
+                None,
+                core::ptr::null_mut(),
+            )
+        };
+        assert!(
+            handle.is_null(),
+            "zigbee_ncp_create must fail closed with NULL when ffi-nv-fallback is disabled"
+        );
     }
-    unsafe extern "C" fn on_znp(data: *const u8, len: usize, ctx: *mut c_void) {
-        let cap = unsafe { &mut *(ctx as *mut Capture) };
-        let s = unsafe { core::slice::from_raw_parts(data, len) };
-        cap.znp.push(s.to_vec());
-    }
-    unsafe extern "C" fn on_spinel(data: *const u8, len: usize, ctx: *mut c_void) {
-        let cap = unsafe { &mut *(ctx as *mut Capture) };
-        let s = unsafe { core::slice::from_raw_parts(data, len) };
-        cap.spinel.push(s.to_vec());
-    }
-
-    // NULL handle safety for every C ABI entry point.
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(core::ptr::null_mut(), core::ptr::null(), 0, 0);
-        zigbee_ncp_feed_spinel_frame(core::ptr::null_mut(), core::ptr::null(), 0, 0);
-        zigbee_ncp_tick(core::ptr::null_mut(), 0);
-        zigbee_ncp_on_host_disconnect(core::ptr::null_mut());
-        zigbee_ncp_set_ot_stream_raw_meta(core::ptr::null_mut(), true);
-        zigbee_ncp_destroy(core::ptr::null_mut());
-    }
-
-    let mut cap = Capture {
-        znp: Vec::new(),
-        spinel: Vec::new(),
-    };
-    let nv = ZigbeeNcpNvVtable {
-        ctx: core::ptr::null_mut(),
-        get: None,
-        set: None,
-        del: None,
-        len: None,
-    };
-    let handle = unsafe {
-        zigbee_ncp_create(
-            COORD_IEEE,
-            TEST_TCLK_SEED.as_ptr(),
-            nv,
-            Some(on_znp),
-            (&mut cap as *mut Capture).cast(),
-            Some(on_spinel),
-            (&mut cap as *mut Capture).cast(),
-        )
-    };
-    assert!(!handle.is_null());
-
-    unsafe {
-        zigbee_ncp_set_ot_stream_raw_meta(handle, true);
-        // NULL data with len > 0 must be ignored safely.
-        zigbee_ncp_feed_znp_bytes(handle, core::ptr::null(), 4, 1_000);
-        zigbee_ncp_feed_spinel_frame(handle, core::ptr::null(), 4, 1_000);
-
-        let ping = MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, vec![]).encode();
-        zigbee_ncp_feed_znp_bytes(handle, ping.as_ptr(), ping.len(), 2_000);
-        zigbee_ncp_tick(handle, 3_000);
-        zigbee_ncp_on_host_disconnect(handle);
-        zigbee_ncp_destroy(handle);
-    }
-
-    let frames = decode_znp(&cap.znp);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].subsys, MtSubsys::Sys);
-    assert_eq!(frames[0].cmd1, sys_cmd::PING);
-}
+} // mod ffi_section

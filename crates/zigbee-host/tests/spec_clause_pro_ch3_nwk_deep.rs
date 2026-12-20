@@ -874,8 +874,8 @@ fn ch3_4_3_nwk_status_cmd_exact_2byte_vs_4byte_wire_layout_and_truncation() {
         Err(NwkError::InvalidCommand(0x04))
     );
 
-    // 4-byte code truncated to 2 or 3 bytes -> TooShort.
-    for code in [0x00u8, 0x01, 0x02, 0x0B, 0x0C, 0x0D] {
+    // 4-byte code truncated to 2 or 3 bytes -> TooShort (`0x00..=0x0D` carry target_addr per W6-04).
+    for code in [0x00u8, 0x01, 0x02, 0x07, 0x08, 0x09, 0x0B, 0x0C, 0x0D] {
         assert_eq!(
             parse_network_status_cmd(&[0x03, code]),
             Err(NwkError::TooShort)
@@ -898,8 +898,8 @@ fn ch3_4_3_nwk_status_cmd_exact_2byte_vs_4byte_wire_layout_and_truncation() {
         );
     }
 
-    // 2-byte codes parse with target_addr = None.
-    for code in [0x09u8, 0x0F, 0x10, 0x13, 0x14, 0x15, 0xFF] {
+    // 2-byte codes (`0x0E..=0xFF`) parse with target_addr = None.
+    for code in [0x0Eu8, 0x0F, 0x10, 0x13, 0x14, 0x15, 0xFF] {
         let built = build_network_status_cmd(&NetworkStatusCmd {
             status_code: code,
             target_addr: None,
@@ -1254,18 +1254,9 @@ fn ch3_6_13_unknown_unicast_nwk_cmd_0x00_0x0d_to_0xff_emits_nwk_status_0x13() {
 
 #[test]
 fn ch3_4_3_status_has_target_addr_exhaustive_0x00_to_0xff_matrix() {
-    // 05-3474-23 §3.4.3.3.2 (p. 302) Table 3-56: destination address present iff routing failure
-    // (0x00, 0x01, 0x02, 0x0B, 0x0C) or address conflict (0x0D).
+    // 05-3474-23 §3.4.3.3.2 & Table 3-56 (`W6-04`): destination address present for `0x00..=0x0D`.
     for code in 0u8..=255 {
-        let expected = matches!(
-            code,
-            NWK_STATUS_NO_ROUTE_AVAILABLE
-                | NWK_STATUS_LEGACY_LINK_FAILURE
-                | NWK_STATUS_LINK_FAILURE
-                | NWK_STATUS_SOURCE_ROUTE_FAILURE
-                | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE
-                | NWK_STATUS_ADDRESS_CONFLICT
-        );
+        let expected = matches!(code, 0x00..=0x0D);
         assert_eq!(
             network_status_has_target_addr(code),
             expected,
@@ -1390,7 +1381,8 @@ fn ch3_4_3_status_0x02_link_failure_strips_empty_backup_for_non_sym_neighbor() {
 
 #[test]
 fn ch3_4_3_status_0x03_to_0x0a_deprecated_and_parent_link_failure_ignored() {
-    // 05-3474-23 Table 3-56: 0x03..=0x08 & 0x0A are deprecated; 0x09 is local-only Parent Link Failure.
+    // 05-3474-23 Table 3-56 (`W6-04`): `0x03..=0x06` & `0x0A` are deprecated and ignored;
+    // `0x07`, `0x08`, `0x09` are handled as routing failures.
     let mut host = new_host(0);
     let rtr = 0x2104;
     let rtr_ieee = 0x0012_4B00_3333_2104;
@@ -1398,7 +1390,7 @@ fn ch3_4_3_status_0x03_to_0x0a_deprecated_and_parent_link_failure_ignored() {
     host.seed_source_route(0x4004, &[rtr], 1_000_000);
     let _ = host.tick(1_000_100);
 
-    for (idx, code) in (0x03u8..=0x0A).enumerate() {
+    for (idx, code) in [0x03u8, 0x04, 0x05, 0x06, 0x0A].into_iter().enumerate() {
         let fc = 10 + idx as u32;
         let payload = vec![NWK_CMD_NETWORK_STATUS, code, 0x04, 0x40];
         let sp = build_secured_nwk_spinel(

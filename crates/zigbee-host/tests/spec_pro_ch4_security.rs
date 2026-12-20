@@ -295,11 +295,18 @@ fn spec_4_6_3_1_direct_assoc_transport_key_ffd_direct_vs_sleepy_indirect() {
             frame_sent: true,
         }
     );
-    let tx_psdus = extract_stream_raw_frames(&host.tick(2_000));
+    let mut tx_psdus = extract_stream_raw_frames(&host.tick(2_000));
+    assert_eq!(
+        tx_psdus.len(),
+        1,
+        "Association Response must transmit immediately on FFD Data Request"
+    );
+    // ZH-03: Direct Transport-Key(NWK) follow-up to FFD router is delayed 60 ms.
+    tx_psdus.extend(extract_stream_raw_frames(&host.tick(2_000 + 60_000)));
     assert_eq!(
         tx_psdus.len(),
         2,
-        "05-3474-23 §4.6.3.1 (p. 483): FFD router must receive Association Response AND direct Transport-Key(NWK) after its single Data Request"
+        "05-3474-23 §4.6.3.1 (p. 483): FFD router must receive Association Response AND direct Transport-Key(NWK) after its single Data Request + 60 ms ZH-03 delay"
     );
     let mac0 = parse_frame(&tx_psdus[0]).unwrap();
     assert_eq!(mac0.prefix.fcf.frame_type, FrameType::MacCommand);

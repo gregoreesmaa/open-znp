@@ -9,7 +9,9 @@
 //! 3. `FfiNvStore::get_into` returns the full stored length `Some(v.len())` on
 //!    a RAM cache hit even when `out.len() < v.len()`.
 
+#[cfg(feature = "ffi")]
 use std::collections::BTreeMap;
+#[cfg(feature = "ffi")]
 use std::ffi::c_void;
 
 use ieee802154_core::frame::parse_frame;

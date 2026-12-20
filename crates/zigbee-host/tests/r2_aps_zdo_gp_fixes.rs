@@ -476,62 +476,64 @@ fn b2_s11_aps_fragmentation_security_isolation_dup_and_block0_reject() {
         out.extend_from_slice(body);
         out
     };
+    // Advance past the 8s APS_FRAG_TTL_US so the earlier APS-secured slot (0x20) expires
+    // cleanly before starting an unencrypted fragmented session from the same src_addr (W4-07).
     let p0 = build_plain_frag(0x30, 0x01, 3, &[0x11, 0x05, 0x01]);
     let rx_p0 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, 10, &p0);
     assert!(matches!(
-        host.handle_spinel_rx(&rx_p0, 10_000).unwrap(),
+        host.handle_spinel_rx(&rx_p0, 9_000_000).unwrap(),
         HostEvent::ApsFragmentReceived {
             block_number: 0,
             total_blocks: 3,
             ..
         }
     ));
-    let _ = host.tick(10_000);
+    let _ = host.tick(9_000_000);
 
     // Dup of block 0 while next_expected_block == 1 -> re-ACKs block 0 & returns DuplicateApsFrame.
     let rx_p0_dup = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, 11, &p0);
     assert_eq!(
-        host.handle_spinel_rx(&rx_p0_dup, 11_000).unwrap(),
+        host.handle_spinel_rx(&rx_p0_dup, 9_001_000).unwrap(),
         HostEvent::DuplicateApsFrame {
             src_addr: dev_short,
             aps_counter: 0x30,
         }
     );
-    assert_eq!(host.tick(11_000).len(), 1);
+    assert_eq!(host.tick(9_001_000).len(), 1);
 
     // Block 1 arrives -> next_expected_block becomes 2.
     let p1 = build_plain_frag(0x30, 0x02, 1, &[0x22, 0x33]);
     let rx_p1 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, 12, &p1);
     assert!(matches!(
-        host.handle_spinel_rx(&rx_p1, 12_000).unwrap(),
+        host.handle_spinel_rx(&rx_p1, 9_002_000).unwrap(),
         HostEvent::ApsFragmentReceived {
             block_number: 1,
             total_blocks: 3,
             ..
         }
     ));
-    let _ = host.tick(12_000);
+    let _ = host.tick(9_002_000);
 
     // Late dup of block 0 while next_expected_block == 2 -> MUST NOT overwrite or ACK!
     let p0_corrupt = build_plain_frag(0x30, 0x01, 3, &[0xFF, 0xFF, 0xFF]);
     let rx_p0_late =
         build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, 13, &p0_corrupt);
     assert_eq!(
-        host.handle_spinel_rx(&rx_p0_late, 13_000).unwrap(),
+        host.handle_spinel_rx(&rx_p0_late, 9_003_000).unwrap(),
         HostEvent::DuplicateApsFrame {
             src_addr: dev_short,
             aps_counter: 0x30,
         }
     );
     assert!(
-        host.tick(13_000).is_empty(),
+        host.tick(9_003_000).is_empty(),
         "late block 0 must not be ACKed"
     );
 
     // Block 2 completes reassembly with intact block 0 + block 1 + block 2!
     let p2 = build_plain_frag(0x30, 0x02, 2, &[0x44]);
     let rx_p2 = build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, 14, &p2);
-    match host.handle_spinel_rx(&rx_p2, 14_000).unwrap() {
+    match host.handle_spinel_rx(&rx_p2, 9_004_000).unwrap() {
         HostEvent::ZclFrame { payload, .. } => {
             assert_eq!(payload, vec![0x11, 0x05, 0x01, 0x22, 0x33, 0x44]);
         }

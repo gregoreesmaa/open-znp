@@ -15,7 +15,9 @@
 //!    stored length via `vtable.len` even when the C `get` callback returns only
 //!    `out.len()`.
 
+#[cfg(feature = "ffi")]
 use std::collections::BTreeMap;
+#[cfg(feature = "ffi")]
 use std::ffi::c_void;
 
 use ieee802154_core::frame::parse_frame;

@@ -853,6 +853,7 @@ impl ZigbeeHost {
                 is_direct_rejoin,
                 is_sleepy_direct_rejoin: is_direct_rejoin
                     && existing.is_some_and(|e| e.is_sleepy_direct_rejoin),
+                authenticated_router_tc_rejoin: false,
             },
         );
     }

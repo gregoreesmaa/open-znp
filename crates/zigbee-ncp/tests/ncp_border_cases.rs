@@ -241,7 +241,7 @@ fn send_permit_join(
 fn timestamp_boundary_zero_feed_znp_spinel_and_tick() {
     let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
     let (_znp, spinel) = form_network_at(&mut ncp, 15, None, 0);
-    assert_eq!(spinel.len(), 9);
+    assert_eq!(spinel.len(), 11);
 
     let (pj_znp, pj_sp) = send_permit_join(&mut ncp, 60, 0);
     assert!(pj_znp

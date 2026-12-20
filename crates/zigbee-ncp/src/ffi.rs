@@ -590,6 +590,11 @@ pub unsafe extern "C" fn zigbee_ncp_create(
     spinel_tx_cb: ZigbeeNcpTxFn,
     spinel_tx_ctx: *mut c_void,
 ) -> *mut ZigbeeNcpHandle {
+    #[cfg(not(feature = "ffi-nv-fallback"))]
+    if nv.get.is_none() || nv.set.is_none() {
+        return core::ptr::null_mut();
+    }
+
     let seed: Option<Zeroizing<[u8; 32]>> = if tclk_seed_32.is_null() {
         None
     } else {
@@ -965,15 +970,39 @@ mod tests {
             cap.calls.push(slice.to_vec());
         }
 
+        unsafe extern "C" fn nop_get(
+            _: *mut c_void,
+            _: u8,
+            _: u16,
+            _: u16,
+            _: *mut u8,
+            _: usize,
+        ) -> i32 {
+            -1
+        }
+        unsafe extern "C" fn nop_set(
+            _: *mut c_void,
+            _: u8,
+            _: u16,
+            _: u16,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn nop_del(_: *mut c_void, _: u8, _: u16, _: u16) -> i32 {
+            0
+        }
+
         // Null handle is a safe no-op.
         unsafe { zigbee_ncp_set_znp_tx_batching(core::ptr::null_mut(), true) };
 
         let mut cap = TxCapture { calls: Vec::new() };
         let nv = ZigbeeNcpNvVtable {
             ctx: core::ptr::null_mut(),
-            get: None,
-            set: None,
-            del: None,
+            get: Some(nop_get),
+            set: Some(nop_set),
+            del: Some(nop_del),
             len: None,
         };
         let handle = unsafe {

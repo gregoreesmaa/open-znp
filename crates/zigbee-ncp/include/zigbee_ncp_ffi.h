@@ -176,6 +176,16 @@ void zigbee_ncp_on_host_disconnect(ZigbeeNcpHandle *handle);
  */
 void zigbee_ncp_set_ot_stream_raw_meta(ZigbeeNcpHandle *handle, bool enabled);
 
+/**
+ * Enable or disable contiguous ZNP TX batching in `znp_tx_cb`.
+ *
+ * When `enabled` is `false` (default), `znp_tx_cb` is invoked once per queued
+ * ZNP MT frame. When `enabled` is `true`, all ZNP MT frames queued during a
+ * single `zigbee_ncp_*` call are delivered as one contiguous byte slice in a
+ * single `znp_tx_cb` invocation.
+ */
+void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

@@ -316,6 +316,16 @@ impl ZigbeeHost {
                         .iter()
                         .find(|ep| ep.endpoint == endpoint)
                     {
+                        // W5-10: Cap encoded cluster lists to fit the caller's unicast MTU
+                        // (<= 88 B ZDO payload) rather than silently dropping `Simple_Desc_rsp`
+                        // with `BufferTooSmall`.
+                        let max_clusters = buf.len().saturating_sub(13) / 2;
+                        let in_cnt = ep.in_clusters.len().min(max_clusters).min(u8::MAX as usize);
+                        let out_cnt = ep
+                            .out_clusters
+                            .len()
+                            .min(max_clusters.saturating_sub(in_cnt))
+                            .min(u8::MAX as usize);
                         SimpleDescRsp::encode_descriptor_into(
                             tsn,
                             ZDO_STATUS_SUCCESS,
@@ -324,8 +334,8 @@ impl ZigbeeHost {
                             ep.profile_id,
                             ep.device_id,
                             ep.device_version,
-                            &ep.in_clusters,
-                            &ep.out_clusters,
+                            &ep.in_clusters[..in_cnt],
+                            &ep.out_clusters[..out_cnt],
                             buf,
                         )
                     } else {

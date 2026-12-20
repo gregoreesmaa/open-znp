@@ -46,6 +46,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.server.clear_assoc_devices();
         self.assoc_device_ieee.clear();
         self.pending_channel_switch = None;
+        self.pending_pan_id_switch = None;
+        self.last_pan_id_conflict_us = None;
         self.pending_af_confirms.clear();
         self.pending_spinel_tx.clear();
         self.pending_non_ack_af_confirms.clear();
@@ -294,7 +296,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
         cfg.initial_nwk_frame_counter = self.init_nwk_fc.max(safe_persisted_nwk_fc).max(1);
         cfg.initial_aps_frame_counter = self.init_aps_fc.max(safe_persisted_aps_fc).max(1);
         cfg.tc_require_key_exchange = self.server.tc_require_key_exchange();
-        cfg.allow_rejoins_with_well_known_key = !self.server.tc_require_key_exchange();
+        cfg.allow_rejoins_with_well_known_key = self
+            .server
+            .allow_rejoin_tc_policy()
+            .unwrap_or(!self.server.tc_require_key_exchange());
         cfg.mtorr_period_us = Some(120_000_000);
         cfg.passive_ack_retries = 2;
 

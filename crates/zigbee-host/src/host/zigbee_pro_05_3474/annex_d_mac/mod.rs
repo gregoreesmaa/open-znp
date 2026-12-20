@@ -607,23 +607,27 @@ impl ZigbeeHost {
                     ) {
                         self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
-                    for mut followup_psdu in direct_followup {
-                        if followup_psdu.len() >= 5
-                            && matches!(followup_psdu[0] & 0x07, 0x01 | 0x03)
-                            && (followup_psdu[0] & (1 << 4)) != 0
-                        {
-                            let body_len = followup_psdu.len() - 2;
-                            followup_psdu[0] &= !(1 << 4);
-                            let fcs = ieee802154_fcs(&followup_psdu[..body_len]);
-                            followup_psdu[body_len..].copy_from_slice(&fcs.to_le_bytes());
-                        }
-                        if let Ok(followup_len) = self.encode_spinel_cmd_into(
-                            SpinelCmd::PropValueSet,
-                            SpinelProp::StreamRaw,
-                            &followup_psdu,
-                            &mut spinel_buf,
-                        ) {
-                            self.push_immediate_tx_slice(&spinel_buf[..followup_len]);
+                    if !direct_followup.is_empty() {
+                        // ZH-03: Delay staged FFD follow-ups (e.g. `Transport-Key(NWK)`) by ~60 ms
+                        // behind `Association Response` and attach bounded 2× retries (cleared on
+                        // first authenticated NWK frame from `device_ieee`) so the newly associated
+                        // router has time to program its MAC/NWK before receiving the key.
+                        self.clear_pending_direct_followup(device_ieee);
+                        for mut followup_psdu in direct_followup {
+                            if followup_psdu.len() >= 5
+                                && matches!(followup_psdu[0] & 0x07, 0x01 | 0x03)
+                                && (followup_psdu[0] & (1 << 4)) != 0
+                            {
+                                let body_len = followup_psdu.len() - 2;
+                                followup_psdu[0] &= !(1 << 4);
+                                let fcs = ieee802154_fcs(&followup_psdu[..body_len]);
+                                followup_psdu[body_len..].copy_from_slice(&fcs.to_le_bytes());
+                            }
+                            self.enqueue_pending_direct_followup(
+                                device_ieee,
+                                followup_psdu,
+                                now_us,
+                            );
                         }
                     }
                     true

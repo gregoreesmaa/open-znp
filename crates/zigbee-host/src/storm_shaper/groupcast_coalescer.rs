@@ -1105,7 +1105,25 @@ impl StormShaper {
                 .retain(|(addr, _, _)| members.binary_search(addr).is_err());
             deduped += before.saturating_sub(self.pending_zcl.len()) as u64;
         }
-        if expected_on == Some(true) {
+        if expected_on == Some(false) {
+            if !self.unicast_queue.is_empty() || !self.in_flight.is_empty() {
+                for &member in members {
+                    Self::cancel_actuator_unicasts_multi_in(
+                        &mut self.unicast_queue,
+                        &mut self.in_flight,
+                        &mut self.next_in_flight_timeout_us,
+                        &mut self.canceled_tx_confirms,
+                        member,
+                        |tx| {
+                            matches!(
+                                tx.cluster_id,
+                                CLUSTER_ON_OFF | CLUSTER_LEVEL_CONTROL | CLUSTER_COLOR_CONTROL
+                            )
+                        },
+                    );
+                }
+            }
+        } else if expected_on == Some(true) {
             if !self.pending_zcl.is_empty() {
                 let before = self.pending_zcl.len();
                 self.pending_zcl.retain(|(addr, _, cmd)| {
@@ -1577,11 +1595,19 @@ impl StormShaper {
         if !self.pending_zcl.is_empty() {
             self.flush_pending_zcl(now_us);
         }
+
+        // If unicast_queue backpressure retained any unflushed targets back in
+        // `pending_on_off`/`pending_zcl`, re-arm the coalescing window so they are
+        // retried on a subsequent tick instead of being silently dropped.
+        if !self.pending_on_off.is_empty() || !self.pending_zcl.is_empty() {
+            self.coalesce_window_start_us = Some(now_us);
+        }
     }
 
     fn flush_pending_zcl(&mut self, now_us: u64) {
         let mut pending = core::mem::take(&mut self.pending_zcl);
         let mut bucket_targets = core::mem::take(&mut self.targets_off_scratch);
+        let mut retained: Vec<(u16, u8, CoalescedZclCmd)> = Vec::new();
         while let Some((first_addr, src_ep, cmd)) = pending.first().copied() {
             bucket_targets.clear();
             bucket_targets.push(first_addr);
@@ -1672,13 +1698,18 @@ impl StormShaper {
                 }
                 for &addr in bucket_targets.iter() {
                     let zcl = self.encode_coalesced_zcl(&cmd);
-                    let _ = self.enqueue_unicast(addr, 1, src_ep, cmd.cluster_id, PROFILE_HA, zcl);
+                    if !self.enqueue_unicast(addr, 1, src_ep, cmd.cluster_id, PROFILE_HA, zcl) {
+                        retained.push((addr, src_ep, cmd));
+                    }
                 }
             }
         }
         bucket_targets.clear();
         self.targets_off_scratch = bucket_targets;
         pending.clear();
+        if !retained.is_empty() {
+            pending.extend(retained);
+        }
         self.pending_zcl = pending;
     }
 
@@ -1809,7 +1840,9 @@ impl StormShaper {
                     OnOffCmd::Off
                 };
                 let zcl = Self::encode_zcl_on_off_inline(tsn, cmd);
-                let _ = self.enqueue_unicast(addr, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, zcl);
+                if !self.enqueue_unicast(addr, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, zcl) {
+                    self.pending_on_off.insert(addr, target_on);
+                }
             }
         }
     }

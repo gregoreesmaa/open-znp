@@ -926,7 +926,10 @@ fn periodic_15s_link_status_top20_ffds_sorted_excludes_rfds_and_evicts_silent_af
     assert_eq!(nwk1.dst_addr, 0xFFFC);
     assert_eq!(nwk1.radius, 1, "Link Status must have NWK radius = 1");
     let (first1, last1, entries1) = parse_link_status_cmd(&payload1).expect("valid Link Status");
-    assert!(first1 && last1);
+    assert!(
+        first1 && !last1,
+        "30 routers require 2 Link Status frames (ZH-01)"
+    );
     assert_eq!(entries1.len(), 20);
     for e in &entries1 {
         assert!(
@@ -941,6 +944,16 @@ fn periodic_15s_link_status_top20_ffds_sorted_excludes_rfds_and_evicts_silent_af
             .all(|w| w[0].neighbor_addr < w[1].neighbor_addr),
         "Link Status entries must be strictly sorted ascending by short_addr"
     );
+
+    // Drain second Link Status chunk (remaining 10 routers) after BTT pacing.
+    let tx1_chunk2 = host.tick(t0 + 2_000_000);
+    assert_eq!(tx1_chunk2.len(), 1, "second Link Status chunk must drain");
+    let (_, _, payload1_b) = decode_outgoing_spinel_nwk(&tx1_chunk2[0]);
+    let (first1_b, last1_b, entries1_b) =
+        parse_link_status_cmd(&payload1_b).expect("valid Link Status chunk 2");
+    assert!(!first1_b && last1_b);
+    assert_eq!(entries1_b.len(), 10);
+    assert!(entries1.last().unwrap().neighbor_addr < entries1_b[0].neighbor_addr);
 
     // 1 us before the next 15 s period -> NO Link Status emitted.
     assert!(host.tick(t0 + LINK_STATUS_PERIOD_US - 1).is_empty());

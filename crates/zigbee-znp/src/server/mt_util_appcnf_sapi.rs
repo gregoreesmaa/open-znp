@@ -462,16 +462,26 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
             app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY => {
-                let status = match AppCnfSetAllowRejoinTcPolicyReq::decode(frame.payload) {
-                    Ok(_) => ZnpStatus::Success.as_u8(),
-                    Err(_) => ZnpStatus::InvalidParam.as_u8(),
-                };
-                emit_status_srsp(
-                    MtSubsys::AppCnf,
-                    app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
-                    status,
-                    on_response,
-                );
+                match AppCnfSetAllowRejoinTcPolicyReq::decode(frame.payload) {
+                    Ok(req) => {
+                        self.allow_rejoin_tc_policy = Some(req.allow_rejoin);
+                        emit_status_srsp(
+                            MtSubsys::AppCnf,
+                            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+                            ZnpStatus::Success.as_u8(),
+                            on_response,
+                        );
+                        on_action(ZnpActionRef::SetAllowRejoinTcPolicy(req.allow_rejoin));
+                    }
+                    Err(_) => {
+                        emit_status_srsp(
+                            MtSubsys::AppCnf,
+                            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+                            ZnpStatus::InvalidParam.as_u8(),
+                            on_response,
+                        );
+                    }
+                }
             }
             app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE => {
                 match AppCnfBdbSetTcRequireKeyExchangeReq::decode(frame.payload) {

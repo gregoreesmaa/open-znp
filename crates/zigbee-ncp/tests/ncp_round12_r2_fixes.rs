@@ -25,7 +25,9 @@ use zigbee_host::{
 };
 use zigbee_ncp::ncp::NV_ITEM_HOST_FC;
 use zigbee_ncp::ZigbeeNcp;
-use zigbee_znp::nv::{NV_NIB, NV_OSAL_SUB_ID, NV_PRECFGKEY, NV_SYS_ID_OSAL};
+use zigbee_znp::nv::{NV_NIB, NV_PRECFGKEY};
+#[cfg(feature = "ffi")]
+use zigbee_znp::nv::{NV_OSAL_SUB_ID, NV_SYS_ID_OSAL};
 use zigbee_znp::{
     af_cmd, bdb_mode, zdo_cmd, AfDataRequest, AfDataRequestExt, AfDataRequestSrcRtg, AfRegisterReq,
     AppCnfBdbStartCommissioningReq, CodecError, InMemoryNvStore, MtFrame, MtFrameDecoder, MtSubsys,

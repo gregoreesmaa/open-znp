@@ -92,11 +92,19 @@ impl FrameQueue {
     }
 
     fn clear(&mut self) {
+        const BUF_SHRINK_THRESHOLD: usize = 4096;
+        const LENS_SHRINK_THRESHOLD: usize = 64;
         if !self.buf.is_empty() {
             self.buf.as_mut_slice().zeroize();
             self.buf.clear();
         }
+        if self.buf.capacity() > BUF_SHRINK_THRESHOLD {
+            self.buf.shrink_to(BUF_SHRINK_THRESHOLD);
+        }
         self.lens.clear();
+        if self.lens.capacity() > LENS_SHRINK_THRESHOLD {
+            self.lens.shrink_to(LENS_SHRINK_THRESHOLD);
+        }
     }
 
     fn push_znp_frame_ref(&mut self, frame: MtFrameRef<'_>) {
@@ -758,7 +766,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
             entry.af_confirm = None;
         }
         self.pending_non_ack_af_confirms.clear();
-        self.pending_ed_scan = None;
+        if self.pending_ed_scan.take().is_some() {
+            self.push_spinel_set(
+                SpinelProp::MacScanState,
+                &[spinel_af_bridge::SPINEL_SCAN_STATE_IDLE],
+            );
+        }
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();
             self.interpan_set_at_us = None;

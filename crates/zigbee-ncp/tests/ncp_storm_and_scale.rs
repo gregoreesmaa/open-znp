@@ -576,8 +576,8 @@ fn fifty_router_link_status_scale_is_valid_bounded_and_sorted() {
             let (first, last, entries) =
                 parse_link_status_cmd(&nwk.payload).expect("valid Link Status payload");
             assert!(
-                first && last,
-                "single-frame Link Status must set first+last"
+                first && !last,
+                "50-router multi-frame Link Status chunk 0 must set first=true, last=false (ZH-01)"
             );
             assert!(
                 entries.len() <= LINK_STATUS_MAX_ENTRIES,

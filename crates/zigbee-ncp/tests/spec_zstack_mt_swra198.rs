@@ -545,6 +545,20 @@ fn missing_zdo_sreqs_power_desc_match_desc_mgmt_nwk_update_and_msg_cb_remove() {
 #[test]
 fn af_data_confirm_async_on_aps_ack_and_zaps_no_ack_on_retry_exhaustion() {
     let mut ncp = form_test_network();
+    let _ = send_znp(
+        &mut ncp,
+        &AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![CLUSTER_ON_OFF],
+            out_clusters: vec![CLUSTER_ON_OFF],
+        }
+        .to_frame(),
+        45_000,
+    );
     let pan_id = ncp.server().pan_id();
 
     // 4a. Unicast with AF_ACK_REQUEST (0x10): NO confirm on enqueue, confirm(0x00) on APS ACK
@@ -674,6 +688,20 @@ fn af_data_confirm_async_on_aps_ack_and_zaps_no_ack_on_retry_exhaustion() {
 #[test]
 fn af_data_request_options_radius_and_af_incoming_msg_metadata() {
     let mut ncp = form_test_network();
+    let _ = send_znp(
+        &mut ncp,
+        &AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![CLUSTER_ON_OFF],
+            out_clusters: vec![CLUSTER_ON_OFF],
+        }
+        .to_frame(),
+        45_000,
+    );
     let pan_id = ncp.server().pan_id();
 
     // 5a. Unicast with options=0x00 (no AF_ACK_REQUEST) and custom radius=7

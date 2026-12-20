@@ -456,9 +456,9 @@ fn sys_reset_req_emits_soft_reset_iid_and_reset_ind_and_allows_clean_reformation
         zigbee_znp::bdb_notif_mode::FORMATION
     );
 
-    // Verify Spinel IID 1 radio setup emitted with new channel 20.
+    // Verify Spinel IID 1 radio setup emitted with new channel 20 (`W5-09`: 11 init frames).
     let reform_spinel = ncp.drain_spinel_tx();
-    assert_eq!(reform_spinel.len(), 9);
+    assert_eq!(reform_spinel.len(), 11);
     let ch_sp = decode_spinel_frame(&reform_spinel[0]).unwrap();
     assert_eq!(ch_sp.header.iid, Iid::Zigbee);
     assert_eq!(ch_sp.prop, Some(SpinelProp::PhyChan));
@@ -536,10 +536,11 @@ fn install_code_join_uses_derived_link_key_post_formation() {
     ncp.feed_spinel_frame(&assoc_req, 30_000).unwrap();
     let _ = ncp.drain_spinel_tx();
 
-    // Single Data Request from FFD router (0x8E): delivers MAC Association Response AND
-    // flushes APS Transport-Key(NWK) directly right after it (`05-3474-23` §4.6.3.1).
+    // Single Data Request from FFD router (0x8E): delivers MAC Association Response and
+    // schedules APS Transport-Key(NWK) after the 60 ms ZH-03 delay (`05-3474-23` §4.6.3.1).
     let poll1 = build_data_request_spinel(pan_id, INSTALL_CODE_IEEE, 3);
     ncp.feed_spinel_frame(&poll1, 35_000).unwrap();
+    ncp.tick(35_000 + 60_000);
 
     // Find the APS Transport-Key frame in Spinel TX (unicast MAC Data with
     // unencrypted NWK header, skipping any initial Link Status broadcast).
@@ -856,8 +857,8 @@ fn c_ffi_null_handles_null_buffers_and_null_callbacks_are_safe() {
         zigbee_ncp_on_host_disconnect(core::ptr::null_mut());
     }
 
-    // 2. Valid handle with NULL tclk_seed, NULL TX callbacks, and all-NULL NV vtable
-    //    (falls back to InMemoryNvStore).
+    // 2. All-NULL NV vtable: falls back to InMemoryNvStore when `ffi-nv-fallback` is enabled,
+    //    or fails closed (returns NULL) when `ffi-nv-fallback` is disabled (`W7-04`).
     let null_nv = ZigbeeNcpNvVtable {
         ctx: core::ptr::null_mut(),
         get: None,
@@ -866,11 +867,62 @@ fn c_ffi_null_handles_null_buffers_and_null_callbacks_are_safe() {
         len: None,
     };
 
+    #[cfg(not(feature = "ffi-nv-fallback"))]
+    let nv_for_null_cb_test = {
+        unsafe extern "C" fn nop_get(
+            _: *mut c_void,
+            _: u8,
+            _: u16,
+            _: u16,
+            _: *mut u8,
+            _: usize,
+        ) -> i32 {
+            -1
+        }
+        unsafe extern "C" fn nop_set(
+            _: *mut c_void,
+            _: u8,
+            _: u16,
+            _: u16,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn nop_del(_: *mut c_void, _: u8, _: u16, _: u16) -> i32 {
+            0
+        }
+        let null_handle = unsafe {
+            zigbee_ncp_create(
+                COORD_IEEE,
+                core::ptr::null(),
+                null_nv,
+                None,
+                core::ptr::null_mut(),
+                None,
+                core::ptr::null_mut(),
+            )
+        };
+        assert!(
+            null_handle.is_null(),
+            "without ffi-nv-fallback, all-NULL NV vtable must fail closed (W7-04)"
+        );
+        ZigbeeNcpNvVtable {
+            ctx: core::ptr::null_mut(),
+            get: Some(nop_get),
+            set: Some(nop_set),
+            del: Some(nop_del),
+            len: None,
+        }
+    };
+    #[cfg(feature = "ffi-nv-fallback")]
+    let nv_for_null_cb_test = null_nv;
+
     unsafe {
         let handle = zigbee_ncp_create(
             COORD_IEEE,
             core::ptr::null(),
-            null_nv,
+            nv_for_null_cb_test,
             None,
             core::ptr::null_mut(),
             None,

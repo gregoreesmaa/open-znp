@@ -443,6 +443,13 @@ impl ZigbeeHost {
                         tc_rejoin_new_short,
                         parent_short == COORDINATOR_SHORT_ADDR,
                     );
+                    if originator_has_unique_key && parent_short != COORDINATOR_SHORT_ADDR {
+                        if let Some(entry) =
+                            self.pending_tc_rejoin_fc_reset.get_mut(&upd.device_ieee)
+                        {
+                            entry.authenticated_router_tc_rejoin = true;
+                        }
+                    }
                     if originator_has_unique_key {
                         if let Some((new_short, route_parent)) = tc_rejoin_new_short {
                             if !self.short_to_ieee.contains_key(&new_short) {

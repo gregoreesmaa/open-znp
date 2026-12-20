@@ -3708,7 +3708,9 @@ fn bdb_10_1_join_uses_install_code_key_true_blocks_mac_assoc_without_ic() {
     // Device polls for Association Response via MAC Data Request.
     let poll = build_data_req_ext_spinel(DEV_IEEE, 2);
     let _ = host.handle_spinel_rx(&poll, 3_000).unwrap();
-    let tx = host.tick(3_000);
+    let mut tx = host.tick(3_000);
+    // ZH-03: FFD Transport-Key(NWK) follow-up is emitted after 60 ms delay.
+    tx.extend(host.tick(3_000 + 60_000));
     let mut saw_denied = false;
     for f in &tx {
         let Some(psdu) = try_extract_psdu_spinel(f) else {
@@ -3757,7 +3759,9 @@ fn bdb_10_1_join_uses_install_code_key_true_allows_mac_assoc_with_ic() {
 
     let poll = build_data_req_ext_spinel(DEV_IEEE, 2);
     let _ = host.handle_spinel_rx(&poll, 3_000).unwrap();
-    let tx = host.tick(3_000);
+    let mut tx = host.tick(3_000);
+    // ZH-03: FFD Transport-Key(NWK) follow-up is emitted after 60 ms delay.
+    tx.extend(host.tick(3_000 + 60_000));
     let mut saw_success = false;
     let mut saw_tk_ic = false;
     for f in &tx {

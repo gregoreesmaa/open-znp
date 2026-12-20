@@ -231,7 +231,7 @@ impl ZigbeeHost {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_encrypted_nwk_data_spinel_with_ieee_radius_inner(
+    pub(in crate::host) fn build_encrypted_nwk_data_spinel_with_ieee_radius_inner(
         &mut self,
         nwk_dst: u16,
         dst_ieee: Option<u64>,
@@ -635,6 +635,16 @@ impl ZigbeeHost {
             }
         } else {
             self.push_immediate_tx_slice(&spinel_buf[..len]);
+        }
+        if ack_request {
+            self.record_pending_aps_enc_ack(
+                dst_short,
+                aps_counter,
+                skip_routing,
+                radius,
+                aps_buf[..total_aps_len].to_vec(),
+                now_us,
+            );
         }
         Ok(aps_counter)
     }

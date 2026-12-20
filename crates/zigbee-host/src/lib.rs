@@ -1244,9 +1244,9 @@ mod tests {
         let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15);
         let mut host = ZigbeeHost::new(cfg);
 
-        // 1. Init Spinel IID 1 frames
+        // 1. Init Spinel IID 1 frames (`W5-09`: includes MacSrcMatchShort/Ext table clears)
         let init = host.init_spinel_frames();
-        assert_eq!(init.len(), 6);
+        assert_eq!(init.len(), 8);
         let props: Vec<Option<SpinelProp>> = init
             .iter()
             .map(|raw| {
@@ -1264,12 +1264,16 @@ mod tests {
                 Some(SpinelProp::Mac154Saddr),
                 Some(SpinelProp::Mac154Laddr),
                 Some(SpinelProp::MaxChildren),
+                Some(SpinelProp::MacSrcMatchShortEntries),
+                Some(SpinelProp::MacSrcMatchExtEntries),
                 Some(SpinelProp::MacSrcMatchEnabled),
             ]
         );
-        // MaxChildren payload is [0], MacSrcMatchEnabled payload is [1]
+        // MaxChildren payload is [0], MacSrcMatchShort/Ext clears are [], MacSrcMatchEnabled payload is [1]
         assert_eq!(decode_spinel_frame(&init[4]).unwrap().payload, &[0]);
-        assert_eq!(decode_spinel_frame(&init[5]).unwrap().payload, &[1]);
+        assert_eq!(decode_spinel_frame(&init[5]).unwrap().payload, &[] as &[u8]);
+        assert_eq!(decode_spinel_frame(&init[6]).unwrap().payload, &[] as &[u8]);
+        assert_eq!(decode_spinel_frame(&init[7]).unwrap().payload, &[1]);
 
         // 2. Incoming MAC Beacon Request -> Coordinator replies with end_device_capacity = false
         let req_builder = FrameBuilder {
@@ -9837,7 +9841,7 @@ mod tests {
         let _ = host.tick(100);
         assert_eq!(host.neighbors().len(), 30);
 
-        // Enable periodic 15s Link Status and tick at t = 1_000 -> Top-20 FFD routers ascending!
+        // Enable periodic 15s Link Status and tick at t = 1_000 -> multi-frame FFD routers ascending (`ZH-01`)!
         host.set_periodic_link_status(true);
         let frames = host.tick(1_000);
         assert_eq!(frames.len(), 1);
@@ -9845,7 +9849,7 @@ mod tests {
         let dec = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, None).unwrap();
         assert_eq!(dec.header.radius, 1);
         let (first, last, entries) = parse_link_status_cmd(&dec.payload).unwrap();
-        assert!(first && last);
+        assert!(first && !last, "25 routers require 2 Link Status frames");
         assert_eq!(entries.len(), LINK_STATUS_MAX_ENTRIES);
         for e in &entries {
             assert!(
@@ -9859,6 +9863,15 @@ mod tests {
                 "Link Status entries must be strictly ascending by short_addr"
             );
         }
+        // Drain the second Link Status frame (remaining 5 routers) after BTT broadcast pacing.
+        let frames2 = host.tick(1_000 + 2_000_000);
+        assert_eq!(frames2.len(), 1);
+        let mac2 = parse_frame(decode_spinel_frame(&frames2[0]).unwrap().payload).unwrap();
+        let dec2 = decrypt_nwk_frame(mac2.payload, &TEST_NWK_KEY, None).unwrap();
+        let (first2, last2, entries2) = parse_link_status_cmd(&dec2.payload).unwrap();
+        assert!(!first2 && last2);
+        assert_eq!(entries2.len(), 5);
+        assert!(entries.last().unwrap().neighbor_addr < entries2[0].neighbor_addr);
 
         // Before 15s -> no second Link Status (only expired indirect src-match removals if any)
         assert!(host
@@ -14085,9 +14098,9 @@ mod tests {
         );
         assert_eq!(host.indirect_tx_len(ffd_ieee), 2);
 
-        // Single Data Request from FFD router pops Association Response (FPB=0) AND flushes
-        // Transport-Key (Data) directly right after it (`05-3474-23` §4.6.3.1, pp. 481–483),
-        // clearing src-match immediately so routers do not stall waiting for a second poll.
+        // Single Data Request from FFD router pops Association Response (FPB=0) immediately and
+        // schedules Transport-Key (Data) follow-up after the 60 ms ZH-03 delay (`05-3474-23`
+        // §4.6.3.1), clearing src-match immediately so routers do not stall waiting for a 2nd poll.
         let poll = build_mac_cmd(
             0x1A62,
             Addr::Short(COORDINATOR_SHORT_ADDR),
@@ -14101,20 +14114,30 @@ mod tests {
             }
         );
         let tx1 = host.tick(2_300);
-        let raw_frames: Vec<&[u8]> = tx1
+        let raw_frames1: Vec<&[u8]> = tx1
             .iter()
             .filter_map(|f| {
                 let d = decode_spinel_frame(f).unwrap();
                 (d.prop == Some(SpinelProp::StreamRaw)).then_some(d.payload)
             })
             .collect();
-        assert_eq!(raw_frames.len(), 2);
-        let mac1 = parse_frame(raw_frames[0]).unwrap();
+        assert_eq!(raw_frames1.len(), 1);
+        let mac1 = parse_frame(raw_frames1[0]).unwrap();
         assert_eq!(mac1.prefix.fcf.frame_type, FrameType::MacCommand);
         assert!(!mac1.prefix.fcf.frame_pending);
         assert_eq!(mac1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
 
-        let mac2 = parse_frame(raw_frames[1]).unwrap();
+        // After 60 ms ZH-03 direct follow-up delay, Transport-Key (Data) is emitted directly.
+        let tx2 = host.tick(2_300 + 60_000);
+        let raw_frames2: Vec<&[u8]> = tx2
+            .iter()
+            .filter_map(|f| {
+                let d = decode_spinel_frame(f).unwrap();
+                (d.prop == Some(SpinelProp::StreamRaw)).then_some(d.payload)
+            })
+            .collect();
+        assert_eq!(raw_frames2.len(), 1);
+        let mac2 = parse_frame(raw_frames2[0]).unwrap();
         assert_eq!(mac2.prefix.fcf.frame_type, FrameType::Data);
         assert!(!mac2.prefix.fcf.frame_pending);
         assert_eq!(host.indirect_tx_len(ffd_ieee), 0);

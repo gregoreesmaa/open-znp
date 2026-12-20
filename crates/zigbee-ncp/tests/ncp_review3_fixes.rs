@@ -10,7 +10,9 @@
 //!    `SYS_OSAL_NV_READ` and a 4-byte `get_into` on a 12-byte item via `vtable.len`
 //!    fallback.
 
+#[cfg(feature = "ffi")]
 use std::collections::BTreeMap;
+#[cfg(feature = "ffi")]
 use std::ffi::c_void;
 
 use ieee802154_core::frame::parse_frame;
@@ -19,12 +21,16 @@ use zigbee_host::{decrypt_nwk_frame, ApsDeliveryMode, ApsHeader, PROFILE_ZDO};
 #[cfg(feature = "ffi")]
 use zigbee_ncp::ffi::{FfiNvStore, ZigbeeNcpNvVtable};
 use zigbee_ncp::ZigbeeNcp;
-use zigbee_znp::nv::{NV_OSAL_SUB_ID, NV_PANID, NV_PRECFGKEY, NV_SYS_ID_OSAL};
+#[cfg(feature = "ffi")]
+use zigbee_znp::nv::{NV_OSAL_SUB_ID, NV_SYS_ID_OSAL};
+use zigbee_znp::nv::{NV_PANID, NV_PRECFGKEY};
 use zigbee_znp::{
-    bdb_mode, sys_cmd, zdo_cmd, AppCnfBdbSetChannelReq, AppCnfBdbStartCommissioningReq,
-    InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, NvStore, SysOsalNvReadReq,
-    SysOsalNvWriteReq, ZdoMgmtPermitJoinReq, ZnpStatus,
+    bdb_mode, zdo_cmd, AppCnfBdbSetChannelReq, AppCnfBdbStartCommissioningReq, InMemoryNvStore,
+    MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, SysOsalNvWriteReq, ZdoMgmtPermitJoinReq,
+    ZnpStatus,
 };
+#[cfg(feature = "ffi")]
+use zigbee_znp::{sys_cmd, NvStore, SysOsalNvReadReq};
 
 const COORD_IEEE: u64 = 0x0012_4B00_24A0_3344;
 const TEST_PAN_ID: u16 = 0x1A62;

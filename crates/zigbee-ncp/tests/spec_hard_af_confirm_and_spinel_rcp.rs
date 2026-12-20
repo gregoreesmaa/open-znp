@@ -2211,6 +2211,8 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
             SpinelProp::Mac154Saddr,
             SpinelProp::Mac154Laddr,
             SpinelProp::MaxChildren,
+            SpinelProp::MacSrcMatchShortEntries,
+            SpinelProp::MacSrcMatchExtEntries,
             SpinelProp::MacSrcMatchEnabled,
         ];
         assert!(

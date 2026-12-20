@@ -730,7 +730,9 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
                     0xFF
                 });
             }
-        } else {
+        } else if server.endpoints().contains_key(&dst_endpoint)
+            || dst_endpoint == ENDPOINT_GREEN_POWER
+        {
             emit_for_ep(dst_endpoint);
         }
         return;

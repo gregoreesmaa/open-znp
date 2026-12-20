@@ -355,6 +355,8 @@ fn z2m_zstack_boot_and_commissioning_flow() {
             Some(SpinelProp::Mac154Saddr),
             Some(SpinelProp::Mac154Laddr),
             Some(SpinelProp::MaxChildren),
+            Some(SpinelProp::MacSrcMatchShortEntries),
+            Some(SpinelProp::MacSrcMatchExtEntries),
             Some(SpinelProp::MacSrcMatchEnabled),
             Some(SpinelProp::PhyEnabled),
             Some(SpinelProp::MacRawStreamEnabled),
@@ -366,11 +368,11 @@ fn z2m_zstack_boot_and_commissioning_flow() {
         &[15]
     );
     assert_eq!(
-        decode_spinel_frame(&spinel_frames[5]).unwrap().payload,
+        decode_spinel_frame(&spinel_frames[7]).unwrap().payload,
         &[1]
     );
     assert_eq!(
-        decode_spinel_frame(&spinel_frames[6]).unwrap().payload,
+        decode_spinel_frame(&spinel_frames[8]).unwrap().payload,
         &[1]
     );
 }
@@ -431,10 +433,11 @@ fn permit_join_and_simulated_device_join_emits_tc_dev_ind_and_end_device_annce()
     ncp.feed_spinel_frame(&assoc_req, 30_000).unwrap();
     let _ = ncp.drain_spinel_tx();
 
-    // Single Data Request from FFD router (0x8E): retrieves MAC Association Response AND
-    // receives APS Transport-Key(NWK) directly right after it (`05-3474-23` §4.6.3.1).
+    // Single Data Request from FFD router (0x8E): retrieves MAC Association Response and
+    // schedules APS Transport-Key(NWK) after the 60 ms ZH-03 delay (`05-3474-23` §4.6.3.1).
     let poll1 = build_data_request_spinel(pan_id, DEVICE_IEEE, 3);
     ncp.feed_spinel_frame(&poll1, 35_000).unwrap();
+    ncp.tick(35_000 + 60_000);
     let poll1_spinel = ncp.drain_spinel_tx();
     assert!(
         poll1_spinel.iter().any(|raw| {
@@ -852,8 +855,8 @@ fn c_ffi_create_feed_tick_and_destroy_roundtrip() {
     assert!(decoded_znp
         .iter()
         .any(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::STATE_CHANGE_IND));
-    // 9 radio init frames (incl. RadioCaps query) + 1 beacon response + 1 initial Link Status broadcast
-    assert_eq!(spinel_out.len(), 11);
+    // 11 radio init frames (incl. MacSrcMatch clears + RadioCaps query) + 1 beacon response + 1 initial Link Status broadcast
+    assert_eq!(spinel_out.len(), 13);
     // NV vtable received persisted items (NV_EXTADDR, NV_PANID, NV_EXTENDED_PAN_ID, NV_BDBNODEISONANETWORK)
     assert!(!nv_ctx.map.is_empty());
 }

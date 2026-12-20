@@ -267,7 +267,7 @@ idf.py -B build-ncp \
   build
 ```
 
-`partitions_ncp.csv` reserves a dedicated **128 KB `nvs` partition at `0x9000`** for Z-Stack NV items (network key, device table, frame counters, TCLK seed, GP keys/replay state) and places the `factory` application at **`0x30000`**. Inbound-only RX frame counter updates (`rx_fc_dirty`) coalesce on a **30-minute flush cadence** (~30× NOR flash wear reduction) while outbound FC jumps and key/table mutations persist immediately.
+`partitions_ncp.csv` defines an **8 MB dual-OTA + rollback partition table**: a dedicated **128 KB `nvs` partition at `0x9000`** for Z-Stack NV items (network key, device table, frame counters, TCLK seed, GP keys/replay state), `otadata` at **`0x29000`**, `ota_0` at **`0x30000`**, and `ota_1` at **`0x230000`**. Inbound-only RX frame counter updates (`rx_fc_dirty`) coalesce on a **30-minute flush cadence** (~30× NOR flash wear reduction) while outbound FC jumps and key/table mutations persist immediately.
 
 #### 3. Flash the ZBT-2 ESP32-S3 via `esptool`
 
@@ -276,19 +276,20 @@ Enter ESP32-S3 ROM USB Download Bootloader by opening ZBT-2 `if00` sequentially 
 - **Fresh flash (merged image at `0x0` — first install or partition table change):**
   ```bash
   esptool --chip esp32s3 merge-bin -o zbt2-ncp-merged.bin \
-    --flash-mode dio --flash-freq 80m --flash-size 2MB \
+    --flash-mode dio --flash-freq 80m --flash-size 8MB \
     0x0     build-ncp/bootloader/bootloader.bin \
     0x8000  build-ncp/partition_table/partition-table.bin \
+    0x29000 build-ncp/ota_data_initial.bin \
     0x30000 build-ncp/zbt2_multipan_bridge.bin
 
-  esptool --chip esp32s3 --port <BOOTLOADER_PORT> write-flash \
-    --flash-mode dio --flash-freq 80m --flash-size 2MB \
+  esptool --chip esp32s3 --port <BOOTLOADER_PORT> --after watchdog-reset write-flash \
+    --flash-mode dio --flash-freq 80m --flash-size 8MB \
     0x0 zbt2-ncp-merged.bin
   ```
 - **NVS-preserving firmware upgrade (app-only at `0x30000` — keeps paired Zigbee network & keys intact):**
   ```bash
-  esptool --chip esp32s3 --port <BOOTLOADER_PORT> write-flash \
-    --flash-mode dio --flash-freq 80m --flash-size 2MB \
+  esptool --chip esp32s3 --port <BOOTLOADER_PORT> --after watchdog-reset write-flash \
+    --flash-mode dio --flash-freq 80m --flash-size 8MB \
     0x30000 build-ncp/zbt2_multipan_bridge.bin
   ```
 

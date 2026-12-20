@@ -3774,16 +3774,56 @@ fn swra198_3_12_1_26_zdo_msg_cb_register_and_remove_table_0_to_65_and_wildcard()
 #[test]
 fn swra198_3_12_1_37_38_zdo_ext_route_disc_and_route_check_local_srsp_only() {
     let mut server = new_server();
+    let disc = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_DISC,
+            vec![0x34, 0x12, 0x01, 0x1E],
+        ),
+    );
+    assert_eq!(disc.responses.len(), 1);
+    assert_eq!(disc.responses[0].cmd_type, MtCmdType::Srsp);
+    assert_eq!(disc.responses[0].cmd1, zdo_cmd::EXT_ROUTE_DISC);
+    assert_eq!(disc.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        disc.actions,
+        vec![ZnpAction::ExtRouteDisc {
+            dst_addr: 0x1234,
+            options: 0x01,
+            radius: 0x1E,
+        }]
+    );
+
+    let chk = wire_dispatch(
+        &mut server,
+        MtFrame::sreq(
+            MtSubsys::Zdo,
+            zdo_cmd::EXT_ROUTE_CHECK,
+            vec![0x34, 0x12, 0x00, 0x01],
+        ),
+    );
+    assert_eq!(chk.responses.len(), 1);
+    assert_eq!(chk.responses[0].cmd_type, MtCmdType::Srsp);
+    assert_eq!(chk.responses[0].cmd1, zdo_cmd::EXT_ROUTE_CHECK);
+    assert_eq!(chk.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+    assert_eq!(
+        chk.actions,
+        vec![ZnpAction::ExtRouteCheck {
+            dst_addr: 0x1234,
+            rt_status: 0x00,
+            options: 0x01,
+        }]
+    );
+
+    // Truncated payloads (< 2 bytes) must be rejected with InvalidParam and emit no action.
     for cmd1 in [zdo_cmd::EXT_ROUTE_DISC, zdo_cmd::EXT_ROUTE_CHECK] {
-        let out = wire_dispatch(
-            &mut server,
-            MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0x34, 0x12, 0x00, 0x1E]),
+        let short = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Zdo, cmd1, vec![0x34]));
+        assert_eq!(
+            short.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
         );
-        assert_eq!(out.responses.len(), 1);
-        assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
-        assert_eq!(out.responses[0].cmd1, cmd1);
-        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-        assert!(out.actions.is_empty());
+        assert!(short.actions.is_empty());
     }
 }
 

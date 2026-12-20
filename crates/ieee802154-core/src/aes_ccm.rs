@@ -244,22 +244,36 @@ impl Aes128BlockCipher for OneshotAes128Enc {
         if !sec_level.is_encrypted() && !payload.is_empty() {
             return false;
         }
-        let mic_len = mic_out.len();
+        let mic_len = sec_level.mic_len();
+        if mic_out.len() != mic_len || aad.len() >= 0xFF00 || payload.len() > u16::MAX as usize {
+            return false;
+        }
+        let aad_ptr = if aad.is_empty() {
+            core::ptr::null()
+        } else {
+            aad.as_ptr()
+        };
+        let payload_ptr = if payload.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            payload.as_mut_ptr()
+        };
         let mic_ptr = if mic_len > 0 {
             mic_out.as_mut_ptr()
         } else {
             core::ptr::null_mut()
         };
-        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad` and `payload`
-        // are valid slices (C shim must not dereference when length is 0), and `mic_ptr`
-        // points to `mic_len` writable bytes (or NULL when `mic_len == 0`).
+        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad_ptr` and
+        // `payload_ptr` are valid slice pointers (or NULL when empty), `aad.len() < 0xFF00`,
+        // `payload.len() <= u16::MAX`, and `mic_ptr` points to `mic_len` writable bytes
+        // (or NULL when `mic_len == 0`).
         unsafe {
             esp32s3_hw_aes128_ccm_star_crypt(
                 self.0.as_ptr(),
                 nonce.as_ptr(),
-                aad.as_ptr(),
+                aad_ptr,
                 aad.len(),
-                payload.as_mut_ptr(),
+                payload_ptr,
                 payload.len(),
                 mic_len as u8,
                 true,
@@ -283,23 +297,37 @@ impl Aes128BlockCipher for OneshotAes128Enc {
         if !sec_level.is_encrypted() && !payload.is_empty() {
             return None;
         }
-        let mic_len = mic.len();
+        let mic_len = sec_level.mic_len();
+        if mic.len() != mic_len || aad.len() >= 0xFF00 || payload.len() > u16::MAX as usize {
+            return None;
+        }
+        let aad_ptr = if aad.is_empty() {
+            core::ptr::null()
+        } else {
+            aad.as_ptr()
+        };
+        let payload_ptr = if payload.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            payload.as_mut_ptr()
+        };
         let mut computed_mic = [0u8; 16];
         let mic_ptr = if mic_len > 0 {
             computed_mic.as_mut_ptr()
         } else {
             core::ptr::null_mut()
         };
-        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad` and `payload`
-        // are valid slices (C shim must not dereference when length is 0), and `mic_ptr`
-        // points to `mic_len <= 16` writable bytes (or NULL when `mic_len == 0`).
+        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad_ptr` and
+        // `payload_ptr` are valid slice pointers (or NULL when empty), `aad.len() < 0xFF00`,
+        // `payload.len() <= u16::MAX`, and `mic_ptr` points to `mic_len <= 16` writable bytes
+        // (or NULL when `mic_len == 0`).
         unsafe {
             esp32s3_hw_aes128_ccm_star_crypt(
                 self.0.as_ptr(),
                 nonce.as_ptr(),
-                aad.as_ptr(),
+                aad_ptr,
                 aad.len(),
-                payload.as_mut_ptr(),
+                payload_ptr,
                 payload.len(),
                 mic_len as u8,
                 false,
@@ -2271,6 +2299,8 @@ mod tests {
         static BATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
         static BATCH_BLOCKS: AtomicUsize = AtomicUsize::new(0);
         static CCM_STAR_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static NULL_AAD_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static NULL_BUF_CALLS: AtomicUsize = AtomicUsize::new(0);
 
         struct SwAes128(Aes128Enc);
 
@@ -2293,6 +2323,12 @@ mod tests {
             mic_out: *mut u8,
         ) {
             CCM_STAR_CALLS.fetch_add(1, Ordering::Relaxed);
+            if aad_len == 0 && aad.is_null() {
+                NULL_AAD_CALLS.fetch_add(1, Ordering::Relaxed);
+            }
+            if buf_len == 0 && buf.is_null() {
+                NULL_BUF_CALLS.fetch_add(1, Ordering::Relaxed);
+            }
             // SAFETY: Caller passes valid key (16B), nonce (13B), aad/buf slices (non-deref when
             // empty), and mic_out (mic_len bytes when mic_len > 0).
             let (key_slice, nonce_arr, aad_slice, buf_slice, mic_slice) = unsafe {
@@ -2509,6 +2545,114 @@ mod tests {
             assert!(SINGLE_CALLS.load(Ordering::Relaxed) >= before_single + 2);
             assert!(BATCH_CALLS.load(Ordering::Relaxed) > before_batch);
             assert!(BATCH_BLOCKS.load(Ordering::Relaxed) >= before_blocks + 2);
+        }
+
+        #[test]
+        fn zh08_hw_aes_ccm_validates_lengths_and_null_empty_ptrs() {
+            let key = [0x42u8; 16];
+            let nonce = build_nonce(0x1122_3344_5566_7788, 7, SecurityLevel::EncMic32);
+            let cipher = OneshotAes128Enc::new(&key);
+
+            let mut payload = [1u8, 2, 3, 4];
+            // Mismatched MIC length (including an invalid 3-byte MIC that would panic the mock
+            // FFI if ever reached) must be rejected before calling C FFI.
+            let mut wrong_mic = [0u8; 3];
+            assert!(!cipher.ccm_star_encrypt_hw(
+                &nonce,
+                b"aad",
+                &mut payload,
+                &mut wrong_mic,
+                SecurityLevel::EncMic32,
+            ));
+            assert!(cipher
+                .ccm_star_decrypt_hw(
+                    &nonce,
+                    b"aad",
+                    &mut payload,
+                    &wrong_mic,
+                    SecurityLevel::EncMic32,
+                )
+                .is_none());
+            let mut wrong_mic_8 = [0u8; 8];
+            assert!(!cipher.ccm_star_encrypt_hw(
+                &nonce,
+                b"aad",
+                &mut payload,
+                &mut wrong_mic_8,
+                SecurityLevel::EncMic32,
+            ));
+            assert!(cipher
+                .ccm_star_decrypt_hw(
+                    &nonce,
+                    b"aad",
+                    &mut payload,
+                    &wrong_mic_8,
+                    SecurityLevel::EncMic32,
+                )
+                .is_none());
+
+            // Oversized AAD (>= 0xFF00) and payload (> u16::MAX) must be rejected before FFI.
+            let big_aad = alloc::vec![0xAAu8; 0xFF00];
+            let mut ok_mic = [0u8; 4];
+            assert!(!cipher.ccm_star_encrypt_hw(
+                &nonce,
+                &big_aad,
+                &mut payload,
+                &mut ok_mic,
+                SecurityLevel::EncMic32,
+            ));
+            assert!(cipher
+                .ccm_star_decrypt_hw(
+                    &nonce,
+                    &big_aad,
+                    &mut payload,
+                    &ok_mic,
+                    SecurityLevel::EncMic32,
+                )
+                .is_none());
+
+            let mut big_payload = alloc::vec![0x55u8; u16::MAX as usize + 1];
+            assert!(!cipher.ccm_star_encrypt_hw(
+                &nonce,
+                b"aad",
+                &mut big_payload,
+                &mut ok_mic,
+                SecurityLevel::EncMic32,
+            ));
+            assert!(cipher
+                .ccm_star_decrypt_hw(
+                    &nonce,
+                    b"aad",
+                    &mut big_payload,
+                    &ok_mic,
+                    SecurityLevel::EncMic32,
+                )
+                .is_none());
+
+            // Empty AAD and empty payload must pass NULL pointers and succeed.
+            let null_aad_before = NULL_AAD_CALLS.load(Ordering::Relaxed);
+            let null_buf_before = NULL_BUF_CALLS.load(Ordering::Relaxed);
+            let mut empty_payload: [u8; 0] = [];
+            let mut mic = [0u8; 4];
+            assert!(cipher.ccm_star_encrypt_hw(
+                &nonce,
+                &[],
+                &mut empty_payload,
+                &mut mic,
+                SecurityLevel::EncMic32,
+            ));
+            assert_eq!(
+                cipher.ccm_star_decrypt_hw(
+                    &nonce,
+                    &[],
+                    &mut empty_payload,
+                    &mic,
+                    SecurityLevel::EncMic32,
+                ),
+                Some(Ok(()))
+            );
+            assert!(NULL_AAD_CALLS.load(Ordering::Relaxed) >= null_aad_before + 2);
+            assert!(NULL_BUF_CALLS.load(Ordering::Relaxed) >= null_buf_before + 2);
         }
     }
 }

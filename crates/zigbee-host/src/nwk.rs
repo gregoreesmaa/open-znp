@@ -106,7 +106,8 @@ pub const MAX_SOURCE_ROUTE_HOPS: usize = 12;
 
 /// Periodic Link Status broadcast interval (`15 s` per Zigbee PRO §3.4.8 `nwkLinkStatusPeriod`).
 pub const LINK_STATUS_PERIOD_US: u64 = 15_000_000;
-/// Maximum router entries included in a single Link Status frame (Top-20 per Zigbee PRO §3.4.8).
+/// Maximum router entries included in a single Link Status frame (20 per Zigbee PRO §3.4.8;
+/// tables with >20 active routers are split across multiple frames with `first_frame`/`last_frame`).
 pub const LINK_STATUS_MAX_ENTRIES: usize = 20;
 /// Number of missed Link Status intervals (`nwkRouterAgeLimit = 3`) before zeroing `outgoing_cost`
 /// per Zigbee PRO `05-3474-23` §3.6.4.4.4.
@@ -121,6 +122,12 @@ pub const NWK_STATUS_NO_ROUTE_AVAILABLE: u8 = 0x00;
 pub const NWK_STATUS_LEGACY_LINK_FAILURE: u8 = 0x01;
 /// NWK Network Status Code: Link Failure (`0x02`, `05-3474-23` Table 3-56).
 pub const NWK_STATUS_LINK_FAILURE: u8 = 0x02;
+/// NWK Network Status Code: Target Device Unavailable (`0x07`, `05-3474-23` Table 3-56).
+pub const NWK_STATUS_TARGET_DEVICE_UNAVAILABLE: u8 = 0x07;
+/// NWK Network Status Code: Target Address Unallocated (`0x08`, `05-3474-23` Table 3-56).
+pub const NWK_STATUS_TARGET_ADDRESS_UNALLOCATED: u8 = 0x08;
+/// NWK Network Status Code: Parent Link Failure (`0x09`, `05-3474-23` Table 3-56).
+pub const NWK_STATUS_PARENT_LINK_FAILURE: u8 = 0x09;
 /// NWK Network Status Code: Source Route Failure (`0x0B`, `05-3474-23` Table 3-56).
 pub const NWK_STATUS_SOURCE_ROUTE_FAILURE: u8 = 0x0B;
 /// NWK Network Status Code: Many-to-One Route Failure (`0x0C`, `05-3474-23` Table 3-56).
@@ -1450,6 +1457,20 @@ impl NeighborTable {
         }
         count
     }
+
+    /// Collect all active router neighbors as [`LinkStatusEntry`] values, sorted ascending by
+    /// short address per Zigbee PRO `05-3474-23` §3.4.8 (`ZH-01` multi-frame Link Status).
+    pub fn all_router_link_status_entries(&self) -> Vec<LinkStatusEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.device_type == DeviceType::Router)
+            .map(|e| LinkStatusEntry {
+                neighbor_addr: e.short_addr,
+                incoming_cost: e.incoming_cost,
+                outgoing_cost: e.outgoing_cost,
+            })
+            .collect()
+    }
 }
 
 /// Fixed-capacity inline relay hop list for [`SourceRouteEntry`] (zero heap allocations).
@@ -2222,18 +2243,11 @@ pub fn parse_route_reply_cmd(bytes: &[u8]) -> Result<RouteReplyCmd, NwkError> {
 }
 
 /// Return `true` if a Zigbee NWK `Network Status` (`0x03`) frame with `status_code` carries
-/// the 2-octet Destination/Target Address field (`05-3474-23` §3.4.3.3.2, PDF p. 302):
-/// present if and only if sent in response to a routing failure or an address conflict.
+/// the 2-octet Destination/Target Address field (`05-3474-23` §3.4.3.3.2 & Table 3-56):
+/// status codes `0x00..=0x0D` (routing failures, target unavailable/unallocated, parent link
+/// failure, validate route, source/MTO route failures, and address conflict).
 pub const fn network_status_has_target_addr(status_code: u8) -> bool {
-    matches!(
-        status_code,
-        NWK_STATUS_NO_ROUTE_AVAILABLE
-            | NWK_STATUS_LEGACY_LINK_FAILURE
-            | NWK_STATUS_LINK_FAILURE
-            | NWK_STATUS_SOURCE_ROUTE_FAILURE
-            | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE
-            | NWK_STATUS_ADDRESS_CONFLICT
-    )
+    matches!(status_code, 0x00..=0x0D)
 }
 
 /// Decoded Zigbee NWK `Network Status` (`0x03`) command payload (`05-3474-23` §3.4.3).

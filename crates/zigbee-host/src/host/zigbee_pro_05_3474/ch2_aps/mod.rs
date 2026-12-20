@@ -25,7 +25,7 @@ use crate::aps_zcl::{
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_ERR, DIAG_CONFIRM_KEY_ACK};
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, APS_FRAG_MAX_BLOCKS, APS_FRAG_MAX_PAYLOAD,
-    APS_FRAG_TTL_US, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_APS_FC,
+    APS_FRAG_MAX_SLOTS, APS_FRAG_TTL_US, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_APS_FC,
 };
 use crate::nwk::{
     encrypt_nwk_frame_with_relays_parts_into, NwkAuxSecHeader, NwkDiscoverRoute, NwkError,
@@ -41,6 +41,10 @@ pub(in crate::host) const APS_FRAG_TX_MARKER: u64 = u64::MAX;
 /// Maximum concurrent outbound APS TX fragmentation sessions (reserving at least half of
 /// `APS_FRAG_MAX_SLOTS` for RX reassembly).
 const APS_FRAG_TX_MAX_SLOTS: usize = 2;
+
+/// Maximum concurrent inbound APS RX reassembly sessions (reserving `APS_FRAG_TX_MAX_SLOTS`
+/// slots so inbound RX floods can never starve outbound APS TX fragmentation).
+const APS_FRAG_RX_MAX_SLOTS: usize = APS_FRAG_MAX_SLOTS - APS_FRAG_TX_MAX_SLOTS;
 
 impl ZigbeeHost {
     /// Process a decrypted NWK Data payload as an APS frame (`05-3474-23` §2.2.8).
@@ -102,14 +106,15 @@ impl ZigbeeHost {
                             // must never fall through and falsely complete an unfragmented TX.
                             false
                         } else {
-                            self.shaper.on_aps_data_ack_at(
-                                src_addr,
-                                aps.aps_counter,
-                                cluster_id,
-                                src_ep,
-                                dst_ep,
-                                now_us,
-                            )
+                            self.on_aps_enc_ack(src_addr, aps.aps_counter)
+                                || self.shaper.on_aps_data_ack_at(
+                                    src_addr,
+                                    aps.aps_counter,
+                                    cluster_id,
+                                    src_ep,
+                                    dst_ep,
+                                    now_us,
+                                )
                         }
                     }
                     _ => false,
@@ -1189,10 +1194,15 @@ impl ZigbeeHost {
             .block_number
             .ok_or(HostError::ApsZcl(ApsZclError::TooShort))?;
 
-        // Expire stale reassembly slots (zeroizing any buffered plaintext).
+        // Expire stale RX reassembly slots (zeroizing any buffered plaintext).
+        // Never touch outbound TX fragmentation sessions (`APS_FRAG_TX_MARKER`), which are
+        // pruned against `StormShaper::in_flight` via `prune_stale_tx_frag_slots`.
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
-                if slot.in_use && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US {
+                if slot.in_use
+                    && slot.originator_ieee != APS_FRAG_TX_MARKER
+                    && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US
+                {
                     slot.clear();
                 }
             }
@@ -1296,27 +1306,55 @@ impl ZigbeeHost {
                     None,
                 ));
             }
-            // Allocate first free slot, else evict oldest eligible slot (zeroizing previous
-            // payload). Never let an unauthenticated (`!aps.security`) fragment evict an
-            // APS-secured (`s.security == true`) reassembly slot.
-            let slot_idx = match slots.iter().position(|s| !s.in_use) {
-                Some(idx) => idx,
-                None => {
-                    let candidate = slots
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| {
-                            s.originator_ieee != APS_FRAG_TX_MARKER && (aps.security || !s.security)
-                        })
-                        .min_by_key(|(_, s)| s.last_rx_us)
-                        .map(|(i, _)| i);
-                    match candidate {
-                        Some(idx) => idx,
-                        None => {
-                            return Ok((
-                                HostEvent::IgnoredMacFrame(ieee802154_core::frame::FrameType::Data),
-                                None,
-                            ))
+            // Enforce per-`src_addr` RX cap = 1 and global `APS_FRAG_RX_MAX_SLOTS` cap so
+            // inbound RX floods can never starve outbound TX fragmentation slots. Never let
+            // an unauthenticated (`!aps.security`) fragment evict an APS-secured
+            // (`s.security == true`) reassembly slot.
+            let existing_src_idx = slots.iter().position(|s| {
+                s.in_use && s.originator_ieee != APS_FRAG_TX_MARKER && s.src_addr == src_addr
+            });
+            let slot_idx = if let Some(idx) = existing_src_idx {
+                if aps.security || !slots[idx].security {
+                    idx
+                } else {
+                    return Ok((
+                        HostEvent::IgnoredMacFrame(ieee802154_core::frame::FrameType::Data),
+                        None,
+                    ));
+                }
+            } else {
+                let active_rx_count = slots
+                    .iter()
+                    .filter(|s| s.in_use && s.originator_ieee != APS_FRAG_TX_MARKER)
+                    .count();
+                let free_idx = if active_rx_count < APS_FRAG_RX_MAX_SLOTS {
+                    slots.iter().position(|s| !s.in_use)
+                } else {
+                    None
+                };
+                match free_idx {
+                    Some(idx) => idx,
+                    None => {
+                        let candidate = slots
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| {
+                                s.in_use
+                                    && s.originator_ieee != APS_FRAG_TX_MARKER
+                                    && (aps.security || !s.security)
+                            })
+                            .min_by_key(|(_, s)| s.last_rx_us)
+                            .map(|(i, _)| i);
+                        match candidate {
+                            Some(idx) => idx,
+                            None => {
+                                return Ok((
+                                    HostEvent::IgnoredMacFrame(
+                                        ieee802154_core::frame::FrameType::Data,
+                                    ),
+                                    None,
+                                ))
+                            }
                         }
                     }
                 }
@@ -1868,10 +1906,13 @@ impl ZigbeeHost {
                     .filter(|s| s.in_use && s.originator_ieee == APS_FRAG_TX_MARKER)
                     .count();
                 if active_tx_count >= APS_FRAG_TX_MAX_SLOTS {
-                    return Err(HostError::Frame(FrameError::BufferTooSmall));
+                    // Transient slot-busy condition: return a non-fatal error distinct from
+                    // `HostError::Frame(FrameError::BufferTooSmall)` so the caller retains the
+                    // unicast in `StormShaper::in_flight` for retry once a TX slot frees up.
+                    return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
                 }
                 let Some(slot) = slots.iter_mut().find(|s| !s.in_use) else {
-                    return Err(HostError::Frame(FrameError::BufferTooSmall));
+                    return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
                 };
                 slot.in_use = true;
                 slot.src_addr = dst_addr;

@@ -347,6 +347,10 @@ impl ZigbeeHost {
             }
         }
 
+        // ZH-03: Once a directly associated FFD emits its first authenticated NWK frame, cancel
+        // any pending `Transport-Key(NWK)` direct-followup retries for it.
+        self.clear_pending_direct_followup(auth_src_ieee);
+
         let src_addr = nwk_header.src_addr;
         // Refresh cached `bound_nwk_src_ieee` / `fallback_ieee` if `ensure_device_entry_mut_with_policy`
         // could have triggered a Tier-2 LRU eviction that purged `src_addr` or `mac_src` from `short_to_ieee`.

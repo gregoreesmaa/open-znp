@@ -6,7 +6,9 @@
 //! 5. MultiPAN `compact_unicast_nonce` + trimmed `StreamRawTxMeta` with `TID = 0`.
 //! 6. `FfiNvStore` RAM read-through / write-through / negative cache semantics.
 
+#[cfg(feature = "ffi")]
 use std::collections::BTreeMap;
+#[cfg(feature = "ffi")]
 use std::ffi::c_void;
 
 use ieee802154_core::frame::{
@@ -25,6 +27,7 @@ use zigbee_host::{
     ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION, ZCL_CMD_LEVEL_MOVE_TO_LEVEL,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
+#[cfg(feature = "ffi")]
 use zigbee_ncp::ffi::{
     zigbee_ncp_create, zigbee_ncp_destroy, zigbee_ncp_feed_znp_bytes, ZigbeeNcpNvVtable,
 };
@@ -574,210 +577,215 @@ fn multipan_compact_unicast_nonce_and_trimmed_stream_raw_tx_meta() {
     assert!(meta.csma_ca_enabled);
 }
 
-struct MockFfiNv {
-    items: BTreeMap<(u8, u16, u16), Vec<u8>>,
-    io_error_item: Option<(u8, u16, u16)>,
-    get_calls: usize,
-    set_calls: usize,
-    del_calls: usize,
-    len_calls: usize,
-}
+#[cfg(feature = "ffi")]
+mod ffi_cache_tests {
+    use super::*;
 
-impl MockFfiNv {
-    fn new() -> Self {
-        Self {
-            items: BTreeMap::new(),
-            io_error_item: None,
-            get_calls: 0,
-            set_calls: 0,
-            del_calls: 0,
-            len_calls: 0,
-        }
+    struct MockFfiNv {
+        items: BTreeMap<(u8, u16, u16), Vec<u8>>,
+        io_error_item: Option<(u8, u16, u16)>,
+        get_calls: usize,
+        set_calls: usize,
+        del_calls: usize,
+        len_calls: usize,
     }
-}
 
-unsafe extern "C" fn mock_get(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-    out_buf: *mut u8,
-    buf_cap: usize,
-) -> i32 {
-    let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
-    nv.get_calls += 1;
-    let key = (sys_id, item_id, sub_id);
-    if nv.io_error_item == Some(key) {
-        return -2;
-    }
-    match nv.items.get(&key) {
-        Some(v) => {
-            let n = v.len().min(buf_cap);
-            unsafe {
-                std::ptr::copy_nonoverlapping(v.as_ptr(), out_buf, n);
+    impl MockFfiNv {
+        fn new() -> Self {
+            Self {
+                items: BTreeMap::new(),
+                io_error_item: None,
+                get_calls: 0,
+                set_calls: 0,
+                del_calls: 0,
+                len_calls: 0,
             }
-            n as i32
         }
-        None => -1,
     }
-}
 
-unsafe extern "C" fn mock_set(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-    data: *const u8,
-    len: usize,
-) -> i32 {
-    let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
-    nv.set_calls += 1;
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    nv.items.insert((sys_id, item_id, sub_id), slice.to_vec());
-    0
-}
+    unsafe extern "C" fn mock_get(
+        ctx: *mut c_void,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        out_buf: *mut u8,
+        buf_cap: usize,
+    ) -> i32 {
+        let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
+        nv.get_calls += 1;
+        let key = (sys_id, item_id, sub_id);
+        if nv.io_error_item == Some(key) {
+            return -2;
+        }
+        match nv.items.get(&key) {
+            Some(v) => {
+                let n = v.len().min(buf_cap);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(v.as_ptr(), out_buf, n);
+                }
+                n as i32
+            }
+            None => -1,
+        }
+    }
 
-unsafe extern "C" fn mock_del(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
-    let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
-    nv.del_calls += 1;
-    if nv.items.remove(&(sys_id, item_id, sub_id)).is_some() {
-        1
-    } else {
+    unsafe extern "C" fn mock_set(
+        ctx: *mut c_void,
+        sys_id: u8,
+        item_id: u16,
+        sub_id: u16,
+        data: *const u8,
+        len: usize,
+    ) -> i32 {
+        let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
+        nv.set_calls += 1;
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        nv.items.insert((sys_id, item_id, sub_id), slice.to_vec());
         0
     }
-}
 
-unsafe extern "C" fn mock_len(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
-    let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
-    nv.len_calls += 1;
-    let key = (sys_id, item_id, sub_id);
-    if nv.io_error_item == Some(key) {
-        return -2;
+    unsafe extern "C" fn mock_del(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
+        let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
+        nv.del_calls += 1;
+        if nv.items.remove(&(sys_id, item_id, sub_id)).is_some() {
+            1
+        } else {
+            0
+        }
     }
-    match nv.items.get(&key) {
-        Some(v) => v.len() as i32,
-        None => -1,
+
+    unsafe extern "C" fn mock_len(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
+        let nv = unsafe { &mut *(ctx as *mut MockFfiNv) };
+        nv.len_calls += 1;
+        let key = (sys_id, item_id, sub_id);
+        if nv.io_error_item == Some(key) {
+            return -2;
+        }
+        match nv.items.get(&key) {
+            Some(v) => v.len() as i32,
+            None => -1,
+        }
     }
-}
 
-#[test]
-fn ffi_nv_store_cache_read_through_write_dedup_and_negative_cache() {
-    let mut mock = Box::new(MockFfiNv::new());
-    let io_err_key = (0x01u8, 0x00AAu16, 0x0000u16);
-    mock.io_error_item = Some(io_err_key);
+    #[test]
+    fn ffi_nv_store_cache_read_through_write_dedup_and_negative_cache() {
+        let mut mock = Box::new(MockFfiNv::new());
+        let io_err_key = (0x01u8, 0x00AAu16, 0x0000u16);
+        mock.io_error_item = Some(io_err_key);
 
-    let vtable = ZigbeeNcpNvVtable {
-        ctx: (&mut *mock as *mut MockFfiNv).cast::<c_void>(),
-        get: Some(mock_get),
-        set: Some(mock_set),
-        del: Some(mock_del),
-        len: Some(mock_len),
-    };
+        let vtable = ZigbeeNcpNvVtable {
+            ctx: (&mut *mock as *mut MockFfiNv).cast::<c_void>(),
+            get: Some(mock_get),
+            set: Some(mock_set),
+            del: Some(mock_del),
+            len: Some(mock_len),
+        };
 
-    let handle = unsafe {
-        zigbee_ncp_create(
-            COORD_IEEE,
-            TEST_TCLK_SEED.as_ptr(),
-            vtable,
-            None,
-            std::ptr::null_mut(),
-            None,
-            std::ptr::null_mut(),
-        )
-    };
-    assert!(!handle.is_null());
+        let handle = unsafe {
+            zigbee_ncp_create(
+                COORD_IEEE,
+                TEST_TCLK_SEED.as_ptr(),
+                vtable,
+                None,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!handle.is_null());
 
-    // 1. Write NV_PRECFGKEY twice with identical bytes -> second write must hit cache & skip FFI set!
-    let write_key_frame = SysOsalNvWriteReq {
-        id: NV_PRECFGKEY,
-        offset: 0,
-        value: TEST_NWK_KEY.to_vec(),
-    }
-    .to_frame()
-    .encode();
-    let sets_before = mock.set_calls;
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(
-            handle,
-            write_key_frame.as_ptr(),
-            write_key_frame.len(),
-            1_000,
+        // 1. Write NV_PRECFGKEY twice with identical bytes -> second write must hit cache & skip FFI set!
+        let write_key_frame = SysOsalNvWriteReq {
+            id: NV_PRECFGKEY,
+            offset: 0,
+            value: TEST_NWK_KEY.to_vec(),
+        }
+        .to_frame()
+        .encode();
+        let sets_before = mock.set_calls;
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(
+                handle,
+                write_key_frame.as_ptr(),
+                write_key_frame.len(),
+                1_000,
+            );
+        }
+        let sets_after_first = mock.set_calls;
+        assert_eq!(sets_after_first, sets_before + 1);
+
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(
+                handle,
+                write_key_frame.as_ptr(),
+                write_key_frame.len(),
+                2_000,
+            );
+        }
+        assert_eq!(
+            mock.set_calls, sets_after_first,
+            "identical NV write must be deduplicated by RAM write-through cache"
         );
-    }
-    let sets_after_first = mock.set_calls;
-    assert_eq!(sets_after_first, sets_before + 1);
 
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(
-            handle,
-            write_key_frame.as_ptr(),
-            write_key_frame.len(),
-            2_000,
+        // 2. Read a missing item twice -> second read must hit negative cache (-1) & skip FFI!
+        let read_missing = SysNvReadReq {
+            sys_id: NV_SYS_ID_ZSTACK,
+            item_id: 0x0099,
+            sub_id: 0,
+            offset: 0,
+            len: 4,
+        }
+        .to_frame()
+        .encode();
+        let len_before = mock.len_calls;
+        let get_before = mock.get_calls;
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(handle, read_missing.as_ptr(), read_missing.len(), 3_000);
+        }
+        let calls_after_first = (mock.len_calls - len_before) + (mock.get_calls - get_before);
+        assert!(calls_after_first >= 1);
+
+        let len_mid = mock.len_calls;
+        let get_mid = mock.get_calls;
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(handle, read_missing.as_ptr(), read_missing.len(), 4_000);
+        }
+        assert_eq!(
+            (mock.len_calls - len_mid) + (mock.get_calls - get_mid),
+            0,
+            "NOT_FOUND (-1) must be negative-cached"
         );
-    }
-    assert_eq!(
-        mock.set_calls, sets_after_first,
-        "identical NV write must be deduplicated by RAM write-through cache"
-    );
 
-    // 2. Read a missing item twice -> second read must hit negative cache (-1) & skip FFI!
-    let read_missing = SysNvReadReq {
-        sys_id: NV_SYS_ID_ZSTACK,
-        item_id: 0x0099,
-        sub_id: 0,
-        offset: 0,
-        len: 4,
-    }
-    .to_frame()
-    .encode();
-    let len_before = mock.len_calls;
-    let get_before = mock.get_calls;
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(handle, read_missing.as_ptr(), read_missing.len(), 3_000);
-    }
-    let calls_after_first = (mock.len_calls - len_before) + (mock.get_calls - get_before);
-    assert!(calls_after_first >= 1);
+        // 3. Read an item returning -2 (transient I/O error) twice -> must NOT be negative-cached!
+        let read_io_err = SysNvReadReq {
+            sys_id: io_err_key.0,
+            item_id: io_err_key.1,
+            sub_id: io_err_key.2,
+            offset: 0,
+            len: 4,
+        }
+        .to_frame()
+        .encode();
+        let err_len_before = mock.len_calls;
+        let err_get_before = mock.get_calls;
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(handle, read_io_err.as_ptr(), read_io_err.len(), 5_000);
+        }
+        let err_calls_first = (mock.len_calls - err_len_before) + (mock.get_calls - err_get_before);
+        assert!(err_calls_first >= 1);
 
-    let len_mid = mock.len_calls;
-    let get_mid = mock.get_calls;
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(handle, read_missing.as_ptr(), read_missing.len(), 4_000);
-    }
-    assert_eq!(
-        (mock.len_calls - len_mid) + (mock.get_calls - get_mid),
-        0,
-        "NOT_FOUND (-1) must be negative-cached"
-    );
+        let err_len_mid = mock.len_calls;
+        let err_get_mid = mock.get_calls;
+        unsafe {
+            zigbee_ncp_feed_znp_bytes(handle, read_io_err.as_ptr(), read_io_err.len(), 6_000);
+        }
+        assert!(
+            (mock.len_calls - err_len_mid) + (mock.get_calls - err_get_mid) >= 1,
+            "error codes < -1 must NEVER be negative-cached"
+        );
 
-    // 3. Read an item returning -2 (transient I/O error) twice -> must NOT be negative-cached!
-    let read_io_err = SysNvReadReq {
-        sys_id: io_err_key.0,
-        item_id: io_err_key.1,
-        sub_id: io_err_key.2,
-        offset: 0,
-        len: 4,
+        unsafe {
+            zigbee_ncp_destroy(handle);
+        }
     }
-    .to_frame()
-    .encode();
-    let err_len_before = mock.len_calls;
-    let err_get_before = mock.get_calls;
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(handle, read_io_err.as_ptr(), read_io_err.len(), 5_000);
-    }
-    let err_calls_first = (mock.len_calls - err_len_before) + (mock.get_calls - err_get_before);
-    assert!(err_calls_first >= 1);
-
-    let err_len_mid = mock.len_calls;
-    let err_get_mid = mock.get_calls;
-    unsafe {
-        zigbee_ncp_feed_znp_bytes(handle, read_io_err.as_ptr(), read_io_err.len(), 6_000);
-    }
-    assert!(
-        (mock.len_calls - err_len_mid) + (mock.get_calls - err_get_mid) >= 1,
-        "error codes < -1 must NEVER be negative-cached"
-    );
-
-    unsafe {
-        zigbee_ncp_destroy(handle);
-    }
-}
+} // mod ffi_cache_tests

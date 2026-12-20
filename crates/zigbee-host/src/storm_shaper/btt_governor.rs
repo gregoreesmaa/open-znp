@@ -643,11 +643,15 @@ impl StormShaper {
                 .iter()
                 .position(|q| q.class != BroadcastClass::Priority)
                 .unwrap_or(self.broadcast_queue.len());
-            if let Some(gid) = item
-                .groupcast
-                .map(|sem| sem.group_id)
-                .or_else(|| item.group_barrier_id())
-            {
+            if let Some(gid) = item.group_barrier_id() {
+                if let Some(last_same_group_idx) = self
+                    .broadcast_queue
+                    .iter()
+                    .rposition(|q| q.target_group_id() == Some(gid))
+                {
+                    insert_pos = insert_pos.max(last_same_group_idx + 1);
+                }
+            } else if let Some(gid) = item.groupcast.map(|sem| sem.group_id) {
                 if let Some(last_barrier_idx) = self
                     .broadcast_queue
                     .iter()

@@ -130,7 +130,10 @@ impl ZigbeeHost {
         else {
             return false;
         };
-        let Ok(body_len) = encode_body(self, &mut buf[hdr_len..]) else {
+        let max_body = self
+            .max_unicast_payload_len_with_options(src_addr, direct_pjt.is_some())
+            .min(buf.len().saturating_sub(hdr_len));
+        let Ok(body_len) = encode_body(self, &mut buf[hdr_len..hdr_len + max_body]) else {
             return false;
         };
         let mut spinel_buf = [0u8; 3 + ieee802154_core::frame::MAX_PSDU_LEN];

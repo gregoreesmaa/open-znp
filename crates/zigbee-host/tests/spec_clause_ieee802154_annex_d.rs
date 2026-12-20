@@ -2810,15 +2810,19 @@ fn ieee802154_7_5_4_data_req_ffd_assoc_rsp_flushes_staged_followup_immediately()
         }
     );
     assert_eq!(host.indirect_tx_len(ffd_ieee), 0);
-    let psdus = drain_tx_psdus(&mut host, 1_010_000);
-    assert_eq!(
-        psdus.len(),
-        2,
-        "AssocRsp + staged follow-up must both transmit"
-    );
-    let f1 = parse_frame(&psdus[0]).unwrap();
-    let f2 = parse_frame(&psdus[1]).unwrap();
+    let psdus1 = drain_tx_psdus(&mut host, 1_010_000);
+    assert_eq!(psdus1.len(), 1, "AssocRsp must transmit immediately");
+    let f1 = parse_frame(&psdus1[0]).unwrap();
     assert_eq!(f1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
+
+    // ZH-03: direct FFD follow-up is delayed 60 ms so the router finishes programming MAC/NWK.
+    let psdus2 = drain_tx_psdus(&mut host, 1_010_000 + 60_000);
+    assert_eq!(
+        psdus2.len(),
+        1,
+        "staged follow-up must transmit after 60 ms ZH-03 delay"
+    );
+    let f2 = parse_frame(&psdus2[0]).unwrap();
     assert_eq!(f2.payload, b"transport-key-followup");
     assert!(!f2.prefix.fcf.frame_pending, "follow-up FPB must be 0");
 }

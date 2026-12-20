@@ -146,6 +146,7 @@ impl<N: NvStore> ZnpServer<N> {
         self.interpan_channel = None;
         self.interpan_endpoint = None;
         self.tc_require_key_exchange = false;
+        self.allow_rejoin_tc_policy = None;
         self.join_uses_install_code_key = false;
 
         on_action(ZnpActionRef::SoftReset {
@@ -605,14 +606,8 @@ impl<N: NvStore> ZnpServer<N> {
                                         sys_id, item_id, sub_id, offset, value, None,
                                     )
                                 }
-                                Err(())
-                                    if self
-                                        .nv_default_len_active(sys_id, item_id, sub_id)
-                                        .is_some() =>
-                                {
-                                    ZnpStatus::NvOperFailed.as_u8()
-                                }
-                                Ok(None) | Err(()) => ZnpStatus::NvItemUninit.as_u8(),
+                                Err(()) => ZnpStatus::NvOperFailed.as_u8(),
+                                Ok(None) => ZnpStatus::NvItemUninit.as_u8(),
                             }
                         }
                     } else {

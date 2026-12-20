@@ -25,7 +25,7 @@ const SPINEL_STATUS_RESET_MAX: u32 = 120;
 /// `SPINEL_PROP_MAC_ENERGY_SCAN_RESULT` (`57` / `0x39`): `[channel: u8, rssi_dbm: i8]`.
 const SPINEL_PROP_MAC_ENERGY_SCAN_RESULT: u32 = 57;
 /// `SPINEL_SCAN_STATE_IDLE` (`0`).
-const SPINEL_SCAN_STATE_IDLE: u8 = 0;
+pub(super) const SPINEL_SCAN_STATE_IDLE: u8 = 0;
 
 /// Default LQI reported on `AF_INCOMING_MSG` when bare-PSDU Spinel RX has no metadata.
 const DEFAULT_LINK_QUALITY: u8 = 200;
@@ -169,6 +169,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.apply_pending_channel_switch(new_ch.get(), now_us);
             }
         }
+        if let Some((new_pan_id, due_us)) = self.pending_pan_id_switch {
+            if now_us >= due_us {
+                self.apply_pending_pan_id_switch(new_pan_id.get(), now_us);
+            }
+        }
 
         if !self.check_or_retry_fc_persist_blocked(now_us) {
             if let Some(due_us) = self.boot_mtorr_due_us {
@@ -230,7 +235,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     {
                         self.handle_spinel_tx_status(sp.header.tid, status, now_us);
                     } else if sp.header.tid == 0
-                        && status != SPINEL_STATUS_OK
+                        && sp.payload.len() == 1
+                        && matches!(status, 2 | 3 | 4 | 6)
                         && self.pending_ed_scan.is_some()
                     {
                         self.finish_pending_ed_scan(0x84);
@@ -275,6 +281,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     #[cold]
     #[inline(never)]
     fn emit_radio_recovery_frames(&mut self) {
+        self.spinel_tx.clear();
         let (init_frames, src_match_frames) = match self.host.as_mut() {
             Some(host) => (host.init_spinel_frames(), host.recovery_src_match_frames()),
             None => return,
@@ -473,6 +480,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 aps_counter,
             ) {
                 self.push_af_data_confirm(status, ep, trans_id);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn refresh_pending_af_confirms(
+        &mut self,
+        dst_addr: u16,
+        aps_counter: u8,
+        now_us: u64,
+    ) {
+        for entry in &mut self.pending_af_confirms {
+            if entry.dst_addr == dst_addr && entry.aps_counter == aps_counter {
+                entry.enqueued_at_us = now_us;
             }
         }
     }

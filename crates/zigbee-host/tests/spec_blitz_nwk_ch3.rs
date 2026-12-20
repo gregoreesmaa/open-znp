@@ -2457,9 +2457,9 @@ fn network_status_address_conflict_0x0d_invalidates_routes() {
 #[test]
 fn network_status_deprecated_and_reserved_codes_silently_ignored() {
     // R23.1 §3.4.3.3.1: "A device receiving a reserved or deprecated status code SHALL ignore it."
-    let ignored_codes = [
-        0x03u8, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0E, 0x11, 0x12, 0x15, 0xFF,
-    ];
+    // (`0x07` Target Device Unavailable, `0x08` Target Address Unallocated, and `0x09` Parent Link
+    // Failure are handled as routing failures per W6-04.)
+    let ignored_codes = [0x03u8, 0x04, 0x05, 0x06, 0x0A, 0x0E, 0x11, 0x12, 0x15, 0xFF];
     let mut host = new_host(0);
     host.set_periodic_link_status(false);
     let reporter = 0x2001u16;

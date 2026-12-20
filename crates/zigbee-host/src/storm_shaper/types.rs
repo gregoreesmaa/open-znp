@@ -1334,14 +1334,12 @@ impl StormShaper {
         };
         let group_state_mutation = if groupcast.is_none() {
             group_state_mutation.or_else(|| {
-                groupcast_all.map(|sem| match sem.kind {
-                    GroupcastKind::Off => (group_id, Some(false)),
+                groupcast_all.and_then(|sem| match sem.kind {
+                    GroupcastKind::Off => Some((group_id, Some(false))),
                     GroupcastKind::On | GroupcastKind::Level { with_on_off: true } => {
-                        (group_id, Some(true))
+                        Some((group_id, Some(true)))
                     }
-                    GroupcastKind::Level { with_on_off: false } | GroupcastKind::Color(_) => {
-                        (group_id, None)
-                    }
+                    GroupcastKind::Level { with_on_off: false } | GroupcastKind::Color(_) => None,
                 })
             })
         } else {

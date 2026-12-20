@@ -154,6 +154,22 @@ fn build_encrypted_zcl_psdu(
 fn ot_stream_raw_rx_metadata_extracts_lqi_and_actual_dst_endpoint() {
     let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
     boot_and_form(&mut ncp);
+    // Register destination endpoint 11 so ZH-02 endpoint filtering delivers the incoming AF frame.
+    ncp.feed_znp_bytes(
+        &AfRegisterReq {
+            endpoint: 11,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![CLUSTER_ON_OFF],
+            out_clusters: vec![CLUSTER_ON_OFF],
+        }
+        .to_frame()
+        .encode(),
+        25_000,
+    );
+    let _ = ncp.drain_znp_tx();
     let pan_id = ncp.server().pan_id();
 
     // Device sends ZCL frame to coordinator endpoint 11 (not 1!) wrapped in OT StreamRaw RX meta.
@@ -304,6 +320,8 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
             Some(SpinelProp::Mac154Saddr),
             Some(SpinelProp::Mac154Laddr),
             Some(SpinelProp::MaxChildren),
+            Some(SpinelProp::MacSrcMatchShortEntries),
+            Some(SpinelProp::MacSrcMatchExtEntries),
             Some(SpinelProp::MacSrcMatchEnabled),
             Some(SpinelProp::PhyTxPower),
             Some(SpinelProp::PhyEnabled),
@@ -311,7 +329,7 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
             Some(SpinelProp::RadioCaps),
         ]
     );
-    assert_eq!(decode_spinel_frame(&recovery[6]).unwrap().payload, &[8]);
+    assert_eq!(decode_spinel_frame(&recovery[8]).unwrap().payload, &[8]);
 }
 
 #[test]
@@ -457,6 +475,22 @@ fn nwk_and_aps_frame_counters_never_collide_across_mixed_tx_paths() {
 fn snapshot_persists_to_nv_and_restores_across_cold_reboot_with_fc_jump() {
     let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
     boot_and_form(&mut ncp);
+    // Register destination endpoint 11 so ZH-02 endpoint filtering delivers the incoming AF frame.
+    ncp.feed_znp_bytes(
+        &AfRegisterReq {
+            endpoint: 11,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0005,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![CLUSTER_ON_OFF],
+            out_clusters: vec![CLUSTER_ON_OFF],
+        }
+        .to_frame()
+        .encode(),
+        25_000,
+    );
+    let _ = ncp.drain_znp_tx();
     let pan_id = ncp.server().pan_id();
 
     // Open permit-join and associate a router device.
