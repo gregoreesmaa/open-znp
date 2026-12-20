@@ -246,7 +246,11 @@ fn host_aps_duplicate_within_8s_returns_event_without_dup_ack_and_recovers_after
         &aps_payload,
     );
     let ev1 = host.handle_spinel_rx(&rx1, t0).expect("initial RX");
-    assert!(matches!(ev1, HostEvent::AttributeReports { src_addr, .. } if src_addr == dev_a_short));
+    assert!(matches!(
+        ev1,
+        HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+            if src_addr == dev_a_short
+    ));
 
     let tx1 = host.tick(t0);
     assert_eq!(tx1.len(), 1, "initial APS-ACKed frame must emit 1 APS ACK");
@@ -298,9 +302,11 @@ fn host_aps_duplicate_within_8s_returns_event_without_dup_ack_and_recovers_after
     let ev_b = host
         .handle_spinel_rx(&rx_b, t0 + APS_DUP_TTL_US - 1)
         .expect("different src16 RX");
-    assert!(
-        matches!(ev_b, HostEvent::AttributeReports { src_addr, .. } if src_addr == dev_b_short)
-    );
+    assert!(matches!(
+        ev_b,
+        HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+            if src_addr == dev_b_short
+    ));
     let tx_b = host.tick(t0 + APS_DUP_TTL_US - 1);
     assert_eq!(tx_b.len(), 1, "different src16 must receive its APS ACK");
 
@@ -316,7 +322,11 @@ fn host_aps_duplicate_within_8s_returns_event_without_dup_ack_and_recovers_after
     let ev3 = host
         .handle_spinel_rx(&rx3, t0 + APS_DUP_TTL_US)
         .expect("post-TTL RX");
-    assert!(matches!(ev3, HostEvent::AttributeReports { src_addr, .. } if src_addr == dev_a_short));
+    assert!(matches!(
+        ev3,
+        HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+            if src_addr == dev_a_short
+    ));
     let tx3 = host.tick(t0 + APS_DUP_TTL_US);
     assert_eq!(tx3.len(), 1, "post-TTL frame must emit APS ACK again");
     let (_, ack3_payload) = decode_outgoing_nwk(&tx3[0]);

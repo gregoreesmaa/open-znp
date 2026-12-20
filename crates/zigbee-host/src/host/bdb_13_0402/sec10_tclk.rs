@@ -229,10 +229,7 @@ impl ZigbeeHost {
         } else {
             crate::host::MAX_PENDING_JOINS_PER_PARENT
         };
-        if parent_count >= cap {
-            return false;
-        }
-        true
+        parent_count < cap
     }
 
     pub(in crate::host) fn record_pending_join_timeout(

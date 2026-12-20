@@ -47,14 +47,10 @@ impl FaultyNv {
         if item_id == NV_EXTADDR && self.fail_extaddr.load(Ordering::SeqCst) {
             return true;
         }
-        if matches!(
+        matches!(
             item_id,
             NV_PANID | NV_EXTENDED_PAN_ID | NV_CHANLIST | NV_NIB
         ) && self.fail_nwk_cfg.load(Ordering::SeqCst)
-        {
-            return true;
-        }
-        false
     }
 }
 

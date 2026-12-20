@@ -1166,7 +1166,7 @@ fn r1_a6_2_3_4_update_device_rejoin_purge_dirty_flag_and_error_propagation() {
     );
     assert!(matches!(
         host.handle_spinel_rx(&rx_post_rejoin, 2_500).unwrap(),
-        HostEvent::AttributeReports { .. }
+        HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
     ));
 
     // A6 #3: StandardUnsecuredJoin resetting incoming_nwk_fc must mark rx_fc_dirty = true.
@@ -1453,14 +1453,16 @@ fn r1_s10_5_tclk_cipher_cache_fixed_ring_wraps_cleanly() {
         let frame = make_aps_encrypted_report(short, ieee, &key, 1, (i + 1) as u8);
         assert!(matches!(
             host.handle_spinel_rx(&frame, (i as u64 + 1) * 1_000).unwrap(),
-            HostEvent::AttributeReports { src_addr, .. } if src_addr == short
+            HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+                if src_addr == short
         ));
     }
     let (s0, i0, k0) = devices[0];
     let frame_again = make_aps_encrypted_report(s0, i0, &k0, 2, 10);
     assert!(matches!(
         host.handle_spinel_rx(&frame_again, 10_000).unwrap(),
-        HostEvent::AttributeReports { src_addr, .. } if src_addr == s0
+        HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+            if src_addr == s0
     ));
 }
 

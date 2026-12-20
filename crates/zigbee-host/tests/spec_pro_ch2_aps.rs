@@ -185,7 +185,11 @@ fn aps_unicast_data_ack_request_false_rejects_duplicate_within_8s_without_ack() 
     );
     let ev1 = host.handle_spinel_rx(&rx1, t0).expect("initial RX");
     assert!(
-        matches!(ev1, HostEvent::AttributeReports { src_addr, .. } if src_addr == dev_short),
+        matches!(
+            ev1,
+            HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+                if src_addr == dev_short
+        ),
         "expected AttributeReports, got {ev1:?}"
     );
     assert!(
@@ -232,7 +236,11 @@ fn aps_unicast_data_ack_request_false_rejects_duplicate_within_8s_without_ack() 
         .handle_spinel_rx(&rx3, t0 + APS_DUP_TTL_US)
         .expect("post-TTL RX");
     assert!(
-        matches!(ev3, HostEvent::AttributeReports { src_addr, .. } if src_addr == dev_short),
+        matches!(
+            ev3,
+            HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+                if src_addr == dev_short
+        ),
         "after 8 s TTL expiry, counter must be accepted again, got {ev3:?}"
     );
 }

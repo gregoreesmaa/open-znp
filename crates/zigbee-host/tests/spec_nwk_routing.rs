@@ -1445,7 +1445,10 @@ fn incoming_nwk_frame_counter_wrap_to_zero_accepted_once_duplicate_rejected() {
     let ev_near_max = host
         .handle_spinel_rx(&rx_near_max, 105_000)
         .expect("frame at u32::MAX - 1 must be accepted");
-    assert!(matches!(ev_near_max, HostEvent::AttributeReports { .. }));
+    assert!(matches!(
+        ev_near_max,
+        HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+    ));
     assert_eq!(
         host.export_incoming_frame_counters(),
         vec![(dev_ieee, u32::MAX - 1)]

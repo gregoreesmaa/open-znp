@@ -297,7 +297,11 @@ fn incoming_multihop_broadcast_relayed_once_and_btt_deduped_for_9s() {
             .handle_spinel_rx(&rx1, t0)
             .expect("broadcast RX succeeds");
         assert!(
-            matches!(ev1, HostEvent::AttributeReports { src_addr, .. } if src_addr == router1_short),
+            matches!(
+                ev1,
+                HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+                    if src_addr == router1_short
+            ),
             "expected local ZCL delivery for dst {bcast_dst:#06X}, got {ev1:?}"
         );
 
@@ -368,7 +372,10 @@ fn incoming_multihop_broadcast_relayed_once_and_btt_deduped_for_9s() {
         let ev_after = host
             .handle_spinel_rx(&rx_after, t_after)
             .expect("post-expiry broadcast succeeds");
-        assert!(matches!(ev_after, HostEvent::AttributeReports { .. }));
+        assert!(matches!(
+            ev_after,
+            HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+        ));
         let tx_after = extract_stream_raw_psdus(&host.tick(t_after + 64_000));
         assert_eq!(tx_after.len(), 1, "post-9s broadcast must be relayed again");
         let mac_after = parse_frame(&tx_after[0]).unwrap();
@@ -411,7 +418,11 @@ fn incoming_broadcast_radius_le_1_consumed_locally_not_rebroadcast() {
         );
         let ev = host.handle_spinel_rx(&rx, t0).expect("local broadcast RX");
         assert!(
-            matches!(ev, HostEvent::AttributeReports { src_addr, .. } if src_addr == router_short),
+            matches!(
+                ev,
+                HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+                    if src_addr == router_short
+            ),
             "radius={radius} broadcast must still be delivered locally"
         );
         let tx = extract_stream_raw_psdus(&host.tick(t0));
@@ -535,7 +546,11 @@ fn incoming_broadcast_all_buffered_for_sleepy_children_excluding_originator() {
         &aps_b,
     );
     let ev_b = host.handle_spinel_rx(&rx_b, 2_000_000).unwrap();
-    assert!(matches!(ev_b, HostEvent::AttributeReports { src_addr, .. } if src_addr == sed1_short));
+    assert!(matches!(
+        ev_b,
+        HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+            if src_addr == sed1_short
+    ));
 
     let tx_b = extract_stream_raw_psdus(&host.tick(2_000_000 + 64_000));
     assert_eq!(tx_b.len(), 1);
@@ -647,7 +662,11 @@ fn end_device_initiator_from_known_child_accepted_normally() {
         .handle_spinel_rx(&rx, 500_000)
         .expect("known child frame handled");
     assert!(
-        matches!(ev, HostEvent::AttributeReports { src_addr, .. } if src_addr == child_short),
+        matches!(
+            ev,
+            HostEvent::AttributeReports { src_addr, .. } | HostEvent::ZclFrame { src_addr, .. }
+                if src_addr == child_short
+        ),
         "known child frame must be processed normally, got {ev:?}"
     );
     assert!(

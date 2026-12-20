@@ -1375,8 +1375,22 @@ mod tests {
             NwkFrameType::Data,
             &rep_aps,
         );
-        match host.handle_spinel_rx(&rep_rx, 3_000).unwrap() {
+        let rep_ev = host.handle_spinel_rx(&rep_rx, 3_000).unwrap();
+        #[cfg(feature = "zcl-attr-parse")]
+        match rep_ev {
             HostEvent::AttributeReports { src_addr, .. } => assert_eq!(src_addr, 0x5555),
+            other => panic!("unexpected event: {:?}", other),
+        }
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        match rep_ev {
+            HostEvent::ZclFrame {
+                src_addr,
+                cluster_id,
+                ..
+            } => {
+                assert_eq!(src_addr, 0x5555);
+                assert_eq!(cluster_id, CLUSTER_ON_OFF);
+            }
             other => panic!("unexpected event: {:?}", other),
         }
         // Now commanding 0x5555 OFF is deduplicated!
@@ -5182,9 +5196,19 @@ mod tests {
             &rsp_aps,
         );
         let ev = host.handle_spinel_rx(&rsp_spinel, 280_000).unwrap();
+        #[cfg(feature = "zcl-attr-parse")]
         assert!(matches!(
             ev,
             HostEvent::ReadAttributesResponse {
+                src_addr: 0x1001,
+                cluster_id: CLUSTER_ON_OFF,
+                ..
+            }
+        ));
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        assert!(matches!(
+            ev,
+            HostEvent::ZclFrame {
                 src_addr: 0x1001,
                 cluster_id: CLUSTER_ON_OFF,
                 ..
@@ -8859,8 +8883,10 @@ mod tests {
         // 1. Valid multi-hop compact-nonce NWK + APS-encrypted Data frame decrypts and emits APS ACK.
         let valid_aps = build_aps_enc_data(10, 100, false);
         let valid_rx = wrap_multihop_compact_nwk(2, &valid_aps);
+        let valid_ev = host.handle_spinel_rx(&valid_rx, 2_000).unwrap();
+        #[cfg(feature = "zcl-attr-parse")]
         assert_eq!(
-            host.handle_spinel_rx(&valid_rx, 2_000).unwrap(),
+            valid_ev,
             HostEvent::AttributeReports {
                 src_addr: end_short,
                 src_ep: 1,
@@ -8871,6 +8897,16 @@ mod tests {
                 }],
             }
         );
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        assert!(matches!(
+            valid_ev,
+            HostEvent::ZclFrame {
+                src_addr,
+                src_ep: 1,
+                cluster_id: CLUSTER_ON_OFF,
+                ..
+            } if src_addr == end_short
+        ));
         let ack_frames = host.tick(2_000);
         assert_eq!(ack_frames.len(), 1);
         let ack_mac = parse_frame(decode_spinel_frame(&ack_frames[0]).unwrap().payload).unwrap();
@@ -10090,10 +10126,11 @@ mod tests {
             NwkFrameType::Data,
             &aps,
         );
-        assert!(matches!(
-            host.handle_spinel_rx(&rx1, 10_000).unwrap(),
-            HostEvent::AttributeReports { .. }
-        ));
+        let ev1 = host.handle_spinel_rx(&rx1, 10_000).unwrap();
+        #[cfg(feature = "zcl-attr-parse")]
+        assert!(matches!(ev1, HostEvent::AttributeReports { .. }));
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        assert!(matches!(ev1, HostEvent::ZclFrame { .. }));
         assert_eq!(host.tick(10_000).len(), 1, "first RX emits 1 APS ACK");
 
         // Retransmitted frame with new NWK FC = 2 but SAME (src16=0x5555, aps_counter=0x42) within 8s
@@ -10135,11 +10172,13 @@ mod tests {
             NwkFrameType::Data,
             &aps,
         );
-        assert!(matches!(
-            host.handle_spinel_rx(&rx3, 10_000 + APS_DUP_TTL_US)
-                .unwrap(),
-            HostEvent::AttributeReports { .. }
-        ));
+        let ev3 = host
+            .handle_spinel_rx(&rx3, 10_000 + APS_DUP_TTL_US)
+            .unwrap();
+        #[cfg(feature = "zcl-attr-parse")]
+        assert!(matches!(ev3, HostEvent::AttributeReports { .. }));
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        assert!(matches!(ev3, HostEvent::ZclFrame { .. }));
     }
 
     #[test]
@@ -11015,12 +11054,23 @@ mod tests {
         let (ev, meta) = host
             .handle_mac_psdu_rx_with_meta(zcl_psdu, Some(210), 3_000)
             .unwrap();
-        assert!(matches!(ev, HostEvent::AttributeReports { .. }));
         let meta = meta.expect("ZCL AttributeReports must capture RxApsMeta");
         assert_eq!(meta.dst_endpoint, 11);
         assert_eq!(meta.group_id, 0);
         assert!(!meta.was_broadcast);
-        assert_eq!(meta.raw_zcl, zcl);
+        #[cfg(feature = "zcl-attr-parse")]
+        {
+            assert!(matches!(ev, HostEvent::AttributeReports { .. }));
+            assert_eq!(meta.raw_zcl, zcl);
+        }
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        {
+            match ev {
+                HostEvent::ZclFrame { payload, .. } => assert_eq!(payload, zcl),
+                other => panic!("expected ZclFrame, got {:?}", other),
+            }
+            assert!(meta.raw_zcl.is_empty());
+        }
 
         // 3. RouteDiscoveryTable suppresses duplicate/higher-cost Route Request and allows strictly lower cost
         let _ = host.tick(4_000); // drain ACK

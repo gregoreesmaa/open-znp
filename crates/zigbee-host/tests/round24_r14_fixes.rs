@@ -464,7 +464,10 @@ fn s12_1_aged_out_direct_sed_unsecured_tc_rejoin_closed_pj_readmits() {
         );
         let ev = host.handle_spinel_rx(&zcl_rx, 21_000_000).unwrap();
         assert!(
-            matches!(ev, HostEvent::AttributeReports { .. }),
+            matches!(
+                ev,
+                HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+            ),
             "Case (a): post-rejoin ZCL report must be accepted, got {ev:?}"
         );
         assert!(
@@ -565,7 +568,10 @@ fn s12_1_aged_out_direct_sed_unsecured_tc_rejoin_closed_pj_readmits() {
         );
         let ev = host.handle_spinel_rx(&zcl_rx, 21_000_000).unwrap();
         assert!(
-            matches!(ev, HostEvent::AttributeReports { .. }),
+            matches!(
+                ev,
+                HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+            ),
             "Case (b): post-rejoin ZCL report must be accepted, got {ev:?}"
         );
         assert!(

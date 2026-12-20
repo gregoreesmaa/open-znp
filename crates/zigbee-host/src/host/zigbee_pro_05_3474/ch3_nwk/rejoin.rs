@@ -1126,10 +1126,11 @@ mod tests {
             5,
             &build_zcl_report_aps(2, 2),
         );
-        assert!(matches!(
-            host.handle_spinel_rx(&zcl_fc1, 2_300_000).unwrap(),
-            HostEvent::AttributeReports { .. }
-        ));
+        let ev = host.handle_spinel_rx(&zcl_fc1, 2_300_000).unwrap();
+        #[cfg(feature = "zcl-attr-parse")]
+        assert!(matches!(ev, HostEvent::AttributeReports { .. }));
+        #[cfg(not(feature = "zcl-attr-parse"))]
+        assert!(matches!(ev, HostEvent::ZclFrame { .. }));
 
         // Strict monotonic replay protection resumes immediately: fc = 0 and fc = 1 are rejected.
         assert_eq!(
@@ -1227,10 +1228,11 @@ mod tests {
                 5,
                 &build_zcl_report_aps(2, 2),
             );
-            assert!(matches!(
-                host.handle_spinel_rx(&zcl_fc1, 2_300_000).unwrap(),
-                HostEvent::AttributeReports { .. }
-            ));
+            let ev = host.handle_spinel_rx(&zcl_fc1, 2_300_000).unwrap();
+            #[cfg(feature = "zcl-attr-parse")]
+            assert!(matches!(ev, HostEvent::AttributeReports { .. }));
+            #[cfg(not(feature = "zcl-attr-parse"))]
+            assert!(matches!(ev, HostEvent::ZclFrame { .. }));
 
             // Replays at fc = 0 or fc = 1 are rejected.
             assert_eq!(
@@ -1332,10 +1334,11 @@ mod tests {
                 5,
                 &build_zcl_report_aps(2, 2),
             );
-            assert!(matches!(
-                host.handle_spinel_rx(&zcl_fc2, 2_300_000).unwrap(),
-                HostEvent::AttributeReports { .. }
-            ));
+            let ev2 = host.handle_spinel_rx(&zcl_fc2, 2_300_000).unwrap();
+            #[cfg(feature = "zcl-attr-parse")]
+            assert!(matches!(ev2, HostEvent::AttributeReports { .. }));
+            #[cfg(not(feature = "zcl-attr-parse"))]
+            assert!(matches!(ev2, HostEvent::ZclFrame { .. }));
 
             // Replay at fc = 1 is rejected.
             assert_eq!(

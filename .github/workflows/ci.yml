@@ -49,8 +49,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run workspace test suite (all features)
-        run: cargo test --workspace --all-features
+      - name: Run workspace test suite (host + mocked esp32s3-hw-aes features)
+        run: |
+          cargo test --workspace
+          cargo test -p ieee802154-core --features std,small-crc
+          cargo test -p ieee802154-core --lib --features std,small-crc,esp32s3-hw-aes
+          cargo test -p zigbee-host --all-features
+          cargo test -p zigbee-znp --all-features
+          cargo test -p zigbee-ncp --all-features
       - name: Run no_std core crate tests (--no-default-features)
         run: |
           cargo test --no-default-features -p ieee802154-core

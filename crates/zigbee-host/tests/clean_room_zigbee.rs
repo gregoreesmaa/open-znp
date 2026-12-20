@@ -283,7 +283,10 @@ fn cr12_cr39_nwk_frame_counter_exhaustion_and_unsecured_reject() {
     let ev = host
         .handle_spinel_rx(&valid_10, 1_100_000)
         .expect("authentic secured frame at fc=10 must be accepted");
-    assert!(matches!(ev, HostEvent::AttributeReports { .. }));
+    assert!(matches!(
+        ev,
+        HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+    ));
 
     // 4a. Unsecured frame (Security=0) must be dropped before APS dispatch.
     let unsecured_nwk = NwkHeader {
@@ -379,7 +382,10 @@ fn cr12_cr39_nwk_frame_counter_exhaustion_and_unsecured_reject() {
     let ev11 = host
         .handle_spinel_rx(&valid_11, 1_600_000)
         .expect("authentic fc=11 must still succeed after bad-MIC rejection");
-    assert!(matches!(ev11, HostEvent::AttributeReports { .. }));
+    assert!(matches!(
+        ev11,
+        HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+    ));
 }
 
 /// CR40: APS header delivery modes, obsolete `delivery_mode=0b01` rejection,
@@ -660,7 +666,10 @@ fn cr44_short_to_ieee_rejects_unauthenticated_and_mic_failed_poisoning() {
     let ev = host
         .handle_spinel_rx(&init_frame, 100_000)
         .expect("initial authentic victim frame succeeds");
-    assert!(matches!(ev, HostEvent::AttributeReports { .. }));
+    assert!(matches!(
+        ev,
+        HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+    ));
     assert_eq!(host.short_to_ieee(victim_short), Some(DEVICE_IEEE));
 
     // 2. Unauthenticated (Security=0) spoofed frame claiming `victim_short -> SPOOF_IEEE`.
@@ -733,7 +742,10 @@ fn cr44_short_to_ieee_rejects_unauthenticated_and_mic_failed_poisoning() {
     let ev2 = host
         .handle_spinel_rx(&victim_followup, 400_000)
         .expect("authentic victim compact-nonce frame must still decrypt");
-    assert!(matches!(ev2, HostEvent::AttributeReports { .. }));
+    assert!(matches!(
+        ev2,
+        HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+    ));
     assert_eq!(host.short_to_ieee(victim_short), Some(DEVICE_IEEE));
 }
 

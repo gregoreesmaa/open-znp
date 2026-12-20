@@ -1035,6 +1035,11 @@ fn s2_24_aps_host_rx_unicast_data_ack_request_true_emits_matching_data_ack() {
             src_ep: 0x0B,
             cluster_id: CLUSTER_ON_OFF,
             ..
+        } | HostEvent::ZclFrame {
+            src_addr: 0x2001,
+            src_ep: 0x0B,
+            cluster_id: CLUSTER_ON_OFF,
+            ..
         }
     ));
     let tx = drain_tx(&mut host, 10_000_000);

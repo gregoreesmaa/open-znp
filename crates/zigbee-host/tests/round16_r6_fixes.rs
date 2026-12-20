@@ -964,7 +964,10 @@ fn r6_f6_1_f6_2_f6_4_f6_5_aps_frag_and_zdo_guards() {
         .handle_spinel_rx(&rx_frag1, 100_000)
         .expect("single-block frag");
     assert!(
-        matches!(ev_frag1, HostEvent::AttributeReports { .. }),
+        matches!(
+            ev_frag1,
+            HostEvent::AttributeReports { .. } | HostEvent::ZclFrame { .. }
+        ),
         "F6-1: total_blocks == 1 must fast-path directly into APS data dispatch"
     );
 

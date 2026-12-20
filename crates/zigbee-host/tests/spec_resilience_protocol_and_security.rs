@@ -1577,6 +1577,7 @@ fn closed_permit_join_rejects_unknown_well_known_key_aps_data_without_polluting_
 }
 
 #[test]
+#[cfg(feature = "zcl-attr-parse")]
 fn open_permit_join_invalid_payload_well_known_key_rolls_back_device_and_fc() {
     let mut host = new_host();
     let t0 = 1_000_000;
@@ -1638,6 +1639,7 @@ fn open_permit_join_invalid_payload_well_known_key_rolls_back_device_and_fc() {
 }
 
 #[test]
+#[cfg(feature = "zcl-attr-parse")]
 fn known_device_without_custom_link_key_malformed_aps_data_rolls_back_high_fc() {
     let mut host = new_host();
     let dev_short = 0x5520;
