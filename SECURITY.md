@@ -38,9 +38,9 @@ The following invariants are enforced across the workspace and covered by automa
    - Supports BDB 3.0 per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`) and install-code-derived link keys (`CRC-16` validated + `AES-MMO-128`), with CSPRNG seed injection (`tclk_seed` / `tclk_seed_32` in `zigbee_ncp_create`).
    - **Production Warning (`tclk_seed = None` / `NULL` & `NV_PRECFGKEY`):** Do NOT pass `None` / `NULL` for `tclk_seed` in production. When omitted (and no `NV_TCLK_SEED` is already persisted), the stack falls back to deterministic derivation from the public `ieee_addr || extended_pan_id`, making per-device TCLKs predictable to passive observers. Similarly, forming a network without configuring a random `NV_PRECFGKEY` falls back to a well-known default network key. Production firmware MUST supply 32 bytes from a hardware CSPRNG (e.g., `esp_fill_random()`) and provision a random network key.
 
-8. **Host Daemon Network Exposure (`zigbee-ncp-host`):**
-   - `zigbee-ncp-host` defaults to `--listen 0.0.0.0:6638`, exposing an **unauthenticated** ZNP-over-TCP socket on all network interfaces (any host able to reach port `6638` can issue ZNP commands, read NV keys, or control the Zigbee mesh).
-   - On untrusted or shared LANs, bind explicitly to loopback (`--listen 127.0.0.1:6638`) or restrict TCP port `6638` via host firewall rules / isolated management VLANs.
+8. **Host Daemon Security (`zigbee-ncp-host`):**
+   - **Network Exposure:** `zigbee-ncp-host` defaults to `--listen 0.0.0.0:6638`, exposing an **unauthenticated** ZNP-over-TCP socket on all network interfaces (any host able to reach port `6638` can issue ZNP commands, read NV keys, or control the Zigbee mesh). On untrusted or shared LANs, bind explicitly to loopback (`--listen 127.0.0.1:6638`) or restrict TCP port `6638` via host firewall rules / isolated management VLANs.
+   - **Windows TCLK Seed Fallback (Not for Production):** On Unix (Linux/macOS), `zigbee-ncp-host` reads 32 bytes from `/dev/urandom` when initializing `NV_TCLK_SEED`. On Windows (where `/dev/urandom` is unavailable), creating a fresh NV store falls back to a non-cryptographic LCG TCLK seed derived from `SystemTime` + PID, making derived Trust Center Link Keys predictable; `zigbee-ncp-host` on Windows is **not suitable for production** unless using a pre-seeded NV file.
 
 9. **Memory Safety:**
    - `zigbee-host` and `zigbee-znp` unconditionally compile with `#![forbid(unsafe_code)]`.

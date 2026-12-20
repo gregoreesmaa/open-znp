@@ -48,8 +48,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p zigbee-ncp --features std --all-targets -- -D warnings
 
-# 3. Full test suite
-cargo test --workspace --all-features
+# 3. Full test suite (matches CI; avoids linking external esp32s3_hw_aes128_* symbols in downstream crates)
+cargo test --workspace
+cargo test -p ieee802154-core --lib --features std,small-crc,esp32s3-hw-aes
+cargo test -p zigbee-host --all-features
+cargo test -p zigbee-znp --all-features
+cargo test -p zigbee-ncp --all-features
 
 # 4. no_std verification (host + ARMv8-M cross-check)
 cargo check --no-default-features -p ieee802154-core

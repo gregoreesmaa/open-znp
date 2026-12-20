@@ -212,7 +212,7 @@ Choose either **Runbook A (On-Host Daemon)** for any Linux/macOS/Windows host wi
 
 ### Runbook A: On-Host Daemon (`zigbee-ncp-host`)
 
-> **Platform support:** **Linux and macOS** are primary for direct serial Spinel devices (serial baud configuration invokes `stty`, and CSPRNG TCLK seed generation reads `/dev/urandom`). On **Windows**, run `zigbee-ncp-host` with a TCP Spinel transport (`--spinel tcp://<host>:<port>`) — serial baud configuration (`--baud`) and `/dev/urandom` are Unix-only.
+> **Platform support:** **Linux and macOS** are primary for direct serial Spinel devices (serial baud configuration invokes `stty`, and CSPRNG TCLK seed generation reads `/dev/urandom`). On **Windows**, run `zigbee-ncp-host` with a TCP Spinel transport (`--spinel tcp://<host>:<port>`) — serial baud configuration (`--baud`) and `/dev/urandom` are Unix-only. **Security note (Windows):** when creating a fresh NV store without `/dev/urandom`, `zigbee-ncp-host` falls back to a non-cryptographic LCG TCLK seed (seeded from `SystemTime` + PID) and is **not suitable for production** unless using a pre-seeded NV file (see [SECURITY.md](SECURITY.md)).
 
 #### 1. Build `zigbee-ncp-host`
 
