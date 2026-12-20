@@ -19,10 +19,12 @@ The following invariants are enforced across the workspace and covered by automa
 3. **Strict Monotonic Frame Counters (Replay Protection):**
    - Outbound NWK and APS frame counters are strictly monotonic and never reused with the same key.
    - Inbound per-device NWK, APS, and Green Power (`GpReplayTable`) frame counters are strictly enforced and persisted to reject replayed or stale frames.
+   - **Flash-Wear Coalescing Caveat (Up-to-30-Minute Inbound Replay Window on Ungraceful Power Loss):** To reduce embedded NOR flash wear by ~30×, inbound-only RX frame counter updates (`rx_fc_dirty`) flush to NVS on a 30-minute cadence (`RX_FC_SNAPSHOT_FLUSH_INTERVAL_US = 1_800_000_000` µs). If the coordinator suffers an ungraceful power loss before the next flush, per-device inbound RX frame counters roll back to the last persisted snapshot, creating an up-to-30-minute inbound replay window for frames captured prior to the outage (outbound frame counters are unaffected because of the `+1024` restore safety jump and immediate persistence of key/table mutations).
 
 4. **Snapshot Integrity Verification (`CoordinatorSnapshot` v2 CRC32) & Crash-Safe `+1024` Frame Counter Jump on Restore:**
-   - `CoordinatorSnapshot` v2 (`SNAPSHOT_VERSION = 2`) appends a mandatory trailing IEEE 802.3 CRC-32 TLV (`TAG_CRC32 = 0xFE`) covering the entire preceding header and TLV payload. Truncated or bit-corrupted v2 snapshots fail decoding rather than silently restoring partial keys, routes, or frame counters (v1 snapshots remain accepted for backward compatibility with existing NVS partitions).
-   - When restoring persisted coordinator state from non-volatile storage (`CoordinatorSnapshot`), the outgoing NWK frame counter merges with `NV_ITEM_HOST_FC` and advances by `SNAPSHOT_FC_SAFETY_JUMP` (`+1024`) to guarantee nonce uniqueness across unexpected power loss or flash write coalescing (including the 30-minute `rx_fc_dirty` flush cadence used to cut embedded NOR flash wear by ~30×).
+   - `CoordinatorSnapshot` v2 (`SNAPSHOT_VERSION = 2`) appends a mandatory trailing IEEE 802.3 CRC-32 TLV (`TAG_CRC32 = 0xFE`) covering the entire preceding header and TLV payload. Truncated or bit-corrupted v2 snapshots fail decoding rather than silently restoring partial keys, routes, or frame counters.
+   - **v1 Backward-Compatibility Caveat:** Legacy `CoordinatorSnapshot` v1 payloads (which lack `TAG_CRC32`) remain accepted during restore for seamless migration from older NVS partitions; once restored, subsequent flushes upgrade storage to CRC-32-protected v2. Support for CRC-less v1 decoding is planned for deprecation in a future release.
+   - When restoring persisted coordinator state from non-volatile storage (`CoordinatorSnapshot`), the outgoing NWK frame counter merges with `NV_ITEM_HOST_FC` and advances by `SNAPSHOT_FC_SAFETY_JUMP` (`+1024`) to guarantee nonce uniqueness across unexpected power loss or flash write coalescing.
 
 5. **Fail-Closed Frame Counter & `tclk_seed` Persistence / Restoration (R29–R37):**
    - Outgoing NWK frame counter persistence (`NV_ITEM_HOST_FC`) advances on a step of `512` frames; if NV write persistence fails, outbound encrypted transmission is hard-blocked once the unpersisted delta reaches `960` frames (strictly below the `+1024` restore safety jump) so a reboot can never reuse a CCM\* nonce. On restore, if `CoordinatorSnapshot` decoding or persisted frame-counter/TCLK state fails integrity checks, the coordinator refuses to silently resume with zeroed/stale counters or ephemeral keys.
@@ -33,12 +35,17 @@ The following invariants are enforced across the workspace and covered by automa
 
 7. **Authenticated Trust Center Rejoin & Per-Device Link Keys:**
    - Trust Center rejoin requires valid cryptographic authentication rather than blind unencrypted key distribution.
-   - Supports BDB 3.0 per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`) and install-code-derived link keys (`CRC-16` validated + `AES-MMO-128`), with optional CSPRNG seed injection (`tclk_seed_32` in `zigbee_ncp_create`).
+   - Supports BDB 3.0 per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`) and install-code-derived link keys (`CRC-16` validated + `AES-MMO-128`), with CSPRNG seed injection (`tclk_seed` / `tclk_seed_32` in `zigbee_ncp_create`).
+   - **Production Warning (`tclk_seed = None` / `NULL` & `NV_PRECFGKEY`):** Do NOT pass `None` / `NULL` for `tclk_seed` in production. When omitted (and no `NV_TCLK_SEED` is already persisted), the stack falls back to deterministic derivation from the public `ieee_addr || extended_pan_id`, making per-device TCLKs predictable to passive observers. Similarly, forming a network without configuring a random `NV_PRECFGKEY` falls back to a well-known default network key. Production firmware MUST supply 32 bytes from a hardware CSPRNG (e.g., `esp_fill_random()`) and provision a random network key.
 
-8. **Memory Safety:**
+8. **Host Daemon Network Exposure (`zigbee-ncp-host`):**
+   - `zigbee-ncp-host` defaults to `--listen 0.0.0.0:6638`, exposing an **unauthenticated** ZNP-over-TCP socket on all network interfaces (any host able to reach port `6638` can issue ZNP commands, read NV keys, or control the Zigbee mesh).
+   - On untrusted or shared LANs, bind explicitly to loopback (`--listen 127.0.0.1:6638`) or restrict TCP port `6638` via host firewall rules / isolated management VLANs.
+
+9. **Memory Safety:**
    - `zigbee-host` and `zigbee-znp` unconditionally compile with `#![forbid(unsafe_code)]`.
    - `ieee802154-core` compiles with `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "esp32s3-hw-aes", deny(unsafe_op_in_unsafe_fn))]`, restricting `unsafe` strictly to the feature-gated ESP32-S3 hardware AES FFI boundary (`esp32s3_hw_aes128_ecb_encrypt`, `esp32s3_hw_aes128_ecb_encrypt_blocks`, `esp32s3_hw_aes128_ccm_star_crypt`) with bounds and null-empty pointer checks.
-   - `zigbee-ncp` restricts `unsafe` strictly to the `ffi` C ABI boundary, validating null pointers and slice bounds before constructing Rust references.
+   - `zigbee-ncp` compiles with `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "ffi", deny(unsafe_code))]` (with `#![deny(unsafe_op_in_unsafe_fn)]`), restricting `unsafe` strictly to the `ffi` C ABI boundary (`#[allow(unsafe_code)]`), validating null pointers and slice bounds before constructing Rust references.
 
 ---
 

@@ -1597,7 +1597,7 @@ impl ZigbeeHost {
     }
 
     /// Compute the maximum APS unicast payload length for `dst_addr` using an explicit
-    /// candidate source-route relay slice (without mutating [`SourceRouteCache`]).
+    /// candidate source-route relay slice (without mutating [`crate::nwk::SourceRouteCache`]).
     pub fn max_unicast_payload_len_for_relays(
         &self,
         dst_addr: u16,
@@ -1623,10 +1623,10 @@ impl ZigbeeHost {
 
     /// Maximum APS unicast payload length (in bytes) supported with outbound APS fragmentation
     /// (`05-3474-23` §2.2.8.4.5, `apscWindowSize = 1`) for `dst_addr` using an explicit
-    /// candidate source-route relay slice (without mutating [`SourceRouteCache`]).
+    /// candidate source-route relay slice (without mutating [`crate::nwk::SourceRouteCache`]).
     ///
     /// Each fragment reserves 2 bytes for the APS Extended Header (`ext_fcf + block_field`),
-    /// and the total payload is bounded by both [`APS_FRAG_MAX_PAYLOAD`] (230 B) and
+    /// and the total payload is bounded by both `APS_FRAG_MAX_PAYLOAD` (230 B) and
     /// `APS_FRAG_MAX_BLOCKS * (max_single - 2)`.
     pub fn max_fragmented_unicast_payload_len_for_relays(
         &self,

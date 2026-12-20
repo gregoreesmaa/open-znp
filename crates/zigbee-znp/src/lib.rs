@@ -3,6 +3,41 @@
 //!
 //! Designed for wire-level interoperability with stock Zigbee2MQTT
 //! (`adapter: zstack`) and ZHA (`zigpy-znp`).
+//!
+//! # Architecture
+//!
+//! - [`frame`]: Zero-copy & owned MT wire framing (`SOF` + length + `cmd0`/`cmd1` + payload + `FCS`)
+//!   and incremental [`MtFrameDecoder`].
+//! - [`commands`]: Typed codecs for `SYS`, `AF`, `ZDO`, `SAPI`, `UTIL`, `APP_CNF`, and `GP` frames.
+//! - [`nv`]: Legacy OSAL and extended Z-Stack NV item IDs, [`NvStore`] trait, and [`InMemoryNvStore`].
+//! - [`server`]: Stateful [`ZnpServer`] dispatching MT requests to responses and [`ZnpAction`]s.
+//!
+//! # Example: Encode, decode, and dispatch a `SYS_PING` frame
+//!
+//! ```rust
+//! use zigbee_znp::{
+//!     mt_cap, sys_cmd, InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, SysPingRsp,
+//!     ZnpServer,
+//! };
+//!
+//! let coord_ieee = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+//! let mut server = ZnpServer::new(InMemoryNvStore::new(), coord_ieee);
+//!
+//! let wire = MtFrame::sreq(MtSubsys::Sys, sys_cmd::PING, Vec::new()).encode();
+//! let mut decoder = MtFrameDecoder::new();
+//! let mut req = None;
+//! for byte in wire {
+//!     if let Some(frame) = decoder.push_byte(byte) {
+//!         req = Some(frame);
+//!     }
+//! }
+//!
+//! let out = server.handle_frame(&req.unwrap());
+//! assert_eq!(out.responses.len(), 1);
+//! assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
+//! let ping = SysPingRsp::decode(&out.responses[0].payload).unwrap();
+//! assert_eq!(ping.capabilities, mt_cap::DEFAULT);
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]

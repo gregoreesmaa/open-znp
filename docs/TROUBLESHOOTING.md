@@ -14,7 +14,7 @@ Quick diagnostics and fixes for common issues when running `zigbee-host` (onboar
 **Why:** Prebuilt `libzigbee_ncp.a` binaries from `firmware/esp32s3-zigbee-ncp-shim` enable the `ieee802154-core/esp32s3-hw-aes` feature so AES-128-CCM\* runs on the ESP32-S3 hardware AES accelerator. Those three C functions are provided by the host firmware (for example, `open-multipan`'s ESP-IDF AES glue).
 
 **Fix (choose one):**
-- **Keep hardware AES:** Implement the three C symbols in your ESP-IDF firmware following the exact signatures and null-empty pointer contract in [`crates/zigbee-ncp/include/zigbee_ncp_ffi.h`](../crates/zigbee-ncp/include/zigbee_ncp_ffi.h).
+- **Keep hardware AES:** Implement the three C symbols in your ESP-IDF firmware following the exact signatures and null-empty pointer contract in [`crates/zigbee-ncp/include/zigbee_ncp_ffi.h`](../crates/zigbee-ncp/include/zigbee_ncp_ffi.h). See the reference ESP-IDF implementation in [`open-multipan/firmware/zbt2-stock-multipan/esp32s3/main`](https://github.com/gregoreesmaa/open-multipan/tree/main/firmware/zbt2-stock-multipan/esp32s3/main).
 - **Build with pure-Rust software AES instead:** Remove `"esp32s3-hw-aes"` from the `ieee802154-core` dependency features in [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml) and rebuild `libzigbee_ncp.a`:
   ```toml
   ieee802154-core = { path = "../../crates/ieee802154-core", features = ["small-crc"] }

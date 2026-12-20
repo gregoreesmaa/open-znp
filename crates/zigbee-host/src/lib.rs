@@ -8,6 +8,35 @@
 //! - Storm Shaper with Two-Gear 9 s BTT sliding-window broadcast governor (`<= 7` multi-hop
 //!   broadcasts / 9 s), absolute-only semantic Groupcast coalescing (100 ms window), state-aware
 //!   deduplication, and paced APS unicast queue with bounded retries.
+//!
+//! # Architecture
+//!
+//! - [`host`]: [`ZigbeeHost`] coordinator state machine and [`ZigbeeHostConfig`].
+//! - [`nwk`] / [`nwk_layer`]: NWK framing, security, routing, beacons, and neighbor tables.
+//! - [`aps_zcl`] / [`aps`] / [`zdo`] / [`security`]: APS/ZCL/ZDO codecs and BDB Trust Center primitives.
+//! - [`green_power`]: Zigbee Green Power (ZGP) proxy/sink frame codecs and replay protection.
+//! - [`storm_shaper`]: Broadcast/groupcast/unicast airtime governor and coalescer.
+//! - [`persist`]: Versioned [`CoordinatorSnapshot`] serialization and [`NvStore`] abstraction.
+//!
+//! # Example: Initialize a Zigbee PRO coordinator host
+//!
+//! ```rust
+//! use zigbee_host::{ZigbeeHost, ZigbeeHostConfig};
+//!
+//! let config = ZigbeeHostConfig::new(
+//!     0x1A62,
+//!     0x0012_4B00_1234_5678,
+//!     [0x01; 16],
+//!     15,
+//! );
+//! let mut host = ZigbeeHost::new(config);
+//!
+//! assert_eq!(host.config().pan_id, 0x1A62);
+//! assert_eq!(host.config().channel, 15);
+//!
+//! // Advance periodic timers (monotonic clock in microseconds).
+//! host.tick(1_000_000);
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]

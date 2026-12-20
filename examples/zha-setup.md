@@ -23,7 +23,7 @@ Use this when `zigbee-ncp-host` is running as a host daemon (see [`zigbee-ncp-ho
 
 Use this when the Nabu Casa ZBT-2 ESP32-S3 is flashed with `open-multipan` (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y`, linking `libzigbee_ncp.a`). No host daemon is needed — `if00` serves Thread/OTBR and `if02` exposes Z-Stack 3.x.0 ZNP directly over USB CDC-ACM.
 
-1. Confirm the ZBT-2 Zigbee CDC port on your Home Assistant host:
+1. Confirm the ZBT-2 Zigbee CDC port on your Home Assistant host *(the `usb-Open-MultiPAN_...` symlinks appear after flashing `open-multipan` firmware onto the ZBT-2)*:
    ```bash
    ls -l /dev/serial/by-id/*ZBT-2*
    ```
@@ -53,9 +53,9 @@ zha:
     network:
       channel: 15
       channels: [15]
-    max_concurrent_requests: 8
+    max_concurrent_requests: 8   # Matches ZNP/MultiPAN airtime concurrency without saturating the shared radio
     znp_config:
-      skip_bootloader: false
+      skip_bootloader: false     # Keeps standard zigpy-znp probe/startup handshake enabled
 ```
 
 ## Zero-Re-Pair Migration from Zigbee2MQTT (`reuse_settings`) & Rollback
@@ -71,4 +71,10 @@ Because both Zigbee2MQTT (`adapter: zstack`) and ZHA (`zigpy-znp`, `radio_type: 
 - **Do not run ZHA and Zigbee2MQTT simultaneously** against the same ZNP endpoint (`:6638` or `-if02`).
 - **Coordinator backup & migration:** Full Z-Stack 3.x.0 `coordinator_backup.json` restore and symmetric export (`NV_NIB`, `EX_ADDRMGR`, `EX_DEVICE_LIST` direct SED restore, `EX_TCLK_TABLE`, `NV_APS_LINK_KEY_TABLE`, `EX_APS_KEY_DATA_TABLE`) is supported in both modes. ZHA automatically restores network keys and bumps NWK/APS frame counters when restoring from a coordinator backup. If you are running `zigbee-ncp-host` and migrating manually without a backup restore, pass `--init-nwk-fc` and `--init-aps-fc` above your previous coordinator's counters.
 - **On-host NV persistence:** `zigbee-ncp-host` atomically persists Z-Stack NV items (network key, TCLK seed, device table, frame counters, GP keys/replay state) to `--nv-file` with `0600` permissions and CRC32 verification.
-- **In-firmware NV persistence:** On ZBT-2 ESP32-S3, Z-Stack NV items live in the dedicated 128 KB ESP-IDF `nvs` partition (`0x9000` in the 8 MB dual-OTA `partitions_ncp.csv`, with `otadata` at `0x29000` / `ota_data_initial.bin`, `ota_0` at `0x30000`, `ota_1` at `0x230000`), with a 30-minute `rx_fc_dirty` flush cadence (~30× NOR flash wear reduction). Use `--flash-size 8MB --after watchdog-reset` with app-only flashing (`0x30000`) when upgrading firmware so your paired network survives intact without a physical USB replug.
+- **In-firmware NV persistence:** On ZBT-2 ESP32-S3, Z-Stack NV items live in the dedicated 128 KB ESP-IDF `nvs` partition (`0x9000` in the dual-OTA-ready 8 MB `partitions_ncp.csv`, with `otadata` at `0x29000` / `ota_data_initial.bin`, `ota_0` at `0x30000`, `ota_1` at `0x230000`), with a 30-minute `rx_fc_dirty` flush cadence (~30× NOR flash wear reduction). When upgrading firmware while preserving your paired Zigbee network in NVS (`0x9000`), flash `otadata` + `ota_0` with `esptool` v5 and `--after watchdog-reset` (no physical USB replug required):
+  ```bash
+  esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
+    --flash-mode dio --flash-freq 80m --flash-size 8MB \
+    0x29000 zbt2_multipan_bridge_ncp_ota_data_initial.bin \
+    0x30000 zbt2_multipan_bridge_ncp.bin
+  ```

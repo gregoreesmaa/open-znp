@@ -16,7 +16,8 @@ extern "C" {
  * - A `ZigbeeNcpHandle` is NOT thread-safe. All calls operating on the same
  *   handle (`zigbee_ncp_feed_znp_bytes`, `zigbee_ncp_feed_spinel_frame`,
  *   `zigbee_ncp_tick`, `zigbee_ncp_on_host_disconnect`,
- *   `zigbee_ncp_set_ot_stream_raw_meta`, `zigbee_ncp_destroy`) require
+ *   `zigbee_ncp_set_ot_stream_raw_meta`, `zigbee_ncp_set_znp_tx_batching`,
+ *   `zigbee_ncp_destroy`) require
  *   exclusive access (external synchronization if used across threads/tasks).
  * - Callbacks invoked by the NCP (`nv.*`, `znp_tx_cb`, `spinel_tx_cb`) MUST
  *   NOT re-enter any `zigbee_ncp_*` function on the same handle.
@@ -30,6 +31,13 @@ typedef struct ZigbeeNcpHandle ZigbeeNcpHandle;
  * Callback invoked by the NCP when an outbound ZNP MT frame or Spinel IID 1
  * frame is ready for transmission.
  *
+ * Spinel framing boundary (`spinel_tx_cb`):
+ * - Frames delivered to `spinel_tx_cb` are **HDLC-Lite decoded** (no `0x7E`
+ *   flag bytes, escape sequences, or CRC-16 FCS) and carry **Spinel header
+ *   `IID 1`**. The host transport must HDLC-Lite encode frames before placing
+ *   them on a UART/SPI wire; single-IID transports must rewrite `IID 1 -> 0`
+ *   outbound (and `IID 0 -> 1` inbound).
+ *
  * @param data  Pointer to encoded frame bytes (valid only for duration of callback).
  * @param len   Byte length of `data`.
  * @param ctx   Opaque user context pointer passed to `zigbee_ncp_create`.
@@ -39,11 +47,16 @@ typedef void (*zigbee_ncp_tx_fn)(const uint8_t *data, size_t len, void *ctx);
 /**
  * Non-volatile storage vtable backing ZNP OSAL and Z-Stack 3.x extended NV items.
  *
- * If both `get` and `set` are NULL, the NCP falls back to an internal in-memory
- * NV store ONLY when built with the `ffi-nv-fallback` Cargo feature (useful for
- * bring-up and unit tests). When `ffi-nv-fallback` is disabled (such as in
- * `esp32s3-zigbee-ncp-shim`), a NULL vtable fails closed and `zigbee_ncp_create`
- * returns NULL.
+ * Callback requirements:
+ * - `get` and `set` are **required**: if either `get` or `set` is NULL,
+ *   `zigbee_ncp_create` fails closed and returns NULL unless built with the
+ *   `ffi-nv-fallback` Cargo feature (in-memory fallback for bring-up and unit
+ *   tests; disabled in `esp32s3-zigbee-ncp-shim`).
+ * - `del` and `len` are optional (may be NULL).
+ * - **WARNING (`len == NULL`):** When `len` is NULL, reads are capped at
+ *   `512` bytes (`DEFAULT_NV_READ_CAP`), which silently truncates larger NV
+ *   items such as `CoordinatorSnapshot`. Production firmware MUST implement
+ *   `len`.
  */
 typedef struct zigbee_ncp_nv_vtable {
     /** Opaque user context pointer passed as the first argument to every callback. */
@@ -80,7 +93,8 @@ typedef struct zigbee_ncp_nv_vtable {
     /**
      * Delete NV item `(sys_id, item_id, sub_id)`.
      *
-     * @return 1 if the item existed and was deleted, 0 otherwise.
+     * @return 1 if the item existed and was deleted, 0 if not found, or < 0
+     *         on transient I/O error.
      */
     int32_t (*del)(
         void *ctx,
@@ -107,17 +121,24 @@ typedef struct zigbee_ncp_nv_vtable {
  * @param coordinator_ieee  64-bit IEEE extended address of the coordinator.
  * @param tclk_seed_32      Optional pointer to 32-byte CSPRNG seed for per-device
  *                          Trust Center Link Key generation (may be NULL).
- * @param nv                NV storage vtable (pass zero-initialized struct for
- *                          in-memory fallback when built with `ffi-nv-fallback`;
- *                          otherwise fails closed and returns NULL).
+ *                          **SECURITY WARNING:** Passing NULL falls back to a
+ *                          deterministic derivation from the public
+ *                          `ieee_addr || extended_pan_id`, making per-device
+ *                          TCLKs predictable to passive observers. Production
+ *                          embedded firmware MUST pass 32 bytes from a hardware
+ *                          CSPRNG (e.g., `esp_fill_random()`).
+ * @param nv                NV storage vtable (`get` and `set` are required;
+ *                          if either is NULL, `zigbee_ncp_create` fails closed
+ *                          and returns NULL unless built with `ffi-nv-fallback`).
  * @param znp_tx_cb         Callback for outbound ZNP MT serial frames (may be NULL).
  * @param znp_tx_ctx        Context pointer for `znp_tx_cb`.
- * @param spinel_tx_cb      Callback for outbound Spinel IID 1 frames to RCP (may be NULL).
+ * @param spinel_tx_cb      Callback for outbound HDLC-Lite decoded Spinel `IID 1`
+ *                          frames to RCP (may be NULL).
  * @param spinel_tx_ctx     Context pointer for `spinel_tx_cb`.
  *
- * @return Newly allocated handle, or NULL if `nv` is rejected (NULL vtable
- *         without `ffi-nv-fallback`). Under `no_std` builds configured with
- *         `panic = "abort"`, out-of-memory conditions abort via the global
+ * @return Newly allocated handle, or NULL if `nv` is rejected (`get` or `set`
+ *         is NULL without `ffi-nv-fallback`). Under `no_std` builds configured
+ *         with `panic = "abort"`, out-of-memory conditions abort via the global
  *         allocation error handler rather than returning NULL.
  */
 ZigbeeNcpHandle *zigbee_ncp_create(
@@ -147,7 +168,10 @@ void zigbee_ncp_feed_znp_bytes(
     uint64_t now_us);
 
 /**
- * Feed one decoded Spinel IID 1 frame received from the MultiPAN RCP (MG24).
+ * Feed one **HDLC-Lite decoded** Spinel `IID 1` frame received from the
+ * MultiPAN RCP (MG24) — no `0x7E` flags, escape bytes, or CRC-16 FCS.
+ * Single-IID transports must rewrite the Spinel header `IID 0 -> 1` before
+ * calling this function (and `IID 1 -> 0` on frames emitted via `spinel_tx_cb`).
  * Emits any resulting ZNP indications via `znp_tx_cb` and Spinel replies via
  * `spinel_tx_cb`.
  */
@@ -160,6 +184,12 @@ void zigbee_ncp_feed_spinel_frame(
 /**
  * Advance periodic NCP timers (permit-join expiry, 15s Link Status, StormShaper
  * pacing/retries, indirect TX persistence) to `now_us`.
+ *
+ * Timing contract:
+ * - `now_us` MUST be a monotonic microsecond timestamp (non-decreasing across
+ *   all `zigbee_ncp_feed_*` and `zigbee_ncp_tick` calls, e.g., `esp_timer_get_time()`).
+ * - Recommended call cadence: `20 ms` (`20,000 us`) or faster so `StormShaper`
+ *   broadcast/unicast pacing and retry timers fire accurately.
  */
 void zigbee_ncp_tick(ZigbeeNcpHandle *handle, uint64_t now_us);
 
@@ -187,34 +217,23 @@ void zigbee_ncp_set_ot_stream_raw_meta(ZigbeeNcpHandle *handle, bool enabled);
 void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
 
 /**
- * External C Linker Contract for `ieee802154-core/esp32s3-hw-aes`
+ * External C Linker Contract for `firmware/esp32s3-zigbee-ncp-shim` &
+ * `ieee802154-core/esp32s3-hw-aes`
  *
+ * Required libc symbols (`firmware/esp32s3-zigbee-ncp-shim`):
+ * - `malloc`, `free`, `realloc`, `memalign`, and `abort` (provided by ESP-IDF
+ *   newlib/FreeRTOS heap).
+ *
+ * Hardware AES-128 symbols (`ieee802154-core/esp32s3-hw-aes`):
  * When linking a `libzigbee_ncp.a` static library built with the
  * `ieee802154-core/esp32s3-hw-aes` Cargo feature enabled (such as
  * `firmware/esp32s3-zigbee-ncp-shim`), the host firmware MUST provide the
- * following three ESP32-S3 hardware AES-128 C symbols:
+ * three ESP32-S3 hardware AES-128 C symbols declared below. Define
+ * `ZIGBEE_NCP_ESP32S3_HW_AES` before including this header to expose their
+ * `extern` prototypes for compile-time signature verification.
  *
- *   void esp32s3_hw_aes128_ecb_encrypt(
- *       const uint8_t key[16],
- *       const uint8_t input[16],
- *       uint8_t output[16]);
- *
- *   void esp32s3_hw_aes128_ecb_encrypt_blocks(
- *       const uint8_t key[16],
- *       const uint8_t *in_blocks,
- *       uint8_t *out_blocks,
- *       size_t num_blocks);
- *
- *   void esp32s3_hw_aes128_ccm_star_crypt(
- *       const uint8_t key[16],
- *       const uint8_t nonce[13],
- *       const uint8_t *aad,
- *       size_t aad_len,
- *       uint8_t *buf,
- *       size_t buf_len,
- *       uint8_t mic_len,
- *       bool encrypt,
- *       uint8_t *mic_out);
+ * Reference ESP-IDF C implementation:
+ * https://github.com/gregoreesmaa/open-multipan/tree/main/firmware/zbt2-stock-multipan/esp32s3/main
  *
  * Contract for `esp32s3_hw_aes128_ccm_star_crypt`:
  * - Implements RFC 3610 / IEEE 802.15.4 AES-128-CCM* (`L = 2`, `mic_len` in
@@ -231,6 +250,29 @@ void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
  * Note: Builds without `ieee802154-core/esp32s3-hw-aes` use pure-Rust software
  * AES-128 and do NOT require any of these external symbols.
  */
+#ifdef ZIGBEE_NCP_ESP32S3_HW_AES
+extern void esp32s3_hw_aes128_ecb_encrypt(
+    const uint8_t key[16],
+    const uint8_t input[16],
+    uint8_t output[16]);
+
+extern void esp32s3_hw_aes128_ecb_encrypt_blocks(
+    const uint8_t key[16],
+    const uint8_t *in_blocks,
+    uint8_t *out_blocks,
+    size_t num_blocks);
+
+extern void esp32s3_hw_aes128_ccm_star_crypt(
+    const uint8_t key[16],
+    const uint8_t nonce[13],
+    const uint8_t *aad,
+    size_t aad_len,
+    uint8_t *buf,
+    size_t buf_len,
+    uint8_t mic_len,
+    bool encrypt,
+    uint8_t *mic_out);
+#endif /* ZIGBEE_NCP_ESP32S3_HW_AES */
 
 #ifdef __cplusplus
 }

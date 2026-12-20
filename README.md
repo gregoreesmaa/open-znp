@@ -106,7 +106,7 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
    - **NV Persistence** — `zigbee_host::persist` and `zigbee_host::host::persist_snapshot`
 
 2. **Real-world quirks live behind `// EDGE-CASE:` markers.** Commercial devices regularly bend the spec. Instead of silently mutating spec logic, every real-world accommodation is isolated in an explicitly annotated `// EDGE-CASE:` block explaining *why* COTS hardware deviates — for example:
-   - Accepting unsecured NWK Rejoin Requests during COTS Trust Center Rejoin
+   - Accepting unsecured NWK Rejoin Requests to initiate TCLK-authenticated Trust Center Rejoin (`allow_rejoins_with_well_known_key` defaults to `false`)
    - Fallback source-route seeding from `mac.src_short` on routed incoming frames
    - Filtering RFDs, evicting stale routers after 3 missed Link Status cycles, and capping Link Status payloads to Top-20 sorted by short address
    - Capping dead sleepy-child indirect TX queues at `MAX_INDIRECT_TX_PER_DEVICE` (16)
@@ -120,7 +120,7 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 - **Absolute-only semantic Groupcast coalescing** — collapses 100 ms multi-bulb `On`/`Off` stampedes and full-group absolute `Level`/`Color` commands into single APS Groupcasts while preserving relative commands (`Step`/`Move`/`Toggle`), with optional staggered unicast verification sweeps.
 - **State-aware deduplication** (30 s TTL) & **paced APS unicast queue** — skips redundant `On`/`Off` commands, enforces 20 ms inter-frame unicast spacing, tracks APS ACKs, and bounds retries (max 3 retries, 1,500 ms timeout).
 - **MultiPAN-native defaults, direct SED hardening & rapid route recovery** — `MAX_END_DEVICE_CHILDREN = 0` (`end_device_capacity = false` in beacons) steers new sleepy children onto mains routers while restored direct SEDs (`EX_DEVICE_LIST`) still receive indirect TX (with `EndDeviceTimeoutReq` / `Rejoin` / `Device_annce` router & non-sleepy protection and transition-only `addr_table_dirty` persistence); cold-boot (`+2 s`) and rate-limited failover `MTORR` rebuild source routes automatically (with primary source routes & direct routers persisted in `CoordinatorSnapshot` v2), and ZCL `disable_default_response = true` cuts routine airtime by ~40%.
-- **Verified single-PHY MultiPAN scale (live ZBT-2 production — both Z2M & ZHA):** On a shared-channel MultiPAN radio, **shared 250 kbps RF airtime, packet rate & broadcast chatter** — not raw node count or firmware table capacity (`zigbee-host` `MAX_DEVICES = 256`, `MAX_NEIGHBORS = 256`, `MAX_SOURCE_ROUTE_DESTS = 256`; MG24 `SourceMatchTable<256>` direct sleepy children) — is the true bottleneck. Running onboard ESP32-S3 `zigbee-ncp` alongside OTBR on shared Ch 15 at `6 dBm` (verified live under both Zigbee2MQTT and zero-re-pair migrated Home Assistant ZHA), a **76-device aggregate fleet** (**42 Thread + 34–35 Zigbee**) operates cleanly at **`0.16%` CCA fail**, **`99.92%` Thread unicast MAC ACK**, **`0` Zigbee `APS_NO_ACK` (`0xB7`)**, and **`0` RCP resets** even under `~15 MAC pkt/s` Thread traffic (~75% broadcast chatter from offline-node retries + 2 chatty power plugs). On a clean channel free of Wi-Fi Ch 1/6/11 overlap, expect **~150–200 aggregate devices** (`~200` confident ceiling for typical smart-home fleets) when steady-state traffic stays well-behaved (`< 10–15 pkt/s` combined, `< 5%` CCA fail); split onto dual orthogonal radios if sustained CCA failures reach `>= 5%` or dense high-rate telemetry degrades latency.
+- **Verified single-PHY MultiPAN scale (live ZBT-2 production — both Z2M & ZHA):** On a shared-channel MultiPAN radio, **shared 250 kbps RF airtime, packet rate & broadcast chatter** — not raw node count or firmware table capacity (`zigbee-host` `MAX_DEVICES = 256`, `MAX_NEIGHBORS = 256`, `MAX_SOURCE_ROUTE_DESTS = 256`; MG24 `SourceMatchTable<256>` direct sleepy children) — is the true bottleneck. Running onboard ESP32-S3 `zigbee-ncp` alongside OTBR on shared Ch 15 at `6 dBm` (verified live under both Zigbee2MQTT and zero-re-pair migrated Home Assistant ZHA), a **76-device aggregate fleet** (**42 Thread + 34–35 Zigbee**) operates cleanly at **`0.16%` CCA fail**, **`99.92%` Thread unicast MAC ACK**, **`0` Zigbee `APS_NO_ACK` (`0xB7`)**, and **`0` RCP resets** even under `~15 MAC pkt/s` Thread traffic (~75% broadcast chatter from offline-node retries + 2 chatty power plugs). On a clean channel free of Wi-Fi Ch 1/6/11 overlap, expect roughly **~150–200 aggregate devices** (estimated ceiling for typical low-chatter smart-home fleets; not yet stress-tested beyond the 76-device live fleet) when steady-state traffic stays well-behaved (`< 10–15 pkt/s` combined, `< 5%` CCA fail); split onto dual orthogonal radios if sustained CCA failures reach `>= 5%` or dense high-rate telemetry degrades latency.
 
 </details>
 
@@ -133,8 +133,8 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 | [`crates/ieee802154-core`](crates/ieee802154-core) | Yes | `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]` (unsafe FFI externs only when `esp32s3-hw-aes` is enabled) | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16, and OpenThread Multi-IID Spinel / HDLC-Lite codec |
 | [`crates/zigbee-host`](crates/zigbee-host) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | Zigbee PRO (`05-3474`), BDB (`13-0402` + Inter-PAN/Touchlink), Green Power (`14-0563`), ZCL r8, NWK/APS security, ZDO, NV persistence, and `StormShaper` |
 | [`crates/zigbee-znp`](crates/zigbee-znp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` | `#![no_std]` Z-Stack 3.x.0 Monitor & Test (MT) / ZNP serial wire protocol server and `NvStore` trait (with `zeroize` for key hygiene) |
-| [`crates/zigbee-ncp`](crates/zigbee-ncp) | Yes (`+alloc`) | `#![forbid(unsafe_code)]` core (`unsafe` isolated to `ffi`) | Wires `ZnpServer` to `ZigbeeHost`, exports C FFI ([`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)), and builds `zigbee-ncp-host` (`std` feature) |
-| [`firmware/esp32s3-zigbee-ncp-shim`](firmware/esp32s3-zigbee-ncp-shim) | Yes (`staticlib`) | Allocator/panic shim only | Standalone ESP-IDF `libzigbee_ncp.a` shim forwarding Rust allocations to `malloc`/`free`/`realloc` and panics to `abort()` |
+| [`crates/zigbee-ncp`](crates/zigbee-ncp) | Yes (`+alloc`) | `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` / `deny(unsafe_code)` with `ffi` (`unsafe` isolated to `ffi`) | Wires `ZnpServer` to `ZigbeeHost`, exports C FFI ([`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)), and builds `zigbee-ncp-host` (`std` feature) |
+| [`firmware/esp32s3-zigbee-ncp-shim`](firmware/esp32s3-zigbee-ncp-shim) | Yes (`staticlib`) | Allocator/panic shim only | Standalone ESP-IDF `libzigbee_ncp.a` shim forwarding Rust allocations to `malloc`/`memalign`/`free`/`realloc` and panics to `abort()` |
 
 ---
 
@@ -142,11 +142,11 @@ Protocol stacks rot when vendor workarounds get silently tangled into core state
 
 ### As a Rust Dependency (Cargo)
 
-Pin to the `v0.2.4` release tag in your `Cargo.toml`:
+The crates are currently consumed as **git dependencies** (not yet published to crates.io). Pin to the `v0.2.4` release tag in your `Cargo.toml` (omit `"ffi"` for pure-Rust consumers so `zigbee-ncp` compiles under `#![forbid(unsafe_code)]`):
 
 ```toml
 [dependencies]
-zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4", default-features = false, features = ["ffi", "small-crc"] }
+zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4", default-features = false, features = ["small-crc"] }
 # Or depend on the lower-level crates directly:
 zigbee-host = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4", default-features = false }
 ```
@@ -178,9 +178,17 @@ Download the prebuilt `zigbee-ncp-esp32s3-v0.2.4.tar.gz` archive (and verify wit
 - `include/zigbee_ncp_ffi.h` — C ABI header
 - `VERSION` — release tag and exact git commit SHA
 
-Link `libzigbee_ncp.a` into your ESP-IDF component (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a` in `open-multipan`) and `#include "zigbee_ncp_ffi.h"`.
+Link `libzigbee_ncp.a` into your ESP-IDF component (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a` in `open-multipan`) and `#include "zigbee_ncp_ffi.h"`:
 
-> **Required external C symbols for `esp32s3-hw-aes`:** The prebuilt ESP32-S3 `libzigbee_ncp.a` enables `ieee802154-core/esp32s3-hw-aes` for hardware AES-128-CCM\* one-shot acceleration, so your firmware must provide three C linker symbols (exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)):
+```cmake
+# Component CMakeLists.txt
+add_prebuilt_library(zigbee_ncp "${CMAKE_CURRENT_SOURCE_DIR}/prebuilt/libzigbee_ncp.a"
+    PRIV_REQUIRES esp_hw_support mbedtls)
+target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(${COMPONENT_LIB} PRIVATE zigbee_ncp)
+```
+
+> **Required external C symbols for `esp32s3-hw-aes`:** In addition to standard libc `malloc`, `memalign`, `free`, `realloc`, and `abort`, the prebuilt ESP32-S3 `libzigbee_ncp.a` enables `ieee802154-core/esp32s3-hw-aes` for hardware AES-128-CCM\* one-shot acceleration, so your firmware must provide three C linker symbols (exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h); see the reference ESP-IDF implementation in [`open-multipan/firmware/zbt2-stock-multipan/esp32s3/main`](https://github.com/gregoreesmaa/open-multipan/tree/main/firmware/zbt2-stock-multipan/esp32s3/main)):
 > - `esp32s3_hw_aes128_ecb_encrypt`
 > - `esp32s3_hw_aes128_ecb_encrypt_blocks`
 > - `esp32s3_hw_aes128_ccm_star_crypt`
@@ -204,6 +212,8 @@ Choose either **Runbook A (On-Host Daemon)** for any Linux/macOS/Windows host wi
 
 ### Runbook A: On-Host Daemon (`zigbee-ncp-host`)
 
+> **Platform support:** **Linux and macOS** are primary for direct serial Spinel devices (serial baud configuration invokes `stty`, and CSPRNG TCLK seed generation reads `/dev/urandom`). On **Windows**, run `zigbee-ncp-host` with a TCP Spinel transport (`--spinel tcp://<host>:<port>`) — serial baud configuration (`--baud`) and `/dev/urandom` are Unix-only.
+
 #### 1. Build `zigbee-ncp-host`
 
 Native release build (requires Rust `1.88+`):
@@ -213,11 +223,12 @@ cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
 # Output: target/release/zigbee-ncp-host
 ```
 
-Static Linux ARM64 cross-compile (e.g. Raspberry Pi 4/5 / Home Assistant OS):
+Static Linux ARM64 cross-compile (e.g. Raspberry Pi 4/5 / Home Assistant OS — requires a musl cross-linker such as [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild) or [`cross`](https://github.com/cross-rs/cross) when building from x86_64/macOS):
 
 ```bash
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --target aarch64-unknown-linux-musl -p zigbee-ncp --features std --bin zigbee-ncp-host
+cargo zigbuild --release --target aarch64-unknown-linux-musl -p zigbee-ncp --features std --bin zigbee-ncp-host
+# (Or on an ARM64 Linux host / configured musl linker: `cargo build --release --target aarch64-unknown-linux-musl ...`)
 # Output: target/aarch64-unknown-linux-musl/release/zigbee-ncp-host
 ```
 
@@ -252,24 +263,27 @@ All `zigbee-ncp-host` CLI flags and defaults (verified against [`zigbee_ncp_host
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--spinel <target>` | *(required)* | Spinel serial device path or `tcp://host:port` |
-| `--baud <rate>` | `460800` | Serial baud rate |
-| `--spinel-wire-iid <0\|1>` | `1` | Spinel wire IID on transport (`0..=3`; use `0` for ZBT-2 Dual-CDC `if02`, `1` for raw MultiPAN RCP) |
-| `--listen <addr>` | `0.0.0.0:6638` | ZNP TCP listen address (use `127.0.0.1:6638` for local-only deployments) |
+| `--baud <rate>` | `460800` | Serial baud rate (Unix `stty`; ignored for `tcp://` and Windows) |
+| `--spinel-wire-iid <0..3>` | `1` | Spinel wire IID on transport (`0..=3`; use `0` for ZBT-2 Dual-CDC `if02`, `1` for raw MultiPAN RCP) |
+| `--listen <addr>` | `0.0.0.0:6638` | ZNP TCP listen address (**security tip:** pass `--listen 127.0.0.1:6638` whenever HA/Z2M runs on the same host, as TCP ZNP is unauthenticated) |
 | `--ieee <hex>` | `0x00124b0000000001` | Coordinator 64-bit IEEE extended address in hex |
 | `--nv-file <path>` | `/config/zigbee2mqtt/zigbee_ncp_nv.bin` | Atomic CRC32-verified NV persistence file (`0600` permissions) |
 | `--init-nwk-fc <u32>` | `1` | Minimum initial outgoing NWK frame counter (raise when migrating an existing network) |
 | `--init-aps-fc <u32>` | `1` | Minimum initial outgoing APS frame counter |
-| `--verbose` | `false` | Log all ZNP TX/RX frames |
+| `--verbose` | `false` | Log all ZNP TX/RX frames and disable Spinel RX error rate-limiting |
+| `-h, --help` | — | Show CLI help message and exit |
+| `-V, --version` | — | Show version and exit |
 
 #### 3. Install as a Hardened `systemd` Service
 
-Use the ready-to-paste unit in [`examples/zigbee-ncp-host.service`](examples/zigbee-ncp-host.service) (`Restart=always`, `UMask=0077`, `ProtectSystem=strict`, dedicated `zigbee-ncp` user in `dialout`):
+Use the ready-to-paste unit in [`examples/zigbee-ncp-host.service`](examples/zigbee-ncp-host.service) (`Restart=always`, `UMask=0077`, `ProtectSystem=strict`, `StateDirectory=zigbee-ncp`, dedicated `zigbee-ncp` user in `dialout`):
 
 ```bash
 sudo install -m 0755 target/release/zigbee-ncp-host /usr/local/bin/zigbee-ncp-host
 sudo useradd --system --no-create-home --groups dialout --shell /usr/sbin/nologin zigbee-ncp
-sudo install -d -m 0700 -o zigbee-ncp -g zigbee-ncp /var/lib/zigbee-ncp
 sudo cp examples/zigbee-ncp-host.service /etc/systemd/system/zigbee-ncp-host.service
+# Edit /etc/systemd/system/zigbee-ncp-host.service and replace <SERIAL> (and --ieee if needed):
+sudo $EDITOR /etc/systemd/system/zigbee-ncp-host.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now zigbee-ncp-host.service
 ```
@@ -292,9 +306,10 @@ Run `zigbee-host` directly inside the Nabu Casa ZBT-2's **ESP32-S3** so USB `if0
 
 #### 1. Cross-Compile `libzigbee_ncp.a` for Xtensa ESP32-S3
 
-Requires the Espressif Rust toolchain (`espup install`, `+esp` toolchain):
+Requires the Espressif Rust toolchain (`espup install`, MSRV `1.88` `+esp` toolchain). Note that `firmware/esp32s3-zigbee-ncp-shim` is excluded from the root Cargo workspace and maintains its own `Cargo.lock`:
 
 ```bash
+source "$HOME/export-esp.sh"
 cd firmware/esp32s3-zigbee-ncp-shim
 cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,alloc
 # Output: target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a
@@ -313,7 +328,7 @@ idf.py -B build-ncp \
   build
 ```
 
-`partitions_ncp.csv` defines an **8 MB dual-OTA + rollback partition table**: a dedicated **128 KB `nvs` partition at `0x9000`** for Z-Stack NV items (network key, device table, frame counters, TCLK seed, GP keys/replay state), `otadata` at **`0x29000`**, `ota_0` at **`0x30000`**, and `ota_1` at **`0x230000`**. Inbound-only RX frame counter updates (`rx_fc_dirty`) coalesce on a **30-minute flush cadence** (~30× NOR flash wear reduction) while outbound FC jumps and key/table mutations persist immediately.
+`partitions_ncp.csv` defines a **dual-OTA-ready 8 MB partition layout**: a dedicated **128 KB `nvs` partition at `0x9000`** for Z-Stack NV items (network key, device table, frame counters, TCLK seed, GP keys/replay state), `otadata` at **`0x29000`**, `ota_0` at **`0x30000`**, and `ota_1` at **`0x230000`**. Inbound-only RX frame counter updates (`rx_fc_dirty`) coalesce on a **30-minute flush cadence** (~30× NOR flash wear reduction) while outbound FC jumps and key/table mutations persist immediately.
 
 #### 3. Flash the ZBT-2 ESP32-S3 via `esptool`
 
@@ -328,16 +343,18 @@ Enter ESP32-S3 ROM USB Download Bootloader by opening ZBT-2 `if00` sequentially 
     0x29000 build-ncp/ota_data_initial.bin \
     0x30000 build-ncp/zbt2_multipan_bridge.bin
 
-  esptool --chip esp32s3 --port <BOOTLOADER_PORT> --after watchdog-reset write-flash \
+  esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
     --flash-mode dio --flash-freq 80m --flash-size 8MB \
     0x0 zbt2-ncp-merged.bin
   ```
-- **NVS-preserving firmware upgrade (app-only at `0x30000` — keeps paired Zigbee network & keys intact):**
+- **NVS-preserving firmware upgrade (`otadata` + `ota_0` — keeps paired Zigbee network & keys in `0x9000` intact):**
   ```bash
-  esptool --chip esp32s3 --port <BOOTLOADER_PORT> --after watchdog-reset write-flash \
+  esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
     --flash-mode dio --flash-freq 80m --flash-size 8MB \
+    0x29000 zbt2_multipan_bridge_ncp_ota_data_initial.bin \
     0x30000 build-ncp/zbt2_multipan_bridge.bin
   ```
+  *(When flashing from a local `idf.py` build instead of a release archive, use `build-ncp/ota_data_initial.bin` at `0x29000`.)*
 
 #### 4. Connect Stock Zigbee2MQTT or ZHA Directly Over USB
 
@@ -370,11 +387,14 @@ zigbee_ncp_nv_vtable_t nv = {
 
 ZigbeeNcpHandle *ncp = zigbee_ncp_create(
     coordinator_ieee,
-    tclk_seed_32,          /* 32-byte CSPRNG seed, or NULL */
+    tclk_seed_32,          /* REQUIRED in production: 32-byte hardware CSPRNG seed (never NULL in production!) */
     nv,                    /* NULL vtable requires `ffi-nv-fallback`; fails closed otherwise */
     on_znp_tx, znp_ctx,
     on_spinel_tx, rcp_ctx
 );
+if (!ncp) {
+    return;
+}
 
 /* Optional: enable OpenThread StreamRaw TX metadata framing on outbound Spinel frames: */
 zigbee_ncp_set_ot_stream_raw_meta(ncp, true);
@@ -394,6 +414,8 @@ zigbee_ncp_on_host_disconnect(ncp);
 zigbee_ncp_destroy(ncp);
 ```
 
+> **Security warning (`tclk_seed_32`):** Always supply a 32-byte hardware-CSPRNG seed (for example, from `esp_fill_random()`). Passing `NULL` falls back to a deterministic/weak seed and **must never be used in production** — doing so makes derived Trust Center Link Keys predictable.
+>
 > **Note on NV fallback:** Passing a zero-initialized `zigbee_ncp_nv_vtable_t` falls back to an in-memory NV store **only** when `zigbee-ncp` is compiled with the `ffi-nv-fallback` feature. In `esp32s3-zigbee-ncp-shim`, `ffi-nv-fallback` is disabled so a NULL vtable fails closed (`zigbee_ncp_create` returns `NULL`).
 
 ---
@@ -403,19 +425,23 @@ zigbee_ncp_destroy(ncp);
 The workspace ships with **2,641 Rust tests** (`0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) plus a **26-test zero-hardware dual-client Python E2E suite** (`tests/zigpy_znp_compat/`, `T1–T26`, run in CI via the `zigpy-znp-e2e` job) driving real `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire flows against `zigbee-ncp-host` and `MockSpinelRcpServer`:
 
 ```bash
-# Run all 2,641 workspace tests (including zigbee-ncp-host std daemon tests)
-cargo test --workspace --all-features
-
-# Run default-feature workspace tests
+# Run the full Rust test suite (matches CI; avoids linking external esp32s3_hw_aes128_* symbols in downstream crates)
 cargo test --workspace
+cargo test -p ieee802154-core --lib --features std,small-crc,esp32s3-hw-aes
+cargo test -p zigbee-host --all-features
+cargo test -p zigbee-znp --all-features
+cargo test -p zigbee-ncp --all-features
 
 # Run the T1–T26 dual-client ZHA (zigpy-znp) + Z2M E2E suite (no hardware required)
 cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
 pip install -r tests/zigpy_znp_compat/requirements.txt
 pytest -v tests/zigpy_znp_compat/
 
-# Verify pure no_std compilation of core crates
+# Verify pure no_std compilation (host + bare-metal ARMv8-M target)
 cargo check --workspace --no-default-features
+rustup target add thumbv8m.main-none-eabihf
+cargo check --target thumbv8m.main-none-eabihf --no-default-features \
+  -p ieee802154-core -p zigbee-host -p zigbee-znp -p zigbee-ncp
 
 # Lint with clippy & check formatting
 cargo clippy --workspace --all-targets -- -D warnings

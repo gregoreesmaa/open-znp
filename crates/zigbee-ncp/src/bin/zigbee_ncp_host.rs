@@ -2,8 +2,9 @@
 //!
 //! Bridges a MultiPAN RCP Spinel `IID 1` serial/TCP transport (HDLC-Lite framed)
 //! to a Z-Stack 3.x.0 ZNP TCP server (`--listen 0.0.0.0:6638`) for stock
-//! Zigbee2MQTT (`adapter: zstack`, `port: tcp://<host>:6638`) or ZHA, with
-//! atomic file-backed NV persistence (`--nv-file`) and 20 ms tick cadence.
+//! Home Assistant ZHA (`radio_type: znp`, `socket://<host>:6638`) or
+//! Zigbee2MQTT (`adapter: zstack`, `port: tcp://<host>:6638`), with atomic
+//! file-backed NV persistence (`--nv-file`) and 20 ms tick cadence.
 
 #![forbid(unsafe_code)]
 
@@ -148,25 +149,63 @@ struct CliConfig {
     verbose: bool,
 }
 
-fn print_usage() {
-    eprintln!(
-        "Usage: zigbee-ncp-host --spinel <serial-path|tcp://host:port> [options]\n\
-         \n\
-         Options:\n\
-           --spinel <target>        Spinel serial device or tcp://host:port (required)\n\
-           --baud <rate>            Serial baud rate (default: {DEFAULT_BAUD})\n\
-           --listen <addr>          ZNP TCP listen address (default: {DEFAULT_LISTEN_ADDR})\n\
-           --nv-file <path>         NV persistence file (default: {DEFAULT_NV_FILE})\n\
-           --ieee <hex>             Coordinator 64-bit IEEE address in hex (default: {DEFAULT_COORDINATOR_IEEE:#018x})\n\
-           --init-nwk-fc <u32>      Minimum initial outgoing NWK frame counter (default: 1)\n\
-           --init-aps-fc <u32>      Minimum initial outgoing APS frame counter (default: 1)\n\
-           --spinel-wire-iid <0|1>  Spinel wire IID on transport (default: 1; use 0 for open-multipan if02)\n\
-           --verbose                Log all ZNP TX/RX frames\n\
-           -h, --help               Show this help message"
-    );
+fn usage_text() -> String {
+    format!(
+        concat!(
+            "zigbee-ncp-host {} — Zigbee 3.0 Z-Stack ZNP TCP bridge over a Spinel RCP\n",
+            "\n",
+            "Usage:\n",
+            "  zigbee-ncp-host --spinel <serial-path|tcp://host:port> [options]\n",
+            "\n",
+            "Options:\n",
+            "  --spinel <target>        Spinel RCP serial device (e.g. /dev/ttyACM0, /dev/cu.usbmodem*, COM3)\n",
+            "                           or tcp://host:port (required)\n",
+            "  --baud <rate>            Serial baud rate (default: {baud}; ignored for tcp:// and Windows)\n",
+            "  --listen <addr>          ZNP TCP listen address (default: {listen};\n",
+            "                           use 127.0.0.1:6638 for local-only access)\n",
+            "  --nv-file <path>         Atomic NV persistence file (default: {nv_file};\n",
+            "                           override outside HAOS/Z2M add-on, e.g. ./zigbee_ncp_nv.bin)\n",
+            "  --ieee <hex>             Coordinator 64-bit IEEE address in hex (default: {ieee:#018x})\n",
+            "  --init-nwk-fc <u32>      Minimum initial outgoing NWK frame counter (default: 1)\n",
+            "  --init-aps-fc <u32>      Minimum initial outgoing APS frame counter (default: 1)\n",
+            "  --spinel-wire-iid <0..3> Spinel wire IID on transport (default: 1;\n",
+            "                           use 0 for open-multipan ZBT-2 Dual-CDC if02)\n",
+            "  --verbose                Log all ZNP TX/RX frames and disable Spinel RX error rate-limiting\n",
+            "  -V, --version            Show version and exit\n",
+            "  -h, --help               Show this help message and exit\n",
+            "\n",
+            "Examples:\n",
+            "  # ZBT-2 Dual-CDC if02 (Linux) with a local NV file:\n",
+            "  zigbee-ncp-host --spinel /dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02 \\\n",
+            "    --spinel-wire-iid 0 --listen 127.0.0.1:6638 --nv-file ./zigbee_ncp_nv.bin\n",
+            "\n",
+            "  # Generic MultiPAN Spinel RCP over TCP (Linux / macOS / Windows):\n",
+            "  zigbee-ncp-host --spinel tcp://127.0.0.1:9999 --listen 127.0.0.1:6638 \\\n",
+            "    --nv-file ./zigbee_ncp_nv.bin\n",
+            "\n",
+            "Connecting a Zigbee client:\n",
+            "  Home Assistant ZHA:  Radio type = ZNP, path = socket://<host>:6638\n",
+            "  Zigbee2MQTT:         adapter: zstack,  port: tcp://<host>:6638\n",
+        ),
+        env!("CARGO_PKG_VERSION"),
+        baud = DEFAULT_BAUD,
+        listen = DEFAULT_LISTEN_ADDR,
+        nv_file = DEFAULT_NV_FILE,
+        ieee = DEFAULT_COORDINATOR_IEEE,
+    )
 }
 
-fn parse_args() -> Result<CliConfig, String> {
+enum ParseOutcome {
+    Run(CliConfig),
+    Help,
+    Version,
+}
+
+fn parse_args_from<I, S>(iter: I) -> Result<ParseOutcome, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
     let mut spinel: Option<String> = None;
     let mut baud: u32 = DEFAULT_BAUD;
     let mut listen = DEFAULT_LISTEN_ADDR.to_string();
@@ -177,21 +216,22 @@ fn parse_args() -> Result<CliConfig, String> {
     let mut spinel_wire_iid: u8 = 1;
     let mut verbose = false;
 
-    let mut args = env::args().skip(1);
+    let mut args = iter.into_iter().map(Into::into);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-h" | "--help" => {
-                print_usage();
-                process::exit(0);
-            }
+            "-h" | "--help" => return Ok(ParseOutcome::Help),
+            "-V" | "--version" => return Ok(ParseOutcome::Version),
             "--spinel" => {
                 spinel = Some(args.next().ok_or("--spinel requires a value")?);
             }
             "--baud" => {
                 let raw = args.next().ok_or("--baud requires a value")?;
-                baud = raw
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid --baud value: {raw}"))?;
+                baud = raw.parse::<u32>().map_err(|_| {
+                    format!("invalid --baud value '{raw}': expected positive integer (e.g. 460800)")
+                })?;
+                if baud == 0 {
+                    return Err("--baud must be greater than 0".to_string());
+                }
             }
             "--listen" => {
                 listen = args.next().ok_or("--listen requires a value")?;
@@ -202,28 +242,31 @@ fn parse_args() -> Result<CliConfig, String> {
             "--ieee" => {
                 let raw = args.next().ok_or("--ieee requires a value")?;
                 let trimmed = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
-                coordinator_ieee = u64::from_str_radix(trimmed, 16)
-                    .map_err(|_| format!("invalid --ieee hex value: {raw}"))?;
+                coordinator_ieee = u64::from_str_radix(trimmed, 16).map_err(|_| {
+                    format!("invalid --ieee hex value '{raw}': expected 64-bit hex (e.g. 0x00124b0000000001)")
+                })?;
             }
             "--init-nwk-fc" => {
                 let raw = args.next().ok_or("--init-nwk-fc requires a value")?;
-                init_nwk_fc = raw
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid --init-nwk-fc value: {raw}"))?;
+                init_nwk_fc = raw.parse::<u32>().map_err(|_| {
+                    format!("invalid --init-nwk-fc value '{raw}': expected unsigned 32-bit integer")
+                })?;
             }
             "--init-aps-fc" => {
                 let raw = args.next().ok_or("--init-aps-fc requires a value")?;
-                init_aps_fc = raw
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid --init-aps-fc value: {raw}"))?;
+                init_aps_fc = raw.parse::<u32>().map_err(|_| {
+                    format!("invalid --init-aps-fc value '{raw}': expected unsigned 32-bit integer")
+                })?;
             }
             "--spinel-wire-iid" => {
                 let raw = args.next().ok_or("--spinel-wire-iid requires a value")?;
-                let val = raw
-                    .parse::<u8>()
-                    .map_err(|_| format!("invalid --spinel-wire-iid value: {raw}"))?;
+                let val = raw.parse::<u8>().map_err(|_| {
+                    format!("invalid --spinel-wire-iid value '{raw}': expected 0..=3 (1 for raw MultiPAN RCP, 0 for ZBT-2 if02)")
+                })?;
                 if val > 3 {
-                    return Err(format!("--spinel-wire-iid must be 0..=3, got {val}"));
+                    return Err(format!(
+                        "--spinel-wire-iid must be 0..=3, got {val} (use 1 for raw MultiPAN RCP, 0 for ZBT-2 if02)"
+                    ));
                 }
                 spinel_wire_iid = val;
             }
@@ -231,13 +274,17 @@ fn parse_args() -> Result<CliConfig, String> {
                 verbose = true;
             }
             other => {
-                return Err(format!("unknown argument: {other}"));
+                return Err(format!(
+                    "unknown argument '{other}' (run with --help to see supported options)"
+                ));
             }
         }
     }
 
-    let spinel = spinel.ok_or("missing required --spinel <serial-path|tcp://host:port>")?;
-    Ok(CliConfig {
+    let spinel = spinel.ok_or(
+        "missing required --spinel <serial-path|tcp://host:port> (e.g. /dev/ttyACM0 or tcp://127.0.0.1:9999)",
+    )?;
+    Ok(ParseOutcome::Run(CliConfig {
         spinel,
         baud,
         listen,
@@ -247,7 +294,11 @@ fn parse_args() -> Result<CliConfig, String> {
         init_aps_fc,
         spinel_wire_iid,
         verbose,
-    })
+    }))
+}
+
+fn parse_args() -> Result<ParseOutcome, String> {
+    parse_args_from(env::args().skip(1))
 }
 
 /// File-backed [`NvStore`] with coalesced atomic write-and-rename persistence
@@ -609,8 +660,13 @@ fn load_or_create_tclk_seed(nv: &mut FileNvStore) -> [u8; 32] {
 fn configure_serial_port(path: &Path, baud: u32) {
     #[cfg(unix)]
     {
+        #[cfg(target_os = "macos")]
+        const STTY_FILE_FLAG: &str = "-f";
+        #[cfg(not(target_os = "macos"))]
+        const STTY_FILE_FLAG: &str = "-F";
+
         let status = Command::new("stty")
-            .arg("-F")
+            .arg(STTY_FILE_FLAG)
             .arg(path)
             .arg(baud.to_string())
             .args([
@@ -623,7 +679,7 @@ fn configure_serial_port(path: &Path, baud: u32) {
         if !ok {
             // Fallback for BusyBox/minimal stty builds that lack GNU echoctl/echoke flags.
             let fallback = Command::new("stty")
-                .arg("-F")
+                .arg(STTY_FILE_FLAG)
                 .arg(path)
                 .arg(baud.to_string())
                 .args([
@@ -834,10 +890,18 @@ fn log_znp_tx_frame(frame: &[u8], verbose: bool) {
 
 fn main() {
     let cfg = match parse_args() {
-        Ok(c) => c,
+        Ok(ParseOutcome::Run(c)) => c,
+        Ok(ParseOutcome::Help) => {
+            print!("{}", usage_text());
+            process::exit(0);
+        }
+        Ok(ParseOutcome::Version) => {
+            println!("zigbee-ncp-host {}", env!("CARGO_PKG_VERSION"));
+            process::exit(0);
+        }
         Err(msg) => {
-            eprintln!("zigbee-ncp-host: {msg}");
-            print_usage();
+            eprintln!("zigbee-ncp-host: {msg}\n");
+            eprint!("{}", usage_text());
             process::exit(2);
         }
     };
@@ -856,7 +920,8 @@ fn main() {
         Ok(store) => store,
         Err(err) => {
             eprintln!(
-                "zigbee-ncp-host: failed to open NV file {}: {err}",
+                "zigbee-ncp-host: failed to open NV file '{}': {err}\n\
+                 hint: pass --nv-file <writable-path> (e.g. ./zigbee_ncp_nv.bin) when running outside HAOS",
                 cfg.nv_file.display()
             );
             process::exit(1);
@@ -864,26 +929,43 @@ fn main() {
     };
     let tclk_seed = load_or_create_tclk_seed(&mut nv);
     nv.flush_if_dirty();
+    if nv.dirty {
+        eprintln!(
+            "zigbee-ncp-host: hint: initial NV write to '{}' failed; pass --nv-file <writable-path> (e.g. ./zigbee_ncp_nv.bin) outside HAOS",
+            cfg.nv_file.display()
+        );
+    }
 
     let (event_tx, event_rx) = mpsc::sync_channel::<DaemonEvent>(EVENT_CHANNEL_CAP);
 
-    let mut spinel_writer =
-        match open_spinel_transport(&cfg.spinel, cfg.baud, cfg.spinel_wire_iid, event_tx.clone()) {
-            Ok(writer) => writer,
-            Err(err) => {
-                eprintln!(
-                    "zigbee-ncp-host: failed to open Spinel transport {}: {err}",
-                    cfg.spinel
-                );
-                process::exit(1);
-            }
-        };
+    let mut spinel_writer = match open_spinel_transport(
+        &cfg.spinel,
+        cfg.baud,
+        cfg.spinel_wire_iid,
+        event_tx.clone(),
+    ) {
+        Ok(writer) => writer,
+        Err(err) => {
+            let hint = if cfg.spinel.starts_with("tcp://") {
+                "verify the Spinel RCP TCP bridge is running and reachable"
+            } else {
+                "verify the serial device exists, is not in use by another process, and your user has permission (e.g. dialout group on Linux)"
+            };
+            eprintln!(
+                "zigbee-ncp-host: failed to open Spinel transport '{}': {err}\n\
+                     hint: {hint}",
+                cfg.spinel
+            );
+            process::exit(1);
+        }
+    };
 
     let listener = match TcpListener::bind(&cfg.listen) {
         Ok(l) => l,
         Err(err) => {
             eprintln!(
-                "zigbee-ncp-host: failed to bind ZNP TCP listener on {}: {err}",
+                "zigbee-ncp-host: failed to bind ZNP TCP listener on '{}': {err}\n\
+                 hint: check whether another zigbee-ncp-host or ZNP daemon is already using this port, or pass --listen <ip:port>",
                 cfg.listen
             );
             process::exit(1);
@@ -1331,5 +1413,52 @@ mod tests {
                 .as_deref(),
             Some(&old_fc[..])
         );
+    }
+
+    #[test]
+    fn cli_parse_args_handles_help_version_and_validation() {
+        assert!(matches!(
+            parse_args_from(["--help"]),
+            Ok(ParseOutcome::Help)
+        ));
+        assert!(matches!(parse_args_from(["-h"]), Ok(ParseOutcome::Help)));
+        assert!(matches!(
+            parse_args_from(["--version"]),
+            Ok(ParseOutcome::Version)
+        ));
+        assert!(matches!(parse_args_from(["-V"]), Ok(ParseOutcome::Version)));
+
+        assert!(parse_args_from(Vec::<&str>::new()).is_err());
+        assert!(parse_args_from(["--spinel", "/dev/ttyACM0", "--baud", "0"]).is_err());
+        assert!(parse_args_from(["--spinel", "/dev/ttyACM0", "--spinel-wire-iid", "4"]).is_err());
+
+        let parsed = parse_args_from([
+            "--spinel",
+            "tcp://127.0.0.1:9999",
+            "--listen",
+            "127.0.0.1:6638",
+            "--nv-file",
+            "./nv.bin",
+            "--spinel-wire-iid",
+            "0",
+            "--ieee",
+            "0x00124b0011223344",
+            "--verbose",
+        ])
+        .expect("valid args");
+        let ParseOutcome::Run(cfg) = parsed else {
+            panic!("expected ParseOutcome::Run");
+        };
+        assert_eq!(cfg.spinel, "tcp://127.0.0.1:9999");
+        assert_eq!(cfg.listen, "127.0.0.1:6638");
+        assert_eq!(cfg.nv_file, PathBuf::from("./nv.bin"));
+        assert_eq!(cfg.spinel_wire_iid, 0);
+        assert_eq!(cfg.coordinator_ieee, 0x0012_4b00_1122_3344);
+        assert!(cfg.verbose);
+
+        let help = usage_text();
+        assert!(help.contains("socket://<host>:6638"));
+        assert!(help.contains("tcp://<host>:6638"));
+        assert!(help.contains("--nv-file"));
     }
 }

@@ -264,7 +264,7 @@ impl ZigbeeHost {
     }
 
     /// Configure deterministic `±max_jitter_us` jitter applied to [`LINK_STATUS_PERIOD_US`]
-    /// in [`Self::tick_link_status`] (e.g., [`LINK_STATUS_JITTER_US`] = `1_000_000` us for ±1 s
+    /// in [`Self::tick_link_status`] (e.g., [`crate::host::LINK_STATUS_JITTER_US`] = `1_000_000` us for ±1 s
     /// per Zigbee PRO §3.4.8). Defaults to `0` (exact 15 s period).
     pub fn set_link_status_jitter_us(&mut self, max_jitter_us: u64) {
         self.link_status_jitter_us = max_jitter_us;

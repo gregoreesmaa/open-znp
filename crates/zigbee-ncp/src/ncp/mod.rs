@@ -7,7 +7,7 @@
 //! - `persistence`: snapshot save/restore, frame counter persistence & recovery guards
 //! - `spinel_af_bridge`: Spinel TX/RX, TID tracking, `AF_DATA_CONFIRM` bridge, LQI mapping
 //!
-//! Z-Stack MT (`SWRA198` §3) subsystem handlers live under [`crate::zstack_mt_swra198`]:
+//! Z-Stack MT (`SWRA198` §3) subsystem handlers live under `zstack_mt_swra198`:
 //! - `mt_af` (§3.2 `MT_AF`)
 //! - `mt_zdo` (§3.12 `MT_ZDO`)
 //! - `mt_gp` (§3.14 `MT_GREENPOWER`)
@@ -683,7 +683,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// - Ticks `ZigbeeHost::tick(now_us)` (15 s Link Status, StormShaper
     ///   coalescing/pacing/retries, indirect TX persistence expiration)
     /// - Persists stepped frame counters (`NV_ITEM_HOST_FC`) when threshold reached
-    /// - Periodically flushes dirty [`CoordinatorSnapshot`] state to NV storage.
+    /// - Periodically flushes dirty [`zigbee_host::CoordinatorSnapshot`] state to NV storage.
     pub fn tick(&mut self, now_us: u64) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         if self.permit_join_was_open

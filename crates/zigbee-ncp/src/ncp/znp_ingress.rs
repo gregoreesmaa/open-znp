@@ -70,7 +70,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// Feed raw serial bytes received from the ZNP host (e.g. Zigbee2MQTT / ZHA).
     ///
     /// Decodes complete MT frames without per-frame heap allocations, dispatches them
-    /// through [`ZnpServer::handle_frame_ref_with_addr_lookup`], queues all immediate
+    /// through [`zigbee_znp::ZnpServer::handle_frame_ref_with_addr_lookup`], queues all immediate
     /// `SRSP`/`AREQ` responses into `znp_tx`, and executes every emitted [`ZnpActionRef`]
     /// against [`ZigbeeHost`] / Spinel `IID 1`.
     pub fn feed_znp_bytes(&mut self, bytes: &[u8], now_us: u64) {
