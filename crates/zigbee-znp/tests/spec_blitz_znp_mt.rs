@@ -426,7 +426,7 @@ fn mt_frame_decoder_reset_clears_partial_state() {
     // Feed partial frame (SOF, LEN, CMD0)
     assert!(dec.feed(&wire[..3]).is_empty());
     dec.reset();
-    // Now feed a full fresh frame — must decode cleanly
+    // Now feed a full fresh frame - must decode cleanly
     let decoded = dec.feed(&wire);
     assert_eq!(decoded, vec![f]);
     assert_eq!(dec.bad_fcs_count(), 0);
@@ -2754,8 +2754,8 @@ fn app_cnf_bdb_set_channel_primary_secondary_and_nv_failure() {
 fn app_cnf_bdb_set_tc_require_key_exchange_default_and_toggle() {
     let mut server = new_server();
 
-    // Default must be false
-    assert!(!server.tc_require_key_exchange());
+    // Secure-by-default (S2 HIGH-2): default must be true
+    assert!(server.tc_require_key_exchange());
 
     // Enable -> true
     let out_on = wire_dispatch(

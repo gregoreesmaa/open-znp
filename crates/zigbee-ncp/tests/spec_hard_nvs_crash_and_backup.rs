@@ -1365,6 +1365,7 @@ fn area1_crash_journal_every_write_and_torn_write_nonce_uniqueness() {
             }
 
             // Emit 3 NWK AF frames + 1 APS-secured Remove-Device frame per reboot cycle.
+            let mut any_af_succeeded = false;
             for j in 0u8..3 {
                 let (st, sp) = send_af_unicast(
                     &mut reboot_ncp,
@@ -1373,6 +1374,7 @@ fn area1_crash_journal_every_write_and_torn_write_nonce_uniqueness() {
                     base_t + 10_000 + u64::from(j) * 5_000,
                 );
                 if st == ZnpStatus::Success.as_u8() {
+                    any_af_succeeded = true;
                     fork_oracle.ingest_spinel_frames(
                         &sp,
                         COORD_IEEE,
@@ -1380,17 +1382,21 @@ fn area1_crash_journal_every_write_and_torn_write_nonce_uniqueness() {
                     );
                 }
             }
-            if let Some(h) = reboot_ncp.host_mut() {
-                if let Ok(rm_sp) = h.build_remove_device_spinel(
-                    router_short,
-                    router_ieee,
-                    0x0015_8D00_BEEF_0000 + cycle as u64,
-                ) {
-                    fork_oracle.ingest_spinel_frames(
-                        &[rm_sp],
-                        COORD_IEEE,
-                        &format!("{tag}:c{cycle}:aps-rm"),
-                    );
+            // Only call the direct host helper when ZigbeeNcp permitted TX (not fail-closed on
+            // a torn/corrupted NV FC or snapshot record).
+            if any_af_succeeded {
+                if let Some(h) = reboot_ncp.host_mut() {
+                    if let Ok(rm_sp) = h.build_remove_device_spinel(
+                        router_short,
+                        router_ieee,
+                        0x0015_8D00_BEEF_0000 + cycle as u64,
+                    ) {
+                        fork_oracle.ingest_spinel_frames(
+                            &[rm_sp],
+                            COORD_IEEE,
+                            &format!("{tag}:c{cycle}:aps-rm"),
+                        );
+                    }
                 }
             }
             // Simulate abrupt power-cut (no flush_persistence) into next reboot cycle!
@@ -1803,7 +1809,7 @@ fn area2_mid_rotation_cold_reboot_seq_255_to_0_no_regression() {
     assert!(tl.inject_rx_from(tl.ffd_short, tl.ffd_ieee, &KEY_0, 255, 10, 1));
     tl.ncp.flush_persistence(50_000);
 
-    // Rotate K0 (seq 255) -> K1 (seq 0) — the u8 wraparound!
+    // Rotate K0 (seq 255) -> K1 (seq 0) - the u8 wraparound!
     let _sw = tl.rotate(KEY_1, 0).expect("rotate 255 -> 0");
     assert_eq!(tl.ncp.host().unwrap().config().network_key_seq_num, 0);
 

@@ -1,7 +1,7 @@
 //! Host-side Zigbee 3.0 NCP daemon (`zigbee-ncp-host`).
 //!
 //! Bridges a MultiPAN RCP Spinel `IID 1` serial/TCP transport (HDLC-Lite framed)
-//! to a Z-Stack 3.x.0 ZNP TCP server (`--listen 0.0.0.0:6638`) for stock
+//! to a Z-Stack 3.x.0 ZNP TCP server (`--listen 127.0.0.1:6638`) for stock
 //! Home Assistant ZHA (`radio_type: znp`, `socket://<host>:6638`) or
 //! Zigbee2MQTT (`adapter: zstack`, `port: tcp://<host>:6638`), with atomic
 //! file-backed NV persistence (`--nv-file`) and 20 ms tick cadence.
@@ -37,7 +37,7 @@ const NV_SYS_ID_INTERNAL: u8 = 0xFE;
 const NV_ITEM_TCLK_SEED: u16 = 0x0002;
 const NV_SUB_TCLK_SEED: u16 = 0x0000;
 const DEFAULT_COORDINATOR_IEEE: u64 = 0x0012_4B00_0000_0001;
-const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:6638";
+const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:6638";
 const DEFAULT_NV_FILE: &str = "/config/zigbee2mqtt/zigbee_ncp_nv.bin";
 const DEFAULT_BAUD: u32 = 460_800;
 const TICK_INTERVAL: Duration = Duration::from_millis(20);
@@ -152,7 +152,7 @@ struct CliConfig {
 fn usage_text() -> String {
     format!(
         concat!(
-            "zigbee-ncp-host {} — Zigbee 3.0 Z-Stack ZNP TCP bridge over a Spinel RCP\n",
+            "zigbee-ncp-host {} - Zigbee 3.0 Z-Stack ZNP TCP bridge over a Spinel RCP\n",
             "\n",
             "Usage:\n",
             "  zigbee-ncp-host --spinel <serial-path|tcp://host:port> [options]\n",

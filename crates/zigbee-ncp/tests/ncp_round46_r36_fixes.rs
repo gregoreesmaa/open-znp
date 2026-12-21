@@ -161,14 +161,25 @@ impl NvStore for FaultyNvStore {
 }
 
 // =========================================================================
-// UU2-1: ZnpServer defaults tc_require_key_exchange = false (Z2M/Herdsman 11.x)
-// while preserving explicit APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE(true).
+// UU2-1 / S2 HIGH-2: ZnpServer defaults tc_require_key_exchange = true
+// (allow_rejoins_with_well_known_key = false) while preserving explicit
+// APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE / APP_CNF_SET_ALLOWREJOIN_TC_POLICY overrides.
 // =========================================================================
 
 #[test]
-fn uu2_1_tc_require_key_exchange_defaults_false_and_preserves_override() {
+fn uu2_1_tc_require_key_exchange_defaults_true_and_preserves_override() {
     let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), COORD_IEEE, Some(TEST_TCLK_SEED));
     boot_and_form(&mut ncp);
+    assert!(ncp.host().unwrap().tc_require_key_exchange());
+    assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+    let relax_req = AppCnfBdbSetTcRequireKeyExchangeReq {
+        require_key_exchange: false,
+    };
+    ncp.feed_znp_bytes(&relax_req.to_frame().encode(), 15_000);
+    let allow_rejoin_req =
+        zigbee_znp::commands::AppCnfSetAllowRejoinTcPolicyReq { allow_rejoin: true };
+    ncp.feed_znp_bytes(&allow_rejoin_req.to_frame().encode(), 17_000);
     assert!(!ncp.host().unwrap().tc_require_key_exchange());
     assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
 

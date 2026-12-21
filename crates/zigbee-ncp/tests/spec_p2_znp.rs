@@ -226,7 +226,7 @@ fn spec_p2_zdo_ext_route_disc_and_route_check() {
 #[test]
 fn spec_p2_bdb_set_tc_require_key_exchange_propagates_to_host() {
     let (mut ncp, _, _) = form_ncp();
-    assert!(!ncp.host().unwrap().tc_require_key_exchange());
+    assert!(ncp.host().unwrap().tc_require_key_exchange());
 
     let rsps = send_znp(
         &mut ncp,

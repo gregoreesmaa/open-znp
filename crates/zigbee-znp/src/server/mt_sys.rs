@@ -145,7 +145,7 @@ impl<N: NvStore> ZnpServer<N> {
         self.zdo_wildcard_cb = false;
         self.interpan_channel = None;
         self.interpan_endpoint = None;
-        self.tc_require_key_exchange = false;
+        self.tc_require_key_exchange = true;
         self.allow_rejoin_tc_policy = None;
         self.join_uses_install_code_key = false;
 

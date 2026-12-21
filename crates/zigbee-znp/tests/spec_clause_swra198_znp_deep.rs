@@ -578,7 +578,7 @@ fn swra198_3_8_1_1_sys_reset_req_hard_soft_empty_payload_and_reason_byte() {
     );
     assert!(server.endpoints().is_empty());
     assert!(server.zdo_callbacks().is_empty());
-    assert!(!server.tc_require_key_exchange());
+    assert!(server.tc_require_key_exchange());
     assert!(!server.join_uses_install_code_key());
     assert_eq!(server.device_state(), ZdoDeviceState::Hold);
 

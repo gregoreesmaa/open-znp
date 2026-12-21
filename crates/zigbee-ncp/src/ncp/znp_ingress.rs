@@ -1144,62 +1144,58 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     } else {
                         let mut alt_key = Zeroizing::new([0u8; 16]);
                         alt_key.copy_from_slice(&alt_buf[1..17]);
-                        let (old_seq, old_key) = {
-                            let h = self.host.as_ref().expect("checked is_some above");
-                            (
-                                h.config().network_key_seq_num,
-                                Zeroizing::new(h.config().network_key),
-                            )
+                        let rotated = if let Some(h) = self.host.as_mut() {
+                            let old_seq = h.config().network_key_seq_num;
+                            let old_key = Zeroizing::new(h.config().network_key);
+                            let rotate_res = h.rotate_network_key(*alt_key, key_seq_num);
+                            let nwk_fc = h.nwk_frame_counter();
+                            Some((old_seq, old_key, rotate_res, nwk_fc))
+                        } else {
+                            None
                         };
-                        let rotate_res = self
-                            .host
-                            .as_mut()
-                            .expect("checked is_some above")
-                            .rotate_network_key(*alt_key, key_seq_num);
-                        match rotate_res {
-                            Ok(switch_frame) => {
-                                if !interpan_off_channel {
-                                    self.push_spinel_tx(&switch_frame);
+                        if let Some((old_seq, old_key, rotate_res, nwk_fc)) = rotated {
+                            match rotate_res {
+                                Ok(switch_frame) => {
+                                    if !interpan_off_channel {
+                                        self.push_spinel_tx(&switch_frame);
+                                    }
+                                    let mut active_buf = Zeroizing::new([0u8; 17]);
+                                    active_buf[0] = key_seq_num;
+                                    active_buf[1..17].copy_from_slice(&alt_key[..]);
+                                    let _ = self.server.nv_mut().try_set(
+                                        NV_SYS_ID_OSAL,
+                                        NV_NWK_ACTIVE_KEY_INFO,
+                                        NV_OSAL_SUB_ID,
+                                        &active_buf[..],
+                                    );
+                                    let mut nwkkey_buf = Zeroizing::new([0u8; 21]);
+                                    nwkkey_buf[0] = key_seq_num;
+                                    nwkkey_buf[1..17].copy_from_slice(&alt_key[..]);
+                                    nwkkey_buf[17..21].copy_from_slice(&nwk_fc.to_le_bytes());
+                                    let _ = self.server.nv_mut().try_set(
+                                        NV_SYS_ID_OSAL,
+                                        NV_NWKKEY,
+                                        NV_OSAL_SUB_ID,
+                                        &nwkkey_buf[..],
+                                    );
+                                    let mut prev_alt_buf = Zeroizing::new([0u8; 17]);
+                                    prev_alt_buf[0] = old_seq;
+                                    prev_alt_buf[1..17].copy_from_slice(&old_key[..]);
+                                    let _ = self.server.nv_mut().try_set(
+                                        NV_SYS_ID_OSAL,
+                                        NV_NWK_ALTERN_KEY_INFO,
+                                        NV_OSAL_SUB_ID,
+                                        &prev_alt_buf[..],
+                                    );
+                                    let _ = self.persist_host_fc_with_rotation(true, true, now_us);
+                                    self.snapshot_dirty = true;
+                                    self.save_snapshot_now(now_us);
+                                    ZnpStatus::Success.as_u8()
                                 }
-                                let nwk_fc = self
-                                    .host
-                                    .as_ref()
-                                    .expect("checked is_some above")
-                                    .nwk_frame_counter();
-                                let mut active_buf = Zeroizing::new([0u8; 17]);
-                                active_buf[0] = key_seq_num;
-                                active_buf[1..17].copy_from_slice(&alt_key[..]);
-                                let _ = self.server.nv_mut().try_set(
-                                    NV_SYS_ID_OSAL,
-                                    NV_NWK_ACTIVE_KEY_INFO,
-                                    NV_OSAL_SUB_ID,
-                                    &active_buf[..],
-                                );
-                                let mut nwkkey_buf = Zeroizing::new([0u8; 21]);
-                                nwkkey_buf[0] = key_seq_num;
-                                nwkkey_buf[1..17].copy_from_slice(&alt_key[..]);
-                                nwkkey_buf[17..21].copy_from_slice(&nwk_fc.to_le_bytes());
-                                let _ = self.server.nv_mut().try_set(
-                                    NV_SYS_ID_OSAL,
-                                    NV_NWKKEY,
-                                    NV_OSAL_SUB_ID,
-                                    &nwkkey_buf[..],
-                                );
-                                let mut prev_alt_buf = Zeroizing::new([0u8; 17]);
-                                prev_alt_buf[0] = old_seq;
-                                prev_alt_buf[1..17].copy_from_slice(&old_key[..]);
-                                let _ = self.server.nv_mut().try_set(
-                                    NV_SYS_ID_OSAL,
-                                    NV_NWK_ALTERN_KEY_INFO,
-                                    NV_OSAL_SUB_ID,
-                                    &prev_alt_buf[..],
-                                );
-                                let _ = self.persist_host_fc_with_rotation(true, true, now_us);
-                                self.snapshot_dirty = true;
-                                self.save_snapshot_now(now_us);
-                                ZnpStatus::Success.as_u8()
+                                Err(_) => ZnpStatus::Failure.as_u8(),
                             }
-                            Err(_) => ZnpStatus::Failure.as_u8(),
+                        } else {
+                            ZnpStatus::Failure.as_u8()
                         }
                     }
                 }

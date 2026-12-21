@@ -343,7 +343,26 @@ fn ncp_r7_s11_4_gp_commissioning_requires_ep242_and_clamps_window_to_180s() {
 #[test]
 fn ncp_r7_s12_3_allow_rejoins_with_wk_key_tracks_tc_require_key_exchange() {
     let mut ncp = new_formed_ncp(1_000_000);
-    // Default tc_require_key_exchange is false and allow_rejoins_with_well_known_key is true.
+    // Secure default (S2 HIGH-2): tc_require_key_exchange is true and
+    // allow_rejoins_with_well_known_key is false until explicitly relaxed.
+    assert!(ncp.host().unwrap().tc_require_key_exchange());
+    assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+    // Explicitly relax TC policy to legacy defaults before testing independent toggles.
+    let disable_init = MtFrame::new(
+        MtCmdType::Sreq,
+        MtSubsys::AppCnf,
+        app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE,
+        vec![0x00],
+    );
+    ncp.feed_znp_bytes(&disable_init.encode(), 1_500_000);
+    let allow_init = MtFrame::new(
+        MtCmdType::Sreq,
+        MtSubsys::AppCnf,
+        app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+        vec![0x01],
+    );
+    ncp.feed_znp_bytes(&allow_init.encode(), 1_750_000);
     assert!(!ncp.host().unwrap().tc_require_key_exchange());
     assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
 

@@ -264,7 +264,7 @@ fn zh05_allow_rejoin_tc_policy_applied_across_form_live_and_reset() {
             .allow_rejoins_with_well_known_key
     );
 
-    // After SYS_RESET_REQ + FormNetwork, override is cleared and defaults to !tc_require_key_exchange (true).
+    // After SYS_RESET_REQ + FormNetwork, override is cleared and defaults to !tc_require_key_exchange (false).
     let _ = send_znp(
         &mut ncp,
         &SysResetReq { reset_type: 0x01 }.to_frame(),
@@ -279,7 +279,7 @@ fn zh05_allow_rejoin_tc_policy_applied_across_form_live_and_reset() {
         7_000,
     );
     assert!(
-        ncp.host()
+        !ncp.host()
             .unwrap()
             .config()
             .allow_rejoins_with_well_known_key
@@ -395,7 +395,7 @@ fn w6_04_emit_radio_recovery_frames_clears_stale_spinel_tx() {
         .to_frame(),
         10_000,
     );
-    // Do NOT drain spinel_tx — simulate RCP reset arriving while stale TX is queued.
+    // Do NOT drain spinel_tx - simulate RCP reset arriving while stale TX is queued.
     let mut reset_buf = [0u8; 32];
     let reset_frame = SpinelFrame {
         header: SpinelHeader {

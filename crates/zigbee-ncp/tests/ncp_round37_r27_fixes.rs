@@ -649,8 +649,21 @@ fn ff8_1_ff8_3_fc_io_err_on_form_network_reconciles_before_persisting() {
 /// snapshot is never clobbered with an empty device table.
 #[test]
 fn ff8_2_snapshot_io_err_on_form_network_blocks_subsequent_snapshot_overwrites() {
+    // Seed a genuine valid persisted snapshot first (S2 HIGH-1 fails closed on corrupt bytes).
+    let mut seed_ncp = ZigbeeNcp::new(FaultyNvStore::new(), COORD_IEEE, Some([0x27; 32]));
+    form_network(&mut seed_ncp, 500);
+    seed_ncp
+        .host_mut()
+        .unwrap()
+        .import_backup_device(0x2080, 0x0015_8D00_2780_0001, None);
+    seed_ncp.flush_persistence(600);
+    let sentinel_snap = seed_ncp
+        .server()
+        .nv()
+        .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, 0)
+        .expect("seed snapshot should be persisted");
+
     let mut nv = FaultyNvStore::new();
-    let sentinel_snap = b"EXISTING_VALID_SNAPSHOT_SENTINEL".to_vec();
     nv.set(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, 0, &sentinel_snap);
 
     nv.fail_try_len
@@ -683,6 +696,10 @@ fn ff8_2_snapshot_io_err_on_form_network_blocks_subsequent_snapshot_overwrites()
     let _ = ncp.drain_znp_tx();
     let _ = ncp.drain_spinel_tx();
     form_network(&mut ncp, 80_000_000);
+    ncp.host_mut()
+        .unwrap()
+        .import_backup_device(0x2091, 0x0015_8D00_2791_0001, None);
+    ncp.flush_persistence(140_000_000);
     let after_reset = ncp
         .server()
         .nv()

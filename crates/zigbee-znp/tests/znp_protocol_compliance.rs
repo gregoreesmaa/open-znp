@@ -1373,8 +1373,8 @@ fn app_cnf_bdb_channel_commissioning_installcode_and_tc_key_exchange_roundtrip()
     );
     assert!(out.actions.is_empty());
 
-    // APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE (UU2-1: default false for stock Z2M/Herdsman)
-    assert!(!server.tc_require_key_exchange());
+    // APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE (S2 HIGH-2: secure-by-default true)
+    assert!(server.tc_require_key_exchange());
     let out = wire_dispatch(
         &mut server,
         AppCnfBdbSetTcRequireKeyExchangeReq {
@@ -1705,7 +1705,7 @@ fn nv_nwkkey_preseeded_and_network_formed_populates_nib_and_keys() {
     let ext_pan = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
     let _ = server.set_network_formed(0x1A62, ext_pan, 20);
 
-    // Verify NV_NIB (0x0021) — 110-byte unaligned Z-Stack 3.x NIB
+    // Verify NV_NIB (0x0021) - 110-byte unaligned Z-Stack 3.x NIB
     let nib = server
         .nv()
         .get_osal(NV_NIB)
@@ -4115,7 +4115,7 @@ fn r1_s11_a8_assoc_relation_guard_leave_cleanup_and_sys_reset_flags() {
     assert!(server.join_uses_install_code_key());
 
     let _ = wire_dispatch(&mut server, SysResetReq { reset_type: 0x01 }.to_frame());
-    assert!(!server.tc_require_key_exchange());
+    assert!(server.tc_require_key_exchange());
     assert!(!server.join_uses_install_code_key());
 }
 

@@ -123,9 +123,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 NV_SUB_HOST_SNAPSHOT,
             ) {
                 Some(mut raw) => {
+                    let is_non_empty = !raw.is_empty();
                     let decoded = decode_snapshot(&raw).ok();
                     raw.zeroize();
-                    (decoded, false)
+                    let corrupt = is_non_empty && decoded.is_none();
+                    (decoded, corrupt)
                 }
                 None => (None, true),
             },

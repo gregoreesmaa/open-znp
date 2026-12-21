@@ -439,7 +439,7 @@ impl<N: NvStore> ZnpServer<N> {
             secondary_channel_mask: 0,
             device_state: ZdoDeviceState::Hold,
             tx_power: DEFAULT_TX_POWER_DBM,
-            tc_require_key_exchange: false,
+            tc_require_key_exchange: true,
             allow_rejoin_tc_policy: None,
             join_uses_install_code_key: false,
             version: SysVersionRsp::zstack_3x0_default(),
@@ -976,7 +976,7 @@ impl<N: NvStore> ZnpServer<N> {
             _ => DEFAULT_SECURITY_LEVEL,
         };
 
-        // Populate NV_NIB (0x0021) — 110-byte unaligned Z-Stack 3.x NIB.
+        // Populate NV_NIB (0x0021) - 110-byte unaligned Z-Stack 3.x NIB.
         // Preserve restored fields (e.g., nwkUpdateId, nwkManagerAddr) when a full
         // 110-byte NIB is already present in NV; fail closed on transient NV read errors.
         let mut nib = NIB_TEMPLATE;

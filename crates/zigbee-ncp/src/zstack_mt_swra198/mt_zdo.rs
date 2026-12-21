@@ -719,8 +719,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 } else {
                                     Some(alloc::vec![0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0])
                                 }
-                            } else {
-                                let new_ch = first_channel_from_mask(scan_channels).unwrap();
+                            } else if let Some(new_ch) = first_channel_from_mask(scan_channels) {
                                 let new_update_id = body[5];
                                 if let Some(host) = self.host.as_mut() {
                                     host.set_nwk_update_id(new_update_id);
@@ -730,6 +729,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                             (ch, now_us.saturating_add(NWK_CHANNEL_SWITCH_DELAY_US))
                                         });
                                 }
+                                None
+                            } else {
                                 None
                             }
                         }

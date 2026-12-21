@@ -172,7 +172,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         (0, 0, true)
                     }
                 }
-                Ok(Some(_)) => (0, 0, false),
+                Ok(Some(_)) => (0, 0, true),
             };
         let (sec_mat_fc, sec_mat_err) =
             match nv.try_len(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0) {
@@ -192,7 +192,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         (0, true)
                     }
                 }
-                Ok(Some(_)) => (0, false),
+                Ok(Some(_)) => (0, true),
             };
         let (nwk_key_fc, nwk_key_err) = match nv.try_len(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID)
         {
@@ -212,7 +212,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     (0, true)
                 }
             }
-            Ok(Some(_)) => (0, false),
+            Ok(Some(_)) => (0, true),
         };
         (
             fc_nwk.max(sec_mat_fc.max(nwk_key_fc)),
@@ -464,4 +464,157 @@ fn fxhash64(bytes: &[u8]) -> NonZeroU64 {
         hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
     }
     NonZeroU64::new(hash).unwrap_or(NonZeroU64::MIN)
+}
+
+#[cfg(test)]
+mod security_hardening_tests {
+    use super::*;
+    use zigbee_znp::commands::{app_cnf_cmd, sys_cmd, zdo_cmd};
+    use zigbee_znp::frame::{MtCmdType, MtFrame, MtSubsys};
+    use zigbee_znp::nv::{
+        InMemoryNvStore, NvStore, EX_NWK_SEC_MATERIAL_TABLE, NV_NWKKEY, NV_OSAL_SUB_ID,
+        NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
+    };
+
+    fn form_network(ncp: &mut ZigbeeNcp<InMemoryNvStore>, now_us: u64) {
+        let req = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::Zdo,
+            zdo_cmd::STARTUP_FROM_APP,
+            alloc::vec![0x00, 0x00],
+        );
+        ncp.feed_znp_bytes(&req.encode(), now_us);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+    }
+
+    #[test]
+    fn s2_high1_corrupted_snapshot_fails_closed_and_blocks_overwrite() {
+        let mut nv = InMemoryNvStore::new();
+        let corrupt_bytes = [0xDEu8, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03];
+        nv.set(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            NV_SUB_HOST_SNAPSHOT,
+            &corrupt_bytes,
+        );
+
+        let mut ncp = ZigbeeNcp::new(nv, 0x0012_4B00_0000_0042, None);
+        form_network(&mut ncp, 1_000_000);
+
+        assert!(
+            ncp.snapshot_fc_needs_reconcile,
+            "corrupted non-empty snapshot must set snapshot_fc_needs_reconcile"
+        );
+        assert!(
+            ncp.fc_needs_reconcile,
+            "corrupted non-empty snapshot must set fc_needs_reconcile to prevent FC reset"
+        );
+        assert!(
+            ncp.snapshot_write_blocked,
+            "corrupted non-empty snapshot must block snapshot overwrite"
+        );
+
+        ncp.snapshot_dirty = true;
+        ncp.save_snapshot_now(2_000_000);
+        assert_eq!(
+            ncp.server()
+                .nv()
+                .get(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    NV_SUB_HOST_SNAPSHOT,
+                )
+                .as_deref(),
+            Some(corrupt_bytes.as_slice()),
+            "corrupted snapshot blob must not be overwritten while fail-closed"
+        );
+    }
+
+    #[test]
+    fn s2_high1_truncated_fc_records_return_io_err() {
+        // 1. Truncated NV_ITEM_HOST_FC (< 8 bytes)
+        {
+            let mut nv = InMemoryNvStore::new();
+            nv.set(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_FC,
+                NV_SUB_HOST_FC,
+                &[1, 2, 3, 4],
+            );
+            let ncp = ZigbeeNcp::new(nv, 0x0012_4B00_0000_0043, None);
+            let (_, _, io_err) = ncp.read_persisted_fcs();
+            assert!(
+                io_err,
+                "truncated NV_ITEM_HOST_FC must return io_err = true"
+            );
+        }
+
+        // 2. Truncated EX_NWK_SEC_MATERIAL_TABLE (< 4 bytes)
+        {
+            let mut nv = InMemoryNvStore::new();
+            nv.set(
+                NV_SYS_ID_ZSTACK,
+                EX_NWK_SEC_MATERIAL_TABLE,
+                0,
+                &[0xAA, 0xBB],
+            );
+            let ncp = ZigbeeNcp::new(nv, 0x0012_4B00_0000_0044, None);
+            let (_, _, io_err) = ncp.read_persisted_fcs();
+            assert!(
+                io_err,
+                "truncated EX_NWK_SEC_MATERIAL_TABLE must return io_err = true"
+            );
+        }
+
+        // 3. Truncated NV_NWKKEY (< 21 bytes)
+        {
+            let mut nv = InMemoryNvStore::new();
+            nv.set(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &[0x11u8; 10]);
+            let ncp = ZigbeeNcp::new(nv, 0x0012_4B00_0000_0045, None);
+            let (_, _, io_err) = ncp.read_persisted_fcs();
+            assert!(io_err, "truncated NV_NWKKEY must return io_err = true");
+        }
+    }
+
+    #[test]
+    fn s2_high2_secure_default_tc_policy_on_boot_and_sys_reset() {
+        let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4B00_0000_0046, None);
+        assert!(ncp.server().tc_require_key_exchange());
+        form_network(&mut ncp, 1_000_000);
+        assert!(ncp.host().unwrap().tc_require_key_exchange());
+        assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        // Relax both policies explicitly.
+        let relax_kex = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::AppCnf,
+            app_cnf_cmd::BDB_SET_TC_REQUIRE_KEY_EXCHANGE,
+            alloc::vec![0x00],
+        );
+        let relax_rejoin = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::AppCnf,
+            app_cnf_cmd::SET_ALLOWREJOIN_TC_POLICY,
+            alloc::vec![0x01],
+        );
+        ncp.feed_znp_bytes(&relax_kex.encode(), 1_500_000);
+        ncp.feed_znp_bytes(&relax_rejoin.encode(), 1_600_000);
+        assert!(!ncp.host().unwrap().tc_require_key_exchange());
+        assert!(ncp.host().unwrap().allow_rejoins_with_well_known_key());
+
+        // SYS_RESET_REQ must restore secure-by-default TC policy.
+        let reset = MtFrame::new(
+            MtCmdType::Areq,
+            MtSubsys::Sys,
+            sys_cmd::RESET_REQ,
+            alloc::vec![0x01],
+        );
+        ncp.feed_znp_bytes(&reset.encode(), 2_000_000);
+        assert!(ncp.server().tc_require_key_exchange());
+
+        form_network(&mut ncp, 3_000_000);
+        assert!(ncp.host().unwrap().tc_require_key_exchange());
+        assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+    }
 }
