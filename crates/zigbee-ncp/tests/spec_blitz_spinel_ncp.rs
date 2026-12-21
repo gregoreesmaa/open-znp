@@ -902,8 +902,8 @@ fn ncp_stream_raw_tx_ack_req_emits_ch_vs_broadcast_emits_ch_4_0() {
     let uni_meta = &uni_sp.payload[2 + uni_psdu_len..];
     assert_eq!(
         uni_meta,
-        &[TEST_CHANNEL],
-        "ack_req=true StreamRaw TX metadata must be exact 1-byte [ch]"
+        &[TEST_CHANNEL, 4, 3, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, TEST_CHANNEL],
+        "ack_req=true StreamRaw TX metadata must be full 16-byte OT metadata with retries=3"
     );
 
     // Complete unicast TID so radio queue is clean.
@@ -931,8 +931,8 @@ fn ncp_stream_raw_tx_ack_req_emits_ch_vs_broadcast_emits_ch_4_0() {
     let bcast_meta = &bcast_sp.payload[2 + bcast_psdu_len..];
     assert_eq!(
         bcast_meta,
-        &[TEST_CHANNEL, 4, 0],
-        "ack_req=false StreamRaw TX metadata must be exact 3-byte [ch, 4, 0]"
+        &[TEST_CHANNEL, 4, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, TEST_CHANNEL],
+        "ack_req=false StreamRaw TX metadata must be full 16-byte OT metadata with retries=0"
     );
 }
 

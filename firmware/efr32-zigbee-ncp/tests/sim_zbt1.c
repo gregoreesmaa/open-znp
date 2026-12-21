@@ -446,14 +446,16 @@ RAIL_Status_t RAIL_ConfigEvents(
 
 void mock_gsdk_sync_wdog_regs(void)
 {
-    /* Emulate EFR32 Series-2 SET/CLR register aliasing for WDOG0->EN and CMD */
-    if (WDOG0->EN_SET != 0u) {
-        WDOG0->EN |= WDOG0->EN_SET;
-        WDOG0->EN_SET = 0u;
-    }
+    /* Emulate EFR32 Series-2 SET/CLR register aliasing for WDOG0->EN and CMD.
+     * Process EN_CLR before EN_SET so disable-then-reenable in wdog0_init_4s()
+     * accurately leaves WDOG0 enabled. */
     if (WDOG0->EN_CLR != 0u) {
         WDOG0->EN &= ~WDOG0->EN_CLR;
         WDOG0->EN_CLR = 0u;
+    }
+    if (WDOG0->EN_SET != 0u) {
+        WDOG0->EN |= WDOG0->EN_SET;
+        WDOG0->EN_SET = 0u;
     }
     if ((WDOG0->CMD & WDOG_CMD_CLEAR) != 0u) {
         WDOGn_Feed(WDOG0);
@@ -682,9 +684,39 @@ int16_t RAIL_GetAverageRssi(RAIL_Handle_t handle)
     return -320; /* -80.0 dBm in quarter-dBm */
 }
 
+sl_status_t sl_se_init_command_context(sl_se_command_context_t *cmd_ctx)
+{
+    if (cmd_ctx == NULL) {
+        return SL_STATUS_FAIL;
+    }
+    cmd_ctx->dummy = 1;
+    return SL_STATUS_OK;
+}
+
+sl_status_t sl_se_get_random(
+    sl_se_command_context_t *cmd_ctx,
+    void *data,
+    uint32_t num_bytes)
+{
+    (void)cmd_ctx;
+    g_mock.se_random_calls++;
+    if (g_mock.se_force_fail || data == NULL) {
+        return SL_STATUS_FAIL;
+    }
+    uint8_t *out = (uint8_t *)data;
+    for (uint32_t i = 0u; i < num_bytes; i++) {
+        out[i] = (uint8_t)(0x5Cu ^ (uint8_t)(i * 29u));
+    }
+    return SL_STATUS_OK;
+}
+
 uint16_t RAIL_GetRadioEntropy(RAIL_Handle_t handle, uint8_t *buffer, uint16_t bytes)
 {
     (void)handle;
+    g_mock.rail_entropy_calls++;
+    if (g_mock.rail_entropy_force_zero) {
+        return 0u;
+    }
     for (uint16_t i = 0u; i < bytes; i++) {
         buffer[i] = (uint8_t)(0xA5u ^ (uint8_t)(i * 17u));
     }
@@ -804,6 +836,7 @@ struct ZigbeeNcpHandle {
 
 static struct ZigbeeNcpHandle g_ncp_inst;
 static uint32_t g_ffi_create_calls = 0u;
+static uint8_t g_ffi_last_tclk_seed[32];
 static uint32_t g_ffi_tick_calls = 0u;
 static uint8_t g_ffi_znp_rx[512];
 static size_t g_ffi_znp_rx_len = 0u;
@@ -847,7 +880,11 @@ ZigbeeNcpHandle *zigbee_ncp_create_direct_radio(
     void *znp_tx_ctx,
     zigbee_ncp_radio_vtable_t radio)
 {
-    (void)tclk_seed_32;
+    if (tclk_seed_32 != NULL) {
+        memcpy(g_ffi_last_tclk_seed, tclk_seed_32, 32u);
+    } else {
+        memset(g_ffi_last_tclk_seed, 0, 32u);
+    }
     g_ffi_create_calls++;
     g_ncp_inst.ieee = coordinator_ieee;
     g_ncp_inst.nv = nv;
@@ -2147,7 +2184,112 @@ static void test_8_rail_driver_features(void)
 }
 
 /* =========================================================================
- * 16. Main Entry Point
+ * 16. Test Suite 9: WDOG0 ULFRCO Re-Apply & SE Hardware TRNG Primary Seed
+ * ========================================================================= */
+
+static void test_9_wdog0_clock_restore_and_se_trng(void)
+{
+    printf("[Test 9] WDOG0 ULFRCO restore after clock_manager & SE TRNG primary seed...\n");
+    mock_gsdk_reset_peripherals();
+    mock_gsdk_nvm3_wipe_flash();
+    reset_ffi_counters();
+
+    /* 9a: Simulate sl_clock_manager_init() mutating WDOG0CLKCTRL from ULFRCO
+     *     to LFRCO between constructor(101) and app_init().
+     *     app_init() MUST re-apply ULFRCO, re-enable WDOG0, and feed WDOG0
+     *     WITHOUT double-incrementing crash_count! */
+    mock_gsdk_simulate_mcu_reset();
+    EMU->RSTCAUSE = EMU_RSTCAUSE_POR;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_NONE,
+          "9a: initial boot (strike 1) succeeds");
+    CHECK(CMU->WDOG0CLKCTRL == MOCK_WDOG0_CLKSEL_ULFRCO,
+          "9a: initial boot sets WDOG0 clock to ULFRCO");
+    CHECK((WDOG0->EN & WDOG_EN_EN) != 0u,
+          "9a: initial boot leaves WDOG0 enabled");
+
+    /* Mutate WDOG0CLKCTRL to LFRCO as sl_clock_manager_init() would when
+     * g_early_boot_checked is already true, then re-invoke app_init(). */
+    CMU->WDOG0CLKCTRL = CMU_WDOG0CLKCTRL_CLKSEL_LFRCO;
+    g_mock.wdog_feed_count = 0u;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_NONE,
+          "9a: app_init() after clock_manager mutation succeeds");
+    CHECK(CMU->WDOG0CLKCTRL == MOCK_WDOG0_CLKSEL_ULFRCO,
+          "9a: app_init() re-applies ULFRCO even when g_early_boot_checked is true");
+    CHECK((WDOG0->EN & WDOG_EN_EN) != 0u,
+          "9a: WDOG0 remains enabled after disable/re-clock/enable");
+    CHECK(g_mock.wdog_feed_count >= 2u,
+          "9a: app_init() feeds WDOG0 in wdog0_init_4s() and after NVM3/RAIL init");
+
+    /* Prove crash_count was NOT double-incremented on boot 1:
+     * warm reset #2 must still boot normally (strike 2), and warm reset #3
+     * must be the one that hits strike 3 -> bootloader. */
+    mock_gsdk_simulate_mcu_reset();
+    EMU->RSTCAUSE = EMU_RSTCAUSE_WDOG0;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_NONE,
+          "9a: warm reset #2 boots normally (crash_count was NOT double-incremented)");
+    mock_gsdk_simulate_mcu_reset();
+    EMU->RSTCAUSE = EMU_RSTCAUSE_WDOG0;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_BOOTLOADER,
+          "9a: warm reset #3 hits strike 3 -> bootloader");
+
+    /* 9b-1: SE TRNG succeeds even when RAIL_GetRadioEntropy() returns 0 (radio IDLE) */
+    mock_gsdk_reset_peripherals();
+    mock_gsdk_nvm3_wipe_flash();
+    reset_ffi_counters();
+    memset(g_ffi_last_tclk_seed, 0, sizeof(g_ffi_last_tclk_seed));
+    g_mock.se_force_fail = false;
+    g_mock.rail_entropy_force_zero = true;
+    mock_gsdk_simulate_mcu_reset();
+    EMU->RSTCAUSE = EMU_RSTCAUSE_POR;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_NONE,
+          "9b-1: app_init() succeeds via SE TRNG when RAIL entropy returns 0");
+    CHECK(g_mock.se_random_calls == 1u,
+          "9b-1: sl_se_get_random() called once");
+    CHECK(g_mock.rail_entropy_calls == 0u,
+          "9b-1: RAIL_GetRadioEntropy() skipped when SE TRNG succeeds");
+    CHECK(g_ffi_create_calls == 1u
+          && g_ffi_last_tclk_seed[0] == 0x5Cu
+          && g_ffi_last_tclk_seed[31] == (uint8_t)(0x5Cu ^ (uint8_t)(31u * 29u)),
+          "9b-1: SE TRNG seed passed to zigbee_ncp_create_direct_radio()");
+
+    /* 9b-2: SE TRNG fails -> falls back to RAIL_GetRadioEntropy() */
+    mock_gsdk_reset_peripherals();
+    mock_gsdk_nvm3_wipe_flash();
+    reset_ffi_counters();
+    memset(g_ffi_last_tclk_seed, 0, sizeof(g_ffi_last_tclk_seed));
+    g_mock.se_force_fail = true;
+    g_mock.rail_entropy_force_zero = false;
+    mock_gsdk_simulate_mcu_reset();
+    EMU->RSTCAUSE = EMU_RSTCAUSE_POR;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_NONE,
+          "9b-2: app_init() falls back to RAIL entropy when SE TRNG fails");
+    CHECK(g_mock.se_random_calls == 1u,
+          "9b-2: sl_se_get_random() attempted first");
+    CHECK(g_mock.rail_entropy_calls >= 1u,
+          "9b-2: RAIL_GetRadioEntropy() used as fallback");
+    CHECK(g_ffi_create_calls == 1u
+          && g_ffi_last_tclk_seed[0] == 0xA5u
+          && g_ffi_last_tclk_seed[31] == (uint8_t)(0xA5u ^ (uint8_t)(31u * 17u)),
+          "9b-2: RAIL fallback entropy seed passed to zigbee_ncp_create_direct_radio()");
+
+    /* 9b-3: Both SE TRNG and RAIL entropy fail -> fail-closed panic trap */
+    mock_gsdk_reset_peripherals();
+    mock_gsdk_nvm3_wipe_flash();
+    reset_ffi_counters();
+    g_mock.se_force_fail = true;
+    g_mock.rail_entropy_force_zero = true;
+    mock_gsdk_simulate_mcu_reset();
+    EMU->RSTCAUSE = EMU_RSTCAUSE_POR;
+    CHECK(run_app_init_trapped() == MOCK_TRAP_NVIC_RESET,
+          "9b-3: fail-closed panic trap when both SE TRNG and RAIL entropy fail");
+    CHECK(g_mock.se_random_calls == 1u && g_mock.rail_entropy_calls == 16u,
+          "9b-3: both SE TRNG and 16 RAIL entropy attempts exhausted before panic");
+    CHECK(g_ffi_create_calls == 0u,
+          "9b-3: Rust NCP not created when hardware entropy unavailable");
+}
+
+/* =========================================================================
+ * 17. Main Entry Point
  * ========================================================================= */
 
 int main(void)
@@ -2161,6 +2303,7 @@ int main(void)
     test_6_radioaes_kats();
     test_7_nvm3_384_slot_persistence();
     test_8_rail_driver_features();
+    test_9_wdog0_clock_restore_and_se_trng();
 
     printf("\n=== SUMMARY: %d passed, %d failed ===\n", g_checks_passed, g_checks_failed);
     return (g_checks_failed == 0) ? 0 : 1;

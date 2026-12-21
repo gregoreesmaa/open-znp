@@ -273,8 +273,12 @@ fn ot_stream_raw_tx_metadata_wraps_outbound_stream_raw_frames() {
                 assert_eq!(meta.max_frame_retries, 3);
                 assert_eq!(
                     sp.payload.len(),
-                    3 + psdu.len(),
-                    "MM10-1: ack_req=true carries 1-byte channel trailer [ch]"
+                    18 + psdu.len(),
+                    "OT StreamRaw TX carries full 16-byte metadata trailer"
+                );
+                assert_eq!(
+                    &sp.payload[2 + psdu.len()..],
+                    &[15, 4, 3, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 15]
                 );
                 found_unicast = true;
             }
@@ -318,7 +322,6 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
         props,
         vec![
             Some(SpinelProp::PhyEnabled),
-            Some(SpinelProp::MacRawStreamEnabled),
             Some(SpinelProp::Mac154PanId),
             Some(SpinelProp::Mac154Saddr),
             Some(SpinelProp::Mac154Laddr),
@@ -329,11 +332,13 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
             Some(SpinelProp::PhyChan),
             Some(SpinelProp::PhyTxPower),
             Some(SpinelProp::MacRxOnWhenIdle),
+            Some(SpinelProp::MacRawStreamEnabled),
             Some(SpinelProp::RadioCaps),
         ]
     );
     assert_eq!(decode_spinel_frame(&recovery[0]).unwrap().payload, &[1]);
-    assert_eq!(decode_spinel_frame(&recovery[10]).unwrap().payload, &[8]);
+    assert_eq!(decode_spinel_frame(&recovery[9]).unwrap().payload, &[8]);
+    assert_eq!(decode_spinel_frame(&recovery[10]).unwrap().payload, &[1]);
     assert_eq!(decode_spinel_frame(&recovery[11]).unwrap().payload, &[1]);
 }
 

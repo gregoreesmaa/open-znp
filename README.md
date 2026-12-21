@@ -18,6 +18,37 @@
 - **Bare-metal or Linux/macOS:** Runs on microcontrollers without an OS (`no_std`) or as a Linux/macOS app.
 - **Safe across reboots:** Safely saves paired devices, network keys, and routes across restarts.
 
+## Deployment Modes
+
+`open-znp` supports four deployment modes depending on where you want the Zigbee stack to run and whether you share the radio with Thread:
+
+| Mode | Where `open-znp` Runs | Radio Path | Pros | Cons |
+| :--- | :--- | :--- | :--- | :--- |
+| **Mode 1: On the radio chip** | `EFR32MG24` / `EFR32MG21` (`zbt2_mg24`, `zbt1_mg21`) | Direct-RAIL (single chip) | Lowest on-chip BOM, 100% single-chip reliability, no Spinel serial hop, supports ZBT-1 (512 KB Flash / 64 KB SRAM) and ZBT-2 MG24 | Tight RAM on ZBT-1 (64 KB, 128-device cap), Zigbee-only (no concurrent Thread) |
+| **Mode 2: On the secondary MCU** | `ESP32-S3` on Connect ZBT-2 (Zigbee-only) | Spinel UART to MG24 | 8 MB Flash / 512 KB SRAM (full tables, dual-OTA rollback), zero host daemon | Adds a Spinel UART hop vs Mode 1, Zigbee-only unless paired with Mode 4 |
+| **Mode 3: On the host** | `zigbee-ncp-host` on Linux / Raspberry Pi / macOS | Spinel over USB to stock OpenThread RCP (`SL-OPENTHREAD/2.7.2.0` or any OT RCP stick) | Zero custom radio firmware required (uses stock OT RCP), unlimited host RAM/CPU, fastest warm-mesh latency (21-35 ms in Round 3) and fast startup (0.84 s) | Requires running a host daemon (`zigbee-ncp-host`), Zigbee-only on stock single-IID OT RCP, serialized 1-in-flight Spinel TX |
+| **Mode 4: `open-multipan`** | `ESP32-S3` on Connect ZBT-2 + live Thread/Matter on MG24 | Shared MG24 radio (`if00` Thread + `if02` Zigbee) | One antenna for both Thread/Matter and Zigbee, zero host daemon, dual USB CDC ports, fastest warm startup (0.64 s) | Requires channel alignment (Thread and Zigbee share one 2.4 GHz channel), slight latency overhead from radio time-sharing (~69 ms median unicast/dimmer with 15-16 live Thread neighbors) |
+
+## Real-World Benchmarks
+
+Measured on a **Home Assistant Connect ZBT-2 (`EFR32MG24` + `ESP32-S3`)** attached to a **Raspberry Pi 5**, driving a live **36-device Zigbee home mesh** (Channel 15, PAN `0x6C69`). Each stack ran **3 rounds x 36 operations = 108 operations** across four workloads:
+- **W1:** 1-hop unicast On/Off + `ReadAttributes(OnOff)` to `0x1AFC` (36 ops)
+- **W2:** 1-hop unicast On/Off + `ReadAttributes(OnOff)` to `0x025E` (36 ops)
+- **W3:** 8-step dimmer `MoveToLevel` at 120 ms spacing to `0x1AFC` (24 ops)
+- **W4:** Groupcast On/Off to group `0x0001` (2 members) + `0x1AFC` readback (12 ops)
+
+All numbers below are un-cherry-picked 3-round aggregates:
+
+| Stack / Mode | Startup | Success | W1 Unicast mean (p50) | W2 Unicast mean (p50) | W3 Dimmer mean (p50) | W4 Groupcast mean (p50) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Baseline: Stock Silicon Labs EmberZNet `7.5.1.0` (`bellows`)** | 9,521 ms | 108/108 (100%) | 53.0 ms (51.0) | 52.7 ms (51.4) | 51.2 ms (49.0) | 60.7 ms (57.8) |
+| **Mode 1: `open-znp` on MG24 (Direct-RAIL)** | 4,783 ms | 108/108 (100%) | 110.2 ms (62.3) | 106.7 ms (61.2) | 60.2 ms (56.3) | 64.1 ms (59.9) |
+| **Mode 2: `open-znp` on ESP32-S3 (Zigbee-only)** | 3,254 ms | 107/108 (99.1%) | 160.3 ms (107.5) | 115.8 ms (82.9) | 98.7 ms (89.1) | 108.5 ms (142.3) |
+| **Mode 3: `open-znp` on Host Pi 5 (Stock OT RCP `2.7.2.0`)** | 839 ms | 107/108 (99.1%) | 101.5 ms (92.4) | 75.4 ms (87.5) | 166.2 ms (90.3) | 53.5 ms (38.1) |
+| **Mode 4: `open-multipan` (ESP32-S3 + 15-16 live Thread neighbors)** | 641 ms | 107/108 (99.1%) | 204.1 ms (69.5) | 99.7 ms (89.0) | 81.3 ms (69.1) | 146.5 ms (123.5) |
+
+*Notes:* Stock Silicon Labs EmberZNet remains the lowest-latency single-protocol baseline (~51 ms mean, 100% across all rounds). The single 5 s timeout in Modes 2, 3, and 4 (107/108 = 99.1%) occurred during Round 1 cold route warm-up or post-groupcast broadcast traffic; Rounds 2-3 settled to 100% across every mode, with Mode 1 reaching 60-67 ms mean and Mode 3 reaching 21-35 ms mean in Round 3.
+
 ## How It Compares
 
 | Stack | License | Runs On | ZHA & Z2M | Thread + Zigbee | Maturity | Best For |

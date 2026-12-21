@@ -249,12 +249,16 @@ fn timestamp_boundary_zero_feed_znp_spinel_and_tick() {
         Some(SpinelProp::PhyEnabled)
     );
     assert_eq!(
-        decode_spinel_frame(&spinel[9]).unwrap().prop,
+        decode_spinel_frame(&spinel[8]).unwrap().prop,
         Some(SpinelProp::PhyChan)
     );
     assert_eq!(
-        decode_spinel_frame(&spinel[10]).unwrap().prop,
+        decode_spinel_frame(&spinel[9]).unwrap().prop,
         Some(SpinelProp::MacRxOnWhenIdle)
+    );
+    assert_eq!(
+        decode_spinel_frame(&spinel[10]).unwrap().prop,
+        Some(SpinelProp::MacRawStreamEnabled)
     );
 
     let (pj_znp, pj_sp) = send_permit_join(&mut ncp, 60, 0);

@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -28,8 +28,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ieee802154_core::spinel::{
-    decode_spinel_frame, encode_hdlc, encode_spinel_frame, HdlcDecoder, Iid, SpinelCmd,
-    SpinelError, SpinelFrame, SpinelHeader, SpinelProp,
+    decode_spinel_frame, decode_uint21, encode_hdlc, encode_spinel_frame, HdlcDecoder, Iid,
+    SpinelCmd, SpinelError, SpinelFrame, SpinelHeader, SpinelProp, HDLC_FLAG,
 };
 use zeroize::Zeroize;
 use zigbee_host::HostError;
@@ -57,6 +57,15 @@ const RX_ERR_WINDOW: Duration = Duration::from_secs(60);
 const RX_ERR_BURST_LIMIT: u32 = 5;
 /// OpenThread `SPINEL_RESET_STACK` (`2`) payload for `SPINEL_CMD_RESET`.
 const SPINEL_RESET_STACK: u8 = 2;
+/// OpenThread Spinel `LAST_STATUS` reset range (`RESET_POWER_ON = 112` .. `RESET_WATCHDOG = 120`).
+const SPINEL_STATUS_RESET_MIN: u32 = 112;
+const SPINEL_STATUS_RESET_MAX: u32 = 120;
+/// Bounded outbound queue capacity for stock OT RCP (`wire_iid == 0`) 1-in-flight pacing.
+const OT_RCP_TX_QUEUE_CAP: usize = 128;
+/// Fallback timeout waiting for `LAST_STATUS(RESET_*)` after `SPINEL_CMD_RESET(2)`.
+const OT_RCP_RESET_TIMEOUT: Duration = Duration::from_millis(500);
+/// Safety timeout waiting for `LAST_STATUS` TX-done after `PROP_VALUE_SET(STREAM_RAW)`.
+const OT_RCP_STREAM_RAW_TIMEOUT: Duration = Duration::from_millis(2500);
 
 enum DaemonEvent {
     SpinelFrame(Vec<u8>),
@@ -814,8 +823,13 @@ fn open_spinel_transport(
             let path = Path::new(target);
             // Open the serial fd BEFORE running `stty` so macOS does not reset
             // termios back to defaults when `stty` closes its descriptor.
-            let file = OpenOptions::new().read(true).write(true).open(path)?;
+            let mut file = OpenOptions::new().read(true).write(true).open(path)?;
             configure_serial_port(path, baud, flow_control)?;
+            if wire_iid == 0 {
+                // Flush any partial garbage in the USB-UART/RCP HDLC decoder on serial open.
+                let _ = file.write_all(&[HDLC_FLAG]);
+                let _ = file.flush();
+            }
             let reader_file = file.try_clone()?;
             (Box::new(reader_file), Box::new(file))
         };
@@ -844,6 +858,19 @@ fn open_spinel_transport(
                                         owned[0] = (owned[0] & 0xCF) | ((Iid::Zigbee as u8) << 4);
                                     }
                                     rx_count += 1;
+                                    if sp.cmd == SpinelCmd::PropValueIs
+                                        && sp.prop == Some(SpinelProp::LastStatus)
+                                    {
+                                        if let Ok((status, _)) = decode_uint21(sp.payload) {
+                                            if status != 0 {
+                                                eprintln!(
+                                                    "zigbee-ncp-host: Spinel RX LastStatus wire_iid={raw_iid} tid={} status={status} len={}",
+                                                    sp.header.tid,
+                                                    sp.payload.len()
+                                                );
+                                            }
+                                        }
+                                    }
                                     if rx_count <= 5 {
                                         eprintln!(
                                             "zigbee-ncp-host: Spinel RX #{rx_count} wire_iid={raw_iid} cmd={:?} prop={:?} len={}",
@@ -940,6 +967,246 @@ fn spawn_client_reader(conn_id: u64, mut reader: TcpStream, event_tx: SyncSender
     });
 }
 
+fn encode_hdlc_into(payload: &[u8], hdlc_batch: &mut Vec<u8>) -> Result<(), SpinelError> {
+    let start = hdlc_batch.len();
+    let max_encoded = payload.len() * 2 + 16;
+    hdlc_batch.resize(start + max_encoded, 0);
+    match encode_hdlc(payload, &mut hdlc_batch[start..]) {
+        Ok(written) => {
+            hdlc_batch.truncate(start + written);
+            Ok(())
+        }
+        Err(err) => {
+            hdlc_batch.truncate(start);
+            Err(err)
+        }
+    }
+}
+
+enum OutboundItem {
+    Reset(Vec<u8>),
+    StreamRaw { orig_tid: u8, frame: Vec<u8> },
+    Control(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InFlightStreamRaw {
+    wire_tid: u8,
+    orig_tid: u8,
+    sent_at: Instant,
+}
+
+/// Strict 1-in-flight Spinel wire pacer for Stock OpenThread RCP (`wire_iid == 0`).
+///
+/// Stock Silicon Labs OpenThread RCP (`SL-OPENTHREAD/2.7.2.0`) has a single
+/// `SubMac::mTransmitFrame` buffer and asserts (`OT_ASSERT`) if a second
+/// `PROP_VALUE_SET(STREAM_RAW)` arrives while a first is in flight. It also suppresses
+/// `LAST_STATUS` TX-done notifications when `TID == 0`.
+///
+/// This pacer:
+/// - Serializes all `StreamRaw` frames strictly 1-at-a-time on `wire_iid == 0`.
+/// - Assigns a rotating non-zero `wire_tid` (`1..=15`) to every `StreamRaw` (even when
+///   `ZigbeeNcp` stamped `orig_tid == 0` for fire-and-forget frames) and maps `LastStatus`
+///   replies back to `orig_tid`.
+/// - Gates post-reset outbound frames behind `CMD_RESET(2)` until `LAST_STATUS(RESET_*)`
+///   arrives or `OT_RCP_RESET_TIMEOUT` (500 ms) expires, deduplicating back-to-back resets.
+/// - Releases the TX slot on `LastStatus(wire_tid)`, `LAST_STATUS(RESET_*)`, or
+///   `OT_RCP_STREAM_RAW_TIMEOUT` (2500 ms).
+struct OtRcpWirePacer {
+    queue: VecDeque<OutboundItem>,
+    in_flight_reset: Option<Instant>,
+    in_flight_stream_raw: Option<InFlightStreamRaw>,
+    next_wire_tid: u8,
+}
+
+impl OtRcpWirePacer {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::with_capacity(32),
+            in_flight_reset: None,
+            in_flight_stream_raw: None,
+            next_wire_tid: 1,
+        }
+    }
+
+    fn alloc_wire_tid(&mut self) -> u8 {
+        let tid = self.next_wire_tid;
+        self.next_wire_tid = if self.next_wire_tid >= 15 {
+            1
+        } else {
+            self.next_wire_tid + 1
+        };
+        tid
+    }
+
+    fn enqueue_ncp_frame(&mut self, frame: &[u8]) {
+        if frame.is_empty() {
+            return;
+        }
+        let item = if let Ok(sp) = decode_spinel_frame(frame) {
+            if sp.cmd == SpinelCmd::PropValueSet && sp.prop == Some(SpinelProp::MaxChildren) {
+                return;
+            }
+            if sp.cmd == SpinelCmd::SoftResetIid {
+                let already_resetting = (self.in_flight_reset.is_some() && self.queue.is_empty())
+                    || matches!(self.queue.back(), Some(OutboundItem::Reset(_)));
+                if already_resetting {
+                    return;
+                }
+                let reset_frame = SpinelFrame {
+                    header: SpinelHeader::new(Iid::Thread, sp.header.tid),
+                    cmd: SpinelCmd::Reset,
+                    prop: None,
+                    payload: &[SPINEL_RESET_STACK],
+                };
+                let mut buf = vec![0u8; 8];
+                let Ok(written) = encode_spinel_frame(&reset_frame, &mut buf) else {
+                    return;
+                };
+                buf.truncate(written);
+                OutboundItem::Reset(buf)
+            } else if sp.cmd == SpinelCmd::PropValueSet && sp.prop == Some(SpinelProp::StreamRaw) {
+                let mut buf = frame.to_vec();
+                buf[0] &= 0xCF;
+                OutboundItem::StreamRaw {
+                    orig_tid: sp.header.tid,
+                    frame: buf,
+                }
+            } else {
+                let mut buf = frame.to_vec();
+                buf[0] &= 0xCF;
+                OutboundItem::Control(buf)
+            }
+        } else {
+            let mut buf = frame.to_vec();
+            buf[0] &= 0xCF;
+            OutboundItem::Control(buf)
+        };
+
+        if self.queue.len() >= OT_RCP_TX_QUEUE_CAP {
+            eprintln!(
+                "zigbee-ncp-host: warning: OT RCP TX queue full ({OT_RCP_TX_QUEUE_CAP} frames); dropping oldest frame"
+            );
+            self.queue.pop_front();
+        }
+        self.queue.push_back(item);
+    }
+
+    fn on_rx_frame(&mut self, frame: &mut Vec<u8>) {
+        let Ok(sp) = decode_spinel_frame(frame) else {
+            return;
+        };
+        if sp.cmd != SpinelCmd::PropValueIs || sp.prop != Some(SpinelProp::LastStatus) {
+            return;
+        }
+        let Ok((status, _)) = decode_uint21(sp.payload) else {
+            return;
+        };
+        if (SPINEL_STATUS_RESET_MIN..=SPINEL_STATUS_RESET_MAX).contains(&status) {
+            self.in_flight_reset = None;
+            self.in_flight_stream_raw = None;
+            self.queue
+                .retain(|item| !matches!(item, OutboundItem::StreamRaw { .. }));
+            return;
+        }
+        if let Some(inf) = self.in_flight_stream_raw {
+            if sp.header.tid == inf.wire_tid {
+                self.in_flight_stream_raw = None;
+                let payload_len = sp.payload.len();
+                if !frame.is_empty() {
+                    frame[0] = (frame[0] & 0xF0) | (inf.orig_tid & 0x0F);
+                }
+                // If an OT RCP returns a short 1-byte/2-byte LAST_STATUS(OK) for a tracked
+                // non-ACK StreamRaw TX, pad to 3 bytes so ZigbeeNcp's OT-meta TX-done filter
+                // recognizes it unambiguously without weakening MM1-4 on MultiPAN IID 1.
+                if inf.orig_tid != 0 && status == 0 && payload_len < 3 {
+                    let pad = 3 - payload_len;
+                    frame.extend(std::iter::repeat_n(0u8, pad));
+                }
+            }
+        }
+    }
+
+    fn poll_timeouts(&mut self, now: Instant) {
+        if let Some(sent_at) = self.in_flight_reset {
+            if now.saturating_duration_since(sent_at) >= OT_RCP_RESET_TIMEOUT {
+                eprintln!(
+                    "zigbee-ncp-host: warning: OT RCP reset ACK timed out after {}ms; resuming outbound queue",
+                    OT_RCP_RESET_TIMEOUT.as_millis()
+                );
+                self.in_flight_reset = None;
+            }
+        }
+        if let Some(inf) = self.in_flight_stream_raw {
+            if now.saturating_duration_since(inf.sent_at) >= OT_RCP_STREAM_RAW_TIMEOUT {
+                eprintln!(
+                    "zigbee-ncp-host: warning: OT RCP StreamRaw TX (wire_tid={}, orig_tid={}) timed out after {}ms; releasing TX slot",
+                    inf.wire_tid,
+                    inf.orig_tid,
+                    OT_RCP_STREAM_RAW_TIMEOUT.as_millis()
+                );
+                self.in_flight_stream_raw = None;
+            }
+        }
+    }
+
+    fn drain_ready_hdlc(&mut self, now: Instant, hdlc_batch: &mut Vec<u8>) {
+        self.poll_timeouts(now);
+        while self.in_flight_reset.is_none() && self.in_flight_stream_raw.is_none() {
+            let Some(item) = self.queue.pop_front() else {
+                break;
+            };
+            match item {
+                OutboundItem::Reset(raw) => {
+                    if let Err(err) = encode_hdlc_into(&raw, hdlc_batch) {
+                        eprintln!("zigbee-ncp-host: HDLC encode error: {err}");
+                        continue;
+                    }
+                    self.in_flight_reset = Some(now);
+                    break;
+                }
+                OutboundItem::StreamRaw {
+                    orig_tid,
+                    mut frame,
+                } => {
+                    let wire_tid = self.alloc_wire_tid();
+                    frame[0] = (frame[0] & 0xF0) | (wire_tid & 0x0F);
+                    if let Err(err) = encode_hdlc_into(&frame, hdlc_batch) {
+                        eprintln!("zigbee-ncp-host: HDLC encode error: {err}");
+                        continue;
+                    }
+                    self.in_flight_stream_raw = Some(InFlightStreamRaw {
+                        wire_tid,
+                        orig_tid,
+                        sent_at: now,
+                    });
+                    break;
+                }
+                OutboundItem::Control(raw) => {
+                    if let Err(err) = encode_hdlc_into(&raw, hdlc_batch) {
+                        eprintln!("zigbee-ncp-host: HDLC encode error: {err}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn build_ot_rcp_shutdown_hdlc(hdlc_batch: &mut Vec<u8>) {
+    let mut raw = [0u8; 16];
+    for prop in [SpinelProp::MacRawStreamEnabled, SpinelProp::PhyEnabled] {
+        let frame = SpinelFrame {
+            header: SpinelHeader::new(Iid::Thread, 0),
+            cmd: SpinelCmd::PropValueSet,
+            prop: Some(prop),
+            payload: &[0],
+        };
+        if let Ok(n) = encode_spinel_frame(&frame, &mut raw) {
+            let _ = encode_hdlc_into(&raw[..n], hdlc_batch);
+        }
+    }
+}
+
 fn append_spinel_hdlc(
     frame: &[u8],
     wire_iid: u8,
@@ -992,19 +1259,7 @@ fn append_spinel_hdlc(
         frame
     };
 
-    let start = hdlc_batch.len();
-    let max_encoded = payload.len() * 2 + 16;
-    hdlc_batch.resize(start + max_encoded, 0);
-    match encode_hdlc(payload, &mut hdlc_batch[start..]) {
-        Ok(written) => {
-            hdlc_batch.truncate(start + written);
-            Ok(())
-        }
-        Err(err) => {
-            hdlc_batch.truncate(start);
-            Err(err)
-        }
-    }
+    encode_hdlc_into(payload, hdlc_batch)
 }
 
 fn log_znp_tx_frame(frame: &[u8], verbose: bool) {
@@ -1143,15 +1398,32 @@ fn main() {
     let mut znp_tx_batch: Vec<u8> = Vec::with_capacity(512);
     let mut spinel_remap_buf: Vec<u8> = Vec::with_capacity(256);
     let mut spinel_hdlc_batch: Vec<u8> = Vec::with_capacity(1024);
+    let mut ot_rcp_pacer = (cfg.spinel_wire_iid == 0).then(OtRcpWirePacer::new);
     let mut rx_err_limiter = RxErrorRateLimiter::new(RX_ERR_WINDOW, RX_ERR_BURST_LIMIT);
+
+    let graceful_shutdown = |ncp: &mut ZigbeeNcp<FileNvStore>,
+                             spinel_tx: &SyncSender<Vec<u8>>,
+                             wire_iid: u8,
+                             boot: Instant|
+     -> ! {
+        if wire_iid == 0 {
+            let mut shutdown_hdlc = Vec::with_capacity(64);
+            build_ot_rcp_shutdown_hdlc(&mut shutdown_hdlc);
+            if !shutdown_hdlc.is_empty() {
+                let _ = spinel_tx.try_send(shutdown_hdlc);
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
+        ncp.flush_persistence(now_us);
+        ncp.server_mut().nv_mut().flush_if_dirty();
+        eprintln!("zigbee-ncp-host: received shutdown signal; flushed NV state, exiting");
+        process::exit(0);
+    };
 
     loop {
         if shutdown_requested.load(Ordering::SeqCst) {
-            let now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
-            ncp.flush_persistence(now_us);
-            ncp.server_mut().nv_mut().flush_if_dirty();
-            eprintln!("zigbee-ncp-host: received shutdown signal; flushed NV state, exiting");
-            process::exit(0);
+            graceful_shutdown(&mut ncp, &spinel_tx, cfg.spinel_wire_iid, boot);
         }
 
         let wait = next_tick
@@ -1171,11 +1443,7 @@ fn main() {
         };
 
         if shutdown_requested.load(Ordering::SeqCst) {
-            let now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
-            ncp.flush_persistence(now_us);
-            ncp.server_mut().nv_mut().flush_if_dirty();
-            eprintln!("zigbee-ncp-host: received shutdown signal; flushed NV state, exiting");
-            process::exit(0);
+            graceful_shutdown(&mut ncp, &spinel_tx, cfg.spinel_wire_iid, boot);
         }
 
         let mut handle_event = |event: DaemonEvent| {
@@ -1226,7 +1494,10 @@ fn main() {
                         ncp.on_host_disconnect();
                     }
                 }
-                DaemonEvent::SpinelFrame(frame) => {
+                DaemonEvent::SpinelFrame(mut frame) => {
+                    if let Some(ref mut pacer) = ot_rcp_pacer {
+                        pacer.on_rx_frame(&mut frame);
+                    }
                     if let Err(err) = ncp.feed_spinel_frame(&frame, now_us) {
                         if cfg.verbose {
                             eprintln!("zigbee-ncp-host: Spinel RX error: {err}");
@@ -1320,18 +1591,25 @@ fn main() {
             }
         }
 
-        // Flush outbound Spinel frames to the RCP in a single zero-alloc HDLC batch.
+        // Flush outbound Spinel frames to the RCP.
+        // On `wire_iid == 0` (Stock OT RCP), pace through `OtRcpWirePacer` to enforce
+        // strict 1-in-flight `StreamRaw` serialization, non-zero wire TIDs, and reset gating.
         spinel_hdlc_batch.clear();
-        ncp.drain_spinel_tx_with(|frame| {
-            if let Err(err) = append_spinel_hdlc(
-                frame,
-                cfg.spinel_wire_iid,
-                &mut spinel_remap_buf,
-                &mut spinel_hdlc_batch,
-            ) {
-                eprintln!("zigbee-ncp-host: HDLC encode error: {err}");
-            }
-        });
+        if let Some(ref mut pacer) = ot_rcp_pacer {
+            ncp.drain_spinel_tx_with(|frame| pacer.enqueue_ncp_frame(frame));
+            pacer.drain_ready_hdlc(Instant::now(), &mut spinel_hdlc_batch);
+        } else {
+            ncp.drain_spinel_tx_with(|frame| {
+                if let Err(err) = append_spinel_hdlc(
+                    frame,
+                    cfg.spinel_wire_iid,
+                    &mut spinel_remap_buf,
+                    &mut spinel_hdlc_batch,
+                ) {
+                    eprintln!("zigbee-ncp-host: HDLC encode error: {err}");
+                }
+            });
+        }
         if !spinel_hdlc_batch.is_empty() {
             let batch = std::mem::replace(&mut spinel_hdlc_batch, Vec::with_capacity(1024));
             match spinel_tx.try_send(batch) {
@@ -1782,6 +2060,515 @@ mod tests {
         assert!(parse_args_from(["--spinel", "/dev/ttyUSB0", "--preset", "unknown"]).is_err());
         assert!(
             parse_args_from(["--spinel", "/dev/ttyUSB0", "--flow-control", "xonxoff"]).is_err()
+        );
+    }
+
+    /// Strict simulator of Stock Silicon Labs OpenThread RCP (`SL-OPENTHREAD/2.7.2.0`)
+    /// `SubMac` + `NcpBase` invariants on `wire_iid == 0`.
+    struct StrictStockOtRcpSim {
+        decoder: HdlcDecoder<1024>,
+        resetting: bool,
+        in_flight_tx: Option<u8>,
+        tx_count: usize,
+        reset_count: usize,
+        control_props: Vec<SpinelProp>,
+    }
+
+    impl StrictStockOtRcpSim {
+        fn new() -> Self {
+            Self {
+                decoder: HdlcDecoder::new(),
+                resetting: false,
+                in_flight_tx: None,
+                tx_count: 0,
+                reset_count: 0,
+                control_props: Vec::new(),
+            }
+        }
+
+        fn feed_wire_hdlc(&mut self, bytes: &[u8]) {
+            for &b in bytes {
+                if let Some(res) = self.decoder.push_byte(b) {
+                    let raw = res.expect("valid HDLC frame on wire");
+                    let sp = decode_spinel_frame(raw).expect("valid Spinel frame on wire");
+                    assert_eq!(
+                        sp.header.iid,
+                        Iid::Thread,
+                        "wire_iid == 0 must emit IID 0 (Thread)"
+                    );
+                    assert_ne!(
+                        sp.cmd,
+                        SpinelCmd::SoftResetIid,
+                        "SoftResetIid must be translated to CMD_RESET(2)"
+                    );
+                    assert_ne!(
+                        sp.prop,
+                        Some(SpinelProp::MaxChildren),
+                        "MaxChildren must be suppressed on Stock OT RCP"
+                    );
+                    assert!(
+                        !self.resetting,
+                        "frame {:?}/{:?} arrived while RCP reset was still in flight",
+                        sp.cmd, sp.prop
+                    );
+
+                    if sp.cmd == SpinelCmd::Reset {
+                        assert_eq!(sp.payload, &[SPINEL_RESET_STACK]);
+                        self.resetting = true;
+                        self.in_flight_tx = None;
+                        self.reset_count += 1;
+                    } else if sp.cmd == SpinelCmd::PropValueSet
+                        && sp.prop == Some(SpinelProp::StreamRaw)
+                    {
+                        assert!(
+                            self.in_flight_tx.is_none(),
+                            "OT_ASSERT: 2nd StreamRaw arrived while wire_tid {:?} was still in flight!",
+                            self.in_flight_tx
+                        );
+                        assert_ne!(
+                            sp.header.tid, 0,
+                            "Stock OT RCP suppresses LinkRawTransmitDone when TID == 0"
+                        );
+                        assert!(sp.payload.len() >= 2, "StreamRaw missing PSDU length");
+                        let psdu_len = u16::from_le_bytes([sp.payload[0], sp.payload[1]]) as usize;
+                        assert_eq!(
+                            sp.payload.len(),
+                            2 + psdu_len + 16,
+                            "StreamRaw TX must carry full 16-byte OpenThread metadata"
+                        );
+                        let psdu = &sp.payload[2..2 + psdu_len];
+                        let meta = &sp.payload[2 + psdu_len..];
+                        let ch = meta[0];
+                        let ack_req = psdu.first().is_some_and(|b| (b & (1 << 5)) != 0);
+                        assert!((11..=26).contains(&ch), "invalid channel {ch}");
+                        assert_eq!(meta[1], 4, "max_csma_backoffs must be 4");
+                        assert_eq!(
+                            meta[2],
+                            if ack_req { 3 } else { 0 },
+                            "max_frame_retries must be 3 (unicast) or 0 (broadcast)"
+                        );
+                        assert_eq!(meta[3], 1, "csma_ca_enabled must be 1");
+                        assert_eq!(meta[4], 1, "is_header_updated must be 1");
+                        assert_eq!(meta[5], 0, "is_a_retransmit must be 0");
+                        assert_eq!(meta[6], 1, "is_security_processed must be 1");
+                        assert_eq!(&meta[7..11], &[0, 0, 0, 0], "tx_delay must be 0");
+                        assert_eq!(&meta[11..15], &[0, 0, 0, 0], "tx_delay_base_time must be 0");
+                        assert_eq!(meta[15], ch, "rx_channel_after_tx_done must equal ch");
+
+                        self.in_flight_tx = Some(sp.header.tid);
+                        self.tx_count += 1;
+                    } else if let Some(prop) = sp.prop {
+                        self.control_props.push(prop);
+                    }
+                }
+            }
+        }
+
+        fn complete_reset(&mut self) -> Vec<u8> {
+            assert!(self.resetting, "no reset in flight");
+            self.resetting = false;
+            Self::build_rx_last_status(0, &[114])
+        }
+
+        fn complete_tx(&mut self, payload: &[u8]) -> Vec<u8> {
+            let tid = self
+                .in_flight_tx
+                .take()
+                .expect("no StreamRaw TX in flight");
+            Self::build_rx_last_status(tid, payload)
+        }
+
+        /// Builds an RX `PropValueIs(LastStatus)` already normalized to `Iid::Zigbee`
+        /// (matching the reader thread's wire IID normalization).
+        fn build_rx_last_status(tid: u8, payload: &[u8]) -> Vec<u8> {
+            let mut out = vec![0u8; 16];
+            let frame = SpinelFrame {
+                header: SpinelHeader::new(Iid::Zigbee, tid),
+                cmd: SpinelCmd::PropValueIs,
+                prop: Some(SpinelProp::LastStatus),
+                payload,
+            };
+            let n = encode_spinel_frame(&frame, &mut out).unwrap();
+            out.truncate(n);
+            out
+        }
+    }
+
+    fn make_ncp_stream_raw_frame(orig_tid: u8, ch: u8, ack_req: bool, seq: u8) -> Vec<u8> {
+        let fcf0 = if ack_req { 0x61u8 } else { 0x41u8 };
+        let psdu = [fcf0, 0x88, seq, 0x34, 0x12, 0x56, 0x78, 0x00, 0x00];
+        let psdu_len_le = (psdu.len() as u16).to_le_bytes();
+        let retries = if ack_req { 3u8 } else { 0u8 };
+        let mut frame = Vec::with_capacity(5 + psdu.len() + 16);
+        frame.extend_from_slice(&[
+            SpinelHeader::new(Iid::Zigbee, orig_tid).to_byte(),
+            SpinelCmd::PropValueSet as u8,
+            SpinelProp::StreamRaw.to_u32() as u8,
+            psdu_len_le[0],
+            psdu_len_le[1],
+        ]);
+        frame.extend_from_slice(&psdu);
+        frame.extend_from_slice(&[
+            ch, 4, retries, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ch,
+        ]);
+        frame
+    }
+
+    fn make_ncp_control_frame(cmd: SpinelCmd, prop: Option<SpinelProp>, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; 32];
+        let n = encode_spinel_frame(
+            &SpinelFrame {
+                header: SpinelHeader::new(Iid::Zigbee, 0),
+                cmd,
+                prop,
+                payload,
+            },
+            &mut out,
+        )
+        .unwrap();
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn stock_ot_rcp_sim_serializes_mixed_stream_raw_burst_and_reset_init() {
+        let mut pacer = OtRcpWirePacer::new();
+        let mut sim = StrictStockOtRcpSim::new();
+        let mut wire = Vec::new();
+        let t0 = Instant::now();
+
+        // 1. Enqueue two back-to-back SoftResetIid (deduplicated) + init sequence.
+        let sr = make_ncp_control_frame(SpinelCmd::SoftResetIid, None, &[]);
+        pacer.enqueue_ncp_frame(&sr);
+        pacer.enqueue_ncp_frame(&sr);
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::PhyEnabled),
+            &[1],
+        ));
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::MaxChildren),
+            &[16],
+        ));
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::PhyChan),
+            &[15],
+        ));
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::MacRxOnWhenIdle),
+            &[1],
+        ));
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::MacRawStreamEnabled),
+            &[1],
+        ));
+
+        // Only CMD_RESET(2) may be emitted while reset is in flight.
+        pacer.drain_ready_hdlc(t0, &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(sim.reset_count, 1);
+        assert!(sim.control_props.is_empty());
+
+        // Complete reset -> init frames drain in order (MaxChildren suppressed).
+        let mut reset_ind = sim.complete_reset();
+        pacer.on_rx_frame(&mut reset_ind);
+        wire.clear();
+        pacer.drain_ready_hdlc(t0 + Duration::from_millis(5), &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(
+            sim.control_props,
+            vec![
+                SpinelProp::PhyEnabled,
+                SpinelProp::PhyChan,
+                SpinelProp::MacRxOnWhenIdle,
+                SpinelProp::MacRawStreamEnabled,
+            ]
+        );
+
+        // 2. Enqueue a burst of 8 mixed tracked (TID != 0, including TID=15) + untracked (TID=0)
+        // StreamRaw frames (unicast + broadcast).
+        let burst: &[(u8, bool, &[u8])] = &[
+            (1, true, &[0, 0, 0]),    // tracked unicast -> 3-byte OK
+            (0, true, &[0, 0, 0]),    // untracked APS ACK -> TID=0 restored
+            (0, false, &[0]),         // untracked MTORR broadcast -> 1-byte OK, TID=0 restored
+            (15, true, &[17]),        // tracked TID=15 -> NO_ACK (17)
+            (4, false, &[0]),         // tracked broadcast -> 1-byte OK padded to 3 bytes
+            (2, true, &[18]),         // tracked unicast -> CCA_FAILURE (18)
+            (0, false, &[0, 0, 0]),   // untracked broadcast
+            (7, true, &[0, 0, 0]),    // tracked unicast
+        ];
+        for (idx, &(orig_tid, ack_req, _)) in burst.iter().enumerate() {
+            let f = make_ncp_stream_raw_frame(orig_tid, 15, ack_req, idx as u8);
+            pacer.enqueue_ncp_frame(&f);
+        }
+
+        // Pump strictly 1-at-a-time and verify orig_tid restoration + padding.
+        for (idx, &(expected_orig_tid, _, status_payload)) in burst.iter().enumerate() {
+            wire.clear();
+            pacer.drain_ready_hdlc(t0 + Duration::from_millis(10 + idx as u64), &mut wire);
+            sim.feed_wire_hdlc(&wire);
+            assert_eq!(sim.tx_count, idx + 1);
+            assert!(sim.in_flight_tx.is_some());
+
+            // Calling drain again while TX is in flight MUST emit 0 bytes.
+            wire.clear();
+            pacer.drain_ready_hdlc(t0 + Duration::from_millis(10 + idx as u64), &mut wire);
+            assert!(wire.is_empty(), "must not pipeline 2nd StreamRaw while 1st is in flight");
+
+            let mut rx_status = sim.complete_tx(status_payload);
+            pacer.on_rx_frame(&mut rx_status);
+            let sp = decode_spinel_frame(&rx_status).unwrap();
+            assert_eq!(
+                sp.header.tid, expected_orig_tid,
+                "orig_tid mismatch at burst index {idx}"
+            );
+            if expected_orig_tid != 0 && status_payload == [0] {
+                assert_eq!(
+                    sp.payload.len(),
+                    3,
+                    "1-byte LAST_STATUS(OK) for tracked StreamRaw must be padded to 3 bytes"
+                );
+            }
+        }
+
+        // Queue is completely drained and quiescent.
+        wire.clear();
+        pacer.drain_ready_hdlc(t0 + Duration::from_millis(50), &mut wire);
+        assert!(wire.is_empty());
+        assert_eq!(sim.tx_count, burst.len());
+    }
+
+    #[test]
+    fn stock_ot_rcp_sim_safety_timeouts_unsolicited_reset_and_shutdown() {
+        let mut pacer = OtRcpWirePacer::new();
+        let mut sim = StrictStockOtRcpSim::new();
+        let mut wire = Vec::new();
+        let t0 = Instant::now();
+
+        // 1. Reset timeout (500 ms) releases reset gate when RCP never sends LAST_STATUS(RESET).
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(SpinelCmd::SoftResetIid, None, &[]));
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::PhyEnabled),
+            &[1],
+        ));
+        pacer.drain_ready_hdlc(t0, &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(sim.reset_count, 1);
+
+        wire.clear();
+        pacer.drain_ready_hdlc(t0 + Duration::from_millis(499), &mut wire);
+        assert!(wire.is_empty(), "reset gate must still hold before 500 ms");
+
+        // Simulate RCP recovered silently; after 500 ms pacer resumes.
+        sim.resetting = false;
+        wire.clear();
+        pacer.drain_ready_hdlc(t0 + OT_RCP_RESET_TIMEOUT, &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(sim.control_props, vec![SpinelProp::PhyEnabled]);
+
+        // 2. StreamRaw safety timeout (2500 ms) releases slot; late stale LastStatus with old
+        // wire_tid must NOT clear the newly sent 2nd StreamRaw!
+        pacer.enqueue_ncp_frame(&make_ncp_stream_raw_frame(3, 15, true, 1));
+        pacer.enqueue_ncp_frame(&make_ncp_stream_raw_frame(4, 15, true, 2));
+        pacer.enqueue_ncp_frame(&make_ncp_stream_raw_frame(5, 15, true, 3));
+
+        wire.clear();
+        let t1 = t0 + Duration::from_secs(1);
+        pacer.drain_ready_hdlc(t1, &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        let stale_wire_tid = sim.in_flight_tx.take().unwrap();
+        assert_eq!(sim.tx_count, 1);
+
+        // At 2499 ms still held; at 2500 ms releases and sends 2nd StreamRaw with a new wire_tid.
+        wire.clear();
+        pacer.drain_ready_hdlc(t1 + Duration::from_millis(2499), &mut wire);
+        assert!(wire.is_empty());
+
+        wire.clear();
+        let t2 = t1 + OT_RCP_STREAM_RAW_TIMEOUT;
+        pacer.drain_ready_hdlc(t2, &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(sim.tx_count, 2);
+        let second_wire_tid = sim.in_flight_tx.unwrap();
+        assert_ne!(second_wire_tid, stale_wire_tid);
+
+        // Late stale LastStatus for frame #1 must NOT release frame #2.
+        let mut stale_status = StrictStockOtRcpSim::build_rx_last_status(stale_wire_tid, &[0, 0, 0]);
+        pacer.on_rx_frame(&mut stale_status);
+        wire.clear();
+        pacer.drain_ready_hdlc(t2 + Duration::from_millis(10), &mut wire);
+        assert!(wire.is_empty(), "stale wire_tid must not clear active StreamRaw");
+
+        // 3. Unsolicited LAST_STATUS(RESET_WATCHDOG = 120) clears in-flight TX and drops stale
+        // queued StreamRaw (#3), allowing fresh recovery control frames through.
+        let mut watchdog = StrictStockOtRcpSim::build_rx_last_status(0, &[120]);
+        pacer.on_rx_frame(&mut watchdog);
+        sim.in_flight_tx = None;
+        pacer.enqueue_ncp_frame(&make_ncp_control_frame(
+            SpinelCmd::PropValueSet,
+            Some(SpinelProp::PhyChan),
+            &[15],
+        ));
+        wire.clear();
+        pacer.drain_ready_hdlc(t2 + Duration::from_millis(20), &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(sim.tx_count, 2, "stale queued StreamRaw #3 must be dropped on RCP reset");
+        assert_eq!(sim.control_props.last(), Some(&SpinelProp::PhyChan));
+
+        // 4. Graceful shutdown emits MacRawStreamEnabled(0) then PhyEnabled(0) on IID 0, TID 0.
+        let mut shutdown_wire = Vec::new();
+        build_ot_rcp_shutdown_hdlc(&mut shutdown_wire);
+        let mut dec: HdlcDecoder<256> = HdlcDecoder::new();
+        let mut shutdown_frames = Vec::new();
+        for &b in &shutdown_wire {
+            if let Some(Ok(raw)) = dec.push_byte(b) {
+                let sp = decode_spinel_frame(raw).unwrap();
+                assert_eq!(sp.header.iid, Iid::Thread);
+                assert_eq!(sp.header.tid, 0);
+                assert_eq!(sp.cmd, SpinelCmd::PropValueSet);
+                assert_eq!(sp.payload, &[0]);
+                shutdown_frames.push(sp.prop.unwrap());
+            }
+        }
+        assert_eq!(
+            shutdown_frames,
+            vec![SpinelProp::MacRawStreamEnabled, SpinelProp::PhyEnabled]
+        );
+    }
+
+    #[test]
+    fn stock_ot_rcp_sim_end_to_end_with_real_zigbee_ncp() {
+        use zigbee_znp::{
+            commands::{af_cmd, app_cnf_cmd, sys_cmd, zdo_cmd, AfDataRequestExt},
+            InMemoryNvStore, MtCmdType, MtFrame, MtSubsys,
+        };
+
+        let mut ncp = ZigbeeNcp::new(
+            InMemoryNvStore::new(),
+            DEFAULT_COORDINATOR_IEEE,
+            Some([0x5Au8; 32]),
+        );
+        ncp.set_ot_stream_raw_meta(true);
+
+        let mut pacer = OtRcpWirePacer::new();
+        let mut sim = StrictStockOtRcpSim::new();
+        let mut wire = Vec::new();
+        let t0 = Instant::now();
+
+        // Boot + form network via ZNP (SYS_RESET_REQ -> BDB_SET_CHANNEL -> BDB_START_COMMISSIONING).
+        let reset_req = MtFrame::new(MtCmdType::Areq, MtSubsys::Sys, sys_cmd::RESET_REQ, vec![1]);
+        ncp.feed_znp_bytes(&reset_req.encode(), 1_000);
+        ncp.drain_spinel_tx_with(|f| pacer.enqueue_ncp_frame(f));
+        pacer.drain_ready_hdlc(t0, &mut wire);
+        sim.feed_wire_hdlc(&wire);
+        assert_eq!(sim.reset_count, 1);
+        let mut reset_ind = sim.complete_reset();
+        pacer.on_rx_frame(&mut reset_ind);
+        ncp.feed_spinel_frame(&reset_ind, 2_000).unwrap();
+
+        let ch_mask = (1u32 << 15).to_le_bytes();
+        let set_ch = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::AppCnf,
+            app_cnf_cmd::BDB_SET_CHANNEL,
+            vec![1, ch_mask[0], ch_mask[1], ch_mask[2], ch_mask[3]],
+        );
+        ncp.feed_znp_bytes(&set_ch.encode(), 3_000);
+        let form = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::AppCnf,
+            app_cnf_cmd::BDB_START_COMMISSIONING,
+            vec![0x04],
+        );
+        ncp.feed_znp_bytes(&form.encode(), 4_000);
+        let _ = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::Zdo,
+            zdo_cmd::STARTUP_FROM_APP,
+            vec![0, 0],
+        );
+
+        wire.clear();
+        ncp.drain_spinel_tx_with(|f| pacer.enqueue_ncp_frame(f));
+        pacer.drain_ready_hdlc(t0 + Duration::from_millis(5), &mut wire);
+        sim.feed_wire_hdlc(&wire);
+
+        // Verify MacRawStreamEnabled comes AFTER MacRxOnWhenIdle in real ZigbeeNcp init.
+        let rx_on_pos = sim
+            .control_props
+            .iter()
+            .position(|&p| p == SpinelProp::MacRxOnWhenIdle)
+            .expect("MacRxOnWhenIdle in init");
+        let raw_en_pos = sim
+            .control_props
+            .iter()
+            .position(|&p| p == SpinelProp::MacRawStreamEnabled)
+            .expect("MacRawStreamEnabled in init");
+        assert!(
+            raw_en_pos > rx_on_pos,
+            "MacRawStreamEnabled must follow MacRxOnWhenIdle: {:?}",
+            sim.control_props
+        );
+
+        // Register endpoint 1 so AF_DATA_REQUEST_EXT is accepted.
+        let af_reg = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::Af,
+            af_cmd::REGISTER,
+            vec![1, 0x04, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+        );
+        ncp.feed_znp_bytes(&af_reg.encode(), 5_000);
+        let _ = ncp.drain_znp_tx();
+
+        // Burst 3 AF requests (2 unicasts + 1 broadcast) in a single turn.
+        for i in 0..3u8 {
+            let mut dst = [0u8; 8];
+            let addr: u16 = if i == 2 { 0xFFFD } else { 0x1234 + u16::from(i) };
+            dst[0..2].copy_from_slice(&addr.to_le_bytes());
+            let req = AfDataRequestExt {
+                dst_addr_mode: if i == 2 { 0x0F } else { 0x02 },
+                dst_addr: dst,
+                dst_endpoint: if i == 2 { 0xFF } else { 1 },
+                dst_pan_id: 0,
+                src_endpoint: 1,
+                cluster_id: 0x0006,
+                trans_id: 10 + i,
+                options: 0x00,
+                radius: 30,
+                data: vec![0x01, i, 0x01],
+            };
+            ncp.feed_znp_bytes(&req.to_frame().encode(), 50_000 + u64::from(i) * 100);
+        }
+
+        // Pump pacer <-> simulator until all burst frames finish.
+        ncp.drain_spinel_tx_with(|f| pacer.enqueue_ncp_frame(f));
+        let mut step = 0usize;
+        loop {
+            wire.clear();
+            pacer.drain_ready_hdlc(t0 + Duration::from_millis(20 + step as u64), &mut wire);
+            if wire.is_empty() && sim.in_flight_tx.is_none() {
+                break;
+            }
+            sim.feed_wire_hdlc(&wire);
+            if sim.in_flight_tx.is_some() {
+                let mut rx_status = sim.complete_tx(&[0, 0, 0]);
+                pacer.on_rx_frame(&mut rx_status);
+                ncp.feed_spinel_frame(&rx_status, 60_000 + (step as u64) * 1_000)
+                    .unwrap();
+                ncp.drain_spinel_tx_with(|f| pacer.enqueue_ncp_frame(f));
+            }
+            step += 1;
+            assert!(step < 64, "pacer loop did not converge");
+        }
+        assert!(
+            sim.tx_count >= 3,
+            "expected at least 3 serialized StreamRaw frames, got {}",
+            sim.tx_count
         );
     }
 }

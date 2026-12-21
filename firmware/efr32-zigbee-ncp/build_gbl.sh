@@ -154,6 +154,11 @@ if [[ -d "${CONFIG_OVERRIDE_DIR}" ]]; then
     cp -f "${CONFIG_OVERRIDE_DIR}"/*.h "${BUILD_DIR}/config/"
 fi
 
+if ! grep -qE '^[[:space:]]*#define[[:space:]]+SL_CLOCK_MANAGER_WDOG0CLK_SOURCE[[:space:]]+CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO([[:space:]]|$)' "${BUILD_DIR}/config/sl_clock_manager_tree_config.h"; then
+    echo "ERROR: ${BUILD_DIR}/config/sl_clock_manager_tree_config.h must set SL_CLOCK_MANAGER_WDOG0CLK_SOURCE to CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO" >&2
+    exit 1
+fi
+
 APP_SRC_DIR="${BUILD_DIR}/app_src"
 mkdir -p "${APP_SRC_DIR}"
 cp -f "${FFI_HEADER}" "${APP_SRC_DIR}/zigbee_ncp_ffi.h"

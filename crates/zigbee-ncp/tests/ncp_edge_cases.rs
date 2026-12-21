@@ -466,14 +466,18 @@ fn sys_reset_req_emits_soft_reset_iid_and_reset_ind_and_allows_clean_reformation
     assert_eq!(phy_en_sp.header.iid, Iid::Zigbee);
     assert_eq!(phy_en_sp.prop, Some(SpinelProp::PhyEnabled));
     assert_eq!(phy_en_sp.payload, &[1]);
-    let ch_sp = decode_spinel_frame(&reform_spinel[9]).unwrap();
+    let ch_sp = decode_spinel_frame(&reform_spinel[8]).unwrap();
     assert_eq!(ch_sp.header.iid, Iid::Zigbee);
     assert_eq!(ch_sp.prop, Some(SpinelProp::PhyChan));
     assert_eq!(ch_sp.payload, &[20]);
-    let rx_idle_sp = decode_spinel_frame(&reform_spinel[10]).unwrap();
+    let rx_idle_sp = decode_spinel_frame(&reform_spinel[9]).unwrap();
     assert_eq!(rx_idle_sp.header.iid, Iid::Zigbee);
     assert_eq!(rx_idle_sp.prop, Some(SpinelProp::MacRxOnWhenIdle));
     assert_eq!(rx_idle_sp.payload, &[1]);
+    let raw_en_sp = decode_spinel_frame(&reform_spinel[10]).unwrap();
+    assert_eq!(raw_en_sp.header.iid, Iid::Zigbee);
+    assert_eq!(raw_en_sp.prop, Some(SpinelProp::MacRawStreamEnabled));
+    assert_eq!(raw_en_sp.payload, &[1]);
 
     // UTIL_GET_DEVICE_INFO reports DEV_ZB_COORD on the re-formed network.
     ncp.feed_znp_bytes(

@@ -561,10 +561,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     /// Emit Spinel RCP radio initialization frames in the exact order compatible with
-    /// both stock OpenThread RCP (`IID 0`, where `PhyEnabled(1)` must precede `PhyChan`
-    /// and `MacRxOnWhenIdle(1)` keeps RX active after TX) and `open-multipan` (`IID 1`):
-    /// `PhyEnabled(1)` -> `MacRawStreamEnabled(1)` -> `PanId` / `Saddr` / `Laddr` /
-    /// `MaxChildren` / `SrcMatch*` -> `PhyChan` -> `PhyTxPower` -> `MacRxOnWhenIdle(1)` ->
+    /// both stock OpenThread RCP (`IID 0`, where `PhyEnabled(1)` must precede `PhyChan`,
+    /// `MacRxOnWhenIdle(1)` keeps RX active after TX, and `MacRawStreamEnabled(1)` is
+    /// enabled last so raw RX frames do not interleave during radio config) and
+    /// `open-multipan` (`IID 1`):
+    /// `PhyEnabled(1)` -> `PanId` / `Saddr` / `Laddr` / `MaxChildren` / `SrcMatch*` ->
+    /// `PhyChan` -> `PhyTxPower` -> `MacRxOnWhenIdle(1)` -> `MacRawStreamEnabled(1)` ->
     /// `RadioCaps` get.
     #[cfg(feature = "spinel-rcp")]
     #[cold]
@@ -575,7 +577,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
         src_match_frames: Vec<Vec<u8>>,
     ) {
         self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
-        self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
         let mut phy_chan_frames: Vec<Vec<u8>> = Vec::new();
         for f in init_frames {
             if decode_spinel_frame(&f)
@@ -598,6 +599,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
         }
         self.push_spinel_set(SpinelProp::MacRxOnWhenIdle, &[1]);
+        self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
         self.push_spinel_get(SpinelProp::RadioCaps);
     }
 
@@ -1037,10 +1039,9 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                     alloc_free_tid(hdr_tid, occupied_tids)
                 };
                 let ack_req = psdu.first().is_some_and(|b| (b & (1 << 5)) != 0);
-                // MM10-1: Always emit a valid `C` channel byte (11..=26) in OpenThread
-                // StreamRaw TX metadata:
-                // - ack_req == true:  [hdr, cmd, prop, psdu_len_le(2), psdu, ch]
-                // - ack_req == false: [hdr, cmd, prop, psdu_len_le(2), psdu, ch, 4, 0]
+                // Emit full 16-byte OpenThread StreamRaw TX metadata with a valid channel
+                // (11..=26) and explicit Zigbee retry count (3 for unicast, 0 for broadcast)
+                // so Stock OT RCP 2.7.2.0 never defaults to Thread 1.2's 15 MAC retries.
                 let ch = if (11..=26).contains(&channel) {
                     channel
                 } else {
@@ -1573,7 +1574,6 @@ mod ed_scan_tests {
             let props: Vec<SpinelProp> = decoded.iter().filter_map(|f| f.prop).collect();
             let expected = vec![
                 SpinelProp::PhyEnabled,
-                SpinelProp::MacRawStreamEnabled,
                 SpinelProp::Mac154PanId,
                 SpinelProp::Mac154Saddr,
                 SpinelProp::Mac154Laddr,
@@ -1584,29 +1584,30 @@ mod ed_scan_tests {
                 SpinelProp::PhyChan,
                 SpinelProp::PhyTxPower,
                 SpinelProp::MacRxOnWhenIdle,
+                SpinelProp::MacRawStreamEnabled,
                 SpinelProp::RadioCaps,
             ];
             assert_eq!(props, expected, "{label}: unexpected Spinel init order");
 
             assert_eq!(decoded[0].cmd, SpinelCmd::PropValueSet);
             assert_eq!(decoded[0].payload, &[1], "{label}: PhyEnabled must be [1]");
-            assert_eq!(decoded[1].cmd, SpinelCmd::PropValueSet);
+            assert_eq!(decoded[9].payload, &[8], "{label}: PhyTxPower must be [8]");
+            assert_eq!(decoded[10].cmd, SpinelCmd::PropValueSet);
             assert_eq!(
-                decoded[1].payload,
-                &[1],
-                "{label}: MacRawStreamEnabled must be [1]"
-            );
-            assert_eq!(decoded[10].payload, &[8], "{label}: PhyTxPower must be [8]");
-            assert_eq!(decoded[11].cmd, SpinelCmd::PropValueSet);
-            assert_eq!(
-                decoded[11].prop.map(SpinelProp::to_u32),
+                decoded[10].prop.map(SpinelProp::to_u32),
                 Some(59),
                 "{label}: MacRxOnWhenIdle must be Spinel prop 59"
             );
             assert_eq!(
-                decoded[11].payload,
+                decoded[10].payload,
                 &[1],
                 "{label}: MacRxOnWhenIdle must be [1]"
+            );
+            assert_eq!(decoded[11].cmd, SpinelCmd::PropValueSet);
+            assert_eq!(
+                decoded[11].payload,
+                &[1],
+                "{label}: MacRawStreamEnabled must be [1]"
             );
             assert_eq!(decoded[12].cmd, SpinelCmd::PropValueGet);
         };

@@ -353,7 +353,6 @@ fn z2m_zstack_boot_and_commissioning_flow() {
         props,
         vec![
             Some(SpinelProp::PhyEnabled),
-            Some(SpinelProp::MacRawStreamEnabled),
             Some(SpinelProp::Mac154PanId),
             Some(SpinelProp::Mac154Saddr),
             Some(SpinelProp::Mac154Laddr),
@@ -363,6 +362,7 @@ fn z2m_zstack_boot_and_commissioning_flow() {
             Some(SpinelProp::MacSrcMatchEnabled),
             Some(SpinelProp::PhyChan),
             Some(SpinelProp::MacRxOnWhenIdle),
+            Some(SpinelProp::MacRawStreamEnabled),
             Some(SpinelProp::RadioCaps),
         ]
     );
@@ -371,12 +371,16 @@ fn z2m_zstack_boot_and_commissioning_flow() {
         &[1]
     );
     assert_eq!(
-        decode_spinel_frame(&spinel_frames[8]).unwrap().payload,
+        decode_spinel_frame(&spinel_frames[7]).unwrap().payload,
         &[1]
     );
     assert_eq!(
-        decode_spinel_frame(&spinel_frames[9]).unwrap().payload,
+        decode_spinel_frame(&spinel_frames[8]).unwrap().payload,
         &[15]
+    );
+    assert_eq!(
+        decode_spinel_frame(&spinel_frames[9]).unwrap().payload,
+        &[1]
     );
     assert_eq!(
         decode_spinel_frame(&spinel_frames[10]).unwrap().payload,

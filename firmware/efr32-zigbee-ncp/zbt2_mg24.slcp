@@ -71,8 +71,10 @@ configuration:
     value: "1919"
   - name: SL_CLOCK_MANAGER_SYSCLK_SOURCE
     value: CMU_SYSCLKCTRL_CLKSEL_HFRCODPLL
+  - name: SL_CLOCK_MANAGER_WDOG0CLK_SOURCE
+    value: CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO
   - name: SL_STACK_SIZE
-    value: "6144"
+    value: "8192"
   - name: SL_HEAP_SIZE
     value: "0"
   - name: NVM3_DEFAULT_NVM_SIZE

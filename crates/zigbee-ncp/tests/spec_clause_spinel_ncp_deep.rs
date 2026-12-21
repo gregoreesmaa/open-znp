@@ -1301,7 +1301,7 @@ fn ncp_stream_raw_tx_channel_11_to_26_and_ack_req_vs_no_ack_req() {
         let mut ncp = build_ready_ncp(true, ch);
         add_router_device(&mut ncp, 0x1234, DEV1_IEEE, 2_000);
 
-        // Unicast (MAC ack_req=1) -> tail is 1-byte [ch].
+        // Unicast (MAC ack_req=1) -> full 16-byte OT metadata with retries=3.
         let (_, sp_uni) = send_unicast_af(&mut ncp, 0x1234, 1, 0x00, 5_000);
         let raw_uni = sp_uni
             .iter()
@@ -1309,9 +1309,13 @@ fn ncp_stream_raw_tx_channel_11_to_26_and_ack_req_vs_no_ack_req() {
             .expect("unicast StreamRaw");
         let sp = decode_spinel_frame(raw_uni).expect("decode");
         let psdu_len = u16::from_le_bytes([sp.payload[0], sp.payload[1]]) as usize;
-        assert_eq!(&sp.payload[2 + psdu_len..], &[ch], "unicast ch={ch}");
+        assert_eq!(
+            &sp.payload[2 + psdu_len..],
+            &[ch, 4, 3, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ch],
+            "unicast ch={ch}"
+        );
 
-        // Broadcast (MAC ack_req=0) -> tail is 3-byte [ch, 4, 0].
+        // Broadcast (MAC ack_req=0) -> full 16-byte OT metadata with retries=0.
         let bcast = AfDataRequest {
             dst_addr: 0xFFFD,
             dst_endpoint: 1,
@@ -1330,7 +1334,11 @@ fn ncp_stream_raw_tx_channel_11_to_26_and_ack_req_vs_no_ack_req() {
             .expect("broadcast StreamRaw");
         let sp_b = decode_spinel_frame(raw_bc).expect("decode");
         let b_len = u16::from_le_bytes([sp_b.payload[0], sp_b.payload[1]]) as usize;
-        assert_eq!(&sp_b.payload[2 + b_len..], &[ch, 4, 0], "broadcast ch={ch}");
+        assert_eq!(
+            &sp_b.payload[2 + b_len..],
+            &[ch, 4, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ch],
+            "broadcast ch={ch}"
+        );
     }
 }
 

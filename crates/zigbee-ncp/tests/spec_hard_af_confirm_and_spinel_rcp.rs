@@ -2209,7 +2209,6 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
         let props: Vec<SpinelProp> = rcp.prop_log.iter().map(|&(_, p)| p).collect();
         let expected_prefix = [
             SpinelProp::PhyEnabled,
-            SpinelProp::MacRawStreamEnabled,
             SpinelProp::Mac154PanId,
             SpinelProp::Mac154Saddr,
             SpinelProp::Mac154Laddr,
@@ -2226,6 +2225,7 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
             SpinelProp::PhyChan,
             SpinelProp::PhyTxPower,
             SpinelProp::MacRxOnWhenIdle,
+            SpinelProp::MacRawStreamEnabled,
             SpinelProp::RadioCaps,
         ];
         assert!(

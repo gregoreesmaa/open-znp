@@ -54,8 +54,10 @@ typedef struct {
 
 extern bool *g_mock_early_boot_checked_ptr;
 #define CMU_CLKEN0_WDOG0                 (1u << 16)
+#define CMU_WDOG0CLKCTRL_CLKSEL_LFRCO    (1u << 0)
+#define MOCK_WDOG0_CLKSEL_ULFRCO         (2u << 0)
 #define CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO \
-    ((g_mock_early_boot_checked_ptr = &g_early_boot_checked), (2u << 0))
+    ((g_mock_early_boot_checked_ptr = &g_early_boot_checked), MOCK_WDOG0_CLKSEL_ULFRCO)
 
 typedef struct {
     volatile uint32_t STATUS;
@@ -171,8 +173,18 @@ bool nvm3_repackNeeded(nvm3_Handle_t *h);
 Ecode_t nvm3_repack(nvm3_Handle_t *h);
 
 /* =========================================================================
- * 6. RADIOAES Direct-MMIO Mock API
+ * 6. RADIOAES Direct-MMIO & Secure Element TRNG Mock API
  * ========================================================================= */
+
+typedef struct {
+    int dummy;
+} sl_se_command_context_t;
+
+sl_status_t sl_se_init_command_context(sl_se_command_context_t *cmd_ctx);
+sl_status_t sl_se_get_random(
+    sl_se_command_context_t *cmd_ctx,
+    void *data,
+    uint32_t num_bytes);
 
 sl_status_t sli_aes_crypt_ecb_radio(
     bool encrypt,
@@ -452,9 +464,13 @@ typedef struct {
     uint32_t nvm3_op_log_keys[16];
     uint8_t nvm3_op_log_types[16]; /* 1 = write, 2 = delete */
 
-    /* RADIOAES mock instrumentation */
+    /* RADIOAES & Hardware TRNG mock instrumentation */
     bool radioaes_force_fail;
     uint32_t radioaes_fail_countdown;
+    bool se_force_fail;
+    uint32_t se_random_calls;
+    bool rail_entropy_force_zero;
+    uint32_t rail_entropy_calls;
 } mock_gsdk_state_t;
 
 #define MOCK_NVM3_OP_WRITE  1u

@@ -37,6 +37,8 @@
 #include "sl_iostream.h"
 #include "sl_iostream_handles.h"
 #include "sl_iostream_uart.h"
+#include "sl_se_manager.h"
+#include "sl_se_manager_entropy.h"
 #if defined(SL_CATALOG_IOSTREAM_EUSART_PRESENT)
 #include "sl_iostream_eusart_vcom_config.h"
 #elif defined(SL_CATALOG_IOSTREAM_USART_PRESENT)
@@ -183,8 +185,6 @@ static void wdog0_init_4s(void)
 #ifdef CMU_CLKEN0_WDOG0
     CMU->CLKEN0_SET = CMU_CLKEN0_WDOG0;
 #endif
-    CMU->WDOG0CLKCTRL = CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO;
-
     if ((WDOG0->STATUS & _WDOG_STATUS_LOCK_MASK) == WDOG_STATUS_LOCK_LOCKED) {
         return;
     }
@@ -198,6 +198,8 @@ static void wdog0_init_4s(void)
 #endif
     }
 
+    CMU->WDOG0CLKCTRL = CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO;
+
     /* ~4.10 s timeout (4097 cycles on 1 kHz ULFRCO), reset enabled, run in EM1. */
 #ifdef WDOG_CFG_EM1RUN_ENABLE
     WDOG0->CFG = WDOG_CFG_PERSEL_SEL9 | WDOG_CFG_EM1RUN_ENABLE;
@@ -205,25 +207,39 @@ static void wdog0_init_4s(void)
     WDOG0->CFG = WDOG_CFG_PERSEL_SEL9;
 #endif
     WDOG0->EN_SET = WDOG_EN_EN;
+    while (WDOG0->SYNCBUSY != 0u) {
+    }
+    WDOG0->CMD = WDOG_CMD_CLEAR;
 #endif
 }
 
-static void boot_guard_and_wdog_init_once(void)
+static void boot_guard_init_once(void)
 {
     if (g_early_boot_checked) {
         return;
     }
     g_early_boot_checked = true;
     boot_guard_early_check();
-    wdog0_init_4s();
 }
 
 #ifdef EFR32_GSDK_PRESENT
 __attribute__((constructor(101))) static void zigbee_efr32_early_boot_guard(void)
 {
-    boot_guard_and_wdog_init_once();
+    boot_guard_init_once();
+    wdog0_init_4s();
 }
 #endif
+
+static void wdog0_feed_now(uint64_t now_us)
+{
+#ifdef EFR32_GSDK_PRESENT
+    if ((WDOG0->EN & WDOG_EN_EN) != 0u
+        && (WDOG0->SYNCBUSY & WDOG_SYNCBUSY_CMD) == 0u) {
+        WDOG0->CMD = WDOG_CMD_CLEAR;
+    }
+#endif
+    g_last_wdog_feed_us = now_us;
+}
 
 static void wdog0_feed(uint64_t now_us)
 {
@@ -359,6 +375,14 @@ static void collect_hw_tclk_seed(uint8_t seed_out[32], uint64_t eui64)
 {
     memset(seed_out, 0, 32u);
     uint16_t got = 0u;
+#ifdef EFR32_GSDK_PRESENT
+    (void)eui64;
+    sl_se_command_context_t se_ctx;
+    if (sl_se_init_command_context(&se_ctx) == SL_STATUS_OK
+        && sl_se_get_random(&se_ctx, seed_out, 32u) == SL_STATUS_OK) {
+        got = 32u;
+    }
+#endif
     for (uint8_t attempt = 0u; attempt < 16u && got < 32u; attempt++) {
         uint16_t n = rail_driver_get_entropy(seed_out + got, (uint16_t)(32u - got));
         if (n > (uint16_t)(32u - got)) {
@@ -367,7 +391,6 @@ static void collect_hw_tclk_seed(uint8_t seed_out[32], uint64_t eui64)
         got = (uint16_t)(got + n);
     }
 #ifdef EFR32_GSDK_PRESENT
-    (void)eui64;
     if (got < 32u) {
         zigbee_hw_secure_zero(seed_out, 32u);
         zigbee_efr32_panic_trap();
@@ -386,8 +409,11 @@ static void collect_hw_tclk_seed(uint8_t seed_out[32], uint64_t eui64)
 
 void app_init(void)
 {
-    /* 1. Idempotent anti-bricking boot-crash guard + 4 s WDOG0 (also run in constructor(101)). */
-    boot_guard_and_wdog_init_once();
+    /* 1. Idempotent anti-bricking boot-crash guard (crash_count incremented once per boot). */
+    boot_guard_init_once();
+
+    /* 2. Always (re-)configure 4 s WDOG0 on ULFRCO after sl_main_init() / sl_clock_manager_init(). */
+    wdog0_init_4s();
 
 #ifdef EFR32_GSDK_PRESENT
     sl_iostream_uart_set_auto_cr_lf(sl_iostream_uart_vcom_handle, false);
@@ -417,7 +443,7 @@ void app_init(void)
 
     uint64_t now_us = rail_driver_now_us();
     g_boot_start_us = now_us;
-    g_last_wdog_feed_us = now_us;
+    wdog0_feed_now(now_us);
 
     /* 4. Read factory EUI-64 and hardware TRNG seed, then create Rust NCP. */
     uint64_t eui64 = read_factory_eui64();

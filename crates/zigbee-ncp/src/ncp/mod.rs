@@ -157,21 +157,32 @@ impl FrameQueue {
         ch: u8,
         ack_req: bool,
     ) {
-        let tail_len = if ack_req { 1 } else { 3 };
-        let total_len = 5 + psdu.len() + tail_len;
+        const META_LEN: usize = 16;
+        let total_len = 5 + psdu.len() + META_LEN;
         let Ok(len_u16) = u16::try_from(total_len) else {
             return;
         };
         let psdu_len_le = (psdu.len() as u16).to_le_bytes();
+        let retries = if ack_req { 3u8 } else { 0u8 };
+        // Full 16-byte OpenThread Spinel PROP_STREAM_RAW TX metadata (`C C C b b b b L L C`):
+        // avoids Stock OT RCP 2.7.2.0 defaulting omitted `max_frame_retries` to Thread's 15.
+        let meta: [u8; META_LEN] = [
+            ch,      // channel
+            4,       // max_csma_backoffs
+            retries, // max_frame_retries (3 for unicast, 0 for broadcast)
+            1,       // csma_ca_enabled
+            1,       // is_header_updated
+            0,       // is_a_retransmit
+            1,       // is_security_processed
+            0, 0, 0, 0, // tx_delay (u32 LE)
+            0, 0, 0, 0, // tx_delay_base_time (u32 LE)
+            ch,      // rx_channel_after_tx_done
+        ];
         self.buf.reserve(total_len);
         self.buf
             .extend_from_slice(&[hdr, cmd, prop, psdu_len_le[0], psdu_len_le[1]]);
         self.buf.extend_from_slice(psdu);
-        if ack_req {
-            self.buf.push(ch);
-        } else {
-            self.buf.extend_from_slice(&[ch, 4, 0]);
-        }
+        self.buf.extend_from_slice(&meta);
         self.lens.push(len_u16);
     }
 
