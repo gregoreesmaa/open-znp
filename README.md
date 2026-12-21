@@ -8,7 +8,7 @@
 Turn a supported radio chip (like the **Home Assistant Connect ZBT-2**) or a Linux/macOS computer into a drop-in Zigbee hub for **Home Assistant ZHA** and **Zigbee2MQTT** – with zero closed-source vendor blobs.
 
 > **Just want ready-to-flash ZBT-2 firmware?**
-> Grab the prebuilt firmware images from [`gregoreesmaa/open-multipan`](https://github.com/gregoreesmaa/open-multipan).
+> Grab the prebuilt firmware images from [gregoreesmaa/open-multipan](https://github.com/gregoreesmaa/open-multipan) or flash directly in your browser with the [Web Flasher](https://gregoreesmaa.github.io/open-multipan/).
 > Stay here if you want the Rust libraries, the Linux/macOS hub app, or the C library for your own embedded firmware.
 
 ## What It Does

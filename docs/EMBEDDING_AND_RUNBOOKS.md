@@ -8,7 +8,7 @@ Choose the path that matches how you want to run `zigbee-host`:
 | **2. Build for ZBT-2 (ESP32-S3)** | Compile & install Zigbee directly onto a Home Assistant Connect ZBT-2 | [Path 2: Build for ZBT-2 (ESP32-S3)](#path-2-build-for-zbt-2-esp32-s3) |
 | **3. Embed the C library** | Link `libzigbee_ncp.a` into your own ESP-IDF or C/C++ firmware | [Path 3: Embed the C Library](#path-3-embed-the-c-library) |
 
-*Just want ready-to-flash ZBT-2 firmware without compiling? Grab prebuilt images from [open-multipan](https://github.com/gregoreesmaa/open-multipan).*
+*Just want ready-to-flash ZBT-2 firmware without compiling? Grab prebuilt images from [open-multipan Releases](https://github.com/gregoreesmaa/open-multipan/releases/latest) or flash directly in your browser with the [Web Flasher](https://gregoreesmaa.github.io/open-multipan/).*
 
 ---
 
@@ -71,7 +71,7 @@ For a **raw MultiPAN Spinel Radio Co-Processor (RCP)** (direct UART or `tcp://<h
 
 ### Step 3: Connect Home Assistant ZHA or Zigbee2MQTT
 
-- **Home Assistant ZHA** – follow [`examples/zha-setup.md`](../examples/zha-setup.md) (select **ZNP**, serial device `socket://127.0.0.1:6638`).
+- **Home Assistant ZHA** – follow [ZHA Setup – Option B: Linux/macOS App](../examples/zha-setup.md#option-b-linuxmacos-app-socket1270016638) (select **ZNP**, serial device `socket://127.0.0.1:6638`).
 - **Zigbee2MQTT** – copy [`examples/z2m-on-host.yaml`](../examples/z2m-on-host.yaml) into your `configuration.yaml`:
   ```yaml
   serial:
@@ -121,7 +121,7 @@ sudo systemctl enable --now zigbee-ncp-host.service
 <summary>Windows notes & security warning</summary>
 
 - **TCP Spinel only:** On Windows, run `zigbee-ncp-host` with `--spinel tcp://<host>:<port>`. Serial baud configuration (`--baud`, via `stty`) and `/dev/urandom` are Unix-only.
-- **Security warning:** On a fresh NV file without `/dev/urandom`, Windows falls back to a non-cryptographic LCG Trust Center Link Key (TCLK) seed derived from `SystemTime` + PID. This makes derived Trust Center Link Keys predictable and is **not suitable for production** unless you provide a pre-seeded NV file (see [SECURITY.md](../SECURITY.md)).
+- **Security warning:** On a fresh NV file without `/dev/urandom`, Windows falls back to a non-cryptographic LCG Trust Center Link Key (TCLK) seed derived from `SystemTime` + PID. This makes derived Trust Center Link Keys predictable and is **not suitable for production** unless you provide a pre-seeded NV file (see [Cryptographic & Protocol Invariants in SECURITY.md](../SECURITY.md#cryptographic--protocol-invariants)).
 
 </details>
 
@@ -146,7 +146,7 @@ cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,al
 
 ### Step 2: Build `open-multipan` ESP-IDF firmware
 
-In the companion [`open-multipan`](https://github.com/gregoreesmaa/open-multipan) ESP32-S3 project (`firmware/zbt2-stock-multipan/esp32s3`, ESP-IDF >= 5.2), copy `libzigbee_ncp.a` into `prebuilt/libzigbee_ncp.a` (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a`) and build with the onboard Network Co-Processor (NCP) overlay (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y` + `partitions_ncp.csv`):
+In the companion `open-multipan` ESP32-S3 project (see the [open-multipan ESP32-S3 bridge README](https://github.com/gregoreesmaa/open-multipan/blob/main/firmware/zbt2-stock-multipan/esp32s3/README.md), ESP-IDF >= 5.2), copy `libzigbee_ncp.a` into `prebuilt/libzigbee_ncp.a` (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a`) and build with the onboard Network Co-Processor (NCP) overlay (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y` + `partitions_ncp.csv`):
 
 ```bash
 cp /path/to/zigbee-host/firmware/esp32s3-zigbee-ncp-shim/target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a \
@@ -165,7 +165,7 @@ To protect NOR flash longevity, inbound RX frame counter updates flush every 30 
 
 ### Step 3: Flash via `esptool` v5
 
-Enter ESP32-S3 ROM USB Download Bootloader by opening ZBT-2 `if00` sequentially at `150` → `300` → `1200` baud (within 5 s) to reach the `cmd> ` prompt, then send `be` (or run [`scripts/zbt2_enter_bootloader.py`](https://github.com/gregoreesmaa/open-multipan/blob/main/scripts/zbt2_enter_bootloader.py) – see the [`open-multipan` Quickstart](https://github.com/gregoreesmaa/open-multipan#quickstart)). After sending `be`, the ZBT-2 reconnects as a **new** ESP32-S3 download-mode serial port – use that new port as `<PORT>` below (not `-if00` or `-if02`).
+Enter ESP32-S3 ROM USB Download Bootloader by opening ZBT-2 `if00` sequentially at `150` → `300` → `1200` baud (within 5 s) to reach the `cmd> ` prompt, then send `be` (or run [`scripts/zbt2_enter_bootloader.py`](https://github.com/gregoreesmaa/open-multipan/blob/main/scripts/zbt2_enter_bootloader.py) – see the [`open-multipan` Quickstart](https://github.com/gregoreesmaa/open-multipan/blob/main/docs/QUICKSTART_HOME_ASSISTANT.md#step-3--install-firmware-on-your-zbt-2)). After sending `be`, the ZBT-2 reconnects as a **new** ESP32-S3 download-mode serial port – use that new port as `<PORT>` below (not `-if00` or `-if02`).
 
 - **Fresh flash (merged image at `0x0` – first install or partition table change):**
   ```bash
@@ -191,7 +191,7 @@ Enter ESP32-S3 ROM USB Download Bootloader by opening ZBT-2 `if00` sequentially 
 
 ### Step 4: Connect Home Assistant ZHA or Zigbee2MQTT over USB
 
-- **Home Assistant ZHA** – follow [`examples/zha-setup.md`](../examples/zha-setup.md) (select **ZNP**, `-if02` device, `460800` baud, flow control `None`).
+- **Home Assistant ZHA** – follow [ZHA Setup – Option A: ZBT-2 Direct USB](../examples/zha-setup.md#option-a-zbt-2-direct-usb-recommended) (select **ZNP**, `-if02` device, `460800` baud, flow control `None`).
 - **Zigbee2MQTT** – copy [`examples/z2m-in-firmware-zbt2.yaml`](../examples/z2m-in-firmware-zbt2.yaml) into your `configuration.yaml`:
   ```yaml
   serial:

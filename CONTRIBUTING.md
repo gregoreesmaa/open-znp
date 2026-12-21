@@ -95,7 +95,7 @@ The workspace ships with **2,641 Rust tests** (`0` warnings under `RUSTFLAGS="-D
 2. **Keep commits small and self-contained** with clear commit messages explaining *why* the change is needed.
 3. **Run the verification checks above** so formatting, clippy, `no_std`, unit tests, and E2E tests all pass before review.
 4. **Open your PR** using the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md), including relevant spec citations and verification output.
-5. **Touching security-sensitive code?** For changes involving cryptography, frame counters, key exchange, or FFI memory safety, review [SECURITY.md](SECURITY.md) for the required invariants.
+5. **Touching security-sensitive code?** For changes involving cryptography, frame counters, key exchange, or FFI memory safety, review [Cryptographic & Protocol Invariants in SECURITY.md](SECURITY.md#cryptographic--protocol-invariants) for the required invariants.
 
 ---
 

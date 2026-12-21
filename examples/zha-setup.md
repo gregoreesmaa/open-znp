@@ -60,7 +60,7 @@ ZHA and Zigbee2MQTT share the exact same saved network format on the stick (or i
 
 Your Zigbee network and paired devices live in a separate NVS partition (`0x9000`). To update the firmware without losing them:
 
-1. Put the ZBT-2 into ESP32-S3 download mode (`150 → 300 → 1200` baud on `if00` + `be` – see [Path 2 in Embedding & Runbooks](../docs/EMBEDDING_AND_RUNBOOKS.md#path-2-build-for-zbt-2-esp32-s3)). The stick will reconnect as a new download-mode serial port (`<PORT>` below).
+1. Put the ZBT-2 into ESP32-S3 download mode (`150 → 300 → 1200` baud on `if00` + `be` – see [Step 3: Flash via esptool v5](../docs/EMBEDDING_AND_RUNBOOKS.md#step-3-flash-via-esptool-v5)). The stick will reconnect as a new download-mode serial port (`<PORT>` below).
 2. Flash only the app and OTA-data partitions with `esptool` v5 (no USB replug needed):
 
 ```bash
@@ -70,5 +70,5 @@ esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
   0x30000 zbt2_multipan_bridge_ncp.bin
 ```
 
-- **Moving from a different Zigbee stick?** ZHA supports standard `coordinator_backup.json` restores – if devices ignore commands afterward, see [Troubleshooting](../docs/TROUBLESHOOTING.md).
-- **Hit a snag?** Check [Troubleshooting](../docs/TROUBLESHOOTING.md) for quick fixes to channel mismatches, port selection, and battery-sensor pairing.
+- **Moving from a different Zigbee stick?** ZHA supports standard `coordinator_backup.json` restores – if devices ignore commands afterward, see [Troubleshooting – Devices stop responding after migrating](../docs/TROUBLESHOOTING.md#3-devices-stop-responding-after-migrating-an-existing-zigbee-network).
+- **Hit a snag?** Check Troubleshooting for quick fixes to [channel mismatches](../docs/TROUBLESHOOTING.md#2-devices-wont-join-or-keep-dropping-offline-thread--zigbee-on-one-stick) and [battery-sensor pairing](../docs/TROUBLESHOOTING.md#4-battery-sensors-wont-pair-directly-to-the-stick-pan_at_capacity).

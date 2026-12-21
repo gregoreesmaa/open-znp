@@ -22,10 +22,10 @@ cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
 
 - **Save path (`--nv-file`):** Always point `--nv-file` at a writable file where your paired devices and network keys can be saved safely.
 - **Security tip:** Keep `--listen 127.0.0.1:6638` when Home Assistant or Zigbee2MQTT runs on the same machine (`--listen` defaults to `0.0.0.0:6638`, and the ZNP TCP port has no password).
-- **Connecting to a ZBT-2 `if02` Spinel bridge?** You may also need `--spinel-wire-iid 0` – see [Troubleshooting](../docs/TROUBLESHOOTING.md).
+- **Connecting to a ZBT-2 `if02` Spinel bridge?** You may also need `--spinel-wire-iid 0` – see [Troubleshooting – wrong_iid / Spinel Wire IID](../docs/TROUBLESHOOTING.md#5-zigbee-ncp-host-connects-but-logs-wrong_iid-or-gets-no-radio-response).
 
 Then point your smart-home app at `127.0.0.1:6638`:
-- **Home Assistant ZHA:** Radio type **ZNP**, path `socket://127.0.0.1:6638` (see [`zha-setup.md`](zha-setup.md)).
+- **Home Assistant ZHA:** Radio type **ZNP**, path `socket://127.0.0.1:6638` (see [ZHA Setup – Option B: Linux/macOS App](zha-setup.md#option-b-linuxmacos-app-socket1270016638)).
 - **Zigbee2MQTT:** `adapter: zstack`, `port: tcp://127.0.0.1:6638` (see [`z2m-on-host.yaml`](z2m-on-host.yaml)).
 
 ## Quick Start: Rust Library Example (`minimal_ncp`)

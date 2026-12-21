@@ -10,7 +10,7 @@ Quick, plain-English fixes for the most common issues with `zigbee-host` on a ZB
 
 **Why:** Home Assistant's auto-discovery matches the ZBT-2's **`if00`** USB port, which belongs to Thread/OTBR. On `open-multipan` firmware, Zigbee lives on **`if02`**.
 
-**Fix:** Ignore or dismiss the auto-discovered card. Add ZHA manually (**Settings → Devices & services → + Add Integration → Zigbee Home Automation → Enter Manually**), choose **`...-if02`**, radio type **ZNP**, baud **`460800`**, and flow control **None** (see [`examples/zha-setup.md`](../examples/zha-setup.md)).
+**Fix:** Ignore or dismiss the auto-discovered card. Add ZHA manually (**Settings → Devices & services → + Add Integration → Zigbee Home Automation → Enter Manually**), choose **`...-if02`**, radio type **ZNP**, baud **`460800`**, and flow control **None** (see [ZHA Setup – Option A: ZBT-2 Direct USB](../examples/zha-setup.md#option-a-zbt-2-direct-usb-recommended)).
 
 ### 2. Devices won't join or keep dropping offline (Thread + Zigbee on one stick)
 
