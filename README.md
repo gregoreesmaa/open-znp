@@ -20,12 +20,12 @@ Turn a supported radio chip (like the **Home Assistant Connect ZBT-2**) or a Lin
 
 ## Rust Quickstart
 
-Add the `v0.2.4` crates to your `Cargo.toml`:
+Add the `v0.2.5` crates to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4" }
-zigbee-znp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.4" }
+zigbee-ncp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.5" }
+zigbee-znp = { git = "https://github.com/gregoreesmaa/zigbee-host", tag = "v0.2.5" }
 ```
 
 Drive the hub from any Rust loop (see the full runnable example in [`minimal_ncp.rs`](crates/zigbee-ncp/examples/minimal_ncp.rs)):
