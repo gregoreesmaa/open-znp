@@ -1,5 +1,7 @@
 //! Two-Gear 9-second BTT sliding-window NWK broadcast governor.
 
+use zeroize::Zeroize;
+
 use super::types::{
     record_superseded_bcast_confirm, BroadcastClass, BroadcastTx, ColorSubKind, GroupcastKind,
     GroupcastSemantics, ParsedBroadcastMeta, QueuedBroadcast, BTT_MAX_ACTIVE, BTT_WINDOW_US,
@@ -197,7 +199,11 @@ impl StormShaper {
         self.enqueue_broadcast_inner(tx, Some(now_us))
     }
 
-    fn enqueue_broadcast_inner(&mut self, tx: BroadcastTx, enqueued_at_us: Option<u64>) -> bool {
+    fn enqueue_broadcast_inner(
+        &mut self,
+        mut tx: BroadcastTx,
+        enqueued_at_us: Option<u64>,
+    ) -> bool {
         if let Some(kind) = Self::coalesceable_nwk_bcast_kind(&tx) {
             if let Some(idx) = self
                 .broadcast_queue
@@ -293,6 +299,7 @@ impl StormShaper {
                 };
                 if !will_replace_or_remove_in_bq {
                     self.stats.broadcasts_throttled += 1;
+                    tx.payload.zeroize();
                     return false;
                 }
             }
@@ -616,6 +623,7 @@ impl StormShaper {
 
         if self.broadcast_queue.len() >= self.config.max_broadcast_queue {
             self.stats.broadcasts_throttled += 1;
+            tx.payload.zeroize();
             return false;
         }
         if let Some((gid, expected_on)) = group_state_mutation {

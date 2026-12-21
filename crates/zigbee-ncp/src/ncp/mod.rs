@@ -59,7 +59,7 @@ pub(crate) const NWK_BROADCAST_RX_ON_IDLE: u16 = 0xFFFD;
 pub(crate) const ZDO_DEVICE_ANNCE_CLUSTER: u16 = 0x0013;
 
 /// Internal NV storage key for persisting [`CoordinatorSnapshot`].
-const NV_SYS_ID_INTERNAL: u8 = 0xFE;
+pub(super) use zigbee_znp::nv::NV_SYS_ID_INTERNAL;
 const NV_ITEM_HOST_SNAPSHOT: u16 = 0x0001;
 const NV_SUB_HOST_SNAPSHOT: u16 = 0x0000;
 /// Internal NV item ID for persisting hot NWK/APS outgoing frame counters (8 bytes:
@@ -67,6 +67,11 @@ const NV_SUB_HOST_SNAPSHOT: u16 = 0x0000;
 /// `sub_id = 0x0000`.
 pub const NV_ITEM_HOST_FC: u16 = 0x0003;
 pub(super) const NV_SUB_HOST_FC: u16 = 0x0000;
+/// Internal 1-byte NV flag under `NV_SYS_ID_INTERNAL = 0xFE`, `sub_id = 0x0000` distinguishing a
+/// staged-next network key (`[1]`, written by `ZDO_EXT_UPDATE_NWK_KEY`) from a post-switch
+/// retired previous key (`[0]`, written by `ZDO_EXT_SWITCH_NWK_KEY`).
+pub(super) const NV_ITEM_ALT_KEY_IS_STAGED: u16 = 0x0004;
+pub(super) const NV_SUB_ALT_KEY_IS_STAGED: u16 = 0x0000;
 
 /// Periodic dirty-snapshot flush interval in [`ZigbeeNcp::tick`] (60 seconds).
 const SNAPSHOT_FLUSH_INTERVAL_US: u64 = 60_000_000;
@@ -248,7 +253,7 @@ impl Drop for FrameQueue {
 
 /// Owned byte buffer whose contents are zeroized on drop (`no_std` + `alloc`
 /// compatible without requiring the `zeroize/alloc` feature).
-struct ZeroizedBytes(Vec<u8>);
+pub(super) struct ZeroizedBytes(pub(super) Vec<u8>);
 
 impl Drop for ZeroizedBytes {
     fn drop(&mut self) {
@@ -389,6 +394,8 @@ pub struct ZigbeeNcp<N: NvStore> {
     snapshot_write_blocked: bool,
     fc_fail_until_us: Option<NonZeroU64>,
     fc_needs_reconcile: bool,
+    fc_mirror_dirty: bool,
+    fc_mirror_key_rotated: bool,
     snapshot_fc_needs_reconcile: bool,
     aps_backup_fc_needs_reconcile: bool,
     last_tick_us: u64,
@@ -482,7 +489,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 Ok(None)
             )
         {
-            let derived = if let Some(ref seed) = tclk_seed {
+            let derived = Zeroizing::new(if let Some(ref seed) = tclk_seed {
                 zigbee_host::derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", seed, coordinator_ieee)
             } else {
                 let mut fallback = [0u8; 16];
@@ -492,12 +499,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     fallback[0] = 0x5A;
                 }
                 fallback
-            };
+            });
             let _ = server.nv_mut().try_set(
                 zigbee_znp::nv::NV_SYS_ID_OSAL,
                 zigbee_znp::nv::NV_TCLK_SEED,
                 zigbee_znp::nv::NV_OSAL_SUB_ID,
-                &derived,
+                &derived[..],
             );
         }
         Self {
@@ -522,6 +529,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             snapshot_write_blocked: false,
             fc_fail_until_us: None,
             fc_needs_reconcile: false,
+            fc_mirror_dirty: false,
+            fc_mirror_key_rotated: false,
             snapshot_fc_needs_reconcile: false,
             aps_backup_fc_needs_reconcile: false,
             last_tick_us: 0,

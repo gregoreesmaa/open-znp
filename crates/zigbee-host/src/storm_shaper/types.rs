@@ -3,6 +3,8 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use zeroize::Zeroize;
+
 use crate::aps_zcl::{
     ApsDeliveryMode, ApsFrameType, ApsHeader, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL,
     CLUSTER_ON_OFF, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
@@ -355,6 +357,12 @@ pub struct BroadcastTx {
     /// NWK hop radius (`1` for 1-hop `Link Status`, `30` for network-wide broadcasts; `0` defaults to `30`).
     pub radius: u8,
     pub payload: Vec<u8>,
+}
+
+impl Drop for BroadcastTx {
+    fn drop(&mut self) {
+        self.payload.zeroize();
+    }
 }
 
 /// Compact cluster-specific ZCL command payload for full-group Level (`0x0008`) &

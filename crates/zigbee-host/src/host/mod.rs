@@ -708,12 +708,6 @@ impl Drop for PendingApsEncAck {
     }
 }
 
-// All runtime tables in `ZigbeeHost`, `NeighborTable`, and `SourceRouteCache` now use
-// `SmallSortedMap` / sorted `Vec` (zero `BTreeMap` monomorphizations in `zigbee-host` runtime).
-// Type-level marker keeps `fxhash::FxHashMap` (outside this file's ownership) warning-free
-// with zero runtime or flash cost until `fxhash::FxHashMap` is removed.
-const _: Option<crate::fxhash::FxHashMap<(), ()>> = None;
-
 /// Compact sorted-`Vec` map for small/cold integer-keyed tables (`#![no_std]`, deterministic
 /// ascending key order, zero heap allocation when empty, eliminates per-type `BTreeMap` flash bloat).
 #[derive(Clone, Debug)]

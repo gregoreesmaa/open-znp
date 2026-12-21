@@ -30,8 +30,9 @@ use zigbee_znp::{
 
 use super::{
     flush_host_spinel_into, push_znp_frame_ref_into, FrameQueue, PendingAfConfirm, SmallMap,
-    ZeroizedBytes, ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_HOST_FC, NV_ITEM_HOST_SNAPSHOT,
-    NV_SUB_HOST_FC, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
+    ZeroizedBytes, ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_ALT_KEY_IS_STAGED,
+    NV_ITEM_HOST_FC, NV_ITEM_HOST_SNAPSHOT, NV_SUB_ALT_KEY_IS_STAGED, NV_SUB_HOST_FC,
+    NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
 };
 use crate::zstack_mt_swra198::mt_af::handle_send_af_data;
 use crate::zstack_mt_swra198::mt_zdo::{handle_send_zdo, SendZdoOutcome};
@@ -182,7 +183,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             // `EX_TCLK_TABLE`, `EX_TCLK_IC_TABLE`, `EX_APS_KEY_DATA_TABLE`, `NV_APS_LINK_KEY_TABLE`),
             // also delete the persisted `NV_ITEM_HOST_SNAPSHOT` so pre-start live NV overlays and
             // subsequent boots observe the newly restored NV tables rather than a stale snapshot.
-            if frame.subsys == MtSubsys::Sys
+            let mutates_backup_tables = if frame.subsys == MtSubsys::Sys
                 && matches!(
                     frame.cmd1,
                     sys_cmd::NV_CREATE
@@ -193,26 +194,30 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         | sys_cmd::OSAL_NV_WRITE
                         | sys_cmd::OSAL_NV_WRITE_EXT
                         | sys_cmd::OSAL_NV_DELETE
-                )
-            {
+                ) {
                 self.pre_start_snapshot_host = None;
-                let mutates_backup_tables = match frame.cmd1 {
+                match frame.cmd1 {
                     sys_cmd::NV_CREATE
                     | sys_cmd::NV_DELETE
                     | sys_cmd::NV_WRITE
                     | sys_cmd::NV_UPDATE
-                        if frame.payload.len() >= 5 && frame.payload[0] == NV_SYS_ID_ZSTACK =>
+                        if frame.payload.len() >= 5 =>
                     {
+                        let sys_id = frame.payload[0];
                         let item_id = u16::from_le_bytes([frame.payload[1], frame.payload[2]]);
                         let sub_id = u16::from_le_bytes([frame.payload[3], frame.payload[4]]);
-                        matches!(
-                            item_id,
-                            EX_ADDRMGR
-                                | EX_DEVICE_LIST
-                                | EX_TCLK_TABLE
-                                | EX_TCLK_IC_TABLE
-                                | EX_APS_KEY_DATA_TABLE
-                        ) || (item_id == EX_LEGACY_ZNP && sub_id == NV_APS_LINK_KEY_TABLE)
+                        (sys_id == NV_SYS_ID_ZSTACK
+                            && (matches!(
+                                item_id,
+                                EX_ADDRMGR
+                                    | EX_DEVICE_LIST
+                                    | EX_TCLK_TABLE
+                                    | EX_TCLK_IC_TABLE
+                                    | EX_APS_KEY_DATA_TABLE
+                            ) || (item_id == EX_LEGACY_ZNP && sub_id == NV_APS_LINK_KEY_TABLE)))
+                            || (sys_id == NV_SYS_ID_OSAL
+                                && item_id == NV_APS_LINK_KEY_TABLE
+                                && sub_id == NV_OSAL_SUB_ID)
                     }
                     sys_cmd::OSAL_NV_ITEM_INIT
                     | sys_cmd::OSAL_NV_WRITE
@@ -224,16 +229,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         id == NV_APS_LINK_KEY_TABLE
                     }
                     _ => false,
-                };
-                if mutates_backup_tables {
-                    let _ = self.server.nv_mut().delete(
-                        NV_SYS_ID_INTERNAL,
-                        NV_ITEM_HOST_SNAPSHOT,
-                        NV_SUB_HOST_SNAPSHOT,
-                    );
-                    self.snapshot_had_routes = false;
                 }
-            }
+            } else {
+                false
+            };
 
             // Authoritative deterministic live NV overlays when `self.host.is_some()` (or lazily
             // from `NV_ITEM_HOST_SNAPSHOT` pre-start for `load_network_info(load_devices=True)`).
@@ -304,6 +303,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             let mut scheduled_channel_switch: Option<u8> = None;
             let mut sent_spinel = false;
             let mut gp_keys_mutated = false;
+            let mut backup_nv_mutated = false;
             let coord_ieee = self.coordinator_ieee;
             let rcp_supports_energy_scan = self.rcp_supports_energy_scan;
             let ed_scan_busy = self.pending_ed_scan.is_some();
@@ -470,6 +470,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     server.handle_frame_ref_with(
                         frame,
                         |rsp| {
+                            if mutates_backup_tables
+                                && rsp.cmd_type == MtCmdType::Srsp
+                                && rsp.subsys == MtSubsys::Sys
+                                && rsp.cmd1 == frame.cmd1
+                                && !rsp.payload.is_empty()
+                            {
+                                let st = rsp.payload[0];
+                                if st == ZnpStatus::Success.as_u8()
+                                    || (frame.cmd1 == sys_cmd::OSAL_NV_ITEM_INIT
+                                        && st == ZnpStatus::NvItemUninit.as_u8())
+                                {
+                                    backup_nv_mutated = true;
+                                }
+                            }
                             if let Some((offset, fc_bytes)) = nv_fc_overlay {
                                 if rsp.subsys == MtSubsys::Sys
                                     && rsp.cmd1 == sys_cmd::NV_READ
@@ -884,6 +898,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     .map(|ch| (ch, now_us.saturating_add(NWK_CHANNEL_SWITCH_DELAY_US)));
             }
 
+            if backup_nv_mutated {
+                let _ = self.server.nv_mut().delete(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    NV_SUB_HOST_SNAPSHOT,
+                );
+                self.snapshot_had_routes = false;
+                self.last_saved_snapshot_hash = None;
+            }
+
             if gp_keys_mutated {
                 self.snapshot_dirty = true;
                 if self.host.is_some() {
@@ -1094,33 +1118,129 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     key.copy_from_slice(&frame.payload[3..19]);
                     if bool::from(key.ct_eq(&[0u8; 16])) {
                         ZnpStatus::InvalidParam.as_u8()
-                    } else if fc_persist_blocked {
+                    } else if fc_persist_blocked || self.host.is_none() {
                         ZnpStatus::Failure.as_u8()
-                    } else if let Some(h) = self.host.as_mut() {
-                        match h.enqueue_update_nwk_key(dst_addr, key_seq_num, *key, now_us) {
-                            Ok(()) => {
-                                let mut alt_buf = Zeroizing::new([0u8; 17]);
-                                alt_buf[0] = key_seq_num;
-                                alt_buf[1..17].copy_from_slice(&key[..]);
-                                let _ = self.server.nv_mut().try_set(
-                                    NV_SYS_ID_OSAL,
-                                    NV_NWK_ALTERN_KEY_INFO,
-                                    NV_OSAL_SUB_ID,
-                                    &alt_buf[..],
-                                );
-                                if !interpan_off_channel {
-                                    self.flush_host_spinel(now_us);
-                                }
-                                self.maybe_persist_host_fc(now_us);
-                                ZnpStatus::Success.as_u8()
-                            }
-                            Err(HostError::Frame(FrameError::BufferTooSmall)) => {
-                                ZnpStatus::BufferFull.as_u8()
-                            }
-                            Err(_) => ZnpStatus::Failure.as_u8(),
-                        }
                     } else {
-                        ZnpStatus::Failure.as_u8()
+                        let prev_alt = match self.server.nv().try_len(
+                            NV_SYS_ID_OSAL,
+                            NV_NWK_ALTERN_KEY_INFO,
+                            NV_OSAL_SUB_ID,
+                        ) {
+                            Ok(None) => Ok(None),
+                            Ok(Some(_)) => self
+                                .server
+                                .nv()
+                                .get(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID)
+                                .map(|v| Some(ZeroizedBytes(v)))
+                                .ok_or(()),
+                            Err(()) => Err(()),
+                        };
+                        let prev_staged = match self.server.nv().try_len(
+                            NV_SYS_ID_INTERNAL,
+                            NV_ITEM_ALT_KEY_IS_STAGED,
+                            NV_SUB_ALT_KEY_IS_STAGED,
+                        ) {
+                            Ok(None) => Ok(None),
+                            Ok(Some(_)) => self
+                                .server
+                                .nv()
+                                .get(
+                                    NV_SYS_ID_INTERNAL,
+                                    NV_ITEM_ALT_KEY_IS_STAGED,
+                                    NV_SUB_ALT_KEY_IS_STAGED,
+                                )
+                                .map(Some)
+                                .ok_or(()),
+                            Err(()) => Err(()),
+                        };
+                        if let (Ok(prev_alt), Ok(prev_staged)) = (prev_alt, prev_staged) {
+                            let mut alt_buf = Zeroizing::new([0u8; 17]);
+                            alt_buf[0] = key_seq_num;
+                            alt_buf[1..17].copy_from_slice(&key[..]);
+                            let alt_ok = self.server.nv_mut().try_set(
+                                NV_SYS_ID_OSAL,
+                                NV_NWK_ALTERN_KEY_INFO,
+                                NV_OSAL_SUB_ID,
+                                &alt_buf[..],
+                            );
+                            if !alt_ok {
+                                ZnpStatus::Failure.as_u8()
+                            } else if !self.server.nv_mut().try_set(
+                                NV_SYS_ID_INTERNAL,
+                                NV_ITEM_ALT_KEY_IS_STAGED,
+                                NV_SUB_ALT_KEY_IS_STAGED,
+                                &[1],
+                            ) {
+                                if let Some(ref old) = prev_alt {
+                                    let _ = self.server.nv_mut().try_set(
+                                        NV_SYS_ID_OSAL,
+                                        NV_NWK_ALTERN_KEY_INFO,
+                                        NV_OSAL_SUB_ID,
+                                        &old.0,
+                                    );
+                                } else {
+                                    let _ = self.server.nv_mut().delete(
+                                        NV_SYS_ID_OSAL,
+                                        NV_NWK_ALTERN_KEY_INFO,
+                                        NV_OSAL_SUB_ID,
+                                    );
+                                }
+                                ZnpStatus::Failure.as_u8()
+                            } else {
+                                let enq_res = self
+                                    .host
+                                    .as_mut()
+                                    .expect("checked Some above")
+                                    .enqueue_update_nwk_key(dst_addr, key_seq_num, *key, now_us);
+                                match enq_res {
+                                    Ok(()) => {
+                                        if !interpan_off_channel {
+                                            self.flush_host_spinel(now_us);
+                                        }
+                                        self.maybe_persist_host_fc(now_us);
+                                        ZnpStatus::Success.as_u8()
+                                    }
+                                    Err(err) => {
+                                        if let Some(ref old) = prev_alt {
+                                            let _ = self.server.nv_mut().try_set(
+                                                NV_SYS_ID_OSAL,
+                                                NV_NWK_ALTERN_KEY_INFO,
+                                                NV_OSAL_SUB_ID,
+                                                &old.0,
+                                            );
+                                        } else {
+                                            let _ = self.server.nv_mut().delete(
+                                                NV_SYS_ID_OSAL,
+                                                NV_NWK_ALTERN_KEY_INFO,
+                                                NV_OSAL_SUB_ID,
+                                            );
+                                        }
+                                        if let Some(ref old) = prev_staged {
+                                            let _ = self.server.nv_mut().try_set(
+                                                NV_SYS_ID_INTERNAL,
+                                                NV_ITEM_ALT_KEY_IS_STAGED,
+                                                NV_SUB_ALT_KEY_IS_STAGED,
+                                                old,
+                                            );
+                                        } else {
+                                            let _ = self.server.nv_mut().delete(
+                                                NV_SYS_ID_INTERNAL,
+                                                NV_ITEM_ALT_KEY_IS_STAGED,
+                                                NV_SUB_ALT_KEY_IS_STAGED,
+                                            );
+                                        }
+                                        match err {
+                                            HostError::Frame(FrameError::BufferTooSmall) => {
+                                                ZnpStatus::BufferFull.as_u8()
+                                            }
+                                            _ => ZnpStatus::Failure.as_u8(),
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            ZnpStatus::Failure.as_u8()
+                        }
                     }
                 }
             }
@@ -1133,66 +1253,174 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     let _dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
                     let key_seq_num = frame.payload[2];
                     let mut alt_buf = Zeroizing::new([0u8; 17]);
-                    let has_alt = self.server.nv().get_into(
+                    let alt_check = match self.server.nv().try_len(
                         NV_SYS_ID_OSAL,
                         NV_NWK_ALTERN_KEY_INFO,
                         NV_OSAL_SUB_ID,
-                        &mut alt_buf[..],
-                    ) == Some(17);
-                    if !has_alt || alt_buf[0] != key_seq_num {
+                    ) {
+                        Ok(None) => Ok(false),
+                        Ok(Some(len)) => {
+                            if len != 17 {
+                                Ok(false)
+                            } else {
+                                match self.server.nv().get_into(
+                                    NV_SYS_ID_OSAL,
+                                    NV_NWK_ALTERN_KEY_INFO,
+                                    NV_OSAL_SUB_ID,
+                                    &mut alt_buf[..],
+                                ) {
+                                    Some(17) => Ok(true),
+                                    Some(_) => Ok(false),
+                                    None => Err(()),
+                                }
+                            }
+                        }
+                        Err(()) => Err(()),
+                    };
+                    let staged_check = match self.server.nv().try_len(
+                        NV_SYS_ID_INTERNAL,
+                        NV_ITEM_ALT_KEY_IS_STAGED,
+                        NV_SUB_ALT_KEY_IS_STAGED,
+                    ) {
+                        Ok(None) => Ok(true),
+                        Ok(Some(len)) => {
+                            if len != 1 {
+                                Ok(false)
+                            } else {
+                                let mut staged_buf = [0u8; 1];
+                                match self.server.nv().get_into(
+                                    NV_SYS_ID_INTERNAL,
+                                    NV_ITEM_ALT_KEY_IS_STAGED,
+                                    NV_SUB_ALT_KEY_IS_STAGED,
+                                    &mut staged_buf,
+                                ) {
+                                    Some(1) => Ok(staged_buf[0] == 1),
+                                    Some(_) => Ok(false),
+                                    None => Err(()),
+                                }
+                            }
+                        }
+                        Err(()) => Err(()),
+                    };
+                    if alt_check.is_err() || staged_check.is_err() {
+                        ZnpStatus::Failure.as_u8()
+                    } else if alt_check != Ok(true)
+                        || alt_buf[0] != key_seq_num
+                        || staged_check != Ok(true)
+                    {
                         ZnpStatus::InvalidParam.as_u8()
                     } else {
                         let mut alt_key = Zeroizing::new([0u8; 16]);
                         alt_key.copy_from_slice(&alt_buf[1..17]);
-                        let rotated = if let Some(h) = self.host.as_mut() {
-                            let old_seq = h.config().network_key_seq_num;
-                            let old_key = Zeroizing::new(h.config().network_key);
-                            let rotate_res = h.rotate_network_key(*alt_key, key_seq_num);
-                            let nwk_fc = h.nwk_frame_counter();
-                            Some((old_seq, old_key, rotate_res, nwk_fc))
+                        let precheck = if let Some(h) = self.host.as_ref() {
+                            if h.validate_network_key_rotation(&alt_key, key_seq_num)
+                                .is_ok()
+                            {
+                                Some((
+                                    h.config().network_key_seq_num,
+                                    Zeroizing::new(h.config().network_key),
+                                    h.nwk_frame_counter(),
+                                ))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         };
-                        if let Some((old_seq, old_key, rotate_res, nwk_fc)) = rotated {
-                            match rotate_res {
-                                Ok(switch_frame) => {
-                                    if !interpan_off_channel {
-                                        self.push_spinel_tx(&switch_frame);
-                                    }
-                                    let mut active_buf = Zeroizing::new([0u8; 17]);
-                                    active_buf[0] = key_seq_num;
-                                    active_buf[1..17].copy_from_slice(&alt_key[..]);
+                        if let Some((old_seq, old_key, old_nwk_fc)) = precheck {
+                            let mut active_buf = Zeroizing::new([0u8; 17]);
+                            active_buf[0] = key_seq_num;
+                            active_buf[1..17].copy_from_slice(&alt_key[..]);
+                            let active_ok = self.server.nv_mut().try_set(
+                                NV_SYS_ID_OSAL,
+                                NV_NWK_ACTIVE_KEY_INFO,
+                                NV_OSAL_SUB_ID,
+                                &active_buf[..],
+                            );
+                            let mut nwkkey_buf = Zeroizing::new([0u8; 21]);
+                            nwkkey_buf[0] = key_seq_num;
+                            nwkkey_buf[1..17].copy_from_slice(&alt_key[..]);
+                            nwkkey_buf[17..21].copy_from_slice(&1u32.to_le_bytes());
+                            let nwkkey_ok = active_ok
+                                && self.server.nv_mut().try_set(
+                                    NV_SYS_ID_OSAL,
+                                    NV_NWKKEY,
+                                    NV_OSAL_SUB_ID,
+                                    &nwkkey_buf[..],
+                                );
+                            if !nwkkey_ok {
+                                if active_ok {
+                                    let mut old_active = Zeroizing::new([0u8; 17]);
+                                    old_active[0] = old_seq;
+                                    old_active[1..17].copy_from_slice(&old_key[..]);
                                     let _ = self.server.nv_mut().try_set(
                                         NV_SYS_ID_OSAL,
                                         NV_NWK_ACTIVE_KEY_INFO,
                                         NV_OSAL_SUB_ID,
-                                        &active_buf[..],
+                                        &old_active[..],
                                     );
-                                    let mut nwkkey_buf = Zeroizing::new([0u8; 21]);
-                                    nwkkey_buf[0] = key_seq_num;
-                                    nwkkey_buf[1..17].copy_from_slice(&alt_key[..]);
-                                    nwkkey_buf[17..21].copy_from_slice(&nwk_fc.to_le_bytes());
-                                    let _ = self.server.nv_mut().try_set(
-                                        NV_SYS_ID_OSAL,
-                                        NV_NWKKEY,
-                                        NV_OSAL_SUB_ID,
-                                        &nwkkey_buf[..],
-                                    );
-                                    let mut prev_alt_buf = Zeroizing::new([0u8; 17]);
-                                    prev_alt_buf[0] = old_seq;
-                                    prev_alt_buf[1..17].copy_from_slice(&old_key[..]);
-                                    let _ = self.server.nv_mut().try_set(
-                                        NV_SYS_ID_OSAL,
-                                        NV_NWK_ALTERN_KEY_INFO,
-                                        NV_OSAL_SUB_ID,
-                                        &prev_alt_buf[..],
-                                    );
-                                    let _ = self.persist_host_fc_with_rotation(true, true, now_us);
-                                    self.snapshot_dirty = true;
-                                    self.save_snapshot_now(now_us);
-                                    ZnpStatus::Success.as_u8()
                                 }
-                                Err(_) => ZnpStatus::Failure.as_u8(),
+                                ZnpStatus::Failure.as_u8()
+                            } else {
+                                let rotate_res = self
+                                    .host
+                                    .as_mut()
+                                    .expect("checked Some above")
+                                    .rotate_network_key(*alt_key, key_seq_num);
+                                match rotate_res {
+                                    Ok(switch_frame) => {
+                                        let mut prev_alt_buf = Zeroizing::new([0u8; 17]);
+                                        prev_alt_buf[0] = old_seq;
+                                        prev_alt_buf[1..17].copy_from_slice(&old_key[..]);
+                                        let _ = self.server.nv_mut().try_set(
+                                            NV_SYS_ID_OSAL,
+                                            NV_NWK_ALTERN_KEY_INFO,
+                                            NV_OSAL_SUB_ID,
+                                            &prev_alt_buf[..],
+                                        );
+                                        if !self.server.nv_mut().try_set(
+                                            NV_SYS_ID_INTERNAL,
+                                            NV_ITEM_ALT_KEY_IS_STAGED,
+                                            NV_SUB_ALT_KEY_IS_STAGED,
+                                            &[0],
+                                        ) {
+                                            let _ = self.server.nv_mut().delete(
+                                                NV_SYS_ID_OSAL,
+                                                NV_NWK_ALTERN_KEY_INFO,
+                                                NV_OSAL_SUB_ID,
+                                            );
+                                        }
+                                        self.push_spinel_tx(&switch_frame);
+                                        let _ =
+                                            self.persist_host_fc_with_rotation(true, true, now_us);
+                                        self.snapshot_dirty = true;
+                                        self.save_snapshot_now(now_us);
+                                        ZnpStatus::Success.as_u8()
+                                    }
+                                    Err(_) => {
+                                        let mut old_active = Zeroizing::new([0u8; 17]);
+                                        old_active[0] = old_seq;
+                                        old_active[1..17].copy_from_slice(&old_key[..]);
+                                        let _ = self.server.nv_mut().try_set(
+                                            NV_SYS_ID_OSAL,
+                                            NV_NWK_ACTIVE_KEY_INFO,
+                                            NV_OSAL_SUB_ID,
+                                            &old_active[..],
+                                        );
+                                        let mut old_nwkkey = Zeroizing::new([0u8; 21]);
+                                        old_nwkkey[0] = old_seq;
+                                        old_nwkkey[1..17].copy_from_slice(&old_key[..]);
+                                        old_nwkkey[17..21]
+                                            .copy_from_slice(&old_nwk_fc.to_le_bytes());
+                                        let _ = self.server.nv_mut().try_set(
+                                            NV_SYS_ID_OSAL,
+                                            NV_NWKKEY,
+                                            NV_OSAL_SUB_ID,
+                                            &old_nwkkey[..],
+                                        );
+                                        ZnpStatus::Failure.as_u8()
+                                    }
+                                }
                             }
                         } else {
                             ZnpStatus::Failure.as_u8()
@@ -1801,6 +2029,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         NV_ITEM_HOST_FC,
                         NV_SUB_HOST_FC,
                     );
+                    self.server.nv_mut().delete(
+                        NV_SYS_ID_INTERNAL,
+                        NV_ITEM_ALT_KEY_IS_STAGED,
+                        NV_SUB_ALT_KEY_IS_STAGED,
+                    );
                     self.snapshot_dirty = false;
                     self.rx_fc_snapshot_dirty = false;
                     self.snapshot_had_routes = false;
@@ -1850,6 +2083,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.snapshot_write_blocked = false;
                 self.fc_fail_until_us = None;
                 self.fc_needs_reconcile = false;
+                self.fc_mirror_dirty = false;
+                self.fc_mirror_key_rotated = false;
                 self.snapshot_fc_needs_reconcile = false;
                 self.aps_backup_fc_needs_reconcile = false;
                 self.permit_join_was_open = false;
@@ -2046,6 +2281,8 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
+    use super::{NV_ITEM_ALT_KEY_IS_STAGED, NV_SUB_ALT_KEY_IS_STAGED, NV_SYS_ID_INTERNAL};
+
     use ieee802154_core::frame::{
         build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType,
         FrameVersion, MAX_PSDU_LEN,
@@ -2150,11 +2387,7 @@ mod tests {
         let _ = ncp.drain_znp_tx();
     }
 
-    fn send_znp(
-        ncp: &mut ZigbeeNcp<InMemoryNvStore>,
-        frame: &MtFrame,
-        now_us: u64,
-    ) -> Vec<MtFrame> {
+    fn send_znp<N: NvStore>(ncp: &mut ZigbeeNcp<N>, frame: &MtFrame, now_us: u64) -> Vec<MtFrame> {
         ncp.feed_znp_bytes(&frame.encode(), now_us);
         decode_znp(&ncp.drain_znp_tx())
     }
@@ -2544,6 +2777,428 @@ mod tests {
                 read_rsp[0].payload[5],
             ]),
             1
+        );
+    }
+
+    #[test]
+    fn ext_update_nwk_key_reboot_then_switch_nwk_key_succeeds() {
+        use zigbee_znp::nv::NV_PRECFGKEY;
+        use zigbee_znp::{InMemoryNvStore, MtFrame, ZdoStartupFromAppReq};
+
+        const COORD_IEEE: u64 = 0x0012_4B00_0000_7788;
+        const KEY_0: [u8; 16] = [0x10; 16];
+        const KEY_1: [u8; 16] = [0x21; 16];
+
+        let mut nv = InMemoryNvStore::new();
+        nv.set_osal(NV_PRECFGKEY, &KEY_0);
+        let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, None);
+        let _ = send_znp(
+            &mut ncp,
+            &ZdoStartupFromAppReq { start_delay: 0 }.to_frame(),
+            1_000,
+        );
+        ncp.tick(2_000);
+        let _ = ncp.drain_spinel_tx();
+
+        // 1. Stage KEY_1 (seq=1) via ZDO_EXT_UPDATE_NWK_KEY.
+        let mut upd_payload = Vec::with_capacity(19);
+        upd_payload.extend_from_slice(&0xFFFDu16.to_le_bytes());
+        upd_payload.push(1);
+        upd_payload.extend_from_slice(&KEY_1);
+        let upd_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_UPDATE_NWK_KEY, upd_payload),
+            10_000,
+        );
+        assert_eq!(upd_rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert_eq!(
+            ncp.server().nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_ALT_KEY_IS_STAGED,
+                NV_SUB_ALT_KEY_IS_STAGED,
+            ),
+            Some(vec![1])
+        );
+
+        // 2. Simulate coordinator reboot / re-form from persisted NV BEFORE EXT_SWITCH_NWK_KEY.
+        let persisted_nv = ncp.server().nv().clone();
+        let mut ncp_rebooted = ZigbeeNcp::new(persisted_nv, COORD_IEEE, None);
+        let _ = send_znp(
+            &mut ncp_rebooted,
+            &ZdoStartupFromAppReq { start_delay: 0 }.to_frame(),
+            20_000,
+        );
+        let _ = ncp_rebooted.drain_spinel_tx();
+
+        assert_eq!(
+            ncp_rebooted.host().expect("host").config().network_key,
+            KEY_0
+        );
+        assert_eq!(
+            ncp_rebooted
+                .host()
+                .expect("host")
+                .config()
+                .network_key_seq_num,
+            0
+        );
+
+        // 3. ZDO_EXT_SWITCH_NWK_KEY(seq=1) MUST succeed after reboot and activate (1, KEY_1).
+        let sw_rsp = send_znp(
+            &mut ncp_rebooted,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SWITCH_NWK_KEY,
+                vec![0xFD, 0xFF, 1],
+            ),
+            30_000,
+        );
+        assert_eq!(sw_rsp[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert_eq!(ncp_rebooted.drain_spinel_tx().len(), 1);
+        let h = ncp_rebooted.host().expect("host");
+        assert_eq!(h.config().network_key, KEY_1);
+        assert_eq!(h.config().network_key_seq_num, 1);
+        assert_eq!(
+            ncp_rebooted.server().nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_ALT_KEY_IS_STAGED,
+                NV_SUB_ALT_KEY_IS_STAGED,
+            ),
+            Some(vec![0])
+        );
+
+        // 4. Attempting to switch back to retired key (seq=0) must be rejected as InvalidParam.
+        let retired_sw = send_znp(
+            &mut ncp_rebooted,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SWITCH_NWK_KEY,
+                vec![0xFD, 0xFF, 0],
+            ),
+            40_000,
+        );
+        assert_eq!(retired_sw[0].payload, vec![ZnpStatus::InvalidParam.as_u8()]);
+    }
+
+    #[test]
+    fn ext_update_and_switch_nwk_key_fail_closed_on_nv_write_error() {
+        use zigbee_znp::nv::NV_PRECFGKEY;
+        use zigbee_znp::{InMemoryNvStore, MtFrame, ZdoStartupFromAppReq};
+
+        #[derive(Default)]
+        struct FailOnKeyNv {
+            inner: InMemoryNvStore,
+            fail_key: Option<(u8, u16, u16)>,
+        }
+        impl NvStore for FailOnKeyNv {
+            fn get(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<Vec<u8>> {
+                self.inner.get(sys_id, item_id, sub_id)
+            }
+            fn set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) {
+                self.inner.set(sys_id, item_id, sub_id, value);
+            }
+            fn try_set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) -> bool {
+                if self.fail_key == Some((sys_id, item_id, sub_id)) {
+                    return false;
+                }
+                self.inner.try_set(sys_id, item_id, sub_id, value)
+            }
+            fn delete(&mut self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
+                self.inner.delete(sys_id, item_id, sub_id)
+            }
+            fn len(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
+                self.inner.len(sys_id, item_id, sub_id)
+            }
+        }
+
+        const COORD_IEEE: u64 = 0x0012_4B00_0000_7799;
+        const KEY_0: [u8; 16] = [0x30; 16];
+        const KEY_1: [u8; 16] = [0x41; 16];
+
+        let mut nv = FailOnKeyNv::default();
+        nv.inner.set_osal(NV_PRECFGKEY, &KEY_0);
+        let mut ncp = ZigbeeNcp::new(nv, COORD_IEEE, None);
+        let _ = send_znp(
+            &mut ncp,
+            &ZdoStartupFromAppReq { start_delay: 0 }.to_frame(),
+            1_000,
+        );
+        ncp.tick(2_000);
+        let _ = ncp.drain_spinel_tx();
+
+        // 1. Fail NV_NWK_ALTERN_KEY_INFO write on EXT_UPDATE_NWK_KEY -> Failure, staged flag unset,
+        //    and no OTA Transport-Key queued in host or spinel_tx.
+        ncp.server_mut().nv_mut().fail_key =
+            Some((NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID));
+        let mut upd_payload = Vec::with_capacity(19);
+        upd_payload.extend_from_slice(&0xFFFDu16.to_le_bytes());
+        upd_payload.push(1);
+        upd_payload.extend_from_slice(&KEY_1);
+        let upd_fail = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_UPDATE_NWK_KEY,
+                upd_payload.clone(),
+            ),
+            10_000,
+        );
+        assert_eq!(upd_fail[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+        assert!(
+            ncp.drain_spinel_tx().is_empty(),
+            "EXT_UPDATE_NWK_KEY must not queue OTA Transport-Key when NV write fails"
+        );
+        ncp.tick(11_000);
+        assert!(
+            ncp.drain_spinel_tx().is_empty(),
+            "host must not have a pending OTA Transport-Key after NV write failure"
+        );
+        assert_eq!(
+            ncp.server().nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_ALT_KEY_IS_STAGED,
+                NV_SUB_ALT_KEY_IS_STAGED,
+            ),
+            None
+        );
+
+        // 1b. Fail NV_ITEM_ALT_KEY_IS_STAGED write on EXT_UPDATE_NWK_KEY -> Failure,
+        //     NV_NWK_ALTERN_KEY_INFO rolled back to prior value, and no OTA Transport-Key queued.
+        let prior_alt =
+            ncp.server()
+                .nv()
+                .get(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID);
+        ncp.server_mut().nv_mut().fail_key = Some((
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_ALT_KEY_IS_STAGED,
+            NV_SUB_ALT_KEY_IS_STAGED,
+        ));
+        let staged_fail = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_UPDATE_NWK_KEY,
+                upd_payload.clone(),
+            ),
+            12_000,
+        );
+        assert_eq!(staged_fail[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+        assert!(ncp.drain_spinel_tx().is_empty());
+        assert_eq!(
+            ncp.server()
+                .nv()
+                .get(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
+            prior_alt,
+            "partial NV staging failure must roll back NV_NWK_ALTERN_KEY_INFO"
+        );
+
+        // 1c. Fail enqueue_update_nwk_key (unknown unicast dst) -> NV rolled back.
+        ncp.server_mut().nv_mut().fail_key = None;
+        let mut bad_dst_payload = Vec::with_capacity(19);
+        bad_dst_payload.extend_from_slice(&0x2345u16.to_le_bytes());
+        bad_dst_payload.push(1);
+        bad_dst_payload.extend_from_slice(&KEY_1);
+        let bad_dst_rsp = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_UPDATE_NWK_KEY, bad_dst_payload),
+            15_000,
+        );
+        assert_eq!(bad_dst_rsp[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+        assert_eq!(
+            ncp.server()
+                .nv()
+                .get(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
+            prior_alt
+        );
+        assert_eq!(
+            ncp.server().nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_ALT_KEY_IS_STAGED,
+                NV_SUB_ALT_KEY_IS_STAGED,
+            ),
+            None
+        );
+
+        // 2. Allow staging to succeed, then fail NV_NWKKEY on EXT_SWITCH_NWK_KEY.
+        ncp.server_mut().nv_mut().fail_key = None;
+        let upd_ok = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Zdo, zdo_cmd::EXT_UPDATE_NWK_KEY, upd_payload),
+            20_000,
+        );
+        assert_eq!(upd_ok[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        let _ = ncp.drain_spinel_tx();
+
+        ncp.server_mut().nv_mut().fail_key = Some((NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID));
+        let sw_fail = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SWITCH_NWK_KEY,
+                vec![0xFD, 0xFF, 1],
+            ),
+            30_000,
+        );
+        assert_eq!(sw_fail[0].payload, vec![ZnpStatus::Failure.as_u8()]);
+        assert!(
+            ncp.drain_spinel_tx().is_empty(),
+            "switch_frame must not be queued when active-key NV persistence fails"
+        );
+        // Host active key and sequence number must remain unchanged (KEY_0, seq=0).
+        assert_eq!(ncp.host().unwrap().config().network_key, KEY_0);
+        assert_eq!(ncp.host().unwrap().config().network_key_seq_num, 0);
+        // NV_NWK_ACTIVE_KEY_INFO must be restored to (0, KEY_0).
+        let mut active_buf = [0u8; 17];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ACTIVE_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &mut active_buf,
+            ),
+            Some(17)
+        );
+        assert_eq!(active_buf[0], 0);
+        assert_eq!(&active_buf[1..17], &KEY_0);
+        // NV_NWK_ALTERN_KEY_INFO must remain untouched (still staged KEY_1, seq=1).
+        let mut alt_buf = [0u8; 17];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_OSAL,
+                NV_NWK_ALTERN_KEY_INFO,
+                NV_OSAL_SUB_ID,
+                &mut alt_buf,
+            ),
+            Some(17)
+        );
+        assert_eq!(alt_buf[0], 1);
+        assert_eq!(&alt_buf[1..17], &KEY_1);
+
+        // 3. If clearing NV_ITEM_ALT_KEY_IS_STAGED fails after rotation, delete
+        //    NV_NWK_ALTERN_KEY_INFO so retired KEY_0 cannot be mistaken for a staged key.
+        ncp.server_mut().nv_mut().fail_key = Some((
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_ALT_KEY_IS_STAGED,
+            NV_SUB_ALT_KEY_IS_STAGED,
+        ));
+        let sw_ok = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(
+                MtSubsys::Zdo,
+                zdo_cmd::EXT_SWITCH_NWK_KEY,
+                vec![0xFD, 0xFF, 1],
+            ),
+            40_000,
+        );
+        assert_eq!(sw_ok[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert_eq!(ncp.host().unwrap().config().network_key, KEY_1);
+        assert_eq!(ncp.host().unwrap().config().network_key_seq_num, 1);
+        assert_eq!(
+            ncp.server()
+                .nv()
+                .get(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID),
+            None,
+            "NV_NWK_ALTERN_KEY_INFO must be deleted when clearing NV_ITEM_ALT_KEY_IS_STAGED fails"
+        );
+    }
+
+    #[test]
+    fn soft_reset_clear_state_deletes_alt_key_staged_flag_and_osal_aps_table_invalidates_snapshot()
+    {
+        use crate::ncp::{NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT};
+        use zigbee_znp::nv::{NV_APS_LINK_KEY_TABLE, NV_STARTUP_OPTION, NV_SYS_ID_OSAL};
+        use zigbee_znp::{sys_cmd, MtFrame};
+
+        let mut ncp = form_test_ncp();
+        ncp.server_mut().nv_mut().set(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_ALT_KEY_IS_STAGED,
+            NV_SUB_ALT_KEY_IS_STAGED,
+            &[1],
+        );
+        ncp.snapshot_dirty = true;
+        ncp.save_snapshot_now(5_000);
+        assert!(ncp
+            .server()
+            .nv()
+            .get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+            )
+            .is_some());
+
+        // Malformed SYS_NV_WRITE (missing len/value bytes) must NOT wipe NV_ITEM_HOST_SNAPSHOT.
+        let mut malformed_nv_write = Vec::new();
+        malformed_nv_write.push(NV_SYS_ID_OSAL);
+        malformed_nv_write.extend_from_slice(&NV_APS_LINK_KEY_TABLE.to_le_bytes());
+        malformed_nv_write.extend_from_slice(&NV_OSAL_SUB_ID.to_le_bytes());
+        malformed_nv_write.extend_from_slice(&0u16.to_le_bytes()); // offset
+        malformed_nv_write.push(0xAA); // bogus len with no payload bytes
+        let _ = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_WRITE, malformed_nv_write),
+            5_500,
+        );
+        assert!(
+            ncp.server()
+                .nv()
+                .get(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    NV_SUB_HOST_SNAPSHOT,
+                )
+                .is_some(),
+            "malformed SYS_NV_WRITE must not invalidate snapshot"
+        );
+
+        // Valid SYS_NV_WRITE to (NV_SYS_ID_OSAL, NV_APS_LINK_KEY_TABLE, NV_OSAL_SUB_ID) must
+        // delete NV_ITEM_HOST_SNAPSHOT.
+        ncp.server_mut().nv_mut().set(
+            NV_SYS_ID_OSAL,
+            NV_APS_LINK_KEY_TABLE,
+            NV_OSAL_SUB_ID,
+            &[0u8; 4],
+        );
+        let mut nv_write_payload = Vec::new();
+        nv_write_payload.push(NV_SYS_ID_OSAL);
+        nv_write_payload.extend_from_slice(&NV_APS_LINK_KEY_TABLE.to_le_bytes());
+        nv_write_payload.extend_from_slice(&NV_OSAL_SUB_ID.to_le_bytes());
+        nv_write_payload.extend_from_slice(&0u16.to_le_bytes()); // offset
+        nv_write_payload.push(1); // len
+        nv_write_payload.push(0xAA);
+        let _ = send_znp(
+            &mut ncp,
+            &MtFrame::sreq(MtSubsys::Sys, sys_cmd::NV_WRITE, nv_write_payload),
+            6_000,
+        );
+        assert_eq!(
+            ncp.server().nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT,
+            ),
+            None,
+            "SYS_NV_WRITE to (NV_SYS_ID_OSAL, NV_APS_LINK_KEY_TABLE, 0) must invalidate snapshot"
+        );
+
+        // SoftReset with STARTOPT_CLEAR_STATE (0x02) must delete NV_ITEM_ALT_KEY_IS_STAGED.
+        ncp.server_mut()
+            .nv_mut()
+            .set(NV_SYS_ID_OSAL, NV_STARTUP_OPTION, NV_OSAL_SUB_ID, &[0x02]);
+        let _ = send_znp(
+            &mut ncp,
+            &MtFrame::areq(MtSubsys::Sys, sys_cmd::RESET_REQ, vec![0x01]),
+            10_000,
+        );
+        assert_eq!(
+            ncp.server().nv().get(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_ALT_KEY_IS_STAGED,
+                NV_SUB_ALT_KEY_IS_STAGED,
+            ),
+            None,
+            "SoftReset with clear_state must delete NV_ITEM_ALT_KEY_IS_STAGED"
         );
     }
 

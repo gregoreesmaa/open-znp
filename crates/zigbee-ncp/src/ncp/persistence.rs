@@ -285,8 +285,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             return false;
                         }
                         Some(mut raw) => {
+                            let is_non_empty = !raw.is_empty();
                             let decoded = decode_snapshot(&raw).ok();
                             raw.zeroize();
+                            if is_non_empty && decoded.is_none() {
+                                self.fc_fail_until_us =
+                                    NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                                return false;
+                            }
                             if let (Some(snap), Some(host)) = (decoded, self.host.as_ref()) {
                                 let cfg = host.config();
                                 if snap.ext_addr == cfg.ext_addr {
@@ -332,21 +338,31 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let Some(host) = self.host.as_ref() else {
             return true;
         };
+        let effective_key_rotated = key_rotated || self.fc_mirror_key_rotated;
         let nwk_fc = host.nwk_frame_counter();
         let aps_fc = host.aps_frame_counter();
-        let mut buf = [0u8; 8];
-        buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
-        buf[4..8].copy_from_slice(&aps_fc.to_le_bytes());
-        if !self
-            .server
-            .nv_mut()
-            .try_set(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC, &buf)
-        {
-            self.fc_fail_until_us = NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
-            return false;
+        let need_host_fc_write = !self.fc_mirror_dirty
+            || (key_rotated && !self.fc_mirror_key_rotated)
+            || self.persisted_nwk_fc == 0
+            || self.persisted_aps_fc == 0
+            || nwk_fc.saturating_sub(self.persisted_nwk_fc) >= FC_PERSIST_STEP
+            || aps_fc.saturating_sub(self.persisted_aps_fc) >= FC_PERSIST_STEP;
+        if need_host_fc_write {
+            let mut buf = [0u8; 8];
+            buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
+            buf[4..8].copy_from_slice(&aps_fc.to_le_bytes());
+            if !self.server.nv_mut().try_set(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_FC,
+                NV_SUB_HOST_FC,
+                &buf,
+            ) {
+                self.fc_fail_until_us = NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                return false;
+            }
         }
-        self.fc_fail_until_us = None;
-        if mirror_sec_material || key_rotated {
+        let mut mirror_ok = true;
+        if mirror_sec_material || effective_key_rotated || self.fc_mirror_dirty {
             // Mirror the live NWK frame counter into EX_NWK_SEC_MATERIAL_TABLE[0..4]
             // on FormNetwork / SoftReset / key rotation; live SYS_NV_READ queries also
             // overlay the latest in-RAM FC so hot 512-frame steps only touch NV_ITEM_HOST_FC.
@@ -359,7 +375,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             ) == Some(12)
             {
                 let prev = u32::from_le_bytes([sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3]]);
-                if key_rotated || nwk_fc > prev {
+                if effective_key_rotated || nwk_fc > prev {
                     sec_buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
                     if !self.server.nv_mut().try_set(
                         NV_SYS_ID_ZSTACK,
@@ -367,13 +383,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         0,
                         &sec_buf,
                     ) {
-                        self.fc_needs_reconcile = true;
+                        mirror_ok = false;
                     }
                 }
             }
             // When the network key rotates, also reset the legacy NV_NWKKEY[17..21] FC so
             // pre-rotation high FCs cannot poison backup exports or reboot reconciliation.
-            if key_rotated {
+            if effective_key_rotated {
                 let mut nwkkey = Zeroizing::new([0u8; 21]);
                 if self.server.nv().get_into(
                     NV_SYS_ID_OSAL,
@@ -389,11 +405,24 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         NV_OSAL_SUB_ID,
                         &nwkkey[..],
                     ) {
-                        self.fc_needs_reconcile = true;
+                        mirror_ok = false;
                     }
                 }
             }
         }
+        if !mirror_ok {
+            self.fc_mirror_dirty = true;
+            self.fc_mirror_key_rotated |= effective_key_rotated;
+            self.fc_fail_until_us = NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+            if !effective_key_rotated {
+                self.persisted_nwk_fc = nwk_fc;
+            }
+            self.persisted_aps_fc = aps_fc;
+            return false;
+        }
+        self.fc_mirror_dirty = false;
+        self.fc_mirror_key_rotated = false;
+        self.fc_fail_until_us = None;
         self.persisted_nwk_fc = nwk_fc;
         self.persisted_aps_fc = aps_fc;
         true
@@ -421,10 +450,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
     #[inline]
     pub(super) fn check_or_retry_fc_persist_blocked(&mut self, now_us: u64) -> bool {
         if self.fc_exceeds_safety_jump() {
-            let key_rotated = self
-                .host
-                .as_ref()
-                .is_some_and(|h| h.nwk_frame_counter() < self.persisted_nwk_fc);
+            let key_rotated = self.fc_mirror_key_rotated
+                || self
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| h.nwk_frame_counter() < self.persisted_nwk_fc);
             let _ = self.persist_host_fc_with_rotation(true, key_rotated, now_us);
             self.fc_exceeds_safety_jump()
         } else {
@@ -438,15 +468,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
             return;
         };
         let nwk_fc = host.nwk_frame_counter();
-        let key_rotated = nwk_fc < self.persisted_nwk_fc;
+        let key_rotated = nwk_fc < self.persisted_nwk_fc || self.fc_mirror_key_rotated;
         if key_rotated
+            || self.fc_mirror_dirty
             || nwk_fc.saturating_sub(self.persisted_nwk_fc) >= FC_PERSIST_STEP
             || host
                 .aps_frame_counter()
                 .saturating_sub(self.persisted_aps_fc)
                 >= FC_PERSIST_STEP
         {
-            let _ = self.persist_host_fc_with_rotation(key_rotated, key_rotated, now_us);
+            let _ = self.persist_host_fc_with_rotation(
+                key_rotated || self.fc_mirror_dirty,
+                key_rotated,
+                now_us,
+            );
         }
     }
 }
@@ -528,6 +563,28 @@ mod security_hardening_tests {
                 .as_deref(),
             Some(corrupt_bytes.as_slice()),
             "corrupted snapshot blob must not be overwritten while fail-closed"
+        );
+
+        ncp.tick(2_000_000);
+        ncp.tick(10_000_000);
+        assert!(
+            ncp.fc_needs_reconcile,
+            "corrupted snapshot must keep fc_needs_reconcile set across ticks"
+        );
+        assert!(
+            ncp.snapshot_fc_needs_reconcile,
+            "corrupted snapshot must keep snapshot_fc_needs_reconcile set across ticks"
+        );
+        assert!(
+            ncp.check_or_retry_fc_persist_blocked(16_000_000),
+            "corrupted snapshot must keep FC persistence blocked after backoff"
+        );
+        assert_eq!(
+            ncp.server()
+                .nv()
+                .get(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC),
+            None,
+            "NV_ITEM_HOST_FC must never be written with FC = 1 while snapshot is corrupted"
         );
     }
 
@@ -616,5 +673,188 @@ mod security_hardening_tests {
         form_network(&mut ncp, 3_000_000);
         assert!(ncp.host().unwrap().tc_require_key_exchange());
         assert!(!ncp.host().unwrap().allow_rejoins_with_well_known_key());
+    }
+
+    #[test]
+    fn mirror_write_failure_sets_backoff_avoids_50hz_hammer_and_preserves_fc() {
+        #[derive(Default)]
+        struct CountingMirrorFailNv {
+            inner: InMemoryNvStore,
+            fail_sec_mat: bool,
+            host_fc_writes: usize,
+            sec_mat_writes: usize,
+            nwkkey_writes: usize,
+        }
+
+        impl NvStore for CountingMirrorFailNv {
+            fn get(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<alloc::vec::Vec<u8>> {
+                self.inner.get(sys_id, item_id, sub_id)
+            }
+            fn set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) {
+                self.inner.set(sys_id, item_id, sub_id, value);
+            }
+            fn try_set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) -> bool {
+                if (sys_id, item_id, sub_id)
+                    == (NV_SYS_ID_INTERNAL, NV_ITEM_HOST_FC, NV_SUB_HOST_FC)
+                {
+                    self.host_fc_writes += 1;
+                } else if (sys_id, item_id, sub_id)
+                    == (NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0)
+                {
+                    self.sec_mat_writes += 1;
+                    if self.fail_sec_mat {
+                        return false;
+                    }
+                } else if (sys_id, item_id, sub_id) == (NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID) {
+                    self.nwkkey_writes += 1;
+                }
+                self.inner.try_set(sys_id, item_id, sub_id, value)
+            }
+            fn delete(&mut self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
+                self.inner.delete(sys_id, item_id, sub_id)
+            }
+            fn len(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<usize> {
+                self.inner.len(sys_id, item_id, sub_id)
+            }
+        }
+
+        let mut nv = CountingMirrorFailNv::default();
+        // Seed EX_NWK_SEC_MATERIAL_TABLE (12 bytes) with a high pre-rotation FC (5000) and
+        // NV_NWKKEY (21 bytes) with FC = 5000.
+        let mut sec_mat = [0u8; 12];
+        sec_mat[0..4].copy_from_slice(&5000u32.to_le_bytes());
+        nv.inner
+            .set(NV_SYS_ID_ZSTACK, EX_NWK_SEC_MATERIAL_TABLE, 0, &sec_mat);
+        let mut nwkkey = [0x11u8; 21];
+        nwkkey[0] = 0;
+        nwkkey[17..21].copy_from_slice(&5000u32.to_le_bytes());
+        nv.inner
+            .set(NV_SYS_ID_OSAL, NV_NWKKEY, NV_OSAL_SUB_ID, &nwkkey);
+
+        let mut ncp = ZigbeeNcp::new(nv, 0x0012_4B00_0000_0099, None);
+        let req = MtFrame::new(
+            MtCmdType::Sreq,
+            MtSubsys::Zdo,
+            zdo_cmd::STARTUP_FROM_APP,
+            alloc::vec![0x00, 0x00],
+        );
+        ncp.feed_znp_bytes(&req.encode(), 1_000_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        // Simulate key rotation (host NWK FC resets to 1 while persisted_nwk_fc > 1).
+        let pre_rot_persisted = ncp.persisted_nwk_fc;
+        assert!(pre_rot_persisted > 1);
+        let _ = ncp
+            .host_mut()
+            .unwrap()
+            .rotate_network_key([0x22; 16], 1)
+            .expect("rotate_network_key");
+        let post_rot_fc = ncp.host().unwrap().nwk_frame_counter();
+        assert_eq!(post_rot_fc, 1);
+
+        // Reset write counters and inject mirror write failure on EX_NWK_SEC_MATERIAL_TABLE.
+        {
+            let nv_mut = ncp.server_mut().nv_mut();
+            nv_mut.host_fc_writes = 0;
+            nv_mut.sec_mat_writes = 0;
+            nv_mut.nwkkey_writes = 0;
+            nv_mut.fail_sec_mat = true;
+        }
+
+        let t0 = 10_000_000u64;
+        assert!(!ncp.persist_host_fc_with_rotation(true, true, t0));
+        assert_eq!(
+            ncp.fc_fail_until_us,
+            NonZeroU64::new(t0 + NV_FAIL_BACKOFF_US),
+            "mirror write failure must arm NV_FAIL_BACKOFF_US backoff"
+        );
+        assert!(ncp.fc_mirror_dirty);
+        assert!(ncp.fc_mirror_key_rotated);
+        assert!(
+            !ncp.fc_needs_reconcile,
+            "mirror-only failure must not arm fc_needs_reconcile (+1024 jump)"
+        );
+        assert_eq!(
+            ncp.persisted_nwk_fc, pre_rot_persisted,
+            "key_rotated mirror failure must preserve persisted_nwk_fc for retry"
+        );
+        assert_eq!(ncp.server().nv().host_fc_writes, 1);
+        assert_eq!(ncp.server().nv().sec_mat_writes, 1);
+        assert_eq!(ncp.server().nv().nwkkey_writes, 1);
+
+        // Tick at 50 Hz (every 20 ms) for 1 second inside the backoff window:
+        // must NOT hammer NVS and must NOT jump nwk_frame_counter by +1024!
+        for i in 1..=50u64 {
+            ncp.tick(t0 + i * 20_000);
+        }
+        assert_eq!(
+            ncp.server().nv().host_fc_writes,
+            1,
+            "50 Hz ticks during backoff must not write NV_ITEM_HOST_FC"
+        );
+        assert_eq!(
+            ncp.server().nv().sec_mat_writes,
+            1,
+            "50 Hz ticks during backoff must not hammer EX_NWK_SEC_MATERIAL_TABLE"
+        );
+        assert_eq!(
+            ncp.server().nv().nwkkey_writes,
+            1,
+            "50 Hz ticks during backoff must not hammer NV_NWKKEY"
+        );
+        assert_eq!(
+            ncp.host().unwrap().nwk_frame_counter(),
+            post_rot_fc,
+            "mirror write failure must never burn +1024 NWK FC per tick"
+        );
+
+        // After backoff expires, still failing: retries ONLY mirror items (not NV_ITEM_HOST_FC),
+        // re-arms backoff, and does NOT jump NWK FC.
+        let t1 = t0 + NV_FAIL_BACKOFF_US;
+        ncp.tick(t1);
+        assert_eq!(
+            ncp.server().nv().host_fc_writes,
+            1,
+            "mirror-only retry must not rewrite NV_ITEM_HOST_FC"
+        );
+        assert_eq!(ncp.server().nv().sec_mat_writes, 2);
+        assert_eq!(ncp.server().nv().nwkkey_writes, 2);
+        assert_eq!(
+            ncp.fc_fail_until_us,
+            NonZeroU64::new(t1 + NV_FAIL_BACKOFF_US)
+        );
+        assert_eq!(ncp.host().unwrap().nwk_frame_counter(), post_rot_fc);
+
+        // Clear fault and advance past second backoff: mirror succeeds, flags clear,
+        // EX_NWK_SEC_MATERIAL_TABLE reflects post-rotation FC = 1, and NV_ITEM_HOST_FC was not rewritten.
+        ncp.server_mut().nv_mut().fail_sec_mat = false;
+        let t2 = t1 + NV_FAIL_BACKOFF_US;
+        ncp.tick(t2);
+        assert_eq!(ncp.server().nv().host_fc_writes, 1);
+        assert_eq!(ncp.server().nv().sec_mat_writes, 3);
+        assert!(!ncp.fc_mirror_dirty);
+        assert!(!ncp.fc_mirror_key_rotated);
+        assert_eq!(ncp.fc_fail_until_us, None);
+        assert_eq!(ncp.persisted_nwk_fc, post_rot_fc);
+        assert!(
+            ncp.host().unwrap().nwk_frame_counter() <= post_rot_fc + 2,
+            "mirror retry must never jump NWK FC by +1024 (got {})",
+            ncp.host().unwrap().nwk_frame_counter()
+        );
+        let mut read_sec = [0u8; 12];
+        assert_eq!(
+            ncp.server().nv().get_into(
+                NV_SYS_ID_ZSTACK,
+                EX_NWK_SEC_MATERIAL_TABLE,
+                0,
+                &mut read_sec
+            ),
+            Some(12)
+        );
+        assert_eq!(
+            u32::from_le_bytes([read_sec[0], read_sec[1], read_sec[2], read_sec[3]]),
+            post_rot_fc
+        );
     }
 }

@@ -17,6 +17,8 @@ use zeroize::Zeroize;
 pub const NV_SYS_ID_OSAL: u8 = 0x00;
 /// Z-Stack 3.x extended NV system ID.
 pub const NV_SYS_ID_ZSTACK: u8 = 0x01;
+/// Reserved internal NCP NV system ID (rejected on the ZNP wire).
+pub const NV_SYS_ID_INTERNAL: u8 = 0xFE;
 /// Default sub-ID for legacy OSAL NV items.
 pub const NV_OSAL_SUB_ID: u16 = 0x0000;
 

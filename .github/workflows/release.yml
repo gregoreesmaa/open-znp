@@ -12,6 +12,7 @@ jobs:
   build:
     name: Build ESP32-S3 Staticlib
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -30,7 +31,7 @@ jobs:
             -e CARGO_TARGET_DIR=/tmp/cargo-target \
             -v "${{ github.workspace }}:/work" \
             -w /work/firmware/esp32s3-zigbee-ncp-shim \
-            espressif/idf-rust:esp32s3_1.92.0.0 \
+            espressif/idf-rust:esp32s3_1.92.0.0@sha256:1386bb9846f376fa7d7279f09ad463ec74012402135a86198dab5a1d9601494f \
             bash -lc 'source /home/esp/export-esp.sh && cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,alloc && cp /tmp/cargo-target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a /work/dist/libzigbee_ncp.a'
 
       - name: Package release archive and SHA256SUMS.txt
@@ -69,6 +70,7 @@ jobs:
     name: Attest & Publish GitHub Release
     needs: [build]
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
       id-token: write
@@ -99,9 +101,14 @@ jobs:
               "release-out/SHA256SUMS.txt" \
               --clobber
           else
+            PRERELEASE_FLAG=()
+            if [[ "${TAG}" == *-* ]]; then
+              PRERELEASE_FLAG=(--prerelease)
+            fi
             gh release create "${TAG}" \
               "release-out/${ARCHIVE}" \
               "release-out/SHA256SUMS.txt" \
               --title "${TAG}" \
-              --generate-notes
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
           fi

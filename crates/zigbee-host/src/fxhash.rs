@@ -1,11 +1,4 @@
-//! Deterministic `no_std` + `alloc` ordered map alias for internal integer-keyed tables.
-//!
-//! Uses [`alloc::collections::BTreeMap`] for zero extra crate dependencies, `#![no_std]`
-//! compatibility (ESP32-S3 / embedded targets), and deterministic iteration order.
-
-use alloc::collections::BTreeMap;
-
-pub(crate) type FxHashMap<K, V> = BTreeMap<K, V>;
+//! Small-table sorting helper for `#![no_std]` embedded targets.
 
 /// Small-table stable insertion sort by key (`O(N^2)` worst case, `O(N)` nearly-sorted,
 /// zero heap allocation, avoids pulling in `core::slice::sort` / `driftsort` stack scratch

@@ -50,9 +50,9 @@ advanced:
 
 **Symptom:** A new battery-powered sensor or button refuses to pair directly to the coordinator and logs `PAN_AT_CAPACITY` (`0x01`).
 
-**Why:** By design, the coordinator sets `MAX_END_DEVICE_CHILDREN = 0` so it doesn't have to juggle sleepy battery polling alongside Thread airtime. Instead, battery devices are steered to join through always-on mains-powered routers, which give them much more reliable connections.
+**Why:** By design, the coordinator defaults to `max_end_device_children = 0` with `auto_bootstrap_end_device_children = 4`. On a brand-new routerless network (zero router neighbors and zero non-child devices), the coordinator accepts up to 4 direct battery-powered end-device children so you can test or bootstrap without a router. As soon as any mains-powered router joins (or once those 4 bootstrap slots are full), the effective direct-child cap drops to `0` so the shared MultiPAN radio does not juggle sleepy battery polling alongside Thread airtime, steering new battery devices to join through always-on mains-powered routers instead.
 
-**Fix:** Pair at least one **plugged-in Zigbee router** (a smart plug, bulb, or wall relay) first, then pair your battery sensors near it. *(Already-paired direct battery sensors migrated via `coordinator_backup.json` keep working automatically until they naturally rejoin a router.)*
+**Fix:** Pair at least one **plugged-in Zigbee router** (a smart plug, bulb, or wall relay) first, then pair your battery sensors near it. *(Already-paired direct battery sensors migrated via `coordinator_backup.json` keep working automatically until they naturally rejoin a router. Caveat: legacy Xiaomi/Aqara end devices that pin themselves to coordinator parent `0x0000` and refuse to roam may need to be re-paired directly next to a mains-powered router after you add routers to the network.)*
 
 ---
 

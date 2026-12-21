@@ -485,26 +485,30 @@ impl<N: NvStore> ZnpServer<N> {
                     Ok(req) => {
                         let (sys_id, item_id, sub_id) =
                             normalize_nv_key(req.sys_id, req.item_id, req.sub_id);
-                        match self.nv_try_effective_len(sys_id, item_id, sub_id) {
-                            Err(()) | Ok(Some(_)) => ZnpStatus::NvOperFailed.as_u8(),
-                            Ok(None)
-                                if req.length == 0 || req.length as usize > MAX_NV_ITEM_LEN =>
-                            {
-                                ZnpStatus::NvBadItemLen.as_u8()
-                            }
-                            Ok(None) => {
-                                let len = req.length as usize;
-                                let written = if len <= ZEROS_256.len() {
-                                    self.nv.try_set(sys_id, item_id, sub_id, &ZEROS_256[..len])
-                                } else {
-                                    let zeros = vec![0u8; len];
-                                    self.nv.try_set(sys_id, item_id, sub_id, &zeros)
-                                };
-                                if written {
-                                    self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
-                                    ZnpStatus::Success.as_u8()
-                                } else {
-                                    ZnpStatus::NvOperFailed.as_u8()
+                        if sys_id == NV_SYS_ID_INTERNAL {
+                            ZnpStatus::InvalidParam.as_u8()
+                        } else {
+                            match self.nv_try_effective_len(sys_id, item_id, sub_id) {
+                                Err(()) | Ok(Some(_)) => ZnpStatus::NvOperFailed.as_u8(),
+                                Ok(None)
+                                    if req.length == 0 || req.length as usize > MAX_NV_ITEM_LEN =>
+                                {
+                                    ZnpStatus::NvBadItemLen.as_u8()
+                                }
+                                Ok(None) => {
+                                    let len = req.length as usize;
+                                    let written = if len <= ZEROS_256.len() {
+                                        self.nv.try_set(sys_id, item_id, sub_id, &ZEROS_256[..len])
+                                    } else {
+                                        let zeros = vec![0u8; len];
+                                        self.nv.try_set(sys_id, item_id, sub_id, &zeros)
+                                    };
+                                    if written {
+                                        self.clear_virtual_nv_tombstone(sys_id, item_id, sub_id);
+                                        ZnpStatus::Success.as_u8()
+                                    } else {
+                                        ZnpStatus::NvOperFailed.as_u8()
+                                    }
                                 }
                             }
                         }
@@ -518,21 +522,25 @@ impl<N: NvStore> ZnpServer<N> {
                     Ok(req) => {
                         let (sys_id, item_id, sub_id) =
                             normalize_nv_key(req.sys_id, req.item_id, req.sub_id);
-                        match self.nv.try_len(sys_id, item_id, sub_id) {
-                            Err(()) => ZnpStatus::NvOperFailed.as_u8(),
-                            Ok(Some(_)) => {
-                                if self.nv.delete(sys_id, item_id, sub_id) {
-                                    let _ = self.tombstone_virtual_nv(sys_id, item_id, sub_id);
-                                    ZnpStatus::Success.as_u8()
-                                } else {
-                                    ZnpStatus::NvOperFailed.as_u8()
+                        if sys_id == NV_SYS_ID_INTERNAL {
+                            ZnpStatus::InvalidParam.as_u8()
+                        } else {
+                            match self.nv.try_len(sys_id, item_id, sub_id) {
+                                Err(()) => ZnpStatus::NvOperFailed.as_u8(),
+                                Ok(Some(_)) => {
+                                    if self.nv.delete(sys_id, item_id, sub_id) {
+                                        let _ = self.tombstone_virtual_nv(sys_id, item_id, sub_id);
+                                        ZnpStatus::Success.as_u8()
+                                    } else {
+                                        ZnpStatus::NvOperFailed.as_u8()
+                                    }
                                 }
-                            }
-                            Ok(None) => {
-                                if self.tombstone_virtual_nv(sys_id, item_id, sub_id) {
-                                    ZnpStatus::Success.as_u8()
-                                } else {
-                                    ZnpStatus::NvOperFailed.as_u8()
+                                Ok(None) => {
+                                    if self.tombstone_virtual_nv(sys_id, item_id, sub_id) {
+                                        ZnpStatus::Success.as_u8()
+                                    } else {
+                                        ZnpStatus::NvOperFailed.as_u8()
+                                    }
                                 }
                             }
                         }
@@ -547,7 +555,11 @@ impl<N: NvStore> ZnpServer<N> {
                     .and_then(|req| {
                         let (sys_id, item_id, sub_id) =
                             normalize_nv_key(req.sys_id, req.item_id, req.sub_id);
-                        self.nv_effective_len(sys_id, item_id, sub_id)
+                        if sys_id == NV_SYS_ID_INTERNAL {
+                            None
+                        } else {
+                            self.nv_effective_len(sys_id, item_id, sub_id)
+                        }
                     })
                     .unwrap_or(0) as u32;
                 let bytes = len.to_le_bytes();
@@ -557,15 +569,20 @@ impl<N: NvStore> ZnpServer<N> {
                 Ok(req) => {
                     let (sys_id, item_id, sub_id) =
                         normalize_nv_key(req.sys_id, req.item_id, req.sub_id);
-                    self.emit_nv_read_rsp(
-                        sys_cmd::NV_READ,
-                        sys_id,
-                        item_id,
-                        sub_id,
-                        usize::from(req.offset),
-                        Some(usize::from(req.len)),
-                        on_response,
-                    );
+                    if sys_id == NV_SYS_ID_INTERNAL {
+                        let buf = [ZnpStatus::InvalidParam.as_u8(), 0];
+                        on_response(MtFrameRef::srsp(MtSubsys::Sys, sys_cmd::NV_READ, &buf));
+                    } else {
+                        self.emit_nv_read_rsp(
+                            sys_cmd::NV_READ,
+                            sys_id,
+                            item_id,
+                            sub_id,
+                            usize::from(req.offset),
+                            Some(usize::from(req.len)),
+                            on_response,
+                        );
+                    }
                 }
                 Err(_) => {
                     let buf = [ZnpStatus::InvalidParam.as_u8(), 0];
@@ -582,7 +599,9 @@ impl<N: NvStore> ZnpServer<N> {
                     let offset =
                         usize::from(u16::from_le_bytes([frame.payload[5], frame.payload[6]]));
                     let len = usize::from(frame.payload[7]);
-                    if let Some(value) = frame.payload.get(8..8 + len) {
+                    if sys_id == NV_SYS_ID_INTERNAL {
+                        ZnpStatus::InvalidParam.as_u8()
+                    } else if let Some(value) = frame.payload.get(8..8 + len) {
                         if offset.checked_add(value.len()).is_none() {
                             ZnpStatus::InvalidParam.as_u8()
                         } else if offset + value.len() > MAX_NV_ITEM_LEN {
@@ -626,7 +645,9 @@ impl<N: NvStore> ZnpServer<N> {
                     let (sys_id, item_id, sub_id) =
                         normalize_nv_key(raw_sys_id, raw_item_id, raw_sub_id);
                     let len = usize::from(frame.payload[5]);
-                    if let Some(value) = frame.payload.get(6..6 + len) {
+                    if sys_id == NV_SYS_ID_INTERNAL {
+                        ZnpStatus::InvalidParam.as_u8()
+                    } else if let Some(value) = frame.payload.get(6..6 + len) {
                         if self.set_nv_if_changed(sys_id, item_id, sub_id, value) {
                             if sys_id == NV_SYS_ID_OSAL && sub_id == NV_OSAL_SUB_ID {
                                 self.sync_from_osal_nv(item_id, value);
@@ -676,5 +697,116 @@ mod tests {
             seen.insert(rsp.value);
         }
         assert!(seen.len() > 1, "SYS_RANDOM must vary across calls");
+    }
+
+    #[test]
+    fn sys_nv_commands_reject_internal_sys_id() {
+        let mut nv = InMemoryNvStore::new();
+        let secret = [0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44];
+        nv.set(NV_SYS_ID_INTERNAL, 0x0001, 0x0000, &secret);
+        let mut server = ZnpServer::new(nv, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+
+        // 1. SYS_NV_CREATE against 0xFE -> InvalidParam, does not create item.
+        let create_req = SysNvCreateReq {
+            sys_id: NV_SYS_ID_INTERNAL,
+            item_id: 0x0009,
+            sub_id: 0x0000,
+            length: 8,
+        }
+        .to_frame();
+        let out = server.handle_frame(&create_req);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
+        assert_eq!(server.nv().get(NV_SYS_ID_INTERNAL, 0x0009, 0x0000), None);
+
+        // 2. SYS_NV_DELETE against 0xFE -> InvalidParam, does not delete item.
+        let delete_req = SysNvKeyReq {
+            sys_id: NV_SYS_ID_INTERNAL,
+            item_id: 0x0001,
+            sub_id: 0x0000,
+        }
+        .to_frame(sys_cmd::NV_DELETE);
+        let out = server.handle_frame(&delete_req);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
+        assert_eq!(
+            server
+                .nv()
+                .get(NV_SYS_ID_INTERNAL, 0x0001, 0x0000)
+                .as_deref(),
+            Some(secret.as_slice())
+        );
+
+        // 3. SYS_NV_LENGTH against 0xFE -> 0u32 (hides internal items).
+        let length_req = SysNvKeyReq {
+            sys_id: NV_SYS_ID_INTERNAL,
+            item_id: 0x0001,
+            sub_id: 0x0000,
+        }
+        .to_frame(sys_cmd::NV_LENGTH);
+        let out = server.handle_frame(&length_req);
+        assert_eq!(out.responses[0].payload, 0u32.to_le_bytes().to_vec());
+
+        // 4. SYS_NV_READ against 0xFE -> [InvalidParam, 0] (never leaks secret).
+        let read_req = SysNvReadReq {
+            sys_id: NV_SYS_ID_INTERNAL,
+            item_id: 0x0001,
+            sub_id: 0x0000,
+            offset: 0,
+            len: 8,
+        }
+        .to_frame();
+        let out = server.handle_frame(&read_req);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8(), 0]
+        );
+
+        // 5. SYS_NV_WRITE against 0xFE -> InvalidParam, does not overwrite item.
+        let write_req = SysNvWriteReq {
+            sys_id: NV_SYS_ID_INTERNAL,
+            item_id: 0x0001,
+            sub_id: 0x0000,
+            offset: 0,
+            value: vec![0xAA; 8],
+        }
+        .to_frame();
+        let out = server.handle_frame(&write_req);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
+        assert_eq!(
+            server
+                .nv()
+                .get(NV_SYS_ID_INTERNAL, 0x0001, 0x0000)
+                .as_deref(),
+            Some(secret.as_slice())
+        );
+
+        // 6. SYS_NV_UPDATE against 0xFE -> InvalidParam, does not overwrite item.
+        let update_req = SysNvUpdateReq {
+            sys_id: NV_SYS_ID_INTERNAL,
+            item_id: 0x0001,
+            sub_id: 0x0000,
+            value: vec![0xBB; 8],
+        }
+        .to_frame();
+        let out = server.handle_frame(&update_req);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::InvalidParam.as_u8()]
+        );
+        assert_eq!(
+            server
+                .nv()
+                .get(NV_SYS_ID_INTERNAL, 0x0001, 0x0000)
+                .as_deref(),
+            Some(secret.as_slice())
+        );
     }
 }

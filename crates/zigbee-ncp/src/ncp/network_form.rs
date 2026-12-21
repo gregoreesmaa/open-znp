@@ -18,7 +18,8 @@ use zigbee_znp::nv::{
 use zigbee_znp::{NvStore, UtilAssocFindDeviceRsp};
 
 use super::{
-    ZigbeeNcp, COORD_SHORT_ADDR, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
+    ZigbeeNcp, COORD_SHORT_ADDR, NV_ITEM_ALT_KEY_IS_STAGED, NV_ITEM_HOST_SNAPSHOT,
+    NV_SUB_ALT_KEY_IS_STAGED, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
 };
 use crate::zstack_mt_swra198::mt_gp::{new_boxed_gp_replay, GpKeyEntry, GpKeyId, MAX_GP_KEYS};
 
@@ -97,14 +98,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         // P1-3: Resolve wildcard PAN ID (0xFFFF or 0x0000) to a valid PAN ID in 0x0001..=0xFFF7.
         if pan_id == 0x0000 || pan_id == 0xFFFF {
-            let mut pan_seed = [0u8; 32];
+            let mut pan_seed = Zeroizing::new([0u8; 32]);
             if let Some(ref seed) = self.tclk_seed {
                 pan_seed.copy_from_slice(&seed[..]);
             }
             for (b, t) in pan_seed[0..8].iter_mut().zip(now_us.to_le_bytes()) {
                 *b ^= t;
             }
-            let derived = derive_domain_key(b"ZIGBEE_PANID_V1", &pan_seed, coord_ieee);
+            let derived =
+                Zeroizing::new(derive_domain_key(b"ZIGBEE_PANID_V1", &pan_seed, coord_ieee));
             let raw = u16::from_le_bytes([derived[0], derived[1]]);
             pan_id = 1 + (raw % 0xFFF7);
         }
@@ -138,6 +140,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let (persisted_nwk_fc, fc_aps, fc_io_err) = self.read_persisted_fcs();
         self.snapshot_fc_needs_reconcile = snapshot_io_err;
         self.fc_needs_reconcile = fc_io_err || snapshot_io_err;
+        self.fc_mirror_dirty = false;
+        self.fc_mirror_key_rotated = false;
         self.aps_backup_fc_needs_reconcile = false;
 
         // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
@@ -485,39 +489,70 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // Load NV_NWK_ALTERN_KEY_INFO (0x003B) after `restore_snapshot` so the alternate key is
         // validated against the final resolved active key/sequence number (including u8 wraparound
         // reconciliation) and is never wiped by a snapshot restore.
-        let active_key_seq = host.config().network_key_seq_num;
-        let active_key = Zeroizing::new(host.config().network_key);
-        match self
-            .server
-            .nv()
-            .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID)
-        {
+        // Skip registering it as `previous_network_key` when `NV_ITEM_ALT_KEY_IS_STAGED == [1]`
+        // (a staged-next key from `ZDO_EXT_UPDATE_NWK_KEY` awaiting `ZDO_EXT_SWITCH_NWK_KEY`).
+        let alt_key_is_staged = match self.server.nv().try_len(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_ALT_KEY_IS_STAGED,
+            NV_SUB_ALT_KEY_IS_STAGED,
+        ) {
             Err(()) => {
                 self.snapshot_write_blocked = true;
+                true
             }
-            Ok(None) => {}
+            Ok(None) => false,
             Ok(Some(_)) => {
-                let mut alt_buf = Zeroizing::new([0u8; 17]);
+                let mut staged_buf = [0u8; 1];
                 match self.server.nv().get_into(
-                    NV_SYS_ID_OSAL,
-                    NV_NWK_ALTERN_KEY_INFO,
-                    NV_OSAL_SUB_ID,
-                    &mut alt_buf[..],
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_ALT_KEY_IS_STAGED,
+                    NV_SUB_ALT_KEY_IS_STAGED,
+                    &mut staged_buf,
                 ) {
-                    Some(n) if n >= 17 => {
-                        let alt_seq = alt_buf[0];
-                        let mut alt_key = Zeroizing::new([0u8; 16]);
-                        alt_key.copy_from_slice(&alt_buf[1..17]);
-                        if *alt_key != [0u8; 16]
-                            && alt_seq != active_key_seq
-                            && !bool::from(alt_key.ct_eq(&*active_key))
-                        {
-                            host.set_previous_network_key(alt_seq, *alt_key);
-                        }
-                    }
-                    Some(_) => {}
+                    Some(n) if n >= 1 => staged_buf[0] == 1,
+                    Some(_) => false,
                     None => {
                         self.snapshot_write_blocked = true;
+                        true
+                    }
+                }
+            }
+        };
+        let active_key_seq = host.config().network_key_seq_num;
+        let active_key = Zeroizing::new(host.config().network_key);
+        if !alt_key_is_staged {
+            match self
+                .server
+                .nv()
+                .try_len(NV_SYS_ID_OSAL, NV_NWK_ALTERN_KEY_INFO, NV_OSAL_SUB_ID)
+            {
+                Err(()) => {
+                    self.snapshot_write_blocked = true;
+                }
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    let mut alt_buf = Zeroizing::new([0u8; 17]);
+                    match self.server.nv().get_into(
+                        NV_SYS_ID_OSAL,
+                        NV_NWK_ALTERN_KEY_INFO,
+                        NV_OSAL_SUB_ID,
+                        &mut alt_buf[..],
+                    ) {
+                        Some(n) if n >= 17 => {
+                            let alt_seq = alt_buf[0];
+                            let mut alt_key = Zeroizing::new([0u8; 16]);
+                            alt_key.copy_from_slice(&alt_buf[1..17]);
+                            if *alt_key != [0u8; 16]
+                                && alt_seq != active_key_seq
+                                && !bool::from(alt_key.ct_eq(&*active_key))
+                            {
+                                host.set_previous_network_key(alt_seq, *alt_key);
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.snapshot_write_blocked = true;
+                        }
                     }
                 }
             }
@@ -1075,19 +1110,19 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 Ok(None)
             )
         {
-            let derived_seed = if let Some(ref seed) = self.tclk_seed {
+            let derived_seed = Zeroizing::new(if let Some(ref seed) = self.tclk_seed {
                 derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", seed, coord_ieee)
             } else {
                 let mut key_buf = Zeroizing::new([0u8; 32]);
                 key_buf[0..16].copy_from_slice(&*key);
                 key_buf[16..24].copy_from_slice(&coord_ieee.to_le_bytes());
                 derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", &key_buf, coord_ieee)
-            };
+            });
             let _ = self.server.nv_mut().try_set(
                 NV_SYS_ID_OSAL,
                 NV_TCLK_SEED,
                 NV_OSAL_SUB_ID,
-                &derived_seed,
+                &derived_seed[..],
             );
         }
 

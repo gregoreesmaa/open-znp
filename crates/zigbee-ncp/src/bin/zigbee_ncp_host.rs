@@ -29,11 +29,10 @@ use ieee802154_core::spinel::{decode_spinel_frame, encode_hdlc, HdlcDecoder, Iid
 use zeroize::Zeroize;
 use zigbee_host::HostError;
 use zigbee_ncp::{ZigbeeNcp, NV_ITEM_HOST_FC};
-use zigbee_znp::NvStore;
+use zigbee_znp::{NvStore, NV_SYS_ID_INTERNAL};
 
 const NV_FILE_MAGIC_V1: [u8; 8] = *b"ZNPNV1\0\0";
 const NV_FILE_MAGIC_V2: [u8; 8] = *b"ZNPNV2\0\0";
-const NV_SYS_ID_INTERNAL: u8 = 0xFE;
 const NV_ITEM_TCLK_SEED: u16 = 0x0002;
 const NV_SUB_TCLK_SEED: u16 = 0x0000;
 const DEFAULT_COORDINATOR_IEEE: u64 = 0x0012_4B00_0000_0001;

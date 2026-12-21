@@ -973,6 +973,7 @@ impl ZigbeeHost {
             let mut aps_bytes = Vec::with_capacity(hdr_len + cmd_bytes.len());
             aps_bytes.extend_from_slice(&hdr_buf[..hdr_len]);
             aps_bytes.extend_from_slice(&cmd_bytes[..]);
+            // `enqueue_aps_broadcast` / `BroadcastTx::drop` zeroizes `aps_bytes` on rejection or drop.
             if !self.enqueue_aps_broadcast(bcast_dst, 30, aps_bytes) {
                 return Err(HostError::Frame(FrameError::BufferTooSmall));
             }
@@ -1051,6 +1052,30 @@ impl ZigbeeHost {
         self.enqueue_aps_broadcast(NWK_BROADCAST_RX_ON_IDLE, 30, aps_bytes)
     }
 
+    /// Validate preconditions for rotating the active Zigbee Network Key without mutating host
+    /// state: `new_key_seq_num` must differ from the active sequence number, and `new_key` must
+    /// be non-zero and distinct from both the active and previous network keys.
+    #[cold]
+    pub fn validate_network_key_rotation(
+        &self,
+        new_key: &[u8; 16],
+        new_key_seq_num: u8,
+    ) -> Result<(), HostError> {
+        if new_key_seq_num == self.config.network_key_seq_num {
+            return Err(HostError::Nwk(NwkError::InvalidKeySeqNum(new_key_seq_num)));
+        }
+        let is_zero = bool::from(new_key.ct_eq(&[0u8; 16]));
+        let matches_active = bool::from(new_key.ct_eq(&self.config.network_key));
+        let matches_prev = self
+            .prev_network_key
+            .as_deref()
+            .is_some_and(|(_, prev_key, _)| bool::from(new_key.ct_eq(&**prev_key)));
+        if is_zero || matches_active || matches_prev {
+            return Err(HostError::Nwk(NwkError::Crypto(CcmError::AuthFailed)));
+        }
+        Ok(())
+    }
+
     /// Rotate the active Zigbee Network Key (`05-3474-23` §4.7.3.12.5–4.7.3.12.6, p. 523):
     /// 1. Builds and returns a broadcast APS `Switch-Key(new_key_seq_num)` Spinel frame encrypted
     ///    under the **old** active network key so devices can decrypt it and switch.
@@ -1067,18 +1092,7 @@ impl ZigbeeHost {
         let new_key_z = Zeroizing::new(new_key);
         new_key.zeroize();
         let new_key = new_key_z;
-        if new_key_seq_num == self.config.network_key_seq_num {
-            return Err(HostError::Nwk(NwkError::InvalidKeySeqNum(new_key_seq_num)));
-        }
-        let is_zero = bool::from(new_key.ct_eq(&[0u8; 16]));
-        let matches_active = bool::from(new_key.ct_eq(&self.config.network_key));
-        let matches_prev = self
-            .prev_network_key
-            .as_deref()
-            .is_some_and(|(_, prev_key, _)| bool::from(new_key.ct_eq(&**prev_key)));
-        if is_zero || matches_active || matches_prev {
-            return Err(HostError::Nwk(NwkError::Crypto(CcmError::AuthFailed)));
-        }
+        self.validate_network_key_rotation(&new_key, new_key_seq_num)?;
         let switch_frame = self.build_switch_key_broadcast_spinel(new_key_seq_num)?;
         let old_seq = self.config.network_key_seq_num;
         let old_key = Zeroizing::new(self.config.network_key);
