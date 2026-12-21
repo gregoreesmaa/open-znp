@@ -1,4 +1,4 @@
-//! IEEE 802.15.4 MAC & Zigbee PRO Annex D (`05-3474-23` Annex D, `specs/INDEX.md` #1):
+//! IEEE 802.15.4 MAC & Zigbee PRO Annex D (`05-3474-23` Annex D, `docs/SPEC_INDEX.md` #1):
 //! - MAC command RX (`Beacon Request`, `Association Request`, `Data Request`).
 //! - Indirect TX queue (`MAC_TRANSACTION_PERSISTENCE_TIME_US`) and rejoin poll aliases.
 //! - Association Response and Beacon Spinel frame builders.

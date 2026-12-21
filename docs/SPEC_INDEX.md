@@ -1,6 +1,6 @@
 # Specification Reference Index
 
-`zigbee-host` is a 100% clean-room implementation derived solely from public protocol specifications. This index maps the numbered specification citations (`specs/INDEX.md` `#1`–`#6b`) used in module doc headers across the workspace to their public document identifiers and referenced sections.
+`zigbee-host` is a 100% clean-room implementation derived solely from public protocol specifications. This index maps the numbered specification citations (`docs/SPEC_INDEX.md` `#1`–`#6b`) used in module doc headers across the workspace to their public document identifiers and referenced sections.
 
 > **Note:** This repository contains no proprietary specification PDFs or vendor SDK files. Obtain official copies directly from the Connectivity Standards Alliance (CSA), IEEE, Texas Instruments, and the OpenThread project.
 

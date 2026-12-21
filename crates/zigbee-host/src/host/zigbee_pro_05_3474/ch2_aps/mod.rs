@@ -1,4 +1,4 @@
-//! Zigbee PRO Application Support Sub-layer (APS) (`05-3474-23` §2.2, `specs/INDEX.md` #1):
+//! Zigbee PRO Application Support Sub-layer (APS) (`05-3474-23` §2.2, `docs/SPEC_INDEX.md` #1):
 //! - APS Data / Command / ACK RX dispatch, `ApsDupTable` duplicate filtering, and APS ACK generation.
 //! - Outbound APS unicast and groupcast Spinel frame builders.
 //! - Submodule: `zdp_zdo` (`05-3474-23` §2.4–2.5).

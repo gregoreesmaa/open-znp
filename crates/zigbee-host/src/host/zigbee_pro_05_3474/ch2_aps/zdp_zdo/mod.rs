@@ -1,5 +1,5 @@
 //! Zigbee Device Profile (ZDP) & Zigbee Device Objects (ZDO) (`05-3474-23` §2.4–2.5,
-//! `specs/INDEX.md` #1):
+//! `docs/SPEC_INDEX.md` #1):
 //! - Top-level ZDO server dispatch and reply builders.
 //! - Submodules: `discovery`, `descriptors`, `mgmt`.
 

@@ -1,4 +1,4 @@
-//! Zigbee Base Device Behavior (BDB) Security (`13-0402-13` §10.1–10.3, `specs/INDEX.md` #2):
+//! Zigbee Base Device Behavior (BDB) Security (`13-0402-13` §10.1–10.3, `docs/SPEC_INDEX.md` #2):
 //! - §10.1 Install Codes (`register_install_code`, `register_install_code_key`,
 //!   `bdbJoinUsesInstallCodeKey`).
 //! - §10.2–10.3 Trust Center Link Key (TCLK) exchange (`Request-Key`, `Transport-Key(TCLK)`,

@@ -65,6 +65,16 @@ sequenceDiagram
 
 ---
 
+## Repository Layout
+
+```text
+crates/     # Core #![no_std] Rust workspace crates (ieee802154-core, zigbee-host, zigbee-znp, zigbee-ncp)
+firmware/   # ESP32-S3 ESP-IDF staticlib shim (libzigbee_ncp.a)
+docs/       # Runbooks, troubleshooting guide, and specification reference index
+examples/   # Ready-to-use ZHA, Zigbee2MQTT, and systemd configs
+tests/      # Python zigpy-znp dual-client ZHA/Z2M end-to-end compatibility suite
+```
+
 ## Workspace Crate Layout
 
 | Crate / Package | `#![no_std]` | `unsafe` Policy | Responsibility |
@@ -79,7 +89,7 @@ sequenceDiagram
 
 ## Specification-to-Module Mapping
 
-All protocol behavior is implemented directly from public specifications: **IEEE 802.15.4-2015**, **Zigbee PRO (`05-3474-23`, r22/r23)**, **Zigbee Base Device Behavior (`13-0402`, BDB)**, and **Zigbee Green Power (`14-0563`)**.
+All protocol behavior is implemented directly from public specifications (see [`docs/SPEC_INDEX.md`](docs/SPEC_INDEX.md)): **IEEE 802.15.4-2015**, **Zigbee PRO (`05-3474-23`, r22/r23)**, **Zigbee Base Device Behavior (`13-0402`, BDB)**, and **Zigbee Green Power (`14-0563`)**.
 
 | Specification Section | Protocol Feature | Module & Key Types |
 | :--- | :--- | :--- |

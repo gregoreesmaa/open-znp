@@ -1,4 +1,4 @@
-//! TI Z-Stack `MT_ZDO` Subsystem (`SWRA198` §3.12, `specs/INDEX.md` #4):
+//! TI Z-Stack `MT_ZDO` Subsystem (`SWRA198` §3.12, `docs/SPEC_INDEX.md` #4):
 //! - Outbound ZDO SREQ -> OTA ZDO TX translation (`handle_send_zdo`).
 //! - Typed `ZDO_*_RSP` (`0x4580..=0x45B8`) and `ZDO_MSG_CB_INCOMING` (`0x45FF`) AREQ emission.
 //! - `END_DEVICE_ANNCE_IND`, `LEAVE_IND`, `TC_DEV_IND`, `SRC_RTG_IND`, `PERMIT_JOIN_IND`, and

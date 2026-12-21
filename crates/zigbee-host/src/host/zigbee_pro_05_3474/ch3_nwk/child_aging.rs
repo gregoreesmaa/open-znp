@@ -1,4 +1,4 @@
-//! Zigbee PRO End Device Child Aging (`05-3474-23` §3.6.11, `specs/INDEX.md` #1):
+//! Zigbee PRO End Device Child Aging (`05-3474-23` §3.6.11, `docs/SPEC_INDEX.md` #1):
 //! - `End_Device_Timeout_Req` / `End_Device_Timeout_Rsp` negotiation.
 //! - Direct child table tracking, sleepy neighbor flags, and roamed-child cleanup.
 

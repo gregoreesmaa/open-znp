@@ -1,4 +1,4 @@
-//! TI Z-Stack Monitor and Test (MT) API (`SWRA198` Rev 1.178 / R1.19-2020, `specs/INDEX.md` #4):
+//! TI Z-Stack Monitor and Test (MT) API (`SWRA198` Rev 1.178 / R1.19-2020, `docs/SPEC_INDEX.md` #4):
 //! - `mt_af` — §3.2 `MT_AF` (`AF_DATA_REQUEST*`, `AF_INCOMING_MSG(_EXT)`, `AF_DATA_CONFIRM`,
 //!   `AF_INTER_PAN_CTL`).
 //! - `mt_zdo` — §3.12 `MT_ZDO` (ZDO SREQ/AREQ translation, `ZDO_*_RSP`, `END_DEVICE_ANNCE_IND`,

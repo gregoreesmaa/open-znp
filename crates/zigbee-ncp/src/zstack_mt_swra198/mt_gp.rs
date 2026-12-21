@@ -1,5 +1,5 @@
-//! TI Z-Stack `MT_GREENPOWER` Subsystem (`SWRA198` §3.14, `specs/INDEX.md` #4) &
-//! Zigbee Green Power Basic Proxy (`14-0563-19` §A.3, `specs/INDEX.md` #3):
+//! TI Z-Stack `MT_GREENPOWER` Subsystem (`SWRA198` §3.14, `docs/SPEC_INDEX.md` #4) &
+//! Zigbee Green Power Basic Proxy (`14-0563-19` §A.3, `docs/SPEC_INDEX.md` #3):
 //! - `GP_SEC_RSP` key capture and ZCL `GP Pairing` (`cmd 0x01`) sniffing.
 //! - `GP_NOTIFICATION` (`0x00`) and `GP_COMMISSIONING_NOTIFICATION` (`0x04`) framing on EP 242.
 //! - Per-GPD key table (`MAX_GP_KEYS`) and replay-protection table integration.

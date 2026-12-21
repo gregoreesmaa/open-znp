@@ -1,4 +1,4 @@
-//! Zigbee Green Power (ZGP) Basic Specification (`14-0563-19` v1.1.2, `specs/INDEX.md` #3):
+//! Zigbee Green Power (ZGP) Basic Specification (`14-0563-19` v1.1.2, `docs/SPEC_INDEX.md` #3):
 //! - §A.1.5.1.1 (p. 44) cGP stub RX filtering (ApplicationID, Direction == FromZgpd, duplicate drop)
 //! - §A.3.6.1.2 / §A.3.6.1.2.1 (p. 182–184) unsecured `gpDuplicateTimeout` (2 s) duplicate filter
 //! - §A.3 Proxy/Commissioning integration (`HostEvent::GreenPowerFrame` emission to `zigbee-ncp`)

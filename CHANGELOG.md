@@ -87,7 +87,7 @@ Initial public release of the clean-room `#![no_std]` Rust Zigbee 3.0 coordinato
 
 ### Added
 - **Four `#![no_std]` workspace crates** (`ieee802154-core`, `zigbee-host`, `zigbee-znp`, `zigbee-ncp`) with `#![forbid(unsafe_code)]` across all protocol logic (`unsafe` confined strictly to `zigbee-ncp::ffi` and the ESP32-S3 allocator shim).
-- **Full Zigbee 3.0 Coordinator Protocol Stack** organized along official specifications (`specs/INDEX.md`):
+- **Full Zigbee 3.0 Coordinator Protocol Stack** organized along official specifications (`docs/SPEC_INDEX.md`):
   - **IEEE 802.15.4-2015** MAC framing, beacons, association, indirect TX, constant-time AES-128-CCM\* (`aes` + `subtle` + `zeroize`), CRC-16 (`small-crc` option), and OpenThread Multi-IID Spinel / HDLC-Lite (`IID 1`).
   - **Zigbee PRO (`05-3474-23`)** NWK framing, source routing, cold-boot (`+2 s`) & rate-limited failover MTORR, 15 s Link Status, neighbor tables, End Device Child Aging, APS framing/dedup/fragmentation/tunneling, ZDP/ZDO discovery & management, and NWK/APS CCM\* security.
   - **Base Device Behavior (`13-0402-13`)** per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`), BDB Install Codes (CRC-16 + AES-MMO-128), and Inter-PAN / Touchlink commissioning with per-frame `PROP_STREAM_RAW` channel metadata.

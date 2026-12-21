@@ -1,5 +1,5 @@
 //! `ZigbeeHost` Coordinator State Machine, organized into one top-level module per official
-//! specification (`specs/INDEX.md`):
+//! specification (`docs/SPEC_INDEX.md`):
 //! - `zigbee_pro_05_3474` — `05-3474-23` Rev 23.1 (`ch2_aps`, `ch3_nwk`, `ch4_security`,
 //!   `annex_d_mac`).
 //! - `bdb_13_0402` — `13-0402-13` Base Device Behavior (`sec8_touchlink`, `sec10_tclk`).

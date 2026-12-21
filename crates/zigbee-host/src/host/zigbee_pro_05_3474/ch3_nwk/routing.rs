@@ -1,4 +1,4 @@
-//! Zigbee PRO Network Layer Routing (`05-3474-23` §3.6.3, `specs/INDEX.md` #1):
+//! Zigbee PRO Network Layer Routing (`05-3474-23` §3.6.3, `docs/SPEC_INDEX.md` #1):
 //! - `Route Request` / `Route Reply`, `Route Record`, source routing & fallback routes.
 //! - `Network Status` failover, `Link Status` periodic TX/RX, and `MTORR`.
 

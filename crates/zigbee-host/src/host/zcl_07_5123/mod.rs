@@ -1,4 +1,4 @@
-//! Zigbee Cluster Library (ZCL) Specification (`07-5123-08` Rev 8, `specs/INDEX.md` #5):
+//! Zigbee Cluster Library (ZCL) Specification (`07-5123-08` Rev 8, `docs/SPEC_INDEX.md` #5):
 //! - Chapter 2 (Foundation, §2.4 Command Frame Formats: Frame Control, TSN, `Disable Default
 //!   Response`; §2.5 General Command Frames: Read/Report/Configure Reporting).
 //! - Chapter 3 (General: §3.6 Groups, §3.8 On/Off, §3.10 Level Control) & Chapter 5 (Lighting:

@@ -1,5 +1,5 @@
 //! Spinel Host-Controller Protocol (`draft-rquattle-spinel-unified-00` + `openthread-spinel.h`,
-//! `specs/INDEX.md` #6a–#6b):
+//! `docs/SPEC_INDEX.md` #6a–#6b):
 //! - MultiPAN `IID 1` (`Iid::Zigbee`) initialization (`PHY_CHAN`, `MAC_15_4_PANID`,
 //!   `MAC_15_4_SADDR`, `MAC_15_4_LADDR`, `MAX_CHILDREN`, `MAC_SRC_MATCH_ENABLED`).
 //! - `SPINEL_PROP_STREAM_RAW` RX ingestion and zero-copy TX framing.

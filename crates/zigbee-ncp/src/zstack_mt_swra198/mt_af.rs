@@ -1,4 +1,4 @@
-//! TI Z-Stack `MT_AF` Subsystem (`SWRA198` §3.2, `specs/INDEX.md` #4):
+//! TI Z-Stack `MT_AF` Subsystem (`SWRA198` §3.2, `docs/SPEC_INDEX.md` #4):
 //! - `AF_DATA_REQUEST`, `AF_DATA_REQUEST_EXT`, `AF_DATA_REQUEST_SRC_RTG` outbound translation
 //!   (including transparent outbound APS fragmentation per Zigbee PRO `05-3474-23` §2.2.8.4.5
 //!   for acknowledged non-APS-encrypted unicast payloads up to `APS_FRAG_MAX_PAYLOAD = 230` B).

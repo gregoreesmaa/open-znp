@@ -1,5 +1,5 @@
 //! Zigbee Base Device Behavior (BDB) Touchlink / Inter-PAN Commissioning
-//! (`13-0402-13` §8.7–8.8 & `07-5123-08` Ch 13, `specs/INDEX.md` #2 / #5):
+//! (`13-0402-13` §8.7–8.8 & `07-5123-08` Ch 13, `docs/SPEC_INDEX.md` #2 / #5):
 //! - Unencrypted Inter-PAN stub NWK + APS RX handling.
 //! - Outbound Inter-PAN Spinel `StreamRaw` frame builder.
 
