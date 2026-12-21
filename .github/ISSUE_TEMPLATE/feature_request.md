@@ -1,24 +1,18 @@
 ---
-name: Feature / Cluster / Hardware Request
-about: Suggest a new Zigbee protocol feature, ZNP command, FFI capability, or hardware target
+name: Feature Request
+about: Suggest a new capability, device feature, or hardware target
 title: "[feat] "
 labels: enhancement
 ---
 
-## Summary
-A clear, concise description of the feature, Zigbee cluster/ZDO/BDB behavior, ZNP MT command, or hardware target you would like supported.
+## What would you like to add or improve?
+A short description of the feature or improvement.
 
-## Motivation / Use Case
-What problem does this solve? Include the host software (e.g., ZHA / `zigpy-znp`, Zigbee2MQTT, custom FFI host) and target hardware/devices if relevant.
+## Why is this helpful?
+Tell us about the problem you're trying to solve, including what smart-home software (e.g., Home Assistant ZHA, Zigbee2MQTT) or hardware you're using.
 
-## Specification Reference (if applicable)
-- Spec & section (e.g., `Zigbee PRO 05-3474-23`, `BDB 13-0402`, `TI Z-Stack Monitor and Test API`, `IEEE 802.15.4-2015`):
+## Ideas or suggestions (optional)
+If you have a rough idea of how it could work — or any links to related devices, docs, or issues — share them here.
 
-## Proposed Design or API
-Outline any proposed Rust API, C FFI additions (`zigbee_ncp_ffi.h`), ZNP commands, or configuration options.
-
-## Alternatives Considered
-Any workarounds or alternative approaches you have considered.
-
-## Additional Context
-Add links to relevant device quirks, packet captures, or upstream issues.
+## Workarounds you've tried (optional)
+Anything you're doing today to work around the gap.

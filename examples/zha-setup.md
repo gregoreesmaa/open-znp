@@ -1,51 +1,39 @@
-# Home Assistant ZHA (`zigpy-znp`) Setup Guide
+# Setting Up Home Assistant ZHA
 
-`zigbee-host` implements the standard **TI Z-Stack 3.30 ZNP** wire protocol with verified dual-client compatibility for both **Zigbee2MQTT (`adapter: zstack`)** and Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration (`zigpy-znp`, `radio_type: znp`) — no custom integration or patches required.
+`zigbee-host` speaks the standard TI Z-Stack ZNP protocol, so it works out of the box with Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration — no custom add-on or patches needed.
 
----
+## Option A: ZBT-2 Direct USB (Recommended)
 
-## Mode A: On-Host Daemon (`zigbee-ncp-host` over TCP)
+Use this if your **Home Assistant Connect ZBT-2** is flashed with `open-multipan` firmware. Thread runs on `if00` and Zigbee runs directly on `if02` with no extra app required.
 
-Use this when `zigbee-ncp-host` is running as a host daemon (see [`zigbee-ncp-host.service`](zigbee-ncp-host.service)) and listening on TCP port `6638`.
+> **Ignore the auto-discovered ZBT-2 card:** Home Assistant automatically detects the ZBT-2 on **`if00`** (which is your Thread port). Dismiss or ignore that prompt and add ZHA manually on **`if02`** instead.
 
-1. In Home Assistant, go to **Settings → Devices & services → + Add Integration → Zigbee Home Automation**.
-2. On the **Select serial port** screen, choose **Enter Manually**.
-3. On **Radio Type**, select **ZNP = Texas Instruments Z-Stack ZNP protocol: CC253x, CC26x2, CC13x2**.
-4. On **Serial Port Settings**:
-   - **Serial device path:** `socket://127.0.0.1:6638` *(or `socket://<host-ip>:6638` if Home Assistant runs in a separate container/VM)*
-   - **Port speed:** `460800` *(ignored by TCP sockets, any value works)*
-   - **Data flow control:** *(leave empty / None)*
-5. On **Network Formation**, choose **Keep radio network settings** (if restoring/migrating) or **Erase network settings and create a new network**.
-
----
-
-## Mode B: In-Firmware Onboard NCP (ZBT-2 ESP32-S3 Direct USB)
-
-Use this when the Nabu Casa ZBT-2 ESP32-S3 is flashed with `open-multipan` (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y`, linking `libzigbee_ncp.a`). No host daemon is needed — `if00` serves Thread/OTBR and `if02` exposes Z-Stack 3.x.0 ZNP directly over USB CDC-ACM.
-
-1. Confirm the ZBT-2 Zigbee CDC port on your Home Assistant host *(the `usb-Open-MultiPAN_...` symlinks appear after flashing `open-multipan` firmware onto the ZBT-2)*:
+1. Find your ZBT-2 Zigbee port on the Home Assistant host:
    ```bash
    ls -l /dev/serial/by-id/*ZBT-2*
    ```
-   - `...-if00` → Thread / OpenThread Border Router (Spinel `IID 0`)
-   - `...-if02` → Zigbee ZNP NCP (**select this one for ZHA**)
-2. In Home Assistant, go to **Settings → Devices & services → + Add Integration → Zigbee Home Automation**.
-   > **ZBT-2 Auto-Discovery Note:** Home Assistant's `homeassistant_connect_zbt2` discovery matches VID/PID `0x303A:0x831A` on **`if00`** (which serves OTBR Spinel, not ZNP). Ignore any auto-discovered ZBT-2 ZHA prompt on `if00` and always select **Enter Manually** (or explicitly pick the **`...-if02`** port) with radio type **ZNP**.
-3. On **Select serial port**, select the `-if02` device (or choose **Enter Manually** and enter `/dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02`).
-4. On **Radio Type**, select **ZNP = Texas Instruments Z-Stack ZNP protocol: CC253x, CC26x2, CC13x2** (`radio_type: znp`).
-5. On **Serial Port Settings**:
+   Pick the path ending in **`-if02`** (leave `-if00` for Thread / OpenThread Border Router).
+2. In Home Assistant, open **Settings → Devices & services → + Add Integration → Zigbee Home Automation**.
+3. On **Select serial port**, pick the **`-if02`** device (or choose **Enter Manually**).
+4. On **Radio Type**, choose **ZNP = Texas Instruments Z-Stack ZNP protocol**.
+5. On **Serial Port Settings**, enter:
    - **Serial device path:** `/dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02`
    - **Port speed:** `460800`
-   - **Data flow control:** `None` (no `rtscts`, no `xonxoff`)
-6. On **Network Formation**, choose **Keep radio network settings** (`reuse_settings`) to adopt an existing Zigbee2MQTT network from ZBT-2 NVS with zero re-pairing, or **Erase network settings and create a new network** for a fresh install.
+   - **Data flow control:** `None`
+6. Choose **Keep radio network settings** to adopt an existing network, or **Erase network settings and create a new network** for a fresh start.
 
----
+## Option B: Linux/macOS App (`socket://127.0.0.1:6638`)
 
-## Recommended `configuration.yaml` (MultiPAN Channel Alignment & ZNP Tuning)
+Use this if you are running `zigbee-ncp-host` as a background app (see [`zigbee-ncp-host.service`](zigbee-ncp-host.service)).
 
-When sharing a single 802.15.4 radio with **OpenThread Border Router (OTBR)**, Zigbee **must** run on the same 802.15.4 channel as your Thread network (for example, channel `15`).
+1. Open **Settings → Devices & services → + Add Integration → Zigbee Home Automation**.
+2. Choose **Enter Manually**, then select **ZNP = Texas Instruments Z-Stack ZNP protocol**.
+3. Enter **Serial device path** `socket://127.0.0.1:6638` (or `socket://<host-ip>:6638` from another container/VM), **Port speed** `460800`, and **Data flow control** `None`.
+4. Choose **Keep radio network settings** or **Erase network settings and create a new network**.
 
-Add the following to Home Assistant's `configuration.yaml` and restart HA before running ZHA setup:
+## Recommended `configuration.yaml`
+
+When Thread and Zigbee share one radio, both **must** use the same channel (for example, channel `15`). Add this to Home Assistant's `configuration.yaml` and restart before setting up ZHA:
 
 ```yaml
 zha:
@@ -58,23 +46,29 @@ zha:
       skip_bootloader: false     # Keeps standard zigpy-znp probe/startup handshake enabled
 ```
 
-## Zero-Re-Pair Migration from Zigbee2MQTT (`reuse_settings`) & Rollback
+## Switching from Zigbee2MQTT (No Re-Pairing)
 
-Because both Zigbee2MQTT (`adapter: zstack`) and ZHA (`zigpy-znp`, `radio_type: znp`) speak the same Z-Stack 3.30 ZNP NV layout stored in ZBT-2 NVS (`0x9000`) or `--nv-file`:
+ZHA and Zigbee2MQTT share the exact same saved network format on the stick (or in `--nv-file`), so you can switch without re-pairing a single device:
 
-1. Stop and disable the **Zigbee2MQTT** add-on (never run Z2M and ZHA simultaneously on the same endpoint).
-2. Add **ZHA** using `...-if02` (`460800`, flow control `None`, `radio_type: znp`) and choose **Keep radio network settings** (`reuse_settings`). ZHA reads the existing network key, PAN ID, channel, frame counters, and device/link-key tables straight from NVS — **no devices need to be re-paired**.
-3. **Rollback (`< 2 min`):** If you ever want to switch back, simply disable/remove ZHA and start Zigbee2MQTT again; ZBT-2 NVS (`0x9000`) remains intact and mutually compatible.
+1. **Stop and disable Zigbee2MQTT** (never run Zigbee2MQTT and ZHA on the same port at the same time).
+2. **Add ZHA** using Option A or B above.
+3. Choose **Keep radio network settings** — ZHA automatically loads your existing network key, channel, and paired devices.
 
-## Notes & Troubleshooting
+**Want to switch back?** Disable ZHA and start Zigbee2MQTT again; your saved network stays intact.
 
-- **Do not run ZHA and Zigbee2MQTT simultaneously** against the same ZNP endpoint (`:6638` or `-if02`).
-- **Coordinator backup & migration:** Full Z-Stack 3.x.0 `coordinator_backup.json` restore and symmetric export (`NV_NIB`, `EX_ADDRMGR`, `EX_DEVICE_LIST` direct SED restore, `EX_TCLK_TABLE`, `NV_APS_LINK_KEY_TABLE`, `EX_APS_KEY_DATA_TABLE`) is supported in both modes. ZHA automatically restores network keys and bumps NWK/APS frame counters when restoring from a coordinator backup. If you are running `zigbee-ncp-host` and migrating manually without a backup restore, pass `--init-nwk-fc` and `--init-aps-fc` above your previous coordinator's counters.
-- **On-host NV persistence:** `zigbee-ncp-host` atomically persists Z-Stack NV items (network key, TCLK seed, device table, frame counters, GP keys/replay state) to `--nv-file` with `0600` permissions and CRC32 verification.
-- **In-firmware NV persistence:** On ZBT-2 ESP32-S3, Z-Stack NV items live in the dedicated 128 KB ESP-IDF `nvs` partition (`0x9000` in the dual-OTA-ready 8 MB `partitions_ncp.csv`, with `otadata` at `0x29000` / `ota_data_initial.bin`, `ota_0` at `0x30000`, `ota_1` at `0x230000`), with a 30-minute `rx_fc_dirty` flush cadence (~30× NOR flash wear reduction). When upgrading firmware while preserving your paired Zigbee network in NVS (`0x9000`), flash `otadata` + `ota_0` with `esptool` v5 and `--after watchdog-reset` (no physical USB replug required):
-  ```bash
-  esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
-    --flash-mode dio --flash-freq 80m --flash-size 8MB \
-    0x29000 zbt2_multipan_bridge_ncp_ota_data_initial.bin \
-    0x30000 zbt2_multipan_bridge_ncp.bin
-  ```
+## Upgrading ZBT-2 Firmware (Keeps Your Paired Devices)
+
+Your Zigbee network and paired devices live in a separate NVS partition (`0x9000`). To update the firmware without losing them:
+
+1. Put the ZBT-2 into ESP32-S3 download mode (`150 → 300 → 1200` baud on `if00` + `be` — see [Path 2 in Embedding & Runbooks](../docs/EMBEDDING_AND_RUNBOOKS.md#path-2-build-for-zbt-2-esp32-s3)). The stick will reconnect as a new download-mode serial port (`<PORT>` below).
+2. Flash only the app and OTA-data partitions with `esptool` v5 (no USB replug needed):
+
+```bash
+esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
+  --flash-mode dio --flash-freq 80m --flash-size 8MB \
+  0x29000 zbt2_multipan_bridge_ncp_ota_data_initial.bin \
+  0x30000 zbt2_multipan_bridge_ncp.bin
+```
+
+- **Moving from a different Zigbee stick?** ZHA supports standard `coordinator_backup.json` restores — if devices ignore commands afterward, see [Troubleshooting](../docs/TROUBLESHOOTING.md).
+- **Hit a snag?** Check [Troubleshooting](../docs/TROUBLESHOOTING.md) for quick fixes to channel mismatches, port selection, and battery-sensor pairing.

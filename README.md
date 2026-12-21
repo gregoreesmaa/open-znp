@@ -15,7 +15,7 @@ Turn a supported radio chip (like the **Home Assistant Connect ZBT-2**) or a Lin
 
 - **Full Zigbee 3.0 hub:** Runs lights, plugs, sensors, and groups — and shares the radio cleanly with Thread.
 - **Drop-in for ZHA & Zigbee2MQTT:** Supports backup/restore and lets you migrate between Home Assistant ZHA and Zigbee2MQTT without re-pairing devices.
-- **Bare-metal or Linux/macOS:** Runs on microcontrollers without an OS (`no_std`) or as a Linux/macOS app, tested against real ZHA and Zigbee2MQTT.
+- **Bare-metal or Linux/macOS:** Runs on microcontrollers without an OS (`no_std`) or as a Linux/macOS app.
 - **Safe across reboots:** Safely saves paired devices, network keys, and routes across restarts.
 
 ## Rust Quickstart
@@ -34,15 +34,17 @@ Drive the hub from any Rust loop (see the full runnable example in [`minimal_ncp
 use zigbee_ncp::ZigbeeNcp;
 use zigbee_znp::InMemoryNvStore;
 
-let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4b00_0000_0001, None /* pass Some([u8; 32]) random seed in prod */);
+let mut ncp = ZigbeeNcp::new(
+    InMemoryNvStore::new(),
+    0x0012_4b00_0000_0001,
+    None, // pass Some([u8; 32]) random seed in prod
+);
 ncp.feed_znp_bytes(&[0xFE, 0x00, 0x21, 0x01, 0x20], 0); // ping from ZHA/Zigbee2MQTT
 ncp.tick(1_000_000); // advance clock by 1s (in µs)
 
 let znp_responses = ncp.drain_znp_tx(); // ZHA/Zigbee2MQTT serial bytes
 let radio_frames = ncp.drain_spinel_tx(); // packets for the radio chip
 ```
-
-Want to run the **Linux/macOS app**, build **ESP32-S3 firmware**, or link the **C library**? Follow [`docs/EMBEDDING_AND_RUNBOOKS.md`](docs/EMBEDDING_AND_RUNBOOKS.md).
 
 ## More Docs
 

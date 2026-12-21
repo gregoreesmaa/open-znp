@@ -1,6 +1,8 @@
 # Contributing to `zigbee-host`
 
-Thank you for your interest in contributing to `zigbee-host`! This project aims to be a rock-solid, clean-room, `#![no_std]` Zigbee 3.0 coordinator and ZNP NCP stack in Rust.
+Welcome, and thank you for helping improve `zigbee-host`! Whether you are fixing a real-world device quirk, implementing another corner of the Zigbee 3.0 spec, trimming embedded footprint, or sharpening docs, we are glad you are here.
+
+If you are new to the codebase, start with [ARCHITECTURE.md](ARCHITECTURE.md) for a quick map of how the crates fit together. Everything in the test suite runs locally with **no radio hardware required**.
 
 ---
 
@@ -8,37 +10,39 @@ Thank you for your interest in contributing to `zigbee-host`! This project aims 
 
 ### 1. Clean-Room Policy (Zero Vendor SDK Code or Blobs)
 
-`zigbee-host` is a **100% clean-room implementation** derived solely from public specifications:
+`zigbee-host` is a **100% clean-room implementation** built strictly from public specifications:
 - IEEE 802.15.4-2015
 - Zigbee PRO (`05-3474-23`), Zigbee Base Device Behavior (`13-0402`), & Zigbee Green Power (`14-0563`)
 - Zigbee Cluster Library (ZCL)
 - Public OpenThread Spinel & Z-Stack Monitor & Test (MT) wire-protocol documentation
 
-**Do NOT** copy, translate, or include code, tables, headers, or binary blobs from proprietary vendor SDKs (e.g., TI Z-Stack, Silicon Labs EmberZNet/Gecko SDK, Espressif closed-source Zigbee SDK, or decompiled firmware).
+**Do NOT** copy, translate, or include code, tables, headers, or binary blobs from proprietary vendor SDKs (such as TI Z-Stack, Silicon Labs EmberZNet/Gecko SDK, Espressif's closed-source Zigbee SDK, or decompiled firmware).
 
 ### 2. Spec-First + Explicit `// EDGE-CASE:` Rule
 
 When fixing a bug or adding interoperability for a real-world COTS device (IKEA, Aqara, Hue, Sonoff, Tuya, etc.):
 
-1. **Implement the specification first.** Cite the exact spec document and section (e.g., `Zigbee PRO 05-3474-23 §4.6.3.2` or `BDB 13-0402 §10.2.5`) in code comments and tests.
-2. **Never silently deviate from the spec.** If real-world COTS hardware or a host stack (Zigbee2MQTT / ZHA) requires a deliberate accommodation or defensive fallback, mark it explicitly with an inline `// EDGE-CASE:` comment explaining:
+1. **Follow the spec first.** Cite the exact spec document and section (e.g., `Zigbee PRO 05-3474-23 §4.6.3.2` or `BDB 13-0402 §10.2.5`) in code comments and tests.
+2. **Make every workaround visible.** Never silently deviate from the spec. If real-world hardware or a host stack (Zigbee2MQTT / ZHA) needs a deliberate fallback, tag it with an inline `// EDGE-CASE:` comment explaining:
    - What the spec says,
-   - Which device/host exhibits the quirk, and
-   - Why the accommodation is safe (especially with respect to security invariants).
-3. **Add a regression test** covering both the spec-compliant path and the edge case.
+   - Which device or host triggers the quirk, and
+   - Why the accommodation is safe (especially for security invariants).
+3. **Lock it in with a regression test** covering both the spec-compliant path and the edge case.
 
 ### 3. `#![no_std]` and `#![forbid(unsafe_code)]`
+
+Because the same crates run on bare-metal microcontrollers and Linux hosts, keep embedded safety guarantees intact:
 
 - `zigbee-host` and `zigbee-znp` **must** compile with `#![no_std]` and `#![forbid(unsafe_code)]`.
 - `ieee802154-core` **must** compile with `#![no_std]` and `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]`: default/software-AES builds forbid `unsafe` entirely, while the optional `esp32s3-hw-aes` feature confines `unsafe` strictly to the three `extern "C"` ESP32-S3 hardware AES-128 hooks (with `#![cfg_attr(feature = "esp32s3-hw-aes", deny(unsafe_op_in_unsafe_fn))]` and mandatory `// SAFETY:` comments).
 - `zigbee-ncp` confines all `unsafe` strictly to the optional `ffi` module (`#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]`). Every `unsafe` block must carry a `// SAFETY:` comment.
-- Do not introduce `std`-only dependencies into library crates without gating them behind a `std` feature flag.
+- Do not add `std`-only dependencies to library crates unless they are gated behind a `std` feature flag.
 
 ---
 
 ## Local Development & Verification
 
-Before opening a pull request, run the exact checks enforced by CI:
+You do not need a ZBT-2 or Zigbee radio to develop or verify changes. Before opening a pull request, run the exact checks enforced by CI:
 
 ```bash
 # 1. Formatting
@@ -85,12 +89,13 @@ The workspace ships with **2,641 Rust tests** (`0` warnings under `RUSTFLAGS="-D
 
 ---
 
-## Pull Request Process
+## Pull Request Workflow
 
-1. Fork the repository and create a focused branch (`feat/...`, `fix/...`, `spec/...`).
-2. Keep commits clean and atomic with descriptive messages.
-3. Fill out the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md), including spec citations and verification output.
-4. For security-sensitive changes (cryptography, frame counters, key exchange, FFI memory safety), see [SECURITY.md](SECURITY.md) for required invariants.
+1. **Branch from `main`** with a focused name (`feat/...`, `fix/...`, `spec/...`, or `docs/...`).
+2. **Keep commits small and self-contained** with clear commit messages explaining *why* the change is needed.
+3. **Run the verification checks above** so formatting, clippy, `no_std`, unit tests, and E2E tests all pass before review.
+4. **Open your PR** using the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md), including relevant spec citations and verification output.
+5. **Touching security-sensitive code?** For changes involving cryptography, frame counters, key exchange, or FFI memory safety, review [SECURITY.md](SECURITY.md) for the required invariants.
 
 ---
 

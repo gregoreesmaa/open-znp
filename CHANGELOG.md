@@ -7,57 +7,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
-- **CI, Clippy & feature-matrix fixes (`1b042b2`):** Resolved Rust 1.100 Clippy lints, fixed the `esp32s3-hw-aes` link error in host test builds, and fixed `--no-default-features` test compilation.
+- **Build, Clippy, and feature-matrix fixes:** Resolved Rust 1.100 Clippy lints, fixed the `esp32s3-hw-aes` link error in host test builds, and fixed `--no-default-features` test compilation.
 
 ## [0.2.4] - 2026-12-20
 
+Tightens source-route persistence and routing edge cases so saved routes survive reboots cleanly without stale entries or direct-hop regressions.
+
 ### Fixed
-- **Source-route persistence & routing/NCP hardening (`84e9ec4`):**
+- **Source-route persistence and routing hardening:**
   - Rebase restored source routes on `tick` and validate restored route entries consistently.
-  - Handle empty-relay direct routes in asymmetric first-hop demotion, discovery, and NWK ingress.
-  - Track `snapshot_had_routes` in `ZigbeeNcp` so clearing all routes persists cleanly.
-  - Hardened `CoordinatorSnapshot` encoding/decoding and added Round 1–2 regression tests across `zigbee-host` and `mt_af`.
+  - Handle empty-relay (direct) routes cleanly across asymmetric first-hop demotion, route discovery, and NWK ingress.
+  - Track `snapshot_had_routes` in `ZigbeeNcp` so clearing all routes persists across restarts.
+  - Hardened `CoordinatorSnapshot` encoding/decoding and expanded regression coverage across `zigbee-host` and `mt_af`.
 
 ## [0.2.3] - 2026-12-20
 
+Persists primary source routes and direct routers across soft resets and reboots so the mesh recovers immediately without waiting for route rediscovery.
+
 ### Added
-- **Primary source-route & direct-router persistence (`c59ceeb`):** Persist primary source routes and direct routers in `CoordinatorSnapshot` (v2 TLV schema with trailing `TAG_CRC32` integrity verification and backward-compatible v1 decoding) across soft resets and reboots.
+- **Primary source-route and direct-router persistence:** Saved primary source routes and direct routers in `CoordinatorSnapshot` using a v2 TLV schema with trailing `TAG_CRC32` integrity verification and backward-compatible v1 decoding.
 
 ## [0.2.2] - 2026-12-20
 
+Hardens APS encryption/ACK matching, routing, leave/rejoin handling, and storm-shaping edge cases uncovered during multi-round protocol audits.
+
 ### Fixed
-- **Rounds 1–4 adversarial protocol hardening (`035931d`):**
-  - Strict APS-encrypted ACK matching (cluster, `src_ep`, `dst_ep`), eviction, indirect TX expiry ordering, and purge/snapshot hygiene.
-  - Zero-alloc Link Status fast path, multi-chunk backpressure/error cleanup, and MTORR/routing fixes.
-  - `Update-Device`, `Device_annce`, NWK Leave, and MAC Disassociation state and TCLK handling.
-  - `StormShaper` coalescer zero-window backpressure anti-busyspin and Spinel ED scan `PROP_NOT_FOUND` abort.
-  - Removed redundant ZNP ingress wrapper, documented permissive SWRA198 ZDO payload handling, and added comprehensive Round 1–4 regression tests across `zigbee-host`, `storm_shaper`, and `zigbee-ncp`.
+- **Protocol and routing hardening:**
+  - Tightened APS-encrypted ACK matching (cluster, `src_ep`, `dst_ep`), table eviction, indirect TX expiry ordering, and purge/snapshot hygiene.
+  - Added a zero-allocation Link Status fast path, improved multi-chunk backpressure/error cleanup, and fixed MTORR/routing edge cases.
+  - Hardened `Update-Device`, `Device_annce`, NWK Leave, and MAC Disassociation state and TCLK handling.
+  - Prevented `StormShaper` coalescer busy-spinning under zero-window backpressure and aborted Spinel ED scans cleanly on `PROP_NOT_FOUND`.
+  - Removed a redundant ZNP ingress wrapper, documented permissive SWRA198 ZDO payload handling, and added regression tests across `zigbee-host`, `storm_shaper`, and `zigbee-ncp`.
 
 ## [0.2.1] - 2026-12-20
 
+Fixes Docker release builds by isolating Cargo's target directory and correcting workspace permissions.
+
 ### Fixed
-- **Release Docker CI (`8255202`):** Isolated `CARGO_TARGET_DIR` inside Docker release builds and fixed workspace permissions.
+- **Release Docker CI:** Isolated `CARGO_TARGET_DIR` inside Docker release builds and fixed workspace permissions.
 
 ## [0.2.0] - 2026-12-20
 
+Adds end-to-end verified Home Assistant ZHA compatibility alongside Zigbee2MQTT, plus ESP32-S3 hardware AES acceleration, outbound APS fragmentation, real energy scans, and broad protocol hardening.
+
 ### Added
-- **Verified dual-client Z-Stack 3.30 ZNP compatibility (`4bbedda`, `acdbb31`):** Both **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** and **Zigbee2MQTT (`adapter: zstack`)** are verified end-to-end over the same ZNP wire protocol.
-- **Zero-hardware dual-client E2E suite (`tests/zigpy_znp_compat/`, `T1–T26`) & `zigpy-znp-e2e` CI job:** Exercises real `zigpy` + `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire clients over TCP against `zigbee-ncp-host` and `MockSpinelRcpServer`, covering probe/reset, `auto_form` + restart persistence, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer Aqara/IKEA/Hue interview, permit-join/ZDO, and behavioral/wire regressions, alongside Rust `zigpy_znp_compat`, `spec_behavioral_regression`, `spec_aps_frag_tx`, and `parser_fuzz_regression` suites.
-- **ESP32-S3 HW AES-128-CCM\* one-shot acceleration & ZNP TX batching FFI (`18254d2`, `1ab9c24`):** Added `esp32s3-hw-aes` hardware AES-128-CCM\* one-shot hook in `ieee802154-core` / `esp32s3-zigbee-ncp-shim` and ZNP TX batching FFI.
-- **Outbound APS fragmentation TX (`2658cf2`):** Implemented Zigbee PRO `05-3474-23` §2.2.8.4.5 outbound APS fragmentation (`apscWindowSize=1` stop-and-wait, up to 230 B) supporting 7-hop OTA and 200 B ZCL multi-attribute payloads with retry/abort, mid-session route-shrinkage safety, and sleepy-child indirect TX retry deferral.
-- **Real Spinel Energy Detection (ED) scan (`2658cf2`):** Wired `Mgmt_NWK_Update_req` (`scanDuration 0..=5`) to Spinel `MacScanMask`/`MacScanPeriod`/`MacScanState=2` + `EnergyScanResult` → `ZDO_MSG_CB_INCOMING`, with automatic `PropValueGet(RadioCaps)` on `FormNetwork` and RCP reset recovery.
-- **NWK key rotation, APS-encrypted `Remove-Device`, and remaining Z-Stack MT commands (`1ab9c24`, `2658cf2`).**
+- **Verified dual-client Z-Stack 3.30 ZNP compatibility:** Both **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** and **Zigbee2MQTT (`adapter: zstack`)** are verified end-to-end over the same ZNP wire protocol.
+- **Zero-hardware dual-client E2E test suite and CI job:** Added `tests/zigpy_znp_compat/` (`zigpy-znp-e2e` CI job) exercising real `zigpy` + `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire clients over TCP against `zigbee-ncp-host` and `MockSpinelRcpServer`—covering probe/reset, `auto_form` + restart persistence, `open-coordinator-backup` v1 JSON restore, live Z2M-to-ZHA `reuse_settings` NVRAM migration, multi-manufacturer Aqara/IKEA/Hue interviews, permit-join/ZDO, and wire/behavioral regressions, alongside Rust `zigpy_znp_compat`, `spec_behavioral_regression`, `spec_aps_frag_tx`, and `parser_fuzz_regression` suites.
+- **ESP32-S3 hardware AES-128-CCM\* and ZNP TX batching:** Added the `esp32s3-hw-aes` one-shot hardware AES-128-CCM\* hook in `ieee802154-core` / `esp32s3-zigbee-ncp-shim` and ZNP TX batching FFI.
+- **Outbound APS fragmentation TX:** Implemented Zigbee PRO `05-3474-23` §2.2.8.4.5 outbound APS fragmentation (`apscWindowSize=1` stop-and-wait, up to 230 B) supporting 7-hop OTA and 200 B ZCL multi-attribute payloads, with retry/abort, mid-session route-shrinkage safety, and sleepy-child indirect TX retry deferral.
+- **Real Spinel Energy Detection (ED) scan:** Wired `Mgmt_NWK_Update_req` (`scanDuration 0..=5`) to Spinel `MacScanMask`/`MacScanPeriod`/`MacScanState=2` + `EnergyScanResult` -> `ZDO_MSG_CB_INCOMING`, with automatic `PropValueGet(RadioCaps)` on `FormNetwork` and RCP reset recovery.
+- **NWK key rotation, APS-encrypted `Remove-Device`, and remaining Z-Stack MT commands.**
 
 ### Fixed
-- **ZHA (`zigpy-znp`) & dual-client ZNP compatibility (`4bbedda`, `f62529a`, `acdbb31`):**
+- **ZHA (`zigpy-znp`) and dual-client ZNP compatibility:**
   - `OSALNVWriteExt` 16-bit LE length parsing, 9 virtual OSAL NV item defaults, `TCLK_SEED`/`LOGICAL_TYPE` NV mirroring, and `EXTADDR` reset reconciliation.
   - TI `EX_TCLK_TABLE` wire layout, `NV_APS_LINK_KEY_TABLE` `authOpt=0x01`, and `EX_ADDRMGR` `Security` bit.
   - `AF.DataRequestExt` `PROFILE_ZDO` routing (without misclassifying `AddrMode.Group` `dst_ep=0` as ZDO), local `0x0000` ZDO delivery via `ZDO.MsgCbIncoming` (`security_use` populated), and ZDO `AF.DataConfirm` suppression.
   - `AF.IncomingMsgExt` 3-byte trailer, `SYS.SetTxPower` `0x00` status reply, `PANID=0xFFFF` wildcard resolution, and `UTIL.AssocGetWithAddress` 29-byte `ctrl` payload.
-- **Audit & specification hardening (`6033803`, `8041d94`, `18254d2`, `1ab9c24`, `2658cf2` — `ZH-01`..`ZH-15`, `W4`–`W7`):**
-  - Multi-frame Link Status for >20 routers (`ZH-01`), 60 ms FFD `Transport-Key` delay & retry (`ZH-03`), APS frag 6-slot RX/TX cap & TTL isolation (`ZH-06`, `W4-06`, `W4-07`), and APS-encrypted ACK matching (`on_aps_enc_ack`).
-  - `ExtRouteCheck` broadcast/asymmetric/dead/healthy routing, NWK status `0x00..=0x0D` target-address & failover handling (`W6-04`), Spinel init `MacSrcMatch` table clears (`W5-09`), and `StormShaper` group barrier & coalescer fixes (`W5-05..07`, `ZH-12`).
-  - ESP32-S3 HW AES-CCM\* length & null-empty pointer validation (`ZH-08`), NV write I/O error mapping (`W4-09`), and fail-closed FFI NV vtable without `ffi-nv-fallback` (`W7-04`).
+- **Audit and specification hardening** *(internal tracking: `ZH-01`..`ZH-15`, `W4`–`W7`)*:
+  - Multi-frame Link Status for >20 routers, 60 ms FFD `Transport-Key` delay and retry, APS fragmentation 6-slot RX/TX cap with TTL isolation, and APS-encrypted ACK matching (`on_aps_enc_ack`).
+  - `ExtRouteCheck` broadcast/asymmetric/dead/healthy routing, NWK status `0x00..=0x0D` target-address and failover handling, Spinel init `MacSrcMatch` table clears, and `StormShaper` group barrier and coalescer fixes.
+  - ESP32-S3 hardware AES-CCM\* length and null-empty pointer validation, NV write I/O error mapping, and fail-closed FFI NV vtable when `ffi-nv-fallback` is disabled.
 
 ## [0.1.1] - 2026-12-13
 

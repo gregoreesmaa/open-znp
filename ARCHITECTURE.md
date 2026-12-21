@@ -1,5 +1,11 @@
 # Architecture
 
+## How it fits together
+
+At its core, `zigbee-host` is the translator that lets **Home Assistant ZHA** and **Zigbee2MQTT** talk to a raw 802.15.4 radio chip without needing closed-source Zigbee dongle firmware. When you flip a light switch or pair a sensor, your smart-home software sends standard Z-Stack serial commands into `zigbee-host`, which handles Zigbee routing, encryption, and airtime pacing before handing clean radio frames to the shared Thread/Zigbee radio. Because the whole stack is written in portable `#![no_std]` Rust, the exact same translation engine runs either as a small Linux host daemon or directly onboard a MultiPAN adapter's ESP32-S3 chip.
+
+---
+
 `zigbee-host` is a clean-room, `#![no_std]` + `alloc` Zigbee 3.0 coordinator and Network Co-Processor (NCP) stack written in Rust. It bridges standard **Z-Stack 3.30 ZNP (Monitor & Test)** serial hosts — with verified dual-client compatibility for both **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** — to an **OpenThread Multi-IID Spinel (`IID 1`)** 802.15.4 radio co-processor (RCP), enabling concurrent Thread (`IID 0`) and Zigbee (`IID 1`) operation on a single radio. The exact same `zigbee-ncp` crate builds both deployment targets: a Linux/host daemon (`zigbee-ncp-host`) and an onboard ESP32-S3 static library (`libzigbee_ncp.a`) linked into `open-multipan`.
 
 All protocol crates enforce `#![forbid(unsafe_code)]` by default (`ieee802154-core` uses `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]`, permitting `unsafe` only for its optional ESP32-S3 hardware AES FFI hooks with `#![deny(unsafe_op_in_unsafe_fn)]`; `zigbee-ncp` uses `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "ffi", deny(unsafe_code))]`, restricting `unsafe` strictly to `zigbee-ncp::ffi`); the only other `unsafe` lives in the ESP32-S3 ESP-IDF allocator shim (`firmware/esp32s3-zigbee-ncp-shim`).

@@ -1,48 +1,37 @@
-# `zigbee-host` Examples
+# Examples & Setup Guides
 
-Ready-to-use configurations, service units, and Rust code showing how to run `zigbee-host` in both **on-host** (`zigbee-ncp-host`) and **in-firmware** (Nabu Casa ZBT-2 ESP32-S3 onboard NCP) deployments with stock **Home Assistant ZHA** (`radio_type: znp`) or **Zigbee2MQTT** (`adapter: zstack`).
+You can run `zigbee-host` in two ways: flashed directly onto a **Home Assistant Connect ZBT-2** stick (no extra software on your server), or as a **Linux/macOS background app** (`zigbee-ncp-host`) bridging a USB radio over localhost. Both work out of the box with **Home Assistant ZHA** and **Zigbee2MQTT**.
 
-## Index
+| File | When to use it |
+|---|---|
+| [`zha-setup.md`](zha-setup.md) | Setting up Home Assistant ZHA (ZBT-2 direct USB or Linux/macOS app), matching your Thread channel, or switching from Zigbee2MQTT without re-pairing |
+| [`z2m-in-firmware-zbt2.yaml`](z2m-in-firmware-zbt2.yaml) | Connecting Zigbee2MQTT directly to a ZBT-2 running built-in firmware over USB |
+| [`z2m-on-host.yaml`](z2m-on-host.yaml) | Connecting Zigbee2MQTT to the `zigbee-ncp-host` background app over `127.0.0.1:6638` |
+| [`zigbee-ncp-host.service`](zigbee-ncp-host.service) | Running `zigbee-ncp-host` automatically on Linux with `systemd` |
+| [`../crates/zigbee-ncp/examples/minimal_ncp.rs`](../crates/zigbee-ncp/examples/minimal_ncp.rs) | Minimal Rust example showing how to drive the `zigbee-ncp` library in your own app |
 
-| Example | Use Case | Client / Consumer |
-|---|---|---|
-| [`zha-setup.md`](zha-setup.md) | Step-by-step Home Assistant ZHA setup (`socket://...` and direct USB `-if02`), MultiPAN channel alignment, and zero-re-pair Z2M migration | Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`) |
-| [`z2m-on-host.yaml`](z2m-on-host.yaml) | Zigbee2MQTT `configuration.yaml` snippet for `zigbee-ncp-host` over TCP (`tcp://127.0.0.1:6638`) | Zigbee2MQTT (`adapter: zstack`) |
-| [`z2m-in-firmware-zbt2.yaml`](z2m-in-firmware-zbt2.yaml) | Zigbee2MQTT `configuration.yaml` snippet for ZBT-2 onboard ESP32-S3 NCP over USB CDC (`...-if02`) | Zigbee2MQTT (`adapter: zstack`) |
-| [`zigbee-ncp-host.service`](zigbee-ncp-host.service) | Hardened Linux `systemd` service unit for running `zigbee-ncp-host` with `0700` state directory and `dialout` access | `zigbee-ncp-host` (Linux) |
-| [`../crates/zigbee-ncp/examples/minimal_ncp.rs`](../crates/zigbee-ncp/examples/minimal_ncp.rs) | Minimal runnable `#![no_std]`-compatible Rust example feeding a ZNP `SYS_PING` frame and ticking `ZigbeeNcp` | Embedded / host Rust consumers |
-
----
-
-## Quick Start
-
-### 1. Build & Run the On-Host Daemon (`zigbee-ncp-host`)
+## Quick Start: Linux/macOS App (`zigbee-ncp-host`)
 
 ```sh
 cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
-
-# Show all flags and connection examples:
-./target/release/zigbee-ncp-host --help
-
-# Example: bridge a Spinel RCP on /dev/ttyACM0 (or tcp://127.0.0.1:9999) to ZNP on 127.0.0.1:6638:
 ./target/release/zigbee-ncp-host \
   --spinel /dev/ttyACM0 \
   --listen 127.0.0.1:6638 \
   --nv-file ./zigbee_ncp_nv.bin
 ```
 
-> **Note:** Outside Home Assistant OS / Zigbee2MQTT add-on, always pass `--nv-file` pointing to a writable path (the default is `/config/zigbee2mqtt/zigbee_ncp_nv.bin`). On a ZBT-2 Dual-CDC `if02` port, also pass `--spinel-wire-iid 0`.
->
-> **Security tip:** Pass `--listen 127.0.0.1:6638` whenever ZHA or Zigbee2MQTT runs on the same host — `--listen` defaults to `0.0.0.0:6638` and the ZNP TCP protocol is unauthenticated.
+- **Save path (`--nv-file`):** Always point `--nv-file` at a writable file where your paired devices and network keys can be saved safely.
+- **Security tip:** Keep `--listen 127.0.0.1:6638` when Home Assistant or Zigbee2MQTT runs on the same machine (`--listen` defaults to `0.0.0.0:6638`, and the ZNP TCP port has no password).
+- **Connecting to a ZBT-2 `if02` Spinel bridge?** You may also need `--spinel-wire-iid 0` — see [Troubleshooting](../docs/TROUBLESHOOTING.md).
 
-Then point your Zigbee coordinator at `127.0.0.1:6638`:
-- **Home Assistant ZHA:** Radio type **ZNP**, serial device path `socket://127.0.0.1:6638` (see [`zha-setup.md`](zha-setup.md)).
+Then point your smart-home app at `127.0.0.1:6638`:
+- **Home Assistant ZHA:** Radio type **ZNP**, path `socket://127.0.0.1:6638` (see [`zha-setup.md`](zha-setup.md)).
 - **Zigbee2MQTT:** `adapter: zstack`, `port: tcp://127.0.0.1:6638` (see [`z2m-on-host.yaml`](z2m-on-host.yaml)).
 
-### 2. Run the Minimal Rust Library Example
+## Quick Start: Rust Library Example (`minimal_ncp`)
 
 ```sh
 cargo run -p zigbee-ncp --example minimal_ncp
 ```
 
-This exercises `zigbee_ncp::ZigbeeNcp` directly in-process with `InMemoryNvStore` (no radio hardware required), demonstrating how embedded or custom host integrations feed ZNP bytes, drain responses, and drive `tick(now_us)`.
+Runs completely in memory with no USB radio required — a quick way to see how `ZigbeeNcp` handles incoming frames, replies, and periodic ticks.
