@@ -6,7 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-21
+
+Hardens NV persistence, Trust Center security defaults, ZNP wire isolation, and network key rotation across reboots.
+
 ### Fixed
+- **NV corruption & frame-counter persistence:** Corrupted/truncated `NV_ITEM_HOST_SNAPSHOT` and FC records now fail closed across `tick()` without resetting outgoing frame counters to `1`; mirror write failures now back off cleanly without NVS flash hammering or `+1024` FC runaway.
+- **Network key rotation across reboot:** Added `NV_ITEM_ALT_KEY_IS_STAGED` under `NV_SYS_ID_INTERNAL` (`0xFE`) so rebooting between `ZDO_EXT_UPDATE_NWK_KEY` and `ZDO_EXT_SWITCH_NWK_KEY` succeeds cleanly; NV key persistence now completes before mutating host RAM or enqueuing OTA key frames.
+- **ZNP security & wire isolation:** `ZnpServer` now defaults `tc_require_key_exchange = true` (disabling unencrypted well-known-key rejoins by default); `SYS_NV_*` rejects `NV_SYS_ID_INTERNAL` (`0xFE`) on the wire; `zigbee-ncp-host` defaults to `127.0.0.1:6638`.
+- **Dependencies & CI:** Updated `zeroize 1.9`, `ctrlc 3.5`, `libc 0.2.192`, and `cryptography >= 46.0.7`; pinned all CI actions by commit SHA and `espressif/idf-rust` by OCI digest with SLSA build provenance.
 - **Build, Clippy, and feature-matrix fixes:** Resolved Rust 1.100 Clippy lints, fixed the `esp32s3-hw-aes` link error in host test builds, and fixed `--no-default-features` test compilation.
 
 ## [0.2.4] - 2026-12-20
