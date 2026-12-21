@@ -23,7 +23,7 @@ What you expected to see instead.
 3.
 
 ## Logs or captures (optional)
-Paste any error messages or logs below. If you also have a packet capture (`.pcapng`), feel free to attach it — just be sure to remove your network key first.
+Paste any error messages or logs below. If you also have a packet capture (`.pcapng`), feel free to attach it – just be sure to remove your network key first.
 
 ```text
 Paste logs here

@@ -5,7 +5,7 @@
 
 **An open-source Zigbee 3.0 coordinator written from scratch in Rust.**
 
-Turn a supported radio chip (like the **Home Assistant Connect ZBT-2**) or a Linux/macOS computer into a drop-in Zigbee hub for **Home Assistant ZHA** and **Zigbee2MQTT** — with zero closed-source vendor blobs.
+Turn a supported radio chip (like the **Home Assistant Connect ZBT-2**) or a Linux/macOS computer into a drop-in Zigbee hub for **Home Assistant ZHA** and **Zigbee2MQTT** – with zero closed-source vendor blobs.
 
 > **Just want ready-to-flash ZBT-2 firmware?**
 > Grab the prebuilt firmware images from [`gregoreesmaa/open-multipan`](https://github.com/gregoreesmaa/open-multipan).
@@ -13,7 +13,7 @@ Turn a supported radio chip (like the **Home Assistant Connect ZBT-2**) or a Lin
 
 ## What It Does
 
-- **Full Zigbee 3.0 hub:** Runs lights, plugs, sensors, and groups — and shares the radio cleanly with Thread.
+- **Full Zigbee 3.0 hub:** Runs lights, plugs, sensors, and groups – and shares the radio cleanly with Thread.
 - **Drop-in for ZHA & Zigbee2MQTT:** Supports backup/restore and lets you migrate between Home Assistant ZHA and Zigbee2MQTT without re-pairing devices.
 - **Bare-metal or Linux/macOS:** Runs on microcontrollers without an OS (`no_std`) or as a Linux/macOS app.
 - **Safe across reboots:** Safely saves paired devices, network keys, and routes across restarts.
@@ -48,10 +48,10 @@ let radio_frames = ncp.drain_spinel_tx(); // packets for the radio chip
 
 ## More Docs
 
-- **[Embedding & Runbooks](docs/EMBEDDING_AND_RUNBOOKS.md)** — Running the Linux/macOS app, flashing ZBT-2 ESP32-S3 firmware, and C integration
-- **[Example Configs](examples/README.md)** — Copy-paste configs for ZHA, Zigbee2MQTT, and `systemd`
-- **[Architecture Guide](ARCHITECTURE.md)** — Deep dive into protocols, radio sharing, memory footprint, and C API details
-- **[Troubleshooting](docs/TROUBLESHOOTING.md)** — Fixing ZHA, Zigbee2MQTT, flashing, and radio issues
+- **[Embedding & Runbooks](docs/EMBEDDING_AND_RUNBOOKS.md)** – Running the Linux/macOS app, flashing ZBT-2 ESP32-S3 firmware, and C integration
+- **[Example Configs](examples/README.md)** – Copy-paste configs for ZHA, Zigbee2MQTT, and `systemd`
+- **[Architecture Guide](ARCHITECTURE.md)** – Deep dive into protocols, radio sharing, memory footprint, and C API details
+- **[Troubleshooting](docs/TROUBLESHOOTING.md)** – Fixing ZHA, Zigbee2MQTT, flashing, and radio issues
 
 ## License
 

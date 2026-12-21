@@ -1,6 +1,6 @@
 # Setting Up Home Assistant ZHA
 
-`zigbee-host` speaks the standard TI Z-Stack ZNP protocol, so it works out of the box with Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration — no custom add-on or patches needed.
+`zigbee-host` speaks the standard TI Z-Stack ZNP protocol, so it works out of the box with Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration – no custom add-on or patches needed.
 
 ## Option A: ZBT-2 Direct USB (Recommended)
 
@@ -52,7 +52,7 @@ ZHA and Zigbee2MQTT share the exact same saved network format on the stick (or i
 
 1. **Stop and disable Zigbee2MQTT** (never run Zigbee2MQTT and ZHA on the same port at the same time).
 2. **Add ZHA** using Option A or B above.
-3. Choose **Keep radio network settings** — ZHA automatically loads your existing network key, channel, and paired devices.
+3. Choose **Keep radio network settings** – ZHA automatically loads your existing network key, channel, and paired devices.
 
 **Want to switch back?** Disable ZHA and start Zigbee2MQTT again; your saved network stays intact.
 
@@ -60,7 +60,7 @@ ZHA and Zigbee2MQTT share the exact same saved network format on the stick (or i
 
 Your Zigbee network and paired devices live in a separate NVS partition (`0x9000`). To update the firmware without losing them:
 
-1. Put the ZBT-2 into ESP32-S3 download mode (`150 → 300 → 1200` baud on `if00` + `be` — see [Path 2 in Embedding & Runbooks](../docs/EMBEDDING_AND_RUNBOOKS.md#path-2-build-for-zbt-2-esp32-s3)). The stick will reconnect as a new download-mode serial port (`<PORT>` below).
+1. Put the ZBT-2 into ESP32-S3 download mode (`150 → 300 → 1200` baud on `if00` + `be` – see [Path 2 in Embedding & Runbooks](../docs/EMBEDDING_AND_RUNBOOKS.md#path-2-build-for-zbt-2-esp32-s3)). The stick will reconnect as a new download-mode serial port (`<PORT>` below).
 2. Flash only the app and OTA-data partitions with `esptool` v5 (no USB replug needed):
 
 ```bash
@@ -70,5 +70,5 @@ esptool --chip esp32s3 --port <PORT> --after watchdog-reset write-flash \
   0x30000 zbt2_multipan_bridge_ncp.bin
 ```
 
-- **Moving from a different Zigbee stick?** ZHA supports standard `coordinator_backup.json` restores — if devices ignore commands afterward, see [Troubleshooting](../docs/TROUBLESHOOTING.md).
+- **Moving from a different Zigbee stick?** ZHA supports standard `coordinator_backup.json` restores – if devices ignore commands afterward, see [Troubleshooting](../docs/TROUBLESHOOTING.md).
 - **Hit a snag?** Check [Troubleshooting](../docs/TROUBLESHOOTING.md) for quick fixes to channel mismatches, port selection, and battery-sensor pairing.

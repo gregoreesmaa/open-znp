@@ -22,7 +22,7 @@ cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
 
 - **Save path (`--nv-file`):** Always point `--nv-file` at a writable file where your paired devices and network keys can be saved safely.
 - **Security tip:** Keep `--listen 127.0.0.1:6638` when Home Assistant or Zigbee2MQTT runs on the same machine (`--listen` defaults to `0.0.0.0:6638`, and the ZNP TCP port has no password).
-- **Connecting to a ZBT-2 `if02` Spinel bridge?** You may also need `--spinel-wire-iid 0` — see [Troubleshooting](../docs/TROUBLESHOOTING.md).
+- **Connecting to a ZBT-2 `if02` Spinel bridge?** You may also need `--spinel-wire-iid 0` – see [Troubleshooting](../docs/TROUBLESHOOTING.md).
 
 Then point your smart-home app at `127.0.0.1:6638`:
 - **Home Assistant ZHA:** Radio type **ZNP**, path `socket://127.0.0.1:6638` (see [`zha-setup.md`](zha-setup.md)).
@@ -34,4 +34,4 @@ Then point your smart-home app at `127.0.0.1:6638`:
 cargo run -p zigbee-ncp --example minimal_ncp
 ```
 
-Runs completely in memory with no USB radio required — a quick way to see how `ZigbeeNcp` handles incoming frames, replies, and periodic ticks.
+Runs completely in memory with no USB radio required – a quick way to see how `ZigbeeNcp` handles incoming frames, replies, and periodic ticks.
