@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Wave 7 `zigbee-znp` fixes (`ZH-01`, `ZH-05`, `W4-09`).
 
 use zigbee_znp::commands::AppCnfSetAllowRejoinTcPolicyReq;

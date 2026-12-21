@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee APS, ZDO, and ZCL Layers (Zigbee PRO `05-3474-23` §2.2, §2.4, §4.4 & BDB `13-0402` §10):
 //! - APS Header, Delivery Modes (`Unicast`, `Broadcast`, `Group`), and APS ACK builder/parser (§2.2.5)
 //! - Zigbee 3.0 Trust Center Link Key (`ZigBeeAlliance09`), AES-MMO Key-Transport / Key-Load Key
@@ -862,13 +864,22 @@ pub fn parse_aps_ack(bytes: &[u8]) -> Result<ApsHeader, ApsZclError> {
     Ok(hdr)
 }
 
-/// Fixed capacity of [`ApsDupTable`] (64 slots, strictly bounded SRAM, zero heap allocations).
+/// Fixed capacity of [`ApsDupTable`] (64 slots in full mode, 32 in `compact-tables`, strictly bounded SRAM, zero heap allocations).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const APS_DUP_CAP: usize = 32;
+/// Fixed capacity of [`ApsDupTable`] (64 slots in full mode, 32 in `compact-tables`, strictly bounded SRAM, zero heap allocations).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const APS_DUP_CAP: usize = 64;
 
 /// Maximum number of active [`ApsDupTable`] slots a single `src_addr` may occupy (LL7-3).
 pub const MAX_APS_DUP_PER_SRC: usize = 8;
 
-const _: () = assert!(APS_DUP_CAP == 64);
+const APS_DUP_FULL_MASK: u64 = if APS_DUP_CAP == 64 {
+    u64::MAX
+} else {
+    (1u64 << APS_DUP_CAP) - 1
+};
+const _: () = assert!(APS_DUP_CAP > 0 && APS_DUP_CAP <= 64);
 
 #[inline]
 const fn pack_aps_dup_key(src_addr: u16, aps_counter: u8, security: bool) -> u32 {
@@ -967,7 +978,7 @@ impl ApsDupTable {
 
         let target = if src_count >= MAX_APS_DUP_PER_SRC {
             src_oldest_idx
-        } else if self.occupied_mask != u64::MAX {
+        } else if self.occupied_mask != APS_DUP_FULL_MASK {
             (!self.occupied_mask).trailing_zeros() as usize
         } else {
             oldest_idx

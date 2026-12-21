@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 37 consolidated fixes in `zigbee-ncp` and `zigbee-znp`
 //! (`PP6-1`, `PP6-2`, `PP11-1`, `PP9-1`, `PP9-2`, `PP9-3`, `PP5-1`, `PP12-2`).
 

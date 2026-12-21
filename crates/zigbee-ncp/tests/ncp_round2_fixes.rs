@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Round 2 review findings in `zigbee-ncp`:
 //!
 //! 1. `clear_state` / `clear_config` wipe `gp_replay` and `gp_keys` on `SYS_RESET_REQ`.

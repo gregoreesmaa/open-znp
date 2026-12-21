@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec-derived conformance & edge-case test suite for `zigbee-znp`
 //! derived from TI Z-Stack Monitor and Test API (`SWRA198`, Rev 1.19 / 1.178).
 //!
@@ -1835,8 +1837,9 @@ fn zdo_ext_groups_add_find_remove_lifecycle() {
 fn zdo_ext_add_group_capacity_64_and_65th_mem_error() {
     let mut server = new_server();
     assert_eq!(register_ep(&mut server, 1), ZnpStatus::Success.as_u8());
+    let max_groups = zigbee_znp::server::MAX_GROUPS;
 
-    for i in 0u16..64 {
+    for i in 0u16..(max_groups as u16) {
         let out = wire_dispatch(
             &mut server,
             ZdoExtAddGroupReq {
@@ -1852,9 +1855,9 @@ fn zdo_ext_add_group_capacity_64_and_65th_mem_error() {
             "group #{i} must succeed"
         );
     }
-    assert_eq!(server.groups().len(), 64);
+    assert_eq!(server.groups().len(), max_groups);
 
-    // 65th distinct group must return MemError (0x10)
+    // Next distinct group must return MemError (0x10)
     let out_65 = wire_dispatch(
         &mut server,
         ZdoExtAddGroupReq {
@@ -1868,9 +1871,9 @@ fn zdo_ext_add_group_capacity_64_and_65th_mem_error() {
         out_65.responses[0].payload,
         vec![ZnpStatus::MemError.as_u8()]
     );
-    assert_eq!(server.groups().len(), 64);
+    assert_eq!(server.groups().len(), max_groups);
 
-    // Removing one frees a slot so 65th now succeeds
+    // Removing one frees a slot so next group now succeeds
     let rem = wire_dispatch(
         &mut server,
         ZdoExtRemoveGroupReq {
@@ -1894,14 +1897,15 @@ fn zdo_ext_add_group_capacity_64_and_65th_mem_error() {
         out_65_retry.responses[0].payload,
         vec![ZnpStatus::Success.as_u8()]
     );
-    assert_eq!(server.groups().len(), 64);
+    assert_eq!(server.groups().len(), max_groups);
 }
 
 #[test]
 fn zdo_msg_cb_register_and_remove_capacity_64_and_65th_mem_error() {
     let mut server = new_server();
+    let max_cbs = zigbee_znp::server::MAX_ZDO_CALLBACKS;
 
-    for i in 0u16..64 {
+    for i in 0u16..(max_cbs as u16) {
         let out = wire_dispatch(
             &mut server,
             ZdoMsgCbRegisterReq {
@@ -1915,7 +1919,7 @@ fn zdo_msg_cb_register_and_remove_capacity_64_and_65th_mem_error() {
             "ZDO CB #{i} must succeed"
         );
     }
-    assert_eq!(server.zdo_callbacks().len(), 64);
+    assert_eq!(server.zdo_callbacks().len(), max_cbs);
 
     // Re-registering an existing cluster ID must succeed (idempotent, no extra slot)
     let dup = wire_dispatch(
@@ -1923,9 +1927,9 @@ fn zdo_msg_cb_register_and_remove_capacity_64_and_65th_mem_error() {
         ZdoMsgCbRegisterReq { cluster_id: 0x8000 }.to_frame(),
     );
     assert_eq!(dup.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
-    assert_eq!(server.zdo_callbacks().len(), 64);
+    assert_eq!(server.zdo_callbacks().len(), max_cbs);
 
-    // 65th distinct cluster ID must return MemError (0x10)
+    // Next distinct cluster ID must return MemError (0x10)
     let out_65 = wire_dispatch(
         &mut server,
         ZdoMsgCbRegisterReq { cluster_id: 0x8100 }.to_frame(),
@@ -1934,7 +1938,7 @@ fn zdo_msg_cb_register_and_remove_capacity_64_and_65th_mem_error() {
         out_65.responses[0].payload,
         vec![ZnpStatus::MemError.as_u8()]
     );
-    assert_eq!(server.zdo_callbacks().len(), 64);
+    assert_eq!(server.zdo_callbacks().len(), max_cbs);
 
     // Remove 0x8000 -> frees a slot
     let rem = wire_dispatch(
@@ -2974,19 +2978,32 @@ fn gp_data_req_returns_buffer_full_and_gp_data_ind_roundtrip() {
     gp_payload[2] = 0x00; // ApplicationID = SrcID
     gp_payload[3..7].copy_from_slice(&0x1234_5678u32.to_le_bytes());
 
-    let out = wire_dispatch(
-        &mut server,
-        MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, gp_payload),
-    );
+    let req = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, gp_payload);
+    let out = wire_dispatch(&mut server, req.clone());
     assert_eq!(out.responses.len(), 1);
     assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
-    assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
-    assert_eq!(out.responses[0].cmd1, gp_cmd::DATA_REQ);
-    assert_eq!(
-        out.responses[0].payload,
-        vec![ZnpStatus::BufferFull.as_u8()],
-        "MT_GP_DATA_REQ must return BufferFull (0x11)"
-    );
+    #[cfg(feature = "green-power")]
+    {
+        assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
+        assert_eq!(out.responses[0].cmd1, gp_cmd::DATA_REQ);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![ZnpStatus::BufferFull.as_u8()],
+            "MT_GP_DATA_REQ must return BufferFull (0x11)"
+        );
+    }
+    #[cfg(not(feature = "green-power"))]
+    {
+        assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![
+                rpc_err::SUBSYSTEM_NOT_SUPPORTED,
+                req.cmd0(),
+                gp_cmd::DATA_REQ
+            ]
+        );
+    }
 
     // GpDataIndRef encode/decode roundtrip
     let gpd_asdu = [0x01u8, 0x02, 0x03, 0x04];
@@ -3425,7 +3442,7 @@ fn util_get_device_info_max_assoc_capacity_118() {
     );
     let info = UtilGetDeviceInfoRsp::decode(&out.responses[0].payload).unwrap();
     assert_eq!(info.status, ZnpStatus::Success.as_u8());
-    assert_eq!(info.assoc_devices.len(), 118);
+    assert_eq!(info.assoc_devices.len(), zigbee_znp::server::MAX_ASSOC_DEVICES);
 }
 
 #[test]
@@ -3475,14 +3492,27 @@ fn gp_sec_rsp_and_gp_data_ind_truncated_decode() {
     let mut server = new_server();
 
     // GP_SEC_RSP SREQ returns SRSP
-    let out = wire_dispatch(
-        &mut server,
-        MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0u8; 32]),
-    );
+    let req = MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0u8; 32]);
+    let out = wire_dispatch(&mut server, req.clone());
     assert_eq!(out.responses.len(), 1);
     assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
-    assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
-    assert_eq!(out.responses[0].cmd1, gp_cmd::SEC_RSP);
+    #[cfg(feature = "green-power")]
+    {
+        assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
+        assert_eq!(out.responses[0].cmd1, gp_cmd::SEC_RSP);
+    }
+    #[cfg(not(feature = "green-power"))]
+    {
+        assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
+        assert_eq!(
+            out.responses[0].payload,
+            vec![
+                rpc_err::SUBSYSTEM_NOT_SUPPORTED,
+                req.cmd0(),
+                gp_cmd::SEC_RSP
+            ]
+        );
+    }
 
     // Truncated GP_DATA_IND decode fails cleanly with CodecError::Truncated
     assert_eq!(GpDataIndRef::decode(&[0u8; 10]), Err(CodecError::Truncated));

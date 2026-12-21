@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 12 consolidated audit fixes
 //! (`L4-1`, `L4-2`, `L4-3`, `S12-1`, `S11-1`, `S11-2`, `S11-3`, `S11-4`).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

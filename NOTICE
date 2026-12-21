@@ -1,0 +1,34 @@
+open-znp
+Copyright 2026 Gregor Eesmaa and open-znp Contributors
+
+This product includes software developed by Gregor Eesmaa and the
+open-znp Contributors (https://github.com/gregoreesmaa/open-znp),
+dual-licensed under the MIT License (LICENSE-MIT) or the Apache License,
+Version 2.0 (LICENSE-APACHE), at your option.
+
+Third-Party Rust Crates
+-----------------------
+This project depends on permissively licensed open-source Rust crates,
+including RustCrypto crates (`aes`, `zeroize`), `subtle` (BSD-3-Clause),
+`ctrlc` (optional host daemon), and their transitive dependencies. See
+THIRD_PARTY_LICENSES.md and Cargo.lock for full dependency attribution.
+
+Silicon Labs MSLA Boundary (Optional Prebuilt EFR32 .gbl Firmware Only)
+-----------------------------------------------------------------------
+The Rust crates (`crates/*`), C static libraries (`libzigbee_ncp.a`), and
+host daemon (`zigbee-ncp-host`) contain zero proprietary vendor blobs.
+
+Optional prebuilt EFR32 `.gbl` firmware images (`zbt1_mg21.gbl`,
+`zbt2_mg24.gbl`) distributed via GitHub Releases statically link
+Silicon Labs Simplicity SDK components (`rail_lib`, `sli_protocol_crypto`,
+`nvm3_default`, `emlib`) under the Silicon Labs Master Software License
+Agreement (MSLA). Those components are binary-only, are licensed solely
+for execution on genuine Silicon Labs EFR32 hardware, and are NOT
+sublicensed under MIT or Apache-2.0. See THIRD_PARTY_LICENSES.md.
+
+Trademarks
+----------
+`open-znp` is an independent, unofficial, uncertified open-source
+project and is not affiliated with or endorsed by the Connectivity
+Standards Alliance (CSA), Thread Group, Nabu Casa, Inc., Texas
+Instruments, Silicon Labs, or Espressif Systems.

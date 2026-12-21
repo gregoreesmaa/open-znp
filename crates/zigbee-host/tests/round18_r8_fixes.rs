@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 8 consolidated regression tests for `zigbee-host`.
 //!
 //! Covers:
@@ -15,6 +17,8 @@
 //! - S12-1: Read-only `ZDO Node_Desc_req` passes during `pending_tc_rejoin_fc_reset` without re-anchoring NWK FC
 //! - S12-2: Factory-reset TCLK device rejoining with a new short address completes `Request-Key`/`Verify-Key`
 //! - S12-3: Sleepy direct child TCLK retries defer while unexpired in `indirect_tx_queue`
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, SecurityLevel};
 use ieee802154_core::frame::{

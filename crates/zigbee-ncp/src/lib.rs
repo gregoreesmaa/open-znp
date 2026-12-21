@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Clean-room `#![no_std]` + `alloc` Zigbee 3.0 Network Co-Processor (NCP)
 //! wiring [`zigbee_znp::ZnpServer`] (Z-Stack 3.x.0 MT serial protocol on the
 //! host side) to [`zigbee_host::ZigbeeHost`] (OpenThread Multi-IID Spinel

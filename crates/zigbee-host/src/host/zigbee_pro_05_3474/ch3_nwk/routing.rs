@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Network Layer Routing (`05-3474-23` §3.6.3, `docs/SPEC_INDEX.md` #1):
 //! - `Route Request` / `Route Reply`, `Route Record`, source routing & fallback routes.
 //! - `Network Status` failover, `Link Status` periodic TX/RX, and `MTORR`.
@@ -1114,14 +1116,10 @@ impl ZigbeeHost {
                                         // under the conflicting short address before enqueueing
                                         // the unsolicited Rejoin Response (0x07).
                                         if self.remove_indirect_tx_entry(child_ieee) {
-                                            self.push_spinel_remove_immediate(
-                                                ieee802154_core::spinel::SpinelProp::MacSrcMatchShortEntries,
-                                                &target_addr.to_le_bytes(),
-                                            );
+                                            self.push_src_match_remove_short_immediate(target_addr);
                                             if !was_sleepy {
-                                                self.push_spinel_remove_immediate(
-                                                    ieee802154_core::spinel::SpinelProp::MacSrcMatchExtEntries,
-                                                    &child_ieee.to_be_bytes(),
+                                                self.push_src_match_remove_ext_immediate(
+                                                    child_ieee,
                                                 );
                                                 self.push_remove_rejoin_poll_aliases_immediate(
                                                     child_ieee,
@@ -1227,11 +1225,14 @@ impl ZigbeeHost {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
     use alloc::vec;
 
     use super::*;
     use crate::host::{RxContext, ZigbeeHostConfig};
-    use crate::nwk::{build_network_status_cmd, LinkStatusEntry, NetworkStatusCmd};
+    use crate::nwk::LinkStatusEntry;
+    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    use crate::nwk::{build_network_status_cmd, NetworkStatusCmd};
 
     const TEST_COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
     const TEST_NWK_KEY: [u8; 16] = [0x42; 16];
@@ -1260,6 +1261,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
     fn route_failover_prunes_asymmetric_backup_and_triggers_mtorr() {
         let mut host = make_host();
         let r1 = 0x1001u16;
@@ -1330,6 +1332,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
     fn network_status_prunes_asymmetric_backup_and_triggers_mtorr() {
         let mut host = make_host();
         let r1 = 0x1001u16;
@@ -1396,6 +1399,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
     fn link_status_outgoing_cost_zero_demotes_primary_routes() {
         let mut host = make_host();
         let r1 = 0x1001u16;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Review-2 fixes in `zigbee-ncp`:
 //!
 //! 1. `handle_send_zdo` special-cases:

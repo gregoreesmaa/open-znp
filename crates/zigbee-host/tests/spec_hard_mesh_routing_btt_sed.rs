@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hard Spec Compliance Suite 1: Mesh, Asymmetric Routing, BTT, 500-Step SED/SrcMatch Fuzzer,
 //! Short-Address Conflict Resolution & Multi-Layer Wraparound.
 //!
@@ -11,6 +13,8 @@
 //!    (`05-3474-23` §3.6.1.10.5, §3.4.3)
 //! 5. **Concurrent Unsecured Rejoin DoS vs Router `Update-Device(TrustCenterRejoin)` Isolation
 //!    & Multi-Layer Wraparound / Clock Regression** (`05-3474-23` §4.3.1.1, §4.7.3)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

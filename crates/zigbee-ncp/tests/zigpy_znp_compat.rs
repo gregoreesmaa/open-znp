@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Comprehensive unit and dual-client (`zigpy-znp 1.1.2` + `zigbee-herdsman`) regression
 //! tests covering all P0 and P1 compatibility fixes.
 

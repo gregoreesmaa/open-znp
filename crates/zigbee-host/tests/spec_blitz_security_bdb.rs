@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec Test Blitz — Zigbee PRO Chapter 4 Security (`05-3474-23` R23.1) & BDB §10 TCLK (`13-0402-13`).
 //!
 //! Pure spec-first conformance & edge-of-edge-case test suite covering:
@@ -21,6 +23,8 @@
 //!    `bdbTrustCenterRequireKeyExchange = true/false`, full multi-hop join, factory-reset
 //!    re-pairing (§10.3.3), TC Rejoin with new short address, static `Verify-Key` replay
 //!    resistance, non-zero/non-identical generated TCLK (§10.3.2), and snapshot persistence.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

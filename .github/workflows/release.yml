@@ -66,9 +66,108 @@ jobs:
           path: release-out/
           if-no-files-found: error
 
+  build-efr32:
+    name: Build EFR32 Cortex-M33 Staticlibs & GBL Firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: thumbv8m.main-none-eabihf
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: firmware/efr32-zigbee-ncp-shim
+
+      - name: Build Cortex-M33 staticlibs (zbt1 & mg24)
+        run: |
+          mkdir -p "${{ github.workspace }}/dist/efr32"
+          cargo build --release --target thumbv8m.main-none-eabihf \
+            --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml \
+            --no-default-features --features zbt1
+          cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a \
+            "${{ github.workspace }}/dist/efr32/libzigbee_ncp_zbt1.a"
+
+          cargo build --release --target thumbv8m.main-none-eabihf \
+            --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml \
+            --no-default-features --features mg24
+          cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a \
+            "${{ github.workspace }}/dist/efr32/libzigbee_ncp_mg24.a"
+
+      - name: Build EFR32MG21 (zbt1) & EFR32MG24 (zbt2_mg24) GBL images
+        run: |
+          docker run --rm \
+            --entrypoint bash \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            ghcr.io/nabucasa/silabs-firmware-builder:latest@sha256:aaeedf3cceb95dc15a9d3333093e76957ef20d06f94d3f7b23d5bd88d337a85d \
+            -euo pipefail -c '
+              bash firmware/efr32-zigbee-ncp/build_gbl.sh \
+                --board zbt1 \
+                --rust-lib dist/efr32/libzigbee_ncp_zbt1.a
+              test -s firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt1_mg21.gbl
+
+              bash firmware/efr32-zigbee-ncp/build_gbl.sh \
+                --board zbt2_mg24 \
+                --rust-lib dist/efr32/libzigbee_ncp_mg24.a
+              test -s firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt2_mg24.gbl
+            '
+
+      - name: Package Cortex-M33 archives, GBL images, and SHA256SUMS
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          OUT="${{ github.workspace }}/release-out-efr32"
+          mkdir -p "${OUT}"
+
+          for profile in zbt1 mg24; do
+            STAGE="$(mktemp -d)"
+            mkdir -p "${STAGE}/include"
+            cp "dist/efr32/libzigbee_ncp_${profile}.a" "${STAGE}/libzigbee_ncp.a"
+            cp crates/zigbee-ncp/include/zigbee_ncp_ffi.h "${STAGE}/include/zigbee_ncp_ffi.h"
+            printf '%s\n%s\n' "${TAG}" "${COMMIT_SHA}" > "${STAGE}/VERSION"
+            tar -C "${STAGE}" -czf "${OUT}/zigbee-ncp-cortexm33-${profile}-${TAG}.tar.gz" \
+              libzigbee_ncp.a include/zigbee_ncp_ffi.h VERSION
+          done
+
+          cp firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt1_mg21.gbl "${OUT}/zbt1_mg21.gbl"
+          cp firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt2_mg24.gbl "${OUT}/zbt2_mg24.gbl"
+          cp LICENSE-APACHE "${OUT}/LICENSE-APACHE"
+          cp LICENSE-MIT "${OUT}/LICENSE-MIT"
+          cp NOTICE "${OUT}/NOTICE"
+          cp THIRD_PARTY_LICENSES.md "${OUT}/THIRD_PARTY_LICENSES.md"
+
+          (
+            cd "${OUT}"
+            sha256sum \
+              "zigbee-ncp-cortexm33-zbt1-${TAG}.tar.gz" \
+              "zigbee-ncp-cortexm33-mg24-${TAG}.tar.gz" \
+              "zbt1_mg21.gbl" \
+              "zbt2_mg24.gbl" \
+              "LICENSE-APACHE" \
+              "LICENSE-MIT" \
+              "NOTICE" \
+              "THIRD_PARTY_LICENSES.md" > SHA256SUMS.efr32.txt
+          )
+          cat "${OUT}/SHA256SUMS.efr32.txt"
+
+      - name: Upload EFR32 release bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zigbee-ncp-efr32-release
+          path: release-out-efr32/
+          if-no-files-found: error
+
   publish:
     name: Attest & Publish GitHub Release
-    needs: [build]
+    needs: [build, build-efr32]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -76,17 +175,37 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Download release bundle artifact
+      - name: Download ESP32-S3 release bundle artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: zigbee-ncp-esp32s3-release
           path: release-out
+
+      - name: Download EFR32 release bundle artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: zigbee-ncp-efr32-release
+          path: release-out
+
+      - name: Merge SHA256SUMS.txt
+        run: |
+          cat release-out/SHA256SUMS.efr32.txt >> release-out/SHA256SUMS.txt
+          rm -f release-out/SHA256SUMS.efr32.txt
+          cat release-out/SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             release-out/zigbee-ncp-esp32s3-*.tar.gz
+            release-out/zigbee-ncp-cortexm33-zbt1-*.tar.gz
+            release-out/zigbee-ncp-cortexm33-mg24-*.tar.gz
+            release-out/zbt1_mg21.gbl
+            release-out/zbt2_mg24.gbl
+            release-out/LICENSE-APACHE
+            release-out/LICENSE-MIT
+            release-out/NOTICE
+            release-out/THIRD_PARTY_LICENSES.md
             release-out/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -94,12 +213,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          ARCHIVE="zigbee-ncp-esp32s3-${TAG}.tar.gz"
+          ASSETS=(
+            "release-out/zigbee-ncp-esp32s3-${TAG}.tar.gz"
+            "release-out/zigbee-ncp-cortexm33-zbt1-${TAG}.tar.gz"
+            "release-out/zigbee-ncp-cortexm33-mg24-${TAG}.tar.gz"
+            "release-out/zbt1_mg21.gbl"
+            "release-out/zbt2_mg24.gbl"
+            "release-out/LICENSE-APACHE"
+            "release-out/LICENSE-MIT"
+            "release-out/NOTICE"
+            "release-out/THIRD_PARTY_LICENSES.md"
+            "release-out/SHA256SUMS.txt"
+          )
+          RELEASE_NOTICE="$(cat <<'EOF'
+          > **Licensing & Regulatory Notice:**
+          > - **Silicon Labs MSLA (`.gbl` images):** Prebuilt `zbt1_mg21.gbl` and `zbt2_mg24.gbl` images statically link Silicon Labs Simplicity SDK components (`rail_lib`, `sli_protocol_crypto`, `nvm3_default`, `emlib`) under the [Silicon Labs MSLA](https://www.silabs.com/about-us/legal/master-software-license-agreement) and are licensed solely for execution on genuine Silicon Labs EFR32 hardware. See `THIRD_PARTY_LICENSES.md`.
+          > - **Uncertified / RF Regulatory Notice:** `open-znp` is an unofficial, uncertified open-source implementation. Flashing custom RF firmware voids the device's original FCC/CE radio certification; end users are solely responsible for complying with local 2.4 GHz RF regulations.
+          EOF
+          )"
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
-              "release-out/${ARCHIVE}" \
-              "release-out/SHA256SUMS.txt" \
+              "${ASSETS[@]}" \
               --clobber
           else
             PRERELEASE_FLAG=()
@@ -108,9 +243,9 @@ jobs:
             fi
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
-              "release-out/${ARCHIVE}" \
-              "release-out/SHA256SUMS.txt" \
+              "${ASSETS[@]}" \
               --title "${TAG}" \
+              --notes "${RELEASE_NOTICE}" \
               --generate-notes \
               "${PRERELEASE_FLAG[@]}"
           fi

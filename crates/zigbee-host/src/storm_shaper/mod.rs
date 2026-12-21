@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee Burst & Storm Shaper:
 //! - Two-Gear 9-second BTT sliding-window NWK broadcast governor (<= 7 multi-hop broadcasts / 9 s)
 //! - Absolute-only semantic APS Groupcast coalescing (Off/On/Level/Color, preserving relative commands)
@@ -5,20 +7,30 @@
 //! - State-aware command deduplication (skips lights already known to be in the target state)
 //! - Paced unicast TX queue with APS ACK tracking, bounded retries (max 3 retries, 1,500 ms timeout), and dedup
 
+#[cfg(feature = "storm-shaper")]
 mod btt_governor;
+#[cfg(feature = "storm-shaper")]
 mod groupcast_coalescer;
+#[cfg(not(feature = "storm-shaper"))]
+mod tx_pacer;
 mod types;
+#[cfg(feature = "storm-shaper")]
 mod unicast_queue;
 
+#[cfg(feature = "storm-shaper")]
 use alloc::collections::VecDeque;
+#[cfg(feature = "storm-shaper")]
 use alloc::vec::Vec;
 
+#[cfg(feature = "storm-shaper")]
 use crate::aps_zcl::{
     ZclHeader, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, ZCL_ATTR_ON_OFF,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZCL_CMD_READ_ATTRIBUTES,
 };
+#[cfg(feature = "storm-shaper")]
 use crate::host::SmallSortedMap;
 
+#[cfg(feature = "storm-shaper")]
 use types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
     CoalescedGroupcastPayload, GroupcastKind, PendingVerification, QueuedBroadcast,
@@ -33,9 +45,20 @@ pub use types::{
     INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES,
     PRIORITY_BCAST_SPACING_US,
 };
-pub(crate) use types::{HostScheduledTx, PendingOnOffMap, SmallGroupList};
+pub(crate) use types::HostScheduledTx;
+#[cfg(feature = "storm-shaper")]
+pub(crate) use types::{PendingOnOffMap, SmallGroupList};
+
+#[cfg(not(feature = "storm-shaper"))]
+pub use tx_pacer::{TxPacer, TX_PACER_MAX_APS_RETRIES, TX_PACER_MAX_UNICAST_QUEUE};
+
+#[cfg(feature = "storm-shaper")]
+pub(crate) type HostShaper = StormShaper;
+#[cfg(not(feature = "storm-shaper"))]
+pub(crate) type HostShaper = TxPacer;
 
 /// Zigbee Burst & Storm Shaper.
+#[cfg(feature = "storm-shaper")]
 #[derive(Clone, Debug)]
 pub struct StormShaper {
     config: StormShaperConfig,
@@ -96,6 +119,7 @@ pub struct StormShaper {
     canceled_tx_confirms: Vec<CanceledTxConfirm>,
 }
 
+#[cfg(feature = "storm-shaper")]
 impl StormShaper {
     pub fn new(config: StormShaperConfig) -> Self {
         Self {
@@ -799,7 +823,7 @@ impl StormShaper {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "storm-shaper"))]
 mod tests {
     use super::*;
     use crate::aps_zcl::{build_zcl_read_attributes, OnOffCmd};

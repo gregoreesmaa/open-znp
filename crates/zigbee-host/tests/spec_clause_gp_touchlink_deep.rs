@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Wave 3 Clause-by-Clause Deep Conformance Suite:
 //! - Zigbee Green Power Basic Specification v1.1.2 (`14-0563-19` §A.1–§A.4)
 //! - Zigbee Base Device Behavior Specification (`13-0402-13` §8 Touchlink / Inter-PAN)
@@ -7,6 +9,8 @@
 //! bitfield, edge-of-edge-case, and error branch across GP framing, GP command IDs,
 //! GP security/nonces/replay/duplicate tables, GP host RX/persistence, and Touchlink /
 //! Inter-PAN framing, command wire formats, and cross-PAN isolation.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use std::error::Error as _;
 

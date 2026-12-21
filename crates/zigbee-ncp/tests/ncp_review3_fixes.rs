@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Review-3 fixes in `zigbee-ncp`:
 //!
 //! 1. Unicast `ZDO_MGMT_PERMIT_JOIN_REQ` to a router (`0x1234`) emits an OTA unicast

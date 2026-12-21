@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Virtual NV overlay and OSAL/extended NV read/write/delete helpers for [ZnpServer].
 
 use alloc::vec;

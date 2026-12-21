@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 7 consolidated regression tests for `zigbee-ncp` and `zigbee-znp`.
 //!
 //! Covers:

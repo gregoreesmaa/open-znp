@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO `05-3474-23` (R23.1) Chapter 3 Broadcast, BTT, Sleepy-Child Buffering &
 //! End-Device-Initiator Specification Compliance Suite.
 //!
@@ -22,6 +24,8 @@
 //!      immediately rejoins a valid parent.
 //!    - A 1-hop NWK frame with `end_device_initiator == true` from a known direct child IS
 //!      accepted normally, and `end_device_initiator` is cleared when relaying.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

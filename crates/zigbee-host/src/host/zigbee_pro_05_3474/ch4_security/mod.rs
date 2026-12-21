@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Security Services (`05-3474-23` §4.3–4.7, `docs/SPEC_INDEX.md` #1):
 //! - APS command security (`Update-Device`, `Tunnel-Data`, `Transport-Key` NWK).
 //! - Delegates BDB §10 TCLK (`Request-Key`, `Verify-Key`) commands to `bdb_13_0402::sec10_tclk`.
@@ -1149,7 +1151,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use super::*;
     use crate::host::ZigbeeHostConfig;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ZDO_* MT subsystem handlers for [ZnpServer].
 
 use crate::commands::*;

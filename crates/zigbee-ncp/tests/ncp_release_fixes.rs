@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Release-hardening integration tests for Track C fixes in `zigbee-ncp`:
 //! 1. OpenThread `StreamRaw` RX/TX metadata parity with `multipan-rcp`.
 //! 2. MG24 unsolicited `STATUS_RESET_*` (`112..=120`) automatic radio recovery.
@@ -315,7 +317,8 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
     assert_eq!(
         props,
         vec![
-            Some(SpinelProp::PhyChan),
+            Some(SpinelProp::PhyEnabled),
+            Some(SpinelProp::MacRawStreamEnabled),
             Some(SpinelProp::Mac154PanId),
             Some(SpinelProp::Mac154Saddr),
             Some(SpinelProp::Mac154Laddr),
@@ -323,13 +326,15 @@ fn mg24_unsolicited_status_reset_triggers_automatic_radio_recovery() {
             Some(SpinelProp::MacSrcMatchShortEntries),
             Some(SpinelProp::MacSrcMatchExtEntries),
             Some(SpinelProp::MacSrcMatchEnabled),
+            Some(SpinelProp::PhyChan),
             Some(SpinelProp::PhyTxPower),
-            Some(SpinelProp::PhyEnabled),
-            Some(SpinelProp::MacRawStreamEnabled),
+            Some(SpinelProp::MacRxOnWhenIdle),
             Some(SpinelProp::RadioCaps),
         ]
     );
-    assert_eq!(decode_spinel_frame(&recovery[8]).unwrap().payload, &[8]);
+    assert_eq!(decode_spinel_frame(&recovery[0]).unwrap().payload, &[1]);
+    assert_eq!(decode_spinel_frame(&recovery[10]).unwrap().payload, &[8]);
+    assert_eq!(decode_spinel_frame(&recovery[11]).unwrap().payload, &[1]);
 }
 
 #[test]

@@ -12,7 +12,7 @@ A short description of the problem.
 What you expected to see instead.
 
 ## Your setup
-- **`zigbee-host` version or commit:**
+- **`open-znp` version or commit:**
 - **Smart-home software:** (e.g., Home Assistant ZHA, Zigbee2MQTT, or your own app)
 - **Hardware:** (e.g., ZBT-2, custom ESP32-S3 board, Linux host)
 - **Zigbee device(s) involved (if any):** (brand, model, and whether it's mains-powered or battery-powered)

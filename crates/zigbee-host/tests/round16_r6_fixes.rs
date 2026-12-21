@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 6 blind-audit regression tests & permanent Aqara W500 multi-hop TCLK regression suite.
 //!
 //! Covers:
@@ -14,6 +16,8 @@
 //! - F6-1 / F6-2 / F6-4 / F6-5: APS frag single-block fast path, dup re-ACK restriction, ZDO ep 0 guard,
 //!   broadcast `Mgmt_Lqi_req`/`Mgmt_Rtg_req` guard
 //! - F7-1 / F7-2: `handle_direct_child_roamed` unicast-to-coord guard & `NWK_STATUS_ADDRESS_CONFLICT` cleanup
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, SecurityLevel};
 use ieee802154_core::frame::{

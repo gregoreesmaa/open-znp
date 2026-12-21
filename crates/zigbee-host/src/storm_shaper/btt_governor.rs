@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Two-Gear 9-second BTT sliding-window NWK broadcast governor.
 
 use zeroize::Zeroize;

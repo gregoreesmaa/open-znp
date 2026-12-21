@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `#![no_std]` ESP32-S3 ESP-IDF staticlib shim for `zigbee-ncp`.
 //!
 //! Produces `libzigbee_ncp.a` for linking into the ZBT-2 ESP32-S3 bridge

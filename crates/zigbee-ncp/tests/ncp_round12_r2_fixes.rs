@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 2 blind-audit regression tests for `zigbee-ncp` / `zigbee-host` / `zigbee-znp`:
 //! - B9 #1 + S12 #1: `PendingAfConfirm` 15 s timeout, 64-entry overflow eviction (`BufferFull`),
 //!   duplicate `(dst_addr, aps_counter)` resolution, and `StormShaper` supersede/purge confirm

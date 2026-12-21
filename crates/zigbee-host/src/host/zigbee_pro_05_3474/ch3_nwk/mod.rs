@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Network Layer (NWK) (`05-3474-23` §3.2–3.4, `docs/SPEC_INDEX.md` #1):
 //! - NWK RX decryption, replay checking, multi-hop forwarding, and NWK command dispatch.
 //! - Submodules: `rejoin` (§3.6.1.4.2), `leave_tx` (§3.4.4 / TX builders), `routing` (§3.6.3),

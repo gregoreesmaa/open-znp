@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 8 regression tests for `zigbee-ncp`:
 //! 1. `FC_PERSIST_HARD_LIMIT` (960) leaves 64-frame burst headroom below
 //!    `SNAPSHOT_FC_SAFETY_JUMP` (1024).

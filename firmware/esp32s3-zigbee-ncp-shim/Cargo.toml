@@ -2,12 +2,13 @@
 
 [package]
 name = "esp32s3-zigbee-ncp-shim"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/gregoreesmaa/zigbee-host"
-authors = ["zigbee-host contributors"]
+repository = "https://github.com/gregoreesmaa/open-znp"
+readme = "../../README.md"
+authors = ["Gregor Eesmaa"]
 publish = false
 description = "no_std ESP32-S3 ESP-IDF staticlib shim for the onboard Rust zigbee-ncp"
 
@@ -17,7 +18,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 ieee802154-core = { path = "../../crates/ieee802154-core", features = ["small-crc", "esp32s3-hw-aes"] }
-zigbee-ncp = { path = "../../crates/zigbee-ncp", default-features = false, features = ["ffi", "small-crc"] }
+zigbee-ncp = { path = "../../crates/zigbee-ncp", default-features = false, features = ["profile-zbt2"] }
 
 [profile.release]
 opt-level = "z"

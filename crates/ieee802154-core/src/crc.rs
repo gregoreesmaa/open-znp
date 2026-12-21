@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! CRC-16 routines for IEEE 802.15.4 FCS and HDLC-Lite (RFC 1662 PPP FCS-16).
 //!
 //! Both CRCs use the reflected CCITT polynomial `0x8408` (reverse of `0x1021`),

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO `05-3474-23` (Rev 23.1) Chapter 3 Routing Compliance Suite.
 //!
 //! Exact specification citations (PDF: `05-3474-23-csg-zigbee-specificationR23.1.pdf`):
@@ -21,6 +23,8 @@
 //! 4. §3.6.4.5.1 & Annex K.5 Periodic Concentrator `MTORR` (`nwkConcentratorDiscoveryTime`) —
 //!    PDF pp. 384, 647:
 //!    - Configurable periodic `MTORR` via `ZigbeeHostConfig::mtorr_period_us` (default `None`).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

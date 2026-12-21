@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 20 consolidated audit fixes
 //! (`Y1-1`, `Y1-2`, `Y2-1`, `Y2-2`, `Y3-1`..`Y3-4`, `Y4-3`, `Y4-4`, `Y8-1`,
 //!  `Y9-1`..`Y9-5`, `Y11-1`..`Y11-6`, `Y12-1`, `Y12-2`).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

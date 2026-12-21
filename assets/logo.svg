@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.5" fill="#0f172a" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5"/>
+  <polygon points="32,12 49.32,22 49.32,42 32,52 14.68,42 14.68,22" stroke="#475569" stroke-width="2.4" stroke-linejoin="round"/>
+  <line x1="32" y1="32" x2="32" y2="12" stroke="#e2e8f0" stroke-width="2.6"/>
+  <line x1="32" y1="32" x2="49.32" y2="42" stroke="#e2e8f0" stroke-width="2.6"/>
+  <line x1="32" y1="32" x2="14.68" y2="42" stroke="#e2e8f0" stroke-width="2.6"/>
+  <line x1="32" y1="32" x2="49.32" y2="22" stroke="#64748b" stroke-width="1.8" stroke-dasharray="3.2 3.2"/>
+  <line x1="32" y1="32" x2="14.68" y2="22" stroke="#64748b" stroke-width="1.8" stroke-dasharray="3.2 3.2"/>
+  <line x1="32" y1="32" x2="32" y2="52" stroke="#64748b" stroke-width="1.8" stroke-dasharray="3.2 3.2"/>
+  <circle cx="32" cy="12" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2.2"/>
+  <circle cx="49.32" cy="42" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2.2"/>
+  <circle cx="14.68" cy="42" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2.2"/>
+  <circle cx="49.32" cy="22" r="2.8" fill="#1e293b" stroke="#64748b" stroke-width="1.8"/>
+  <circle cx="14.68" cy="22" r="2.8" fill="#1e293b" stroke="#64748b" stroke-width="1.8"/>
+  <circle cx="32" cy="52" r="2.8" fill="#1e293b" stroke="#64748b" stroke-width="1.8"/>
+  <circle cx="32" cy="32" r="7.8" fill="#0f172a" stroke="#f59e0b" stroke-width="2.8"/>
+  <circle cx="32" cy="32" r="3.4" fill="#f59e0b"/>
+</svg>

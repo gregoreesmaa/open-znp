@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec Test Blitz — Author 8: Spinel (`openthread-spinel.h` & `draft-rquattle-spinel-unified-00.txt`)
 //! and `zigbee-ncp` (`SWRA198`) End-to-End Conformance & Edge-Case Suite.
 //!

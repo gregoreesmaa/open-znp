@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Specification (`05-3474-23` Rev 23.1, `docs/SPEC_INDEX.md` #1):
 //! - `ch2_aps` — §2.2 APS Sub-Layer & §2.4–2.5 ZDP / ZDO (`zdp_zdo`).
 //! - `ch3_nwk` — §3.2–3.4 NWK Frames/Commands/Leave/Rejoin, §3.6.3 `routing`, §3.6.5 `broadcast`,

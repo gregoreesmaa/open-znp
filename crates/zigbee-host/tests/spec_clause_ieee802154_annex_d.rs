@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Wave 3 Clause-by-Clause Conformance Test Suite:
 //! IEEE Std 802.15.4-2015 (§6–§7, §9.4) & Zigbee PRO `05-3474-23` (R23.1) Annex D (D.1–D.11).
 //!
@@ -15,6 +17,8 @@
 //!   D.4 Tables D-1/D-2/D-3, D.5 aMaxMACFrameSize, D.6 Frame Version 0, D.7 Beaconing,
 //!   channels 11..=26 vs 0..=10 & 27..=255, PAN IDs `0x0000`/`0xFFFE`/`0xFFFF`,
 //!   indirect TX persistence boundary, Spinel metadata & IID isolation).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

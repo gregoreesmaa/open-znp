@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Audit Wave fixes:
 //! - `ZH-01`: Multi-frame Link Status (>20 routers, sorted ascending, `first_frame`/`last_frame`)
 //! - `ZH-03`: Direct FFD `Transport-Key(NWK)` 60 ms delay + bounded 2× retry cleared on first NWK RX
@@ -7,6 +9,8 @@
 //! - `W5-09`: `init_spinel_frames` clears `MacSrcMatchShortEntries`/`MacSrcMatchExtEntries` before enabling
 //! - `W5-10`: `Simple_Desc_rsp` truncates cluster lists to fit `max_unicast_payload_len(src).min(88)`
 //! - `W6-01`: `send_aps_encrypted_unicast` ACK tracking, bounded 2× retry, `on_aps_enc_ack`, and `aps_tx_failures`
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::frame::{
     build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,

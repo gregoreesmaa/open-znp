@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Deep clause-by-clause conformance tests for TI Z-Stack Monitor and Test API
 //! (`SWRA198` Rev 1.19, §§2–3) against `zigbee-znp`.
 //!
@@ -469,6 +471,7 @@ fn swra198_2_1_2_rpc_err_unsupported_cmd1_across_every_supported_subsystem() {
         MtSubsys::Sapi,
         MtSubsys::Util,
         MtSubsys::AppCnf,
+        #[cfg(feature = "green-power")]
         MtSubsys::Gp,
     ];
     for subsys in subsystems {
@@ -712,7 +715,10 @@ fn swra198_3_8_1_2_sys_ping_capabilities_bitmask_and_codec_truncation() {
     assert_ne!(rsp.capabilities & mt_cap::ZDO, 0);
     assert_ne!(rsp.capabilities & mt_cap::SAPI, 0);
     assert_ne!(rsp.capabilities & mt_cap::UTIL, 0);
+    #[cfg(feature = "green-power")]
     assert_ne!(rsp.capabilities & mt_cap::GP, 0);
+    #[cfg(not(feature = "green-power"))]
+    assert_eq!(rsp.capabilities & mt_cap::GP, 0);
     assert_ne!(rsp.capabilities & mt_cap::APP_CNF, 0);
 
     assert_eq!(SysPingRsp::decode(&[]), Err(CodecError::Truncated));
@@ -3706,8 +3712,9 @@ fn swra198_3_12_1_26_zdo_msg_cb_register_and_remove_table_0_to_65_and_wildcard()
         }
     }
 
-    // Fill 0..64 distinct clusters -> Success.
-    for i in 0u16..64 {
+    // Fill 0..MAX_ZDO_CALLBACKS distinct clusters -> Success.
+    let max_cbs = zigbee_znp::server::MAX_ZDO_CALLBACKS;
+    for i in 0u16..(max_cbs as u16) {
         let out = wire_dispatch(
             &mut server,
             ZdoMsgCbRegisterReq {
@@ -3717,7 +3724,7 @@ fn swra198_3_12_1_26_zdo_msg_cb_register_and_remove_table_0_to_65_and_wildcard()
         );
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     }
-    assert_eq!(server.zdo_callbacks().len(), 64);
+    assert_eq!(server.zdo_callbacks().len(), max_cbs);
 
     // Re-registering an existing cluster while table is full (64/64) is idempotent -> Success.
     let dup = wire_dispatch(
@@ -3861,8 +3868,9 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         );
     }
 
-    // Fill 64 distinct groups (0..64) -> Success.
-    for i in 0u16..64 {
+    // Fill MAX_GROUPS distinct groups -> Success.
+    let max_groups = zigbee_znp::server::MAX_GROUPS;
+    for i in 0u16..(max_groups as u16) {
         let out = wire_dispatch(
             &mut server,
             ZdoExtAddGroupReq {
@@ -3874,7 +3882,7 @@ fn swra198_3_12_1_40_to_42_zdo_ext_groups_0_to_65_duplicate_find_remove_and_trun
         );
         assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
     }
-    assert_eq!(server.groups().len(), 64);
+    assert_eq!(server.groups().len(), max_groups);
 
     // Duplicate (ep=1, gid=0x0100) -> DuplicateEntry (0xB8).
     let dup = wire_dispatch(
@@ -4257,14 +4265,15 @@ fn swra198_3_12_1_zdo_device_addr_registration_ignores_coord_and_broadcast_and_b
     }
     assert!(server.assoc_devices().is_empty());
 
-    // Register 125 devices -> bounded to 118 (evicts oldest 7: 0x0001..=0x0007).
+    // Register 125 devices -> bounded to MAX_ASSOC_DEVICES (evicts oldest).
+    let max_assoc = zigbee_znp::server::MAX_ASSOC_DEVICES;
     for i in 1u16..=125 {
         let mut ieee = [0u8; 8];
         ieee[0..2].copy_from_slice(&i.to_le_bytes());
         server.register_device_addr(ieee, i);
     }
-    assert_eq!(server.assoc_devices().len(), 118);
-    assert_eq!(server.assoc_devices()[0], 8);
+    assert_eq!(server.assoc_devices().len(), max_assoc);
+    assert_eq!(server.assoc_devices()[0], (125 - max_assoc + 1) as u16);
     assert_eq!(*server.assoc_devices().last().unwrap(), 125);
 }
 
@@ -4290,8 +4299,9 @@ fn swra198_3_10_1_1_util_get_device_info_header_and_assoc_list_0_to_118() {
     assert_eq!(info0.device_state, ZdoDeviceState::Hold.as_u8());
     assert!(info0.assoc_devices.is_empty());
 
-    // Populate 118 associated devices -> exact 250-byte MAX_PAYLOAD_LEN SRSP.
-    for i in 1u16..=118 {
+    // Populate MAX_ASSOC_DEVICES associated devices.
+    let max_assoc = zigbee_znp::server::MAX_ASSOC_DEVICES;
+    for i in 1u16..=(max_assoc as u16) {
         let mut ieee = [0u8; 8];
         ieee[0..2].copy_from_slice(&i.to_le_bytes());
         server.register_device_addr(ieee, i);
@@ -4300,11 +4310,11 @@ fn swra198_3_10_1_1_util_get_device_info_header_and_assoc_list_0_to_118() {
         &mut server,
         MtFrame::sreq(MtSubsys::Util, util_cmd::GET_DEVICE_INFO, vec![]),
     );
-    assert_eq!(out118.responses[0].payload.len(), MAX_PAYLOAD_LEN);
+    assert_eq!(out118.responses[0].payload.len(), 14 + max_assoc * 2);
     let info118 = UtilGetDeviceInfoRsp::decode(&out118.responses[0].payload).unwrap();
-    assert_eq!(info118.assoc_devices.len(), 118);
+    assert_eq!(info118.assoc_devices.len(), max_assoc);
     assert_eq!(info118.assoc_devices[0], 1);
-    assert_eq!(info118.assoc_devices[117], 118);
+    assert_eq!(info118.assoc_devices[max_assoc - 1], max_assoc as u16);
 
     assert_eq!(
         UtilGetDeviceInfoRsp::decode(&[0; 13]),
@@ -5097,15 +5107,26 @@ fn swra198_3_9_sapi_write_configuration_boundaries_osal_sync_and_nv_fault() {
 fn swra198_3_14_1_1_gp_data_req_and_3_14_1_2_gp_sec_rsp_sreq_vs_areq_and_unknown() {
     let mut server = new_server();
 
-    // GP_DATA_REQ (0x01) SREQ -> BufferFull (0x11); AREQ -> no SRSP.
-    let sreq_data = wire_dispatch(
-        &mut server,
-        MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]),
-    );
+    // GP_DATA_REQ (0x01) SREQ -> BufferFull (0x11) when green-power enabled, or RpcError(SUBSYSTEM_NOT_SUPPORTED); AREQ -> no SRSP.
+    let req_data = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]);
+    let sreq_data = wire_dispatch(&mut server, req_data.clone());
+    #[cfg(feature = "green-power")]
     assert_eq!(
         sreq_data.responses[0].payload,
         vec![ZnpStatus::BufferFull.as_u8()]
     );
+    #[cfg(not(feature = "green-power"))]
+    {
+        assert_eq!(sreq_data.responses[0].subsys, MtSubsys::RpcError);
+        assert_eq!(
+            sreq_data.responses[0].payload,
+            vec![
+                rpc_err::SUBSYSTEM_NOT_SUPPORTED,
+                req_data.cmd0(),
+                gp_cmd::DATA_REQ
+            ]
+        );
+    }
     assert!(wire_dispatch(
         &mut server,
         MtFrame::areq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01])
@@ -5113,15 +5134,26 @@ fn swra198_3_14_1_1_gp_data_req_and_3_14_1_2_gp_sec_rsp_sreq_vs_areq_and_unknown
     .responses
     .is_empty());
 
-    // GP_SEC_RSP (0x02) SREQ -> Success (0x00); AREQ -> no SRSP.
-    let sreq_sec = wire_dispatch(
-        &mut server,
-        MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 24]),
-    );
+    // GP_SEC_RSP (0x02) SREQ -> Success (0x00) when green-power enabled, or RpcError(SUBSYSTEM_NOT_SUPPORTED); AREQ -> no SRSP.
+    let req_sec = MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 24]);
+    let sreq_sec = wire_dispatch(&mut server, req_sec.clone());
+    #[cfg(feature = "green-power")]
     assert_eq!(
         sreq_sec.responses[0].payload,
         vec![ZnpStatus::Success.as_u8()]
     );
+    #[cfg(not(feature = "green-power"))]
+    {
+        assert_eq!(sreq_sec.responses[0].subsys, MtSubsys::RpcError);
+        assert_eq!(
+            sreq_sec.responses[0].payload,
+            vec![
+                rpc_err::SUBSYSTEM_NOT_SUPPORTED,
+                req_sec.cmd0(),
+                gp_cmd::SEC_RSP
+            ]
+        );
+    }
     assert!(wire_dispatch(
         &mut server,
         MtFrame::areq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00])
@@ -5129,14 +5161,18 @@ fn swra198_3_14_1_1_gp_data_req_and_3_14_1_2_gp_sec_rsp_sreq_vs_areq_and_unknown
     .responses
     .is_empty());
 
-    // Unknown GP SREQ cmd1 -> RpcError(COMMAND_ID_NOT_SUPPORTED).
+    // Unknown GP SREQ cmd1 -> RpcError(COMMAND_ID_NOT_SUPPORTED or SUBSYSTEM_NOT_SUPPORTED).
+    #[cfg(feature = "green-power")]
+    let expected_err = rpc_err::COMMAND_ID_NOT_SUPPORTED;
+    #[cfg(not(feature = "green-power"))]
+    let expected_err = rpc_err::SUBSYSTEM_NOT_SUPPORTED;
     for cmd1 in [0x00u8, 0x06, 0xFF] {
         let req = MtFrame::sreq(MtSubsys::Gp, cmd1, vec![]);
         let out = wire_dispatch(&mut server, req.clone());
         assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
         assert_eq!(
             out.responses[0].payload,
-            vec![rpc_err::COMMAND_ID_NOT_SUPPORTED, req.cmd0(), cmd1]
+            vec![expected_err, req.cmd0(), cmd1]
         );
     }
 }

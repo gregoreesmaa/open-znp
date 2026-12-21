@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Independent black-box Zigbee PRO R22 (`05-3474-23`) behavioral & adversarial
 //! regression test suite.
 //!
@@ -9,6 +11,8 @@
 //! 4. Asymmetric Diamond Mesh Routing & `LinkStatus` Flapping
 //! 5. Rapid Trusted Remote Broadcast Burst + Untrusted Flood Isolation
 //! 6. `StormShaper` User Retry (>1 s) & Payload Boundary (0 B / 128 B / 129 B)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

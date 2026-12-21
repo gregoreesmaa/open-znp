@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Non-volatile storage (`NvStore`) abstraction for Zigbee coordinator persistence
 //! (Zigbee PRO `05-3474-23` §3.5 / §4.4 & BDB `13-0402` §7.1).
 //!
@@ -74,15 +76,39 @@ const CRC32_NIBBLE_TABLE: [u32; 16] = {
     table
 };
 
+/// Incremental IEEE 802.3 CRC-32 hasher (`0xEDB88320`, 4 B state).
+pub(crate) struct Crc32Hasher {
+    state: u32,
+}
+
+impl Crc32Hasher {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self { state: 0xFFFF_FFFF }
+    }
+
+    #[inline]
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        let mut crc = self.state;
+        for &b in data {
+            crc ^= u32::from(b);
+            crc = (crc >> 4) ^ CRC32_NIBBLE_TABLE[(crc & 0x0F) as usize];
+            crc = (crc >> 4) ^ CRC32_NIBBLE_TABLE[(crc & 0x0F) as usize];
+        }
+        self.state = crc;
+    }
+
+    #[inline]
+    pub(crate) const fn finalize(self) -> u32 {
+        !self.state
+    }
+}
+
 /// Compute IEEE 802.3 CRC-32 (`0xEDB88320` reflected polynomial).
 fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        crc = (crc >> 4) ^ CRC32_NIBBLE_TABLE[(crc & 0x0F) as usize];
-        crc = (crc >> 4) ^ CRC32_NIBBLE_TABLE[(crc & 0x0F) as usize];
-    }
-    !crc
+    let mut hasher = Crc32Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 /// Errors returned by [`NvStore`] operations.
@@ -840,7 +866,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
                         if len < 35 {
                             return Err(NvError::BackendError);
                         }
-                        let mut k = [0u8; 16];
+                        let mut k = Zeroizing::new([0u8; 16]);
                         k.copy_from_slice(&val[19..35]);
                         (Some(k), 35usize)
                     }
@@ -874,7 +900,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
                         short_addr,
                         incoming_nwk_fc,
                         incoming_aps_fc,
-                        link_key,
+                        link_key: link_key.as_deref().copied(),
                         has_nwk_fc,
                         has_aps_fc,
                         is_end_device,
@@ -996,6 +1022,612 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoordinatorSnapshot, NvError> {
         gp_replay,
         source_routes,
     })
+}
+
+/// Fixed byte overhead of a v2 snapshot: 10-byte header + 10 scalar TLVs (91 B) + trailing CRC-32 TLV (7 B).
+pub(crate) const SNAPSHOT_FIXED_OVERHEAD_LEN: usize = SNAPSHOT_HEADER_LEN
+    + (10 * TLV_HEADER_LEN + (2 + 8 + 8 + 1 + 1 + 16 + 1 + 4 + 16 + 4))
+    + (TLV_HEADER_LEN + 4);
+
+/// Scalar coordinator fields of a [`CoordinatorSnapshot`], stack-allocated and zeroized on drop.
+pub struct SnapshotScalars {
+    pub pan_id: u16,
+    pub extended_pan_id: u64,
+    pub ext_addr: u64,
+    pub channel: u8,
+    pub nwk_update_id: u8,
+    pub network_key: [u8; 16],
+    pub network_key_seq_num: u8,
+    pub outgoing_nwk_fc: u32,
+    pub tc_link_key: [u8; 16],
+    pub outgoing_aps_fc: u32,
+}
+
+impl fmt::Debug for SnapshotScalars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SnapshotScalars")
+            .field("pan_id", &self.pan_id)
+            .field("extended_pan_id", &self.extended_pan_id)
+            .field("ext_addr", &self.ext_addr)
+            .field("channel", &self.channel)
+            .field("nwk_update_id", &self.nwk_update_id)
+            .field("network_key", &"[REDACTED]")
+            .field("network_key_seq_num", &self.network_key_seq_num)
+            .field("outgoing_nwk_fc", &self.outgoing_nwk_fc)
+            .field("tc_link_key", &"[REDACTED]")
+            .field("outgoing_aps_fc", &self.outgoing_aps_fc)
+            .finish()
+    }
+}
+
+impl Drop for SnapshotScalars {
+    fn drop(&mut self) {
+        self.network_key.zeroize();
+        self.tc_link_key.zeroize();
+    }
+}
+
+/// Validate a serialized snapshot blob (header, TLV framing, and trailing IEEE 802.3 CRC-32)
+/// and return its scalar coordinator fields with zero heap allocations.
+pub fn decode_snapshot_scalars(bytes: &[u8]) -> Result<SnapshotScalars, NvError> {
+    validate_snapshot_bytes(bytes)
+}
+
+#[inline]
+pub(crate) const fn device_tlv_len(has_link_key: bool) -> usize {
+    TLV_HEADER_LEN + if has_link_key { 37 } else { 21 }
+}
+
+#[inline]
+pub(crate) const fn gp_key_tlv_len(gp: &GpKeySnapshotEntry) -> usize {
+    let base = if gp.last_fc.is_some() { 29 } else { 25 };
+    let val_len = if gp.sec_key_type != 0 {
+        base + 2
+    } else if gp.endpoint != 0 {
+        base + 1
+    } else {
+        base
+    };
+    TLV_HEADER_LEN + val_len
+}
+
+#[inline]
+pub(crate) const fn gp_replay_tlv_len(entry: &GpReplaySnapshotEntry) -> usize {
+    TLV_HEADER_LEN + 13 + if entry.endpoint != 0 { 1 } else { 0 }
+}
+
+#[inline]
+pub(crate) const fn source_route_tlv_len(relay_count: usize) -> usize {
+    TLV_HEADER_LEN + 3 + relay_count * 2
+}
+
+/// Zero-allocation streaming encoder for `SNAPSHOT_VERSION = 2` binary TLV snapshots.
+///
+/// Emits the exact same byte stream as [`encode_snapshot`] (including trailing IEEE 802.3
+/// `TAG_CRC32`) directly into `emit` using only small stack buffers.
+pub(crate) struct SnapshotStreamWriter<F: FnMut(&[u8])> {
+    emit: F,
+    crc: Crc32Hasher,
+    written: usize,
+    expected_total_len: usize,
+}
+
+impl<F: FnMut(&[u8])> SnapshotStreamWriter<F> {
+    /// Start a v2 snapshot stream with pre-computed `total_len` (including 10-byte header and
+    /// trailing 7-byte `TAG_CRC32` TLV).
+    pub(crate) fn new(total_len: usize, mut emit: F) -> Self {
+        let payload_len = total_len.saturating_sub(SNAPSHOT_HEADER_LEN);
+        let payload_len_u32 = u32::try_from(payload_len).unwrap_or(u32::MAX);
+        let mut hdr = [0u8; SNAPSHOT_HEADER_LEN];
+        hdr[0..4].copy_from_slice(&SNAPSHOT_MAGIC);
+        hdr[4..6].copy_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+        hdr[6..10].copy_from_slice(&payload_len_u32.to_le_bytes());
+        let mut crc = Crc32Hasher::new();
+        crc.update(&hdr);
+        emit(&hdr);
+        Self {
+            emit,
+            crc,
+            written: SNAPSHOT_HEADER_LEN,
+            expected_total_len: total_len,
+        }
+    }
+
+    #[inline]
+    fn emit_chunk(&mut self, chunk: &[u8]) {
+        self.crc.update(chunk);
+        (self.emit)(chunk);
+        self.written += chunk.len();
+    }
+
+    fn write_tlv(&mut self, tag: u8, value: &[u8]) {
+        let mut hdr = [0u8; TLV_HEADER_LEN];
+        hdr[0] = tag;
+        hdr[1..3].copy_from_slice(&(value.len() as u16).to_le_bytes());
+        self.emit_chunk(&hdr);
+        self.emit_chunk(value);
+    }
+
+    /// Emit the 10 fixed scalar TLVs in canonical order.
+    pub(crate) fn write_scalars(&mut self, s: &SnapshotScalars) {
+        self.write_tlv(TAG_PAN_ID, &s.pan_id.to_le_bytes());
+        self.write_tlv(TAG_EXTENDED_PAN_ID, &s.extended_pan_id.to_le_bytes());
+        self.write_tlv(TAG_EXT_ADDR, &s.ext_addr.to_le_bytes());
+        self.write_tlv(TAG_CHANNEL, &[s.channel]);
+        self.write_tlv(TAG_NWK_UPDATE_ID, &[s.nwk_update_id]);
+        self.write_tlv(TAG_NWK_KEY, &s.network_key);
+        self.write_tlv(TAG_NWK_KEY_SEQ, &[s.network_key_seq_num]);
+        self.write_tlv(TAG_OUTGOING_NWK_FC, &s.outgoing_nwk_fc.to_le_bytes());
+        self.write_tlv(TAG_TC_LINK_KEY, &s.tc_link_key);
+        self.write_tlv(TAG_OUTGOING_APS_FC, &s.outgoing_aps_fc.to_le_bytes());
+    }
+
+    /// Emit one `TAG_DEVICE_ENTRY` TLV using a 40-byte stack buffer (zeroized if keyed).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_device(
+        &mut self,
+        ieee_addr: u64,
+        short_addr: u16,
+        incoming_nwk_fc: u32,
+        incoming_aps_fc: u32,
+        link_key: Option<&[u8; 16]>,
+        has_nwk_fc: bool,
+        has_aps_fc: bool,
+        is_end_device: bool,
+        rx_on_when_idle: bool,
+        end_device_timeout_idx: Option<u8>,
+    ) {
+        let val_len: usize = if link_key.is_some() { 37 } else { 21 };
+        let entry_len = TLV_HEADER_LEN + val_len;
+        let mut buf = [0u8; TLV_HEADER_LEN + 37];
+        buf[0] = TAG_DEVICE_ENTRY;
+        buf[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut buf[TLV_HEADER_LEN..entry_len];
+        body[0..8].copy_from_slice(&ieee_addr.to_le_bytes());
+        body[8..10].copy_from_slice(&short_addr.to_le_bytes());
+        body[10..14].copy_from_slice(&incoming_nwk_fc.to_le_bytes());
+        body[14..18].copy_from_slice(&incoming_aps_fc.to_le_bytes());
+        let mut meta_flags = 0u8;
+        if has_nwk_fc {
+            meta_flags |= DEV_META_HAS_NWK_FC;
+        }
+        if has_aps_fc {
+            meta_flags |= DEV_META_HAS_APS_FC;
+        }
+        if is_end_device {
+            meta_flags |= DEV_META_IS_END_DEVICE;
+        }
+        if rx_on_when_idle {
+            meta_flags |= DEV_META_RX_ON_WHEN_IDLE;
+        }
+        let ed_timeout_raw = if let Some(idx) = end_device_timeout_idx {
+            meta_flags |= DEV_META_HAS_ED_TIMEOUT;
+            idx
+        } else {
+            0
+        };
+        if let Some(key) = link_key {
+            body[18] = 1;
+            body[19..35].copy_from_slice(key);
+            body[35] = meta_flags;
+            body[36] = ed_timeout_raw;
+        } else {
+            body[18] = 0;
+            body[19] = meta_flags;
+            body[20] = ed_timeout_raw;
+        }
+        self.emit_chunk(&buf[..entry_len]);
+        if link_key.is_some() {
+            buf.zeroize();
+        }
+    }
+
+    /// Emit one `TAG_GP_KEY` TLV using a 34-byte stack buffer (zeroized after emit).
+    pub(crate) fn write_gp_key(&mut self, gp: &GpKeySnapshotEntry) {
+        let entry_len = gp_key_tlv_len(gp);
+        let val_len = entry_len - TLV_HEADER_LEN;
+        let mut buf = [0u8; TLV_HEADER_LEN + 31];
+        buf[0] = TAG_GP_KEY;
+        buf[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut buf[TLV_HEADER_LEN..entry_len];
+        body[0] = gp.app_id;
+        body[1..9].copy_from_slice(&gp.device_id.to_le_bytes());
+        body[9..25].copy_from_slice(&gp.key);
+        let tail_start = if let Some(fc) = gp.last_fc {
+            body[25..29].copy_from_slice(&fc.to_le_bytes());
+            29
+        } else {
+            25
+        };
+        if gp.sec_key_type != 0 {
+            body[tail_start] = gp.endpoint;
+            body[tail_start + 1] = gp.sec_key_type;
+        } else if gp.endpoint != 0 {
+            body[tail_start] = gp.endpoint;
+        }
+        self.emit_chunk(&buf[..entry_len]);
+        buf.zeroize();
+    }
+
+    /// Emit one `TAG_GP_REPLAY` TLV using a 17-byte stack buffer.
+    pub(crate) fn write_gp_replay(&mut self, entry: &GpReplaySnapshotEntry) {
+        let entry_len = gp_replay_tlv_len(entry);
+        let val_len = entry_len - TLV_HEADER_LEN;
+        let mut buf = [0u8; TLV_HEADER_LEN + 14];
+        buf[0] = TAG_GP_REPLAY;
+        buf[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut buf[TLV_HEADER_LEN..entry_len];
+        body[0] = entry.app_id;
+        body[1..9].copy_from_slice(&entry.device_id.to_le_bytes());
+        body[9..13].copy_from_slice(&entry.last_fc.to_le_bytes());
+        if entry.endpoint != 0 {
+            body[13] = entry.endpoint;
+        }
+        self.emit_chunk(&buf[..entry_len]);
+    }
+
+    /// Emit one `TAG_SOURCE_ROUTE` TLV using a stack buffer (no-op if route is invalid).
+    pub(crate) fn write_source_route(&mut self, dst_addr: u16, relays: &[u16]) {
+        if !is_valid_source_route(dst_addr, relays) {
+            return;
+        }
+        let val_len = 3 + relays.len() * 2;
+        let entry_len = TLV_HEADER_LEN + val_len;
+        let mut buf = [0u8; TLV_HEADER_LEN + 3 + crate::nwk::MAX_SOURCE_ROUTE_HOPS * 2];
+        buf[0] = TAG_SOURCE_ROUTE;
+        buf[1..3].copy_from_slice(&(val_len as u16).to_le_bytes());
+        let body = &mut buf[TLV_HEADER_LEN..entry_len];
+        body[0..2].copy_from_slice(&dst_addr.to_le_bytes());
+        body[2] = relays.len() as u8;
+        for (i, &hop) in relays.iter().enumerate() {
+            let off = 3 + i * 2;
+            body[off..off + 2].copy_from_slice(&hop.to_le_bytes());
+        }
+        self.emit_chunk(&buf[..entry_len]);
+    }
+
+    /// Finalize the IEEE 802.3 CRC-32 and emit the trailing `TAG_CRC32` TLV.
+    pub(crate) fn finish(mut self) {
+        let crc = self.crc.finalize();
+        let mut tlv = [0u8; TLV_HEADER_LEN + 4];
+        tlv[0] = TAG_CRC32;
+        tlv[1..3].copy_from_slice(&4u16.to_le_bytes());
+        tlv[3..7].copy_from_slice(&crc.to_le_bytes());
+        (self.emit)(&tlv);
+        self.written += tlv.len();
+        debug_assert_eq!(self.written, self.expected_total_len);
+    }
+}
+
+/// Validate a serialized snapshot blob and extract its scalar fields with zero heap allocations.
+///
+/// Performs the exact same header, TLV framing, per-tag structure, trailing CRC-32, and required
+/// scalar checks as [`decode_snapshot`], so callers can reject corrupt blobs atomically before
+/// mutating live coordinator state.
+pub(crate) fn validate_snapshot_bytes(bytes: &[u8]) -> Result<SnapshotScalars, NvError> {
+    if bytes.len() < SNAPSHOT_HEADER_LEN {
+        return Err(NvError::BackendError);
+    }
+    if bytes[0..4] != SNAPSHOT_MAGIC {
+        return Err(NvError::BackendError);
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version == 0 || version > SNAPSHOT_VERSION {
+        return Err(NvError::BackendError);
+    }
+    let payload_len = u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]) as usize;
+    let end = SNAPSHOT_HEADER_LEN
+        .checked_add(payload_len)
+        .ok_or(NvError::BackendError)?;
+    if bytes.len() != end {
+        return Err(NvError::BackendError);
+    }
+
+    let mut pan_id: Option<u16> = None;
+    let mut extended_pan_id: Option<u64> = None;
+    let mut ext_addr: Option<u64> = None;
+    let mut channel: Option<u8> = None;
+    let mut nwk_update_id: u8 = 0;
+    let mut network_key: Option<Zeroizing<[u8; 16]>> = None;
+    let mut network_key_seq_num: u8 = 0;
+    let mut outgoing_nwk_fc: Option<u32> = None;
+    let mut tc_link_key: Option<Zeroizing<[u8; 16]>> = None;
+    let mut outgoing_aps_fc: Option<u32> = None;
+    let mut saw_crc32 = false;
+
+    let mut pos = SNAPSHOT_HEADER_LEN;
+    while pos < end {
+        let tlv_start = pos;
+        if end - pos < TLV_HEADER_LEN {
+            return Err(NvError::BackendError);
+        }
+        let tag = bytes[pos];
+        let len = u16::from_le_bytes([bytes[pos + 1], bytes[pos + 2]]) as usize;
+        pos += TLV_HEADER_LEN;
+        if end - pos < len {
+            return Err(NvError::BackendError);
+        }
+        let val = &bytes[pos..pos + len];
+        pos += len;
+
+        match tag {
+            TAG_PAN_ID if len == 2 => {
+                pan_id = Some(u16::from_le_bytes([val[0], val[1]]));
+            }
+            TAG_EXTENDED_PAN_ID if len == 8 => {
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(val);
+                extended_pan_id = Some(u64::from_le_bytes(raw));
+            }
+            TAG_EXT_ADDR if len == 8 => {
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(val);
+                ext_addr = Some(u64::from_le_bytes(raw));
+            }
+            TAG_CHANNEL if len == 1 => {
+                channel = Some(val[0]);
+            }
+            TAG_NWK_UPDATE_ID if len == 1 => {
+                nwk_update_id = val[0];
+            }
+            TAG_NWK_KEY if len == 16 => {
+                let mut k = Zeroizing::new([0u8; 16]);
+                k.copy_from_slice(val);
+                network_key = Some(k);
+            }
+            TAG_NWK_KEY_SEQ if len == 1 => {
+                network_key_seq_num = val[0];
+            }
+            TAG_OUTGOING_NWK_FC if len == 4 => {
+                outgoing_nwk_fc = Some(u32::from_le_bytes([val[0], val[1], val[2], val[3]]));
+            }
+            TAG_TC_LINK_KEY if len == 16 => {
+                let mut k = Zeroizing::new([0u8; 16]);
+                k.copy_from_slice(val);
+                tc_link_key = Some(k);
+            }
+            TAG_OUTGOING_APS_FC if len == 4 => {
+                outgoing_aps_fc = Some(u32::from_le_bytes([val[0], val[1], val[2], val[3]]));
+            }
+            TAG_DEVICE_ENTRY => {
+                if len < 19 {
+                    return Err(NvError::BackendError);
+                }
+                let base_len = match val[18] {
+                    0 => 19usize,
+                    1 => {
+                        if len < 35 {
+                            return Err(NvError::BackendError);
+                        }
+                        35usize
+                    }
+                    _ => return Err(NvError::BackendError),
+                };
+                if len == base_len + 1 {
+                    return Err(NvError::BackendError);
+                }
+            }
+            TAG_GP_KEY if matches!(len, 25 | 26 | 27 | 29 | 30 | 31) => {}
+            TAG_GP_REPLAY if matches!(len, 13 | 14) => {}
+            TAG_SOURCE_ROUTE => {
+                if len < 3 {
+                    return Err(NvError::BackendError);
+                }
+                let dst_addr = u16::from_le_bytes([val[0], val[1]]);
+                let relay_count = usize::from(val[2]);
+                if relay_count > crate::nwk::MAX_SOURCE_ROUTE_HOPS || len != 3 + relay_count * 2 {
+                    return Err(NvError::BackendError);
+                }
+                let mut relays_buf = [0u16; crate::nwk::MAX_SOURCE_ROUTE_HOPS];
+                for (i, slot) in relays_buf[..relay_count].iter_mut().enumerate() {
+                    let off = 3 + i * 2;
+                    *slot = u16::from_le_bytes([val[off], val[off + 1]]);
+                }
+                if !is_valid_source_route(dst_addr, &relays_buf[..relay_count]) {
+                    return Err(NvError::BackendError);
+                }
+            }
+            TAG_CRC32 => {
+                if len != 4 || saw_crc32 || pos != end {
+                    return Err(NvError::BackendError);
+                }
+                let stored_crc = u32::from_le_bytes([val[0], val[1], val[2], val[3]]);
+                let computed_crc = crc32_ieee(&bytes[..tlv_start]);
+                if stored_crc != computed_crc {
+                    return Err(NvError::BackendError);
+                }
+                saw_crc32 = true;
+            }
+            TAG_PAN_ID | TAG_EXTENDED_PAN_ID | TAG_EXT_ADDR | TAG_CHANNEL | TAG_NWK_UPDATE_ID
+            | TAG_NWK_KEY | TAG_NWK_KEY_SEQ | TAG_OUTGOING_NWK_FC | TAG_TC_LINK_KEY
+            | TAG_OUTGOING_APS_FC | TAG_GP_KEY | TAG_GP_REPLAY => {
+                return Err(NvError::BackendError);
+            }
+            _ => {}
+        }
+    }
+
+    if version >= 2 && !saw_crc32 {
+        return Err(NvError::BackendError);
+    }
+    let pan_id = pan_id.ok_or(NvError::BackendError)?;
+    let channel = channel.ok_or(NvError::BackendError)?;
+    if pan_id == 0xFFFF || !matches!(channel, 11..=26) {
+        return Err(NvError::BackendError);
+    }
+
+    Ok(SnapshotScalars {
+        pan_id,
+        extended_pan_id: extended_pan_id.ok_or(NvError::BackendError)?,
+        ext_addr: ext_addr.ok_or(NvError::BackendError)?,
+        channel,
+        nwk_update_id,
+        network_key: *network_key.ok_or(NvError::BackendError)?,
+        network_key_seq_num,
+        outgoing_nwk_fc: outgoing_nwk_fc.ok_or(NvError::BackendError)?,
+        tc_link_key: *tc_link_key.ok_or(NvError::BackendError)?,
+        outgoing_aps_fc: outgoing_aps_fc.ok_or(NvError::BackendError)?,
+    })
+}
+
+/// Borrowed/stack-decoded variable-count TLV yielded by [`stream_snapshot_tlvs`].
+pub(crate) enum SnapshotTlv<'a> {
+    Device(&'a DeviceSnapshotEntry),
+    GpKey(GpKeySnapshotEntry),
+    GpReplay(GpReplaySnapshotEntry),
+    SourceRoute { dst_addr: u16, relays: &'a [u16] },
+}
+
+/// Stream variable-count TLVs (devices, GP keys, GP replay counters, source routes) from a
+/// blob previously validated by [`validate_snapshot_bytes`], allocating zero intermediate `Vec`s.
+pub(crate) fn stream_snapshot_tlvs<F>(bytes: &[u8], mut on_tlv: F)
+where
+    F: FnMut(SnapshotTlv<'_>),
+{
+    let end = bytes.len();
+    let mut pos = SNAPSHOT_HEADER_LEN;
+    let mut dev_count = 0usize;
+    let mut gp_key_count = 0usize;
+    let mut gp_replay_count = 0usize;
+    let mut sr_count = 0usize;
+
+    while pos + TLV_HEADER_LEN <= end {
+        let tag = bytes[pos];
+        let len = u16::from_le_bytes([bytes[pos + 1], bytes[pos + 2]]) as usize;
+        pos += TLV_HEADER_LEN;
+        if end - pos < len {
+            break;
+        }
+        let val = &bytes[pos..pos + len];
+        pos += len;
+
+        match tag {
+            TAG_DEVICE_ENTRY if len >= 19 && dev_count < MAX_SNAPSHOT_DEVICES => {
+                let mut ieee = [0u8; 8];
+                ieee.copy_from_slice(&val[0..8]);
+                let short_addr = u16::from_le_bytes([val[8], val[9]]);
+                let incoming_nwk_fc = u32::from_le_bytes([val[10], val[11], val[12], val[13]]);
+                let incoming_aps_fc = u32::from_le_bytes([val[14], val[15], val[16], val[17]]);
+                let (link_key, base_len) = match val[18] {
+                    0 => (None, 19usize),
+                    1 if len >= 35 => {
+                        let mut k = [0u8; 16];
+                        k.copy_from_slice(&val[19..35]);
+                        (Some(k), 35usize)
+                    }
+                    _ => continue,
+                };
+                let (
+                    has_nwk_fc,
+                    has_aps_fc,
+                    is_end_device,
+                    rx_on_when_idle,
+                    end_device_timeout_idx,
+                ) = if len >= base_len + 2 {
+                    let meta_flags = val[base_len];
+                    let ed_timeout_raw = val[base_len + 1];
+                    (
+                        (meta_flags & DEV_META_HAS_NWK_FC) != 0,
+                        (meta_flags & DEV_META_HAS_APS_FC) != 0,
+                        (meta_flags & DEV_META_IS_END_DEVICE) != 0,
+                        (meta_flags & DEV_META_RX_ON_WHEN_IDLE) != 0,
+                        ((meta_flags & DEV_META_HAS_ED_TIMEOUT) != 0).then_some(ed_timeout_raw),
+                    )
+                } else {
+                    (incoming_nwk_fc > 0, incoming_aps_fc > 0, false, true, None)
+                };
+                let entry = DeviceSnapshotEntry {
+                    ieee_addr: u64::from_le_bytes(ieee),
+                    short_addr,
+                    incoming_nwk_fc,
+                    incoming_aps_fc,
+                    link_key,
+                    has_nwk_fc,
+                    has_aps_fc,
+                    is_end_device,
+                    rx_on_when_idle,
+                    end_device_timeout_idx,
+                };
+                on_tlv(SnapshotTlv::Device(&entry));
+                dev_count += 1;
+                // `entry` drops here and zeroizes `link_key`.
+            }
+            TAG_GP_KEY
+                if matches!(len, 25 | 26 | 27 | 29 | 30 | 31)
+                    && gp_key_count < MAX_SNAPSHOT_GP_KEYS =>
+            {
+                let app_id = val[0];
+                let mut dev_id = [0u8; 8];
+                dev_id.copy_from_slice(&val[1..9]);
+                let mut key = [0u8; 16];
+                key.copy_from_slice(&val[9..25]);
+                let (last_fc, endpoint, sec_key_type) = match len {
+                    25 => (None, 0, 0),
+                    26 => (None, val[25], 0),
+                    27 => (None, val[25], val[26]),
+                    29 => (
+                        Some(u32::from_le_bytes([val[25], val[26], val[27], val[28]])),
+                        0,
+                        0,
+                    ),
+                    30 => (
+                        Some(u32::from_le_bytes([val[25], val[26], val[27], val[28]])),
+                        val[29],
+                        0,
+                    ),
+                    31 => (
+                        Some(u32::from_le_bytes([val[25], val[26], val[27], val[28]])),
+                        val[29],
+                        val[30],
+                    ),
+                    _ => continue,
+                };
+                on_tlv(SnapshotTlv::GpKey(GpKeySnapshotEntry {
+                    app_id,
+                    device_id: u64::from_le_bytes(dev_id),
+                    endpoint,
+                    key,
+                    last_fc,
+                    sec_key_type,
+                }));
+                gp_key_count += 1;
+            }
+            TAG_GP_REPLAY if matches!(len, 13 | 14) && gp_replay_count < MAX_SNAPSHOT_GP_REPLAY => {
+                let app_id = val[0];
+                let mut dev_id = [0u8; 8];
+                dev_id.copy_from_slice(&val[1..9]);
+                let last_fc = u32::from_le_bytes([val[9], val[10], val[11], val[12]]);
+                let endpoint = if len == 14 { val[13] } else { 0 };
+                on_tlv(SnapshotTlv::GpReplay(GpReplaySnapshotEntry {
+                    app_id,
+                    device_id: u64::from_le_bytes(dev_id),
+                    endpoint,
+                    last_fc,
+                }));
+                gp_replay_count += 1;
+            }
+            TAG_SOURCE_ROUTE if len >= 3 && sr_count < MAX_SNAPSHOT_SOURCE_ROUTES => {
+                let dst_addr = u16::from_le_bytes([val[0], val[1]]);
+                let relay_count = usize::from(val[2]);
+                if relay_count <= crate::nwk::MAX_SOURCE_ROUTE_HOPS && len == 3 + relay_count * 2 {
+                    let mut relays_buf = [0u16; crate::nwk::MAX_SOURCE_ROUTE_HOPS];
+                    for (i, slot) in relays_buf[..relay_count].iter_mut().enumerate() {
+                        let off = 3 + i * 2;
+                        *slot = u16::from_le_bytes([val[off], val[off + 1]]);
+                    }
+                    let relays_slice = &relays_buf[..relay_count];
+                    if is_valid_source_route(dst_addr, relays_slice) {
+                        on_tlv(SnapshotTlv::SourceRoute {
+                            dst_addr,
+                            relays: relays_slice,
+                        });
+                        sr_count += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1342,5 +1974,18 @@ mod tests {
         let v2_decoded = decode_snapshot(&v2_blob).expect("v2 snapshot without TAG_SOURCE_ROUTE");
         assert!(v2_decoded.source_routes.is_empty());
         assert_eq!(v2_decoded, v2_no_routes);
+
+        // Zero-allocation scalar decode matches full decode and rejects corrupt CRC.
+        let scalars = decode_snapshot_scalars(&v2_blob).expect("decode_snapshot_scalars");
+        assert_eq!(scalars.pan_id, v2_no_routes.pan_id);
+        assert_eq!(scalars.extended_pan_id, v2_no_routes.extended_pan_id);
+        assert_eq!(scalars.ext_addr, v2_no_routes.ext_addr);
+        assert_eq!(scalars.channel, v2_no_routes.channel);
+        assert_eq!(scalars.network_key, v2_no_routes.network_key);
+        assert_eq!(scalars.outgoing_nwk_fc, v2_no_routes.outgoing_nwk_fc);
+        assert_eq!(scalars.outgoing_aps_fc, v2_no_routes.outgoing_aps_fc);
+        let mut bad = v2_blob;
+        *bad.last_mut().unwrap() ^= 0xFF;
+        assert_eq!(decode_snapshot_scalars(&bad).unwrap_err(), NvError::BackendError);
     }
 }

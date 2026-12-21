@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Host-side Zigbee 3.0 NCP daemon (`zigbee-ncp-host`).
 //!
 //! Bridges a MultiPAN RCP Spinel `IID 1` serial/TCP transport (HDLC-Lite framed)
@@ -20,12 +22,15 @@ use std::process;
 #[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ieee802154_core::spinel::{decode_spinel_frame, encode_hdlc, HdlcDecoder, Iid, SpinelError};
+use ieee802154_core::spinel::{
+    decode_spinel_frame, encode_hdlc, encode_spinel_frame, HdlcDecoder, Iid, SpinelCmd,
+    SpinelError, SpinelFrame, SpinelHeader, SpinelProp,
+};
 use zeroize::Zeroize;
 use zigbee_host::HostError;
 use zigbee_ncp::{ZigbeeNcp, NV_ITEM_HOST_FC};
@@ -45,10 +50,13 @@ const HDLC_RX_BUF_CAP: usize = 2048;
 const SPINEL_RX_READ_BUF_LEN: usize = 2048;
 const ZNP_RX_READ_BUF_LEN: usize = 1024;
 const EVENT_CHANNEL_CAP: usize = 256;
+const SPINEL_TX_CHANNEL_CAP: usize = 32;
 const MAX_EVENTS_PER_ITER: usize = 64;
 const ZNP_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const RX_ERR_WINDOW: Duration = Duration::from_secs(60);
 const RX_ERR_BURST_LIMIT: u32 = 5;
+/// OpenThread `SPINEL_RESET_STACK` (`2`) payload for `SPINEL_CMD_RESET`.
+const SPINEL_RESET_STACK: u8 = 2;
 
 enum DaemonEvent {
     SpinelFrame(Vec<u8>),
@@ -136,9 +144,32 @@ fn spinel_rx_error_category(err: &HostError) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlowControl {
+    None,
+    Hw,
+}
+
+impl FlowControl {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Hw => "hw",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DevicePreset {
+    Zbt1OtRcp,
+    Zbt2OtRcp,
+    Zbt2Multipan,
+}
+
 struct CliConfig {
     spinel: String,
     baud: u32,
+    flow_control: FlowControl,
     listen: String,
     nv_file: PathBuf,
     coordinator_ieee: u64,
@@ -159,7 +190,13 @@ fn usage_text() -> String {
             "Options:\n",
             "  --spinel <target>        Spinel RCP serial device (e.g. /dev/ttyACM0, /dev/cu.usbmodem*, COM3)\n",
             "                           or tcp://host:port (required)\n",
+            "  --preset <name>          Hardware/firmware preset (explicit flags override preset defaults):\n",
+            "                             zbt1-ot-rcp    (wire-iid 0, baud 460800, flow-control hw)\n",
+            "                             zbt2-ot-rcp    (wire-iid 0, baud 460800, flow-control none)\n",
+            "                             zbt2-multipan  (wire-iid 1, baud 460800, flow-control none)\n",
             "  --baud <rate>            Serial baud rate (default: {baud}; ignored for tcp:// and Windows)\n",
+            "  --flow-control <none|hw> Serial flow control (default: none; hw enables RTS/CTS)\n",
+            "  --rtscts                 Enable hardware RTS/CTS flow control (shorthand for --flow-control hw)\n",
             "  --listen <addr>          ZNP TCP listen address (default: {listen};\n",
             "                           use 127.0.0.1:6638 for local-only access)\n",
             "  --nv-file <path>         Atomic NV persistence file (default: {nv_file};\n",
@@ -168,12 +205,15 @@ fn usage_text() -> String {
             "  --init-nwk-fc <u32>      Minimum initial outgoing NWK frame counter (default: 1)\n",
             "  --init-aps-fc <u32>      Minimum initial outgoing APS frame counter (default: 1)\n",
             "  --spinel-wire-iid <0..3> Spinel wire IID on transport (default: 1;\n",
-            "                           use 0 for open-multipan ZBT-2 Dual-CDC if02)\n",
+            "                           use 0 for stock OpenThread RCP or ZBT-2 Dual-CDC if02)\n",
             "  --verbose                Log all ZNP TX/RX frames and disable Spinel RX error rate-limiting\n",
             "  -V, --version            Show version and exit\n",
             "  -h, --help               Show this help message and exit\n",
             "\n",
             "Examples:\n",
+            "  # Home Assistant Connect ZBT-1 running stock OpenThread RCP:\n",
+            "  zigbee-ncp-host --preset zbt1-ot-rcp --spinel /dev/ttyUSB0 --nv-file ./zigbee_ncp_nv.bin\n",
+            "\n",
             "  # ZBT-2 Dual-CDC if02 (Linux) with a local NV file:\n",
             "  zigbee-ncp-host --spinel /dev/serial/by-id/usb-Open-MultiPAN_ZBT-2_Open-MultiPAN_<SERIAL>-if02 \\\n",
             "    --spinel-wire-iid 0 --listen 127.0.0.1:6638 --nv-file ./zigbee_ncp_nv.bin\n",
@@ -206,13 +246,15 @@ where
     S: Into<String>,
 {
     let mut spinel: Option<String> = None;
-    let mut baud: u32 = DEFAULT_BAUD;
+    let mut preset: Option<DevicePreset> = None;
+    let mut baud: Option<u32> = None;
+    let mut flow_control: Option<FlowControl> = None;
     let mut listen = DEFAULT_LISTEN_ADDR.to_string();
     let mut nv_file = PathBuf::from(DEFAULT_NV_FILE);
     let mut coordinator_ieee = DEFAULT_COORDINATOR_IEEE;
     let mut init_nwk_fc: u32 = 1;
     let mut init_aps_fc: u32 = 1;
-    let mut spinel_wire_iid: u8 = 1;
+    let mut spinel_wire_iid: Option<u8> = None;
     let mut verbose = false;
 
     let mut args = iter.into_iter().map(Into::into);
@@ -223,14 +265,43 @@ where
             "--spinel" => {
                 spinel = Some(args.next().ok_or("--spinel requires a value")?);
             }
+            "--preset" => {
+                let raw = args.next().ok_or("--preset requires a value")?;
+                preset = Some(match raw.as_str() {
+                    "zbt1-ot-rcp" => DevicePreset::Zbt1OtRcp,
+                    "zbt2-ot-rcp" => DevicePreset::Zbt2OtRcp,
+                    "zbt2-multipan" => DevicePreset::Zbt2Multipan,
+                    _ => {
+                        return Err(format!(
+                            "invalid --preset value '{raw}': expected zbt1-ot-rcp, zbt2-ot-rcp, or zbt2-multipan"
+                        ));
+                    }
+                });
+            }
             "--baud" => {
                 let raw = args.next().ok_or("--baud requires a value")?;
-                baud = raw.parse::<u32>().map_err(|_| {
+                let val = raw.parse::<u32>().map_err(|_| {
                     format!("invalid --baud value '{raw}': expected positive integer (e.g. 460800)")
                 })?;
-                if baud == 0 {
+                if val == 0 {
                     return Err("--baud must be greater than 0".to_string());
                 }
+                baud = Some(val);
+            }
+            "--flow-control" => {
+                let raw = args.next().ok_or("--flow-control requires a value")?;
+                flow_control = Some(match raw.as_str() {
+                    "none" => FlowControl::None,
+                    "hw" => FlowControl::Hw,
+                    _ => {
+                        return Err(format!(
+                            "invalid --flow-control value '{raw}': expected 'none' or 'hw'"
+                        ));
+                    }
+                });
+            }
+            "--rtscts" => {
+                flow_control = Some(FlowControl::Hw);
             }
             "--listen" => {
                 listen = args.next().ok_or("--listen requires a value")?;
@@ -260,14 +331,14 @@ where
             "--spinel-wire-iid" => {
                 let raw = args.next().ok_or("--spinel-wire-iid requires a value")?;
                 let val = raw.parse::<u8>().map_err(|_| {
-                    format!("invalid --spinel-wire-iid value '{raw}': expected 0..=3 (1 for raw MultiPAN RCP, 0 for ZBT-2 if02)")
+                    format!("invalid --spinel-wire-iid value '{raw}': expected 0..=3 (1 for raw MultiPAN RCP, 0 for stock OT RCP / ZBT-2 if02)")
                 })?;
                 if val > 3 {
                     return Err(format!(
-                        "--spinel-wire-iid must be 0..=3, got {val} (use 1 for raw MultiPAN RCP, 0 for ZBT-2 if02)"
+                        "--spinel-wire-iid must be 0..=3, got {val} (use 1 for raw MultiPAN RCP, 0 for stock OT RCP / ZBT-2 if02)"
                     ));
                 }
-                spinel_wire_iid = val;
+                spinel_wire_iid = Some(val);
             }
             "--verbose" => {
                 verbose = true;
@@ -283,15 +354,22 @@ where
     let spinel = spinel.ok_or(
         "missing required --spinel <serial-path|tcp://host:port> (e.g. /dev/ttyACM0 or tcp://127.0.0.1:9999)",
     )?;
+    let (preset_wire_iid, preset_baud, preset_flow_control) = match preset {
+        Some(DevicePreset::Zbt1OtRcp) => (0u8, 460_800u32, FlowControl::Hw),
+        Some(DevicePreset::Zbt2OtRcp) => (0u8, 460_800u32, FlowControl::None),
+        Some(DevicePreset::Zbt2Multipan) => (1u8, 460_800u32, FlowControl::None),
+        None => (1u8, DEFAULT_BAUD, FlowControl::None),
+    };
     Ok(ParseOutcome::Run(CliConfig {
         spinel,
-        baud,
+        baud: baud.unwrap_or(preset_baud),
+        flow_control: flow_control.unwrap_or(preset_flow_control),
         listen,
         nv_file,
         coordinator_ieee,
         init_nwk_fc,
         init_aps_fc,
-        spinel_wire_iid,
+        spinel_wire_iid: spinel_wire_iid.unwrap_or(preset_wire_iid),
         verbose,
     }))
 }
@@ -656,7 +734,7 @@ fn load_or_create_tclk_seed(nv: &mut FileNvStore) -> [u8; 32] {
     seed
 }
 
-fn configure_serial_port(path: &Path, baud: u32) {
+fn configure_serial_port(path: &Path, baud: u32, flow_control: FlowControl) -> io::Result<()> {
     #[cfg(unix)]
     {
         #[cfg(target_os = "macos")]
@@ -664,13 +742,18 @@ fn configure_serial_port(path: &Path, baud: u32) {
         #[cfg(not(target_os = "macos"))]
         const STTY_FILE_FLAG: &str = "-F";
 
+        let rtscts_flag = match flow_control {
+            FlowControl::Hw => "crtscts",
+            FlowControl::None => "-crtscts",
+        };
+
         let status = Command::new("stty")
             .arg(STTY_FILE_FLAG)
             .arg(path)
             .arg(baud.to_string())
             .args([
                 "raw", "-echo", "-echoe", "-echok", "-echoctl", "-echoke", "-ixon", "-ixoff",
-                "-crtscts", "min", "1", "time", "0", "cs8", "-cstopb", "-parenb", "clocal",
+                rtscts_flag, "min", "1", "time", "0", "cs8", "-cstopb", "-parenb", "clocal",
                 "cread", "-hupcl",
             ])
             .status();
@@ -682,36 +765,45 @@ fn configure_serial_port(path: &Path, baud: u32) {
                 .arg(path)
                 .arg(baud.to_string())
                 .args([
-                    "raw", "-echo", "-ixon", "-ixoff", "-crtscts", "min", "1", "time", "0", "cs8",
-                    "-cstopb", "-parenb", "clocal", "cread", "-hupcl",
+                    "raw", "-echo", "-ixon", "-ixoff", rtscts_flag, "min", "1", "time", "0",
+                    "cs8", "-cstopb", "-parenb", "clocal", "cread", "-hupcl",
                 ])
                 .status();
             match fallback {
                 Ok(s) if s.success() => {}
-                Ok(s) => eprintln!(
-                    "zigbee-ncp-host: warning: stty exited with {s} on {}",
-                    path.display()
-                ),
-                Err(err) => eprintln!(
-                    "zigbee-ncp-host: warning: stty failed on {}: {err}",
-                    path.display()
-                ),
+                Ok(s) => {
+                    return Err(io::Error::other(format!(
+                        "stty exited with {s} while configuring serial port {}",
+                        path.display()
+                    )));
+                }
+                Err(err) => {
+                    return Err(io::Error::new(
+                        err.kind(),
+                        format!(
+                            "stty failed while configuring serial port {}: {err}",
+                            path.display()
+                        ),
+                    ));
+                }
             }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, baud);
+        let _ = (path, baud, flow_control);
     }
+    Ok(())
 }
 
 fn open_spinel_transport(
     target: &str,
     baud: u32,
+    flow_control: FlowControl,
     wire_iid: u8,
     event_tx: SyncSender<DaemonEvent>,
-) -> io::Result<Box<dyn Write + Send>> {
-    let (mut reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
+) -> io::Result<SyncSender<Vec<u8>>> {
+    let (mut reader, mut writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
         if let Some(addr) = target.strip_prefix("tcp://") {
             let stream = TcpStream::connect(addr)?;
             stream.set_nodelay(true)?;
@@ -720,12 +812,15 @@ fn open_spinel_transport(
             (Box::new(reader_stream), Box::new(stream))
         } else {
             let path = Path::new(target);
-            configure_serial_port(path, baud);
+            // Open the serial fd BEFORE running `stty` so macOS does not reset
+            // termios back to defaults when `stty` closes its descriptor.
             let file = OpenOptions::new().read(true).write(true).open(path)?;
+            configure_serial_port(path, baud, flow_control)?;
             let reader_file = file.try_clone()?;
             (Box::new(reader_file), Box::new(file))
         };
 
+    let reader_event_tx = event_tx.clone();
     thread::spawn(move || {
         let mut decoder: HdlcDecoder<HDLC_RX_BUF_CAP> = HdlcDecoder::new();
         let mut buf = [0u8; SPINEL_RX_READ_BUF_LEN];
@@ -734,7 +829,7 @@ fn open_spinel_transport(
             match reader.read(&mut buf) {
                 Ok(0) => {
                     eprintln!("zigbee-ncp-host: Spinel transport closed (EOF)");
-                    let _ = event_tx.send(DaemonEvent::SpinelClosed);
+                    let _ = reader_event_tx.send(DaemonEvent::SpinelClosed);
                     break;
                 }
                 Ok(n) => {
@@ -755,7 +850,7 @@ fn open_spinel_transport(
                                             sp.cmd, sp.prop, sp.payload.len()
                                         );
                                     }
-                                    if event_tx.send(DaemonEvent::SpinelFrame(owned)).is_err() {
+                                    if reader_event_tx.send(DaemonEvent::SpinelFrame(owned)).is_err() {
                                         return;
                                     }
                                 }
@@ -766,14 +861,27 @@ fn open_spinel_transport(
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(err) => {
                     eprintln!("zigbee-ncp-host: Spinel read error: {err}");
-                    let _ = event_tx.send(DaemonEvent::SpinelClosed);
+                    let _ = reader_event_tx.send(DaemonEvent::SpinelClosed);
                     break;
                 }
             }
         }
     });
 
-    Ok(writer)
+    // Dedicated writer thread backed by a bounded channel so a stalled CTS line
+    // can never wedge the main loop or block SIGTERM NV flush.
+    let (spinel_tx, spinel_tx_rx) = mpsc::sync_channel::<Vec<u8>>(SPINEL_TX_CHANNEL_CAP);
+    thread::spawn(move || {
+        while let Ok(batch) = spinel_tx_rx.recv() {
+            if let Err(err) = writer.write_all(&batch).and_then(|()| writer.flush()) {
+                eprintln!("zigbee-ncp-host: fatal Spinel TX write error: {err}");
+                let _ = event_tx.send(DaemonEvent::SpinelClosed);
+                break;
+            }
+        }
+    });
+
+    Ok(spinel_tx)
 }
 
 fn spawn_tcp_listener(listener: TcpListener, event_tx: SyncSender<DaemonEvent>) {
@@ -838,7 +946,44 @@ fn append_spinel_hdlc(
     remap_buf: &mut Vec<u8>,
     hdlc_batch: &mut Vec<u8>,
 ) -> Result<(), SpinelError> {
-    let payload: &[u8] = if !frame.is_empty() && wire_iid != (Iid::Zigbee as u8) {
+    let payload: &[u8] = if wire_iid == 0 {
+        if let Ok(sp) = decode_spinel_frame(frame) {
+            // Stock standalone OpenThread RCP (`wire_iid == 0`) does not implement the
+            // FTD-only `MaxChildren (0x150C)` property; suppress it to avoid spurious
+            // `SPINEL_STATUS_PROP_NOT_FOUND` responses.
+            if sp.cmd == SpinelCmd::PropValueSet && sp.prop == Some(SpinelProp::MaxChildren) {
+                return Ok(());
+            }
+            // Translate Open-MultiPAN vendor `SoftResetIid (0x3C00)` into standard
+            // `SPINEL_CMD_RESET (1)` with `SPINEL_RESET_STACK (2)` payload.
+            if sp.cmd == SpinelCmd::SoftResetIid {
+                let reset_frame = SpinelFrame {
+                    header: SpinelHeader::new(Iid::Thread, sp.header.tid),
+                    cmd: SpinelCmd::Reset,
+                    prop: None,
+                    payload: &[SPINEL_RESET_STACK],
+                };
+                remap_buf.resize(8, 0);
+                let written = encode_spinel_frame(&reset_frame, remap_buf)?;
+                remap_buf.truncate(written);
+                remap_buf.as_slice()
+            } else if !frame.is_empty() {
+                remap_buf.clear();
+                remap_buf.extend_from_slice(frame);
+                remap_buf[0] &= 0xCF;
+                remap_buf.as_slice()
+            } else {
+                frame
+            }
+        } else if !frame.is_empty() {
+            remap_buf.clear();
+            remap_buf.extend_from_slice(frame);
+            remap_buf[0] &= 0xCF;
+            remap_buf.as_slice()
+        } else {
+            frame
+        }
+    } else if !frame.is_empty() && wire_iid != (Iid::Zigbee as u8) {
         remap_buf.clear();
         remap_buf.extend_from_slice(frame);
         remap_buf[0] = (remap_buf[0] & 0xCF) | ((wire_iid & 0x03) << 4);
@@ -930,16 +1075,19 @@ fn main() {
     nv.flush_if_dirty();
     if nv.dirty {
         eprintln!(
-            "zigbee-ncp-host: hint: initial NV write to '{}' failed; pass --nv-file <writable-path> (e.g. ./zigbee_ncp_nv.bin) outside HAOS",
+            "zigbee-ncp-host: fatal: initial NV write to '{}' failed; refusing to run without persistent NV storage\n\
+             hint: pass --nv-file <writable-path> (e.g. ./zigbee_ncp_nv.bin) outside HAOS",
             cfg.nv_file.display()
         );
+        process::exit(1);
     }
 
     let (event_tx, event_rx) = mpsc::sync_channel::<DaemonEvent>(EVENT_CHANNEL_CAP);
 
-    let mut spinel_writer = match open_spinel_transport(
+    let spinel_tx = match open_spinel_transport(
         &cfg.spinel,
         cfg.baud,
+        cfg.flow_control,
         cfg.spinel_wire_iid,
         event_tx.clone(),
     ) {
@@ -977,9 +1125,10 @@ fn main() {
     ncp.set_initial_frame_counters(cfg.init_nwk_fc, cfg.init_aps_fc);
 
     eprintln!(
-        "zigbee-ncp-host: listening for ZNP on {} | Spinel wire_iid={} on {} | NV {} | IEEE {:#018x} | init_fc=({},{})",
+        "zigbee-ncp-host: listening for ZNP on {} | Spinel wire_iid={} flow_control={} on {} | NV {} | IEEE {:#018x} | init_fc=({},{})",
         cfg.listen,
         cfg.spinel_wire_iid,
+        cfg.flow_control.as_str(),
         cfg.spinel,
         cfg.nv_file.display(),
         cfg.coordinator_ieee,
@@ -1184,17 +1333,23 @@ fn main() {
             }
         });
         if !spinel_hdlc_batch.is_empty() {
-            if let Err(err) = spinel_writer
-                .write_all(&spinel_hdlc_batch)
-                .and_then(|()| spinel_writer.flush())
-            {
-                let now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
-                eprintln!(
-                    "zigbee-ncp-host: fatal Spinel TX write error: {err}; flushing NV state and exiting"
-                );
-                ncp.flush_persistence(now_us);
-                ncp.server_mut().nv_mut().flush_if_dirty();
-                process::exit(1);
+            let batch = std::mem::replace(&mut spinel_hdlc_batch, Vec::with_capacity(1024));
+            match spinel_tx.try_send(batch) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    eprintln!(
+                        "zigbee-ncp-host: warning: Spinel TX channel full ({SPINEL_TX_CHANNEL_CAP} batches); dropping batch to avoid stalling main loop"
+                    );
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    let now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
+                    eprintln!(
+                        "zigbee-ncp-host: Spinel TX writer exited; flushing NV state and exiting"
+                    );
+                    ncp.flush_persistence(now_us);
+                    ncp.server_mut().nv_mut().flush_if_dirty();
+                    process::exit(1);
+                }
             }
         }
 
@@ -1459,5 +1614,174 @@ mod tests {
         assert!(help.contains("socket://<host>:6638"));
         assert!(help.contains("tcp://<host>:6638"));
         assert!(help.contains("--nv-file"));
+        assert!(help.contains("--rtscts"));
+        assert!(help.contains("--flow-control"));
+        assert!(help.contains("--preset"));
+    }
+
+    #[test]
+    fn wire_iid_zero_translates_soft_reset_iid_and_suppresses_max_children() {
+        let mut soft_reset_raw = [0u8; 16];
+        let sr_len = encode_spinel_frame(
+            &SpinelFrame {
+                header: SpinelHeader::new(Iid::Zigbee, 3),
+                cmd: SpinelCmd::SoftResetIid,
+                prop: None,
+                payload: &[],
+            },
+            &mut soft_reset_raw,
+        )
+        .unwrap();
+
+        let mut max_children_raw = [0u8; 16];
+        let mc_len = encode_spinel_frame(
+            &SpinelFrame {
+                header: SpinelHeader::new(Iid::Zigbee, 0),
+                cmd: SpinelCmd::PropValueSet,
+                prop: Some(SpinelProp::MaxChildren),
+                payload: &[16],
+            },
+            &mut max_children_raw,
+        )
+        .unwrap();
+
+        // wire_iid == 0 (stock standalone OT RCP):
+        // SoftResetIid -> Reset(SPINEL_RESET_STACK = 2) on IID 0 preserving TID,
+        // and MaxChildren PropValueSet is suppressed.
+        let mut remap_buf = Vec::new();
+        let mut batch = Vec::new();
+        append_spinel_hdlc(&soft_reset_raw[..sr_len], 0, &mut remap_buf, &mut batch).unwrap();
+        append_spinel_hdlc(&max_children_raw[..mc_len], 0, &mut remap_buf, &mut batch).unwrap();
+
+        let mut dec: HdlcDecoder<256> = HdlcDecoder::new();
+        let mut decoded = Vec::new();
+        for &b in &batch {
+            if let Some(Ok(frame)) = dec.push_byte(b) {
+                decoded.push(frame.to_vec());
+            }
+        }
+        assert_eq!(decoded.len(), 1, "MaxChildren must be suppressed on wire_iid == 0");
+        let sp = decode_spinel_frame(&decoded[0]).unwrap();
+        assert_eq!(sp.header.iid, Iid::Thread);
+        assert_eq!(sp.header.tid, 3);
+        assert_eq!(sp.cmd, SpinelCmd::Reset);
+        assert_eq!(sp.prop, None);
+        assert_eq!(sp.payload, &[SPINEL_RESET_STACK]);
+
+        // wire_iid == 1 (open-multipan): both SoftResetIid and MaxChildren pass through unchanged.
+        let mut remap_buf_mp = Vec::new();
+        let mut batch_mp = Vec::new();
+        append_spinel_hdlc(
+            &soft_reset_raw[..sr_len],
+            Iid::Zigbee as u8,
+            &mut remap_buf_mp,
+            &mut batch_mp,
+        )
+        .unwrap();
+        append_spinel_hdlc(
+            &max_children_raw[..mc_len],
+            Iid::Zigbee as u8,
+            &mut remap_buf_mp,
+            &mut batch_mp,
+        )
+        .unwrap();
+
+        let mut dec_mp: HdlcDecoder<256> = HdlcDecoder::new();
+        let mut decoded_mp = Vec::new();
+        for &b in &batch_mp {
+            if let Some(Ok(frame)) = dec_mp.push_byte(b) {
+                decoded_mp.push(frame.to_vec());
+            }
+        }
+        assert_eq!(decoded_mp.len(), 2);
+        assert_eq!(
+            decode_spinel_frame(&decoded_mp[0]).unwrap().cmd,
+            SpinelCmd::SoftResetIid
+        );
+        assert_eq!(
+            decode_spinel_frame(&decoded_mp[1]).unwrap().prop,
+            Some(SpinelProp::MaxChildren)
+        );
+    }
+
+    #[test]
+    fn cli_parse_args_handles_rtscts_flow_control_and_presets_with_overrides() {
+        // Default flow control is None.
+        let ParseOutcome::Run(default_cfg) =
+            parse_args_from(["--spinel", "/dev/ttyACM0"]).expect("default args")
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(default_cfg.flow_control, FlowControl::None);
+        assert_eq!(default_cfg.spinel_wire_iid, 1);
+        assert_eq!(default_cfg.baud, DEFAULT_BAUD);
+
+        // --rtscts enables hardware flow control.
+        let ParseOutcome::Run(rtscts_cfg) =
+            parse_args_from(["--spinel", "/dev/ttyUSB0", "--rtscts"]).expect("--rtscts")
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(rtscts_cfg.flow_control, FlowControl::Hw);
+
+        // --preset zbt1-ot-rcp sets wire_iid=0, baud=460800, flow_control=Hw.
+        let ParseOutcome::Run(zbt1_cfg) =
+            parse_args_from(["--spinel", "/dev/ttyUSB0", "--preset", "zbt1-ot-rcp"])
+                .expect("zbt1-ot-rcp preset")
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(zbt1_cfg.spinel_wire_iid, 0);
+        assert_eq!(zbt1_cfg.baud, 460_800);
+        assert_eq!(zbt1_cfg.flow_control, FlowControl::Hw);
+
+        // --preset zbt2-ot-rcp sets wire_iid=0, baud=460800, flow_control=None.
+        let ParseOutcome::Run(zbt2_ot_cfg) =
+            parse_args_from(["--spinel", "/dev/ttyACM0", "--preset", "zbt2-ot-rcp"])
+                .expect("zbt2-ot-rcp preset")
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(zbt2_ot_cfg.spinel_wire_iid, 0);
+        assert_eq!(zbt2_ot_cfg.baud, 460_800);
+        assert_eq!(zbt2_ot_cfg.flow_control, FlowControl::None);
+
+        // --preset zbt2-multipan sets wire_iid=1, baud=460800, flow_control=None.
+        let ParseOutcome::Run(zbt2_mp_cfg) =
+            parse_args_from(["--spinel", "/dev/ttyACM0", "--preset", "zbt2-multipan"])
+                .expect("zbt2-multipan preset")
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(zbt2_mp_cfg.spinel_wire_iid, 1);
+        assert_eq!(zbt2_mp_cfg.baud, 460_800);
+        assert_eq!(zbt2_mp_cfg.flow_control, FlowControl::None);
+
+        // Explicit CLI flags override preset defaults regardless of argument order.
+        let ParseOutcome::Run(override_cfg) = parse_args_from([
+            "--baud",
+            "115200",
+            "--flow-control",
+            "none",
+            "--spinel-wire-iid",
+            "1",
+            "--preset",
+            "zbt1-ot-rcp",
+            "--spinel",
+            "/dev/ttyUSB0",
+        ])
+        .expect("preset overrides")
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(override_cfg.baud, 115_200);
+        assert_eq!(override_cfg.flow_control, FlowControl::None);
+        assert_eq!(override_cfg.spinel_wire_iid, 1);
+
+        // Invalid preset and flow-control values are rejected.
+        assert!(parse_args_from(["--spinel", "/dev/ttyUSB0", "--preset", "unknown"]).is_err());
+        assert!(
+            parse_args_from(["--spinel", "/dev/ttyUSB0", "--flow-control", "xonxoff"]).is_err()
+        );
     }
 }

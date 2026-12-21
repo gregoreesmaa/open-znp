@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Comprehensive dual-client (`zigpy-znp` / ZHA + `zigbee-herdsman` / Z2M)
 //! integration test suite covering all 9 ZHA-vs-Z2M behavioral axes (D1–D9).
 

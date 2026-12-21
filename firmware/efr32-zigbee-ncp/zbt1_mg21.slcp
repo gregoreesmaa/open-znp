@@ -1,0 +1,96 @@
+project_name: zigbee_ncp_zbt1_mg21
+label: zigbee-ncp ZBT-1 (EFR32MG21)
+description: >
+  Standalone Zigbee 3.0 Network Co-Processor (NCP) firmware for Nabu Casa
+  Home Assistant Connect ZBT-1 / SkyConnect (EFR32MG21A020F512IM32).
+  Links the pure-Rust no_std libzigbee_ncp.a staticlib (profile-zbt1)
+  with direct RAIL 802.15.4 radio, hardware AES-128, NVM3 persistence,
+  and ZNP-over-USART0 (115200 bps, RTS/CTS).
+package: platform
+quality: production
+
+sdk:
+  vendor: silabs
+  id: simplicity_sdk
+  version: 2026.6.1
+
+component:
+  - id: sl_main
+  - id: clock_manager
+  - id: iostream_usart
+    instance:
+      - vcom
+  - id: rail_lib
+  - id: rail_lib_singleprotocol
+  - id: rail_util_pa
+  - id: sli_protocol_crypto
+  - id: nvm3_default
+  - id: bootloader_interface
+  - id: emlib_core
+  - id: emlib_wdog
+  - id: device_init_emu
+
+define:
+  - name: BOARD_ZBT1_MG21
+    value: "1"
+  - name: EFR32_GSDK_PRESENT
+    value: "1"
+  - name: ZIGBEE_NCP_HW_AES
+    value: "1"
+
+config_file:
+  - path: config/zbt1/sl_iostream_usart_vcom_config.h
+    override:
+      component: iostream_usart
+      instance: vcom
+      file_id: iostream_usart_config
+  - path: config/zbt1/sl_clock_manager_oscillator_config.h
+    override:
+      component: clock_manager
+      file_id: clock_manager_oscillator_config
+
+configuration:
+  - name: SL_CLOCK_MANAGER_HFXO_EN
+    value: SL_CLOCK_MANAGER_HFXO_EN_ENABLE
+  - name: SL_CLOCK_MANAGER_HFXO_FREQ
+    value: "38400000"
+  - name: SL_CLOCK_MANAGER_HFXO_PRECISION
+    value: "50"
+  - name: SL_CLOCK_MANAGER_HFRCO_DPLL_EN
+    value: "1"
+  - name: SL_CLOCK_MANAGER_DPLL_FREQ
+    value: "80000000"
+  - name: SL_CLOCK_MANAGER_DPLL_N
+    value: "3999"
+  - name: SL_CLOCK_MANAGER_DPLL_M
+    value: "1919"
+  - name: SL_CLOCK_MANAGER_SYSCLK_SOURCE
+    value: CMU_SYSCLKCTRL_CLKSEL_HFRCODPLL
+  - name: SL_STACK_SIZE
+    value: "4096"
+  - name: SL_HEAP_SIZE
+    value: "0"
+  - name: NVM3_DEFAULT_NVM_SIZE
+    value: "32768"
+  - name: NVM3_DEFAULT_CACHE_SIZE
+    value: "392"
+  - name: NVM3_DEFAULT_MAX_OBJECT_SIZE
+    value: "2048"
+  - name: NVM3_DEFAULT_REPACK_HEADROOM
+    value: "0"
+  - name: SL_IOSTREAM_USART_VCOM_BAUDRATE
+    value: "115200"
+  - name: SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE
+    value: usartHwFlowControlCtsAndRts
+  - name: SL_IOSTREAM_USART_VCOM_RX_BUFFER_SIZE
+    value: "2048"
+  - name: SL_IOSTREAM_USART_VCOM_CONVERT_BY_DEFAULT_LF_TO_CRLF
+    value: "0"
+  - name: CORE_ATOMIC_BASE_PRIORITY_LEVEL
+    value: "1"
+  - name: SL_RAIL_UTIL_PA_SELECTION_2P4GHZ
+    value: RAIL_TX_POWER_MODE_2P4GIG_HIGHEST
+  - name: SL_RAIL_UTIL_PA_VOLTAGE_MV
+    value: "3300"
+  - name: SL_RAIL_UTIL_PA_TABLE_HEADER
+    value: '"sl_rail_util_pa_dbm_powersetting_mapping_table_20dbm.h"'

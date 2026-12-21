@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 19 consolidated audit fixes (`X4-1`, `X4-2`, `X7-1`,
 //! `X8-1`, `X8-2`, `X9-1`, `X9-2`, `X9-3`).
 

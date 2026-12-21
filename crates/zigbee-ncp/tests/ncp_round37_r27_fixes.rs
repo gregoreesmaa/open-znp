@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 27 consolidated audit fixes in `zigbee-ncp`
 //! (`FF4-1`, `FF4-2`, `FF2-2`, `FF5-2`, `FF7-1`, `FF7-2`, `FF8-1`, `FF8-2`, `FF8-3`).
 

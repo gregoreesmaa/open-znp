@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Storm & scale integration tests for `zigbee-ncp` (`ZnpServer` <-> `ZigbeeHost`).
 //!
 //! Fast, deterministic tests exercising:

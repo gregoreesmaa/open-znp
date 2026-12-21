@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Round 3 review findings in `zigbee-ncp`:
 //!
 //! 1. `ZigbeeNcp.tx_power_dbm` is `Option<i8>` (default `None`); `SpinelProp::PhyTxPower` is

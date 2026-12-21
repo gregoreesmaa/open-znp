@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO `05-3474-23` (R23.1) Chapter 3 Spec-First Conformance & Edge-Case Blitz.
 //!
 //! Covers:
@@ -19,6 +21,8 @@
 //! 5. NWK Rejoin (§3.4.6–§3.4.7, §3.6.1.6) secured & unsecured, NWK Leave (§3.4.4), End Device
 //!    Timeout (§3.4.11–§3.4.12, Tables 3-58..3-62, every timeout enum 0..=14 and invalid
 //!    15..=255, child aging & orphan Leave).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

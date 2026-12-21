@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 6 regression tests for `zigbee-ncp`:
 //! 1. `EX_TCLK_TABLE` live NV overlay (`NV_READ` + `NV_LENGTH`) & dynamic >64 link-key
 //!    export in `NV_APS_LINK_KEY_TABLE` and `EX_APS_KEY_DATA_TABLE`.

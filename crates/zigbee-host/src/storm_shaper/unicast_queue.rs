@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Paced unicast TX queue, in-flight APS ACK/retry tracking, and actuator cancellation.
 
 use alloc::collections::VecDeque;

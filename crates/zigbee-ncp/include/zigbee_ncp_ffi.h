@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 #ifndef ZIGBEE_NCP_FFI_H
 #define ZIGBEE_NCP_FFI_H
 
@@ -207,6 +208,154 @@ void zigbee_ncp_on_host_disconnect(ZigbeeNcpHandle *handle);
 void zigbee_ncp_set_ot_stream_raw_meta(ZigbeeNcpHandle *handle, bool enabled);
 
 /**
+ * Direct-radio MAC TX completion status passed to `zigbee_ncp_on_radio_tx_done`.
+ *
+ * Uses fixed-width `uint8_t` so ABI size is unconditionally 1 byte across all
+ * C compilers regardless of `-fshort-enums`.
+ */
+typedef uint8_t zigbee_ncp_tx_status_t;
+enum {
+    ZIGBEE_NCP_TX_OK = 0,
+    ZIGBEE_NCP_TX_NO_ACK = 1,
+    ZIGBEE_NCP_TX_CCA_FAIL = 2,
+    ZIGBEE_NCP_TX_ABORTED = 3,
+};
+
+/**
+ * Direct-RAIL / onboard IEEE 802.15.4 radio driver vtable for single-chip
+ * builds compiled with the `direct-radio` Cargo feature (e.g., EFR32MG21 ZBT-1
+ * and EFR32MG24 NCP).
+ *
+ * All function pointers are optional (may be NULL if a capability is unused);
+ * callbacks are invoked only when the corresponding radio state changes.
+ */
+typedef struct zigbee_ncp_radio_vtable {
+    /** Opaque user context pointer passed as the first argument to every callback. */
+    void *ctx;
+
+    /**
+     * Queue one raw IEEE 802.15.4 MAC PSDU (including the trailing 2-byte FCS slot)
+     * for transmission.
+     *
+     * @param ctx       User context pointer.
+     * @param psdu      MAC PSDU bytes including trailing 2-byte FCS slot (valid only
+     *                  for duration of callback).
+     * @param psdu_len  Byte length of `psdu` (including trailing 2-byte FCS).
+     * @param channel   IEEE 802.15.4 channel (11..=26).
+     * @param ack_req   True if IEEE 802.15.4 MAC ACK is requested.
+     * @param tx_token  Opaque non-zero correlation token (`1..=15`) to pass back
+     *                  to `zigbee_ncp_on_radio_tx_done`, or `0` if untracked.
+     * @return 0 if accepted for asynchronous TX; non-zero (`BUSY`/error) keeps
+     *         the frame at the front of the queue and retries on subsequent
+     *         `zigbee_ncp_on_radio_tx_done` / `zigbee_ncp_tick` calls for up to
+     *         500 ms before dropping it and feeding `ZIGBEE_NCP_TX_CCA_FAIL`
+     *         (when `tx_token != 0`).
+     */
+    int32_t (*tx_psdu)(
+        void *ctx,
+        const uint8_t *psdu,
+        size_t psdu_len,
+        uint8_t channel,
+        bool ack_req,
+        uint8_t tx_token);
+
+    /** Enable (`true` = enter RX) or disable (`false` = idle/sleep) the radio. */
+    void (*set_enabled)(void *ctx, bool enabled);
+
+    /** Tune the radio to IEEE 802.15.4 channel `11..=26`. */
+    void (*set_channel)(void *ctx, uint8_t channel);
+
+    /** Set TX power in dBm; returns the actual applied TX power in dBm. */
+    int8_t (*set_tx_power)(void *ctx, int8_t power_dbm);
+
+    /** Configure the 16-bit IEEE 802.15.4 PAN ID in the hardware address filter. */
+    void (*set_pan_id)(void *ctx, uint16_t pan_id);
+
+    /** Configure the 16-bit coordinator short address in the hardware address filter. */
+    void (*set_short_addr)(void *ctx, uint16_t short_addr);
+
+    /** Configure the 64-bit coordinator IEEE extended address in the hardware filter. */
+    void (*set_ext_addr)(void *ctx, uint64_t ext_addr);
+
+    /** Enable or disable IEEE 802.15.4 indirect-TX Frame Pending source-match table. */
+    void (*src_match_enable)(void *ctx, bool enabled);
+
+    /** Add (`add == true`) or remove (`add == false`) a 16-bit short address from source match. */
+    void (*src_match_short)(void *ctx, uint16_t short_addr, bool add);
+
+    /** Add (`add == true`) or remove (`add == false`) a 64-bit IEEE address from source match. */
+    void (*src_match_ext)(void *ctx, uint64_t ext_addr, bool add);
+
+    /** Clear all entries from the hardware source-match table. */
+    void (*src_match_clear)(void *ctx);
+
+    /** Start an IEEE 802.15.4 Energy Detection scan over `channel_mask` (`bits 11..=26`). */
+    void (*start_energy_scan)(void *ctx, uint32_t channel_mask, uint16_t period_ms);
+
+    /** Abort any in-progress Energy Detection scan and return to normal RX. */
+    void (*stop_energy_scan)(void *ctx);
+
+    /** Reset the radio peripheral to its default state. */
+    void (*reset)(void *ctx);
+} zigbee_ncp_radio_vtable_t;
+
+/**
+ * Create a new Zigbee 3.0 NCP instance wired directly to an onboard IEEE 802.15.4
+ * radio driver (`direct-radio` Cargo feature) without Spinel framing.
+ *
+ * @param coordinator_ieee  64-bit IEEE extended address of the coordinator.
+ * @param tclk_seed_32      Optional pointer to 32-byte CSPRNG seed (see `zigbee_ncp_create`).
+ * @param nv                NV storage vtable (`get` and `set` required unless `ffi-nv-fallback`).
+ * @param znp_tx_cb         Callback for outbound ZNP MT serial frames (may be NULL).
+ * @param znp_tx_ctx        Context pointer for `znp_tx_cb`.
+ * @param radio             Direct-radio driver vtable.
+ *
+ * @return Newly allocated handle, or NULL if `nv` is rejected.
+ */
+ZigbeeNcpHandle *zigbee_ncp_create_direct_radio(
+    uint64_t coordinator_ieee,
+    const uint8_t tclk_seed_32[32],
+    zigbee_ncp_nv_vtable_t nv,
+    zigbee_ncp_tx_fn znp_tx_cb,
+    void *znp_tx_ctx,
+    zigbee_ncp_radio_vtable_t radio);
+
+/**
+ * Feed one raw IEEE 802.15.4 MAC PSDU (including the trailing 2-byte FCS slot;
+ * trailing 2 FCS bytes may be zeroed/placeholder when hardware already validated
+ * CRC-16) received from the onboard radio driver into a direct-radio NCP handle
+ * (`direct-radio` feature).
+ */
+void zigbee_ncp_feed_raw_frame(
+    ZigbeeNcpHandle *handle,
+    const uint8_t *psdu,
+    size_t psdu_len,
+    int8_t rssi_dbm,
+    uint8_t lqi,
+    uint64_t now_us);
+
+/**
+ * Notify a direct-radio NCP handle that an outbound MAC PSDU transmission
+ * identified by `tx_token` completed with `status` (`direct-radio` feature).
+ */
+void zigbee_ncp_on_radio_tx_done(
+    ZigbeeNcpHandle *handle,
+    uint8_t tx_token,
+    zigbee_ncp_tx_status_t status,
+    uint64_t now_us);
+
+/**
+ * Deliver one hardware Energy Detection scan channel sample (and optional
+ * completion flag) into a direct-radio NCP handle (`direct-radio` feature).
+ */
+void zigbee_ncp_on_energy_scan_result(
+    ZigbeeNcpHandle *handle,
+    uint8_t channel,
+    int8_t rssi_dbm,
+    bool scan_complete,
+    uint64_t now_us);
+
+/**
  * Enable or disable contiguous ZNP TX batching in `znp_tx_cb`.
  *
  * When `enabled` is `false` (default), `znp_tx_cb` is invoked once per queued
@@ -273,6 +422,39 @@ extern void esp32s3_hw_aes128_ccm_star_crypt(
     bool encrypt,
     uint8_t *mic_out);
 #endif /* ZIGBEE_NCP_ESP32S3_HW_AES */
+
+/**
+ * Target-neutral Hardware AES-128 symbols (`ieee802154-core/hw-aes-ffi`,
+ * `firmware/efr32-zigbee-ncp-shim`):
+ * When linking a `libzigbee_ncp.a` built with `hw-aes-ffi` (and without
+ * `esp32s3-hw-aes`), the host firmware MUST provide these three C symbols
+ * following the exact same RFC 3610 / IEEE 802.15.4 CCM* contract documented
+ * above. Define `ZIGBEE_NCP_HW_AES` before including this header to expose
+ * their `extern` prototypes for compile-time signature verification.
+ */
+#ifdef ZIGBEE_NCP_HW_AES
+extern void zigbee_hw_aes128_ecb_encrypt(
+    const uint8_t key[16],
+    const uint8_t input[16],
+    uint8_t output[16]);
+
+extern void zigbee_hw_aes128_ecb_encrypt_blocks(
+    const uint8_t key[16],
+    const uint8_t *in_blocks,
+    uint8_t *out_blocks,
+    size_t num_blocks);
+
+extern void zigbee_hw_aes128_ccm_star_crypt(
+    const uint8_t key[16],
+    const uint8_t nonce[13],
+    const uint8_t *aad,
+    size_t aad_len,
+    uint8_t *buf,
+    size_t buf_len,
+    uint8_t mic_len,
+    bool encrypt,
+    uint8_t *mic_out);
+#endif /* ZIGBEE_NCP_HW_AES */
 
 #ifdef __cplusplus
 }

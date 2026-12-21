@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 4 regression tests for `zigbee-ncp`:
 //! 1. `ZDO_MGMT_LEAVE_REQ` (`0x25 0x34`) TI ZNP -> Zigbee PRO OTA flag bit-remapping.
 //! 2. Z-Stack backup restore of `network_key_seq_num`, `nwk_update_id`, legacy `NV_NWKKEY`

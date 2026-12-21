@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO NWK Rejoin (`05-3474-23` §3.6.1.4.2):
 //! - Unsecured (Trust Center) and secured NWK `Rejoin Request` / `Rejoin Response`.
 //! - Per-IEEE and global rejoin rate limiting plus pending TC-rejoin / sleepy tracking.
@@ -859,7 +861,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use super::*;
     use crate::aps_zcl::{

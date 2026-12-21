@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 10 regression tests for `zigbee-ncp` (Round 30 consolidated audit fixes `II7-1`, `II7-3`).
 
 #![forbid(unsafe_code)]

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Wave 7 `zigbee-ncp` fixes:
 //! `ZH-02`, `ZH-05`, `ZH-09`, `ZH-11`, `ZH-12`, `ZH-14`, `W4-01`, `W6-01`, `W6-03`/`ZH-15`, `W6-04`, `W7-04`.
 

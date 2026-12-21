@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Trust Center `Update-Device` (`0x06`) handling (`05-3474-23` §4.4.11.2, §4.6.3.2)
 //! and deferred multi-hop TC-rejoin short-address promotion.
 

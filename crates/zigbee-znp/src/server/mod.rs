@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Stateful Z-Stack 3.x.0 ZNP server handling MT requests locally against
 //! [NvStore] and emitting high-level [ZnpAction] events for the Zigbee host.
 
@@ -14,7 +16,9 @@ use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
 use crate::commands::*;
-use crate::frame::{MtCmdType, MtFrame, MtFrameRef, MtSubsys, MAX_PAYLOAD_LEN};
+use crate::frame::{MtCmdType, MtFrame, MtFrameRef, MtSubsys};
+#[cfg(not(feature = "compact-nv"))]
+use crate::frame::MAX_PAYLOAD_LEN;
 use crate::nv::*;
 
 /// Default IEEE 802.15.4 channel (channel 15 = `1 << 15`).
@@ -30,13 +34,30 @@ pub const DEFAULT_SECURITY_LEVEL: u8 = 0x05;
 /// Maximum permitted NV item length in bytes (prevents OOM from malformed host requests).
 const MAX_NV_ITEM_LEN: usize = 4096;
 /// Maximum number of ZDO group entries stored in RAM.
-const MAX_GROUPS: usize = 64;
-const MAX_ZDO_CALLBACKS: usize = 64;
+#[cfg(not(feature = "compact-nv"))]
+pub const MAX_GROUPS: usize = 64;
+/// Maximum number of ZDO group entries stored in RAM (`compact-nv` profile).
+#[cfg(feature = "compact-nv")]
+pub const MAX_GROUPS: usize = 16;
+/// Maximum number of ZDO callback cluster registrations stored in RAM.
+#[cfg(not(feature = "compact-nv"))]
+pub const MAX_ZDO_CALLBACKS: usize = 64;
+/// Maximum number of ZDO callback cluster registrations stored in RAM (`compact-nv` profile).
+#[cfg(feature = "compact-nv")]
+pub const MAX_ZDO_CALLBACKS: usize = 32;
 /// Maximum number of locally registered AF endpoints (matches `ZigbeeHost::MAX_LOCAL_ENDPOINTS`).
+#[cfg(not(feature = "compact-nv"))]
 pub const MAX_AF_ENDPOINTS: usize = 32;
+/// Maximum number of locally registered AF endpoints (`compact-nv` profile).
+#[cfg(feature = "compact-nv")]
+pub const MAX_AF_ENDPOINTS: usize = 16;
 /// Maximum number of associated short addresses tracked in RAM (matches the
 /// maximum capacity of `UTIL_GET_DEVICE_INFO` payload: `(250 - 14) / 2 = 118`).
-const MAX_ASSOC_DEVICES: usize = (MAX_PAYLOAD_LEN - 14) / 2;
+#[cfg(not(feature = "compact-nv"))]
+pub const MAX_ASSOC_DEVICES: usize = (MAX_PAYLOAD_LEN - 14) / 2;
+/// Maximum number of associated short addresses tracked in RAM (`compact-nv` profile).
+#[cfg(feature = "compact-nv")]
+pub const MAX_ASSOC_DEVICES: usize = 64;
 
 /// Registered Application Framework (AF) endpoint descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1521,7 +1542,10 @@ mod tests {
     #[test]
     fn assoc_devices_smart_eviction_prefers_other_and_unknown_over_one_hop() {
         let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x11; 8]);
+        #[cfg(not(feature = "compact-nv"))]
         assert_eq!(MAX_ASSOC_DEVICES, 118);
+        #[cfg(feature = "compact-nv")]
+        assert_eq!(MAX_ASSOC_DEVICES, 64);
 
         for i in 1..=(MAX_ASSOC_DEVICES as u16) {
             server.register_device_addr(ieee_for(i), i);
@@ -1580,7 +1604,10 @@ mod tests {
     #[test]
     fn af_register_enforces_max_af_endpoints_cap() {
         let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x22; 8]);
+        #[cfg(not(feature = "compact-nv"))]
         assert_eq!(MAX_AF_ENDPOINTS, 32);
+        #[cfg(feature = "compact-nv")]
+        assert_eq!(MAX_AF_ENDPOINTS, 16);
 
         for ep in 1..=(MAX_AF_ENDPOINTS as u8) {
             assert_eq!(
@@ -1591,13 +1618,14 @@ mod tests {
         }
         assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
 
-        // 33rd new endpoint must fail with MemError (0x10).
+        // Next new endpoint beyond MAX_AF_ENDPOINTS must fail with MemError (0x10).
+        let overflow_ep = (MAX_AF_ENDPOINTS as u8) + 1;
         assert_eq!(
-            send_af_register(&mut server, 33),
+            send_af_register(&mut server, overflow_ep),
             ZnpStatus::MemError.as_u8()
         );
         assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
-        assert!(!server.endpoints().contains_key(&33));
+        assert!(!server.endpoints().contains_key(&overflow_ep));
 
         // Re-registering an already-present endpoint at capacity still returns DuplicateEntry.
         assert_eq!(
@@ -1606,13 +1634,52 @@ mod tests {
         );
         assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
 
-        // Deleting one endpoint frees a slot for endpoint 33.
+        // Deleting one endpoint frees a slot for overflow_ep.
         assert_eq!(send_af_delete(&mut server, 1), ZnpStatus::Success.as_u8());
         assert_eq!(
-            send_af_register(&mut server, 33),
+            send_af_register(&mut server, overflow_ep),
             ZnpStatus::Success.as_u8()
         );
         assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
-        assert!(server.endpoints().contains_key(&33));
+        assert!(server.endpoints().contains_key(&overflow_ep));
+    }
+
+    #[test]
+    fn feature_caps_and_gp_gating_match_profile() {
+        #[cfg(feature = "compact-nv")]
+        {
+            assert_eq!(MAX_AF_ENDPOINTS, 16);
+            assert_eq!(MAX_ZDO_CALLBACKS, 32);
+            assert_eq!(MAX_GROUPS, 16);
+            assert_eq!(MAX_ASSOC_DEVICES, 64);
+        }
+        #[cfg(not(feature = "compact-nv"))]
+        {
+            assert_eq!(MAX_AF_ENDPOINTS, 32);
+            assert_eq!(MAX_ZDO_CALLBACKS, 64);
+            assert_eq!(MAX_GROUPS, 64);
+            assert_eq!(MAX_ASSOC_DEVICES, 118);
+        }
+
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x33; 8]);
+        let gp_req = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]);
+        let out = server.handle_frame(&gp_req);
+        assert_eq!(out.responses.len(), 1);
+        assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
+        #[cfg(feature = "green-power")]
+        {
+            assert_ne!(mt_cap::DEFAULT & mt_cap::GP, 0);
+            assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
+            assert_eq!(out.responses[0].payload, vec![ZnpStatus::BufferFull.as_u8()]);
+        }
+        #[cfg(not(feature = "green-power"))]
+        {
+            assert_eq!(mt_cap::DEFAULT & mt_cap::GP, 0);
+            assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
+            assert_eq!(
+                out.responses[0].payload,
+                vec![rpc_err::SUBSYSTEM_NOT_SUPPORTED, gp_req.cmd0(), gp_cmd::DATA_REQ]
+            );
+        }
     }
 }

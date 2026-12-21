@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 33 consolidated audit fixes in `zigbee-ncp` / `zigbee-znp`
 //! (`LL5-1`, `LL5-2`, `LL5-3`, `LL9-1`/`LL10-3`/`LL11-4`/`LL11-5`, RSSI-derived LQI,
 //! `LL9-2`/`LL10-1`, `LL9-3`/`LL10-7`, `LL9-4`, `LL10-2`, `LL10-4`, `LL10-6`, `LL11-2`).

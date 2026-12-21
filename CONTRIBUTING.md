@@ -1,6 +1,6 @@
-# Contributing to `zigbee-host`
+# Contributing to `open-znp`
 
-Welcome, and thank you for helping improve `zigbee-host`! Whether you are fixing a real-world device quirk, implementing another corner of the Zigbee 3.0 spec, trimming embedded footprint, or sharpening docs, we are glad you are here.
+Welcome, and thank you for helping improve `open-znp`! Whether you are fixing a real-world device quirk, implementing another corner of the Zigbee 3.0 spec, trimming embedded footprint, or sharpening docs, we are glad you are here.
 
 If you are new to the codebase, start with [ARCHITECTURE.md](ARCHITECTURE.md) for a quick map of how the crates fit together. Everything in the test suite runs locally with **no radio hardware required**.
 
@@ -10,13 +10,15 @@ If you are new to the codebase, start with [ARCHITECTURE.md](ARCHITECTURE.md) fo
 
 ### 1. Clean-Room Policy (Zero Vendor SDK Code or Blobs)
 
-`zigbee-host` is a **100% clean-room implementation** built strictly from public specifications:
+`open-znp` is a **100% clean-room implementation** built strictly from public specifications:
 - IEEE 802.15.4-2015
 - Zigbee PRO (`05-3474-23`), Zigbee Base Device Behavior (`13-0402`), & Zigbee Green Power (`14-0563`)
 - Zigbee Cluster Library (ZCL)
 - Public OpenThread Spinel & Z-Stack Monitor & Test (MT) wire-protocol documentation
 
 **Do NOT** copy, translate, or include code, tables, headers, or binary blobs from proprietary vendor SDKs (such as TI Z-Stack, Silicon Labs EmberZNet/Gecko SDK, Espressif's closed-source Zigbee SDK, or decompiled firmware).
+
+**Clean-Room vs. `firmware/` HAL-Shim Boundary:** All protocol crates in `crates/*` (`ieee802154-core`, `zigbee-host`, `zigbee-znp`, `zigbee-ncp`) are 100% clean-room implementations derived strictly from the public specifications listed in [docs/SPEC_INDEX.md](docs/SPEC_INDEX.md). The `firmware/` directory contains thin board/HAL glue shims that interface with platform SDKs (ESP-IDF or Silicon Labs Simplicity SDK) at build/link time without vendoring proprietary SDK code into this repository. See [docs/LEGAL_AND_COMPLIANCE.md](docs/LEGAL_AND_COMPLIANCE.md) for commercial adoption and MSLA boundaries.
 
 ### 2. Spec-First + Explicit `// EDGE-CASE:` Rule
 
@@ -92,13 +94,23 @@ The workspace ships with **2,641 Rust tests** (`0` warnings under `RUSTFLAGS="-D
 ## Pull Request Workflow
 
 1. **Branch from `main`** with a focused name (`feat/...`, `fix/...`, `spec/...`, or `docs/...`).
-2. **Keep commits small and self-contained** with clear commit messages explaining *why* the change is needed.
-3. **Run the verification checks above** so formatting, clippy, `no_std`, unit tests, and E2E tests all pass before review.
-4. **Open your PR** using the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md), including relevant spec citations and verification output.
+2. **Keep commits small, self-contained, and DCO-signed** (`git commit -s`) with clear commit messages explaining *why* the change is needed.
+3. **Run the verification checks above** (including `python3 scripts/check_licenses.py`) so formatting, clippy, `no_std`, license checks, unit tests, and E2E tests all pass before review.
+4. **Open your PR** using the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md), including relevant spec citations from [docs/SPEC_INDEX.md](docs/SPEC_INDEX.md) and verification output.
 5. **Touching security-sensitive code?** For changes involving cryptography, frame counters, key exchange, or FFI memory safety, review [Cryptographic & Protocol Invariants in SECURITY.md](SECURITY.md#cryptographic--protocol-invariants) for the required invariants.
 
 ---
 
-## Licensing
+## Developer Certificate of Origin (DCO 1.1) & Licensing
 
-By contributing to `zigbee-host`, you agree that your contributions will be dual-licensed under **MIT OR Apache-2.0**, matching the workspace license.
+All commits submitted to `open-znp` must include a **Developer Certificate of Origin (DCO 1.1)** `Signed-off-by` line (enforced in CI on pull requests):
+
+```bash
+git commit -s -m "your commit message"
+```
+
+By adding `Signed-off-by: Your Name <you@example.com>`, you certify that you have the right to submit the contribution under the [DCO 1.1](https://developercertificate.org/) terms.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual-licensed as MIT OR Apache-2.0, without any additional terms or conditions.
+
+For commercial compliance, regulatory requirements, and third-party license boundaries, see [docs/LEGAL_AND_COMPLIANCE.md](docs/LEGAL_AND_COMPLIANCE.md) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

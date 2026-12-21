@@ -12,7 +12,7 @@
 
 [Unit]
 Description=zigbee-ncp-host (Rust Zigbee 3.0 ZNP NCP over Spinel RCP)
-Documentation=https://github.com/gregoreesmaa/zigbee-host
+Documentation=https://github.com/gregoreesmaa/open-znp
 After=network-online.target
 Wants=network-online.target
 

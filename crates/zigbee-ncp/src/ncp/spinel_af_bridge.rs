@@ -1,9 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spinel `IID 1` TX/RX framing, TID tracking, radio recovery, `AF_DATA_CONFIRM`
 //! correlation, and RAIL RSSI -> Zigbee LQI conversion.
 
 use alloc::vec::Vec;
 
+#[cfg(feature = "direct-radio")]
+use zeroize::Zeroize;
+
 use ieee802154_core::frame::MAX_PSDU_LEN;
+#[cfg(feature = "spinel-rcp")]
 use ieee802154_core::spinel::{
     decode_spinel_frame, decode_stream_raw_rx, decode_uint21, encode_spinel_frame, Iid, SpinelCmd,
     SpinelFrame, SpinelHeader, SpinelProp, RADIO_CAPS_ENERGY_SCAN, SPINEL_MD_FLAG_BAD_FCS,
@@ -12,20 +18,50 @@ use ieee802154_core::spinel::{
 use zigbee_host::{HostError, HostEvent, SpinelTxMeta, ZigbeeHost};
 use zigbee_znp::{NvStore, ZnpStatus};
 
+#[cfg(feature = "direct-radio")]
+use super::COORD_SHORT_ADDR;
 use super::{FrameQueue, ZigbeeNcp};
+
+/// Snapshot of the active IEEE 802.15.4 direct-radio hardware configuration for driving
+/// an onboard RAIL/EFR32 radio vtable without Spinel framing.
+#[cfg(feature = "direct-radio")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectRadioConfig {
+    /// Whether the Zigbee network is active and the radio should be enabled in RX.
+    pub enabled: bool,
+    /// Active IEEE 802.15.4 channel (`11..=26`), including temporary Inter-PAN overrides.
+    pub channel: u8,
+    /// Active 16-bit PAN ID.
+    pub pan_id: u16,
+    /// Coordinator 16-bit short address (`0x0000`).
+    pub short_addr: u16,
+    /// Coordinator 64-bit IEEE extended address.
+    pub ext_addr: u64,
+    /// Desired radio TX power in dBm.
+    pub tx_power_dbm: i8,
+    /// Whether the radio should stay in RX when idle.
+    pub rx_on_when_idle: bool,
+    /// Active Energy Detection scan channel mask (`None` when idle).
+    pub energy_scan_mask: Option<u32>,
+}
 
 /// OpenThread `SPINEL_STATUS_*` values matching `specs/openthread-spinel.h` and `open-multipan`.
 const SPINEL_STATUS_OK: u32 = 0;
+#[cfg(feature = "spinel-rcp")]
 const SPINEL_STATUS_PROP_NOT_FOUND: u32 = 13;
 const SPINEL_STATUS_DROPPED: u32 = 14;
 const SPINEL_STATUS_NO_ACK: u32 = 17;
 const SPINEL_STATUS_CCA_FAILURE: u32 = 18;
 /// OpenThread `SPINEL_STATUS_RESET__*` range (`112..=120`).
+#[cfg(feature = "spinel-rcp")]
 const SPINEL_STATUS_RESET_MIN: u32 = 112;
+#[cfg(feature = "spinel-rcp")]
 const SPINEL_STATUS_RESET_MAX: u32 = 120;
 /// `SPINEL_PROP_MAC_ENERGY_SCAN_RESULT` (`57` / `0x39`): `[channel: u8, rssi_dbm: i8]`.
+#[cfg(feature = "spinel-rcp")]
 const SPINEL_PROP_MAC_ENERGY_SCAN_RESULT: u32 = 57;
 /// `SPINEL_SCAN_STATE_IDLE` (`0`).
+#[cfg(feature = "spinel-rcp")]
 pub(super) const SPINEL_SCAN_STATE_IDLE: u8 = 0;
 
 /// Default LQI reported on `AF_INCOMING_MSG` when bare-PSDU Spinel RX has no metadata.
@@ -91,65 +127,21 @@ pub(super) struct PendingAfConfirm {
 }
 
 impl<N: NvStore> ZigbeeNcp<N> {
-    /// Feed one decoded Spinel `IID 1` frame received from the MultiPAN RCP (MG24).
+    /// Shared raw IEEE 802.15.4 MAC PSDU RX ingress pipeline used by both
+    /// `feed_spinel_frame` (`spinel-rcp`) and `feed_raw_mac_frame` (`direct-radio`).
     ///
-    /// Auto-detects OpenThread `StreamRaw` RX metadata (`u16 LE len || psdu || meta`)
-    /// vs bare PSDU, handles unsolicited MG24 `STATUS_RESET_*` (`112..=120`) by
-    /// automatically re-emitting radio init frames, dispatches in a single decryption
-    /// pass into [`ZigbeeHost::handle_mac_psdu_rx_raw`], flushes immediate Spinel
-    /// replies into `spinel_tx`, and translates [`HostEvent`]s into ZNP `AREQ` indications.
-    pub fn feed_spinel_frame(
+    /// Pass `verify_fcs = false` when the radio/RCP already validated CRC-16 in hardware
+    /// (Silicon Labs RAIL `RAIL_RX_PACKET_READY_SUCCESS`, or OpenThread Spinel `StreamRaw`
+    /// with `SPINEL_MD_FLAG_BAD_FCS == 0 && meta.rx_error == 0`), since hardware RCPs do not
+    /// guarantee valid trailing 2-byte FCS values in delivered RX PSDUs.
+    fn process_rx_psdu(
         &mut self,
-        frame: &[u8],
+        psdu: &[u8],
+        rx_lqi_opt: Option<u8>,
+        rx_rssi: Option<i8>,
+        verify_fcs: bool,
         now_us: u64,
     ) -> Result<Option<HostEvent>, HostError> {
-        self.last_tick_us = self.last_tick_us.max(now_us);
-        if self.host.is_none() {
-            if let Ok(sp) = decode_spinel_frame(frame) {
-                if sp.header.iid == Iid::Zigbee
-                    && sp.cmd == SpinelCmd::PropValueIs
-                    && sp.prop == Some(SpinelProp::RadioCaps)
-                {
-                    if let Ok((caps, _)) = decode_uint21(sp.payload) {
-                        self.rcp_supports_energy_scan = (caps & RADIO_CAPS_ENERGY_SCAN) != 0;
-                    }
-                }
-            }
-            return Ok(None);
-        }
-
-        let sp = decode_spinel_frame(frame)?;
-        if sp.header.iid != Iid::Zigbee {
-            return Err(HostError::WrongIid(sp.header.iid));
-        }
-
-        // Fast-path StreamRaw RX (majority of radio traffic); handle control properties
-        // (unsolicited MG24 reset, Spinel TX completion status, clamped TX power) out-of-line.
-        if sp.prop != Some(SpinelProp::StreamRaw) {
-            return Ok(Some(self.handle_spinel_control_frame(&sp, now_us)));
-        }
-
-        // Auto-detect OpenThread StreamRaw RX framing (`u16 LE len || psdu || meta`)
-        // vs bare PSDU without copying or re-encoding.
-        let (psdu, rx_lqi_opt, rx_rssi): (&[u8], Option<u8>, Option<i8>) =
-            if sp.cmd == SpinelCmd::PropValueIs {
-                match decode_stream_raw_rx(sp.payload) {
-                    Ok((p, meta)) if p.len() >= 3 && p.len() <= MAX_PSDU_LEN => {
-                        if (meta.flags & (SPINEL_MD_FLAG_TX | SPINEL_MD_FLAG_BAD_FCS)) != 0
-                            || meta.rx_error != 0
-                        {
-                            return Ok(None);
-                        }
-                        let derived_lqi = rssi_to_zigbee_lqi(meta.rssi, meta.lqi);
-                        let rssi_opt = (!matches!(meta.rssi, i8::MIN | 127)).then_some(meta.rssi);
-                        (p, Some(derived_lqi), rssi_opt)
-                    }
-                    _ => (sp.payload, None, None),
-                }
-            } else {
-                (sp.payload, None, None)
-            };
-
         // LL5-1: Reconcile/gate FC persistence BEFORE feeding RX to `ZigbeeHost` so no
         // auto-reply is encrypted with an unreconciled or unpersisted frame counter.
         if self.check_or_retry_fc_persist_blocked(now_us) {
@@ -157,12 +149,18 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
 
         let (event, aps_meta) = match self.host.as_mut() {
-            Some(host) => host.handle_mac_psdu_rx_raw_zero_alloc(psdu, rx_lqi_opt, now_us)?,
+            Some(host) => {
+                if verify_fcs {
+                    host.handle_mac_psdu_rx_raw_zero_alloc(psdu, rx_lqi_opt, now_us)?
+                } else {
+                    host.handle_mac_psdu_rx_raw_zero_alloc_hw_crc(psdu, rx_lqi_opt, now_us)?
+                }
+            }
             None => return Ok(None),
         };
         let rx_lqi = rx_lqi_opt.unwrap_or(DEFAULT_LINK_QUALITY);
 
-        // Flush any immediate Spinel replies generated by `handle_mac_psdu_rx_raw`
+        // Flush any immediate replies generated by `handle_mac_psdu_rx_raw_zero_alloc`
         // (Beacon response, Association response, Rejoin response, APS ACK,
         // ZDO auto-replies, TCLK Transport-Key/Confirm-Key).
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
@@ -217,6 +215,289 @@ impl<N: NvStore> ZigbeeNcp<N> {
         Ok(Some(event))
     }
 
+    /// Feed one raw IEEE 802.15.4 MAC PSDU received directly from an onboard radio driver
+    /// (e.g. Silicon Labs RAIL on MG21/MG24) without Spinel framing.
+    #[cfg(feature = "direct-radio")]
+    pub fn feed_raw_mac_frame(
+        &mut self,
+        psdu: &[u8],
+        rssi_dbm: i8,
+        lqi: u8,
+        now_us: u64,
+    ) -> Result<Option<HostEvent>, HostError> {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        if self.host.is_none() || psdu.len() < 3 || psdu.len() > MAX_PSDU_LEN {
+            return Ok(None);
+        }
+        let derived_lqi = rssi_to_zigbee_lqi(rssi_dbm, lqi);
+        let rx_rssi = (!matches!(rssi_dbm, i8::MIN | 127)).then_some(rssi_dbm);
+        // RAIL validates CRC-16 in hardware before emitting `RAIL_RX_PACKET_READY_SUCCESS`.
+        self.process_rx_psdu(psdu, Some(derived_lqi), rx_rssi, false, now_us)
+    }
+
+    /// Peek the next queued outbound raw IEEE 802.15.4 MAC PSDU frame as
+    /// `(psdu, channel, ack_req, tx_token)` without removing it from the queue.
+    ///
+    /// Any leading non-`StreamRaw` control frames (e.g. Spinel property updates in
+    /// dual-feature `spinel-rcp` + `direct-radio` builds) are discarded first so the
+    /// caller always sees the next raw PSDU ready for transmission.
+    #[cfg(feature = "direct-radio")]
+    pub fn peek_next_raw_mac_tx(&mut self) -> Option<(&[u8], u8, bool, u8)> {
+        let mut skip_count = 0usize;
+        let mut skip_bytes = 0usize;
+        for &len_u16 in &self.spinel_tx.lens {
+            let len = usize::from(len_u16)
+                .min(self.spinel_tx.buf.len().saturating_sub(skip_bytes));
+            let frame = &self.spinel_tx.buf[skip_bytes..skip_bytes + len];
+            if frame.len() > 3 && frame[1] == 0x03 && frame[2] == 113 {
+                break;
+            }
+            skip_count += 1;
+            skip_bytes += len;
+        }
+        if skip_count > 0 {
+            if skip_count >= self.spinel_tx.lens.len() {
+                self.spinel_tx.clear();
+                return None;
+            }
+            self.spinel_tx.lens.drain(..skip_count);
+            self.spinel_tx.buf[..skip_bytes].zeroize();
+            self.spinel_tx.buf.drain(..skip_bytes);
+        }
+        let len = usize::from(*self.spinel_tx.lens.first()?).min(self.spinel_tx.buf.len());
+        let frame = &self.spinel_tx.buf[..len];
+        let channel = self
+            .server
+            .interpan_channel()
+            .or_else(|| self.host.as_ref().map(|h| h.config().channel))
+            .unwrap_or(15);
+        let psdu = &frame[3..];
+        let ack_req = psdu.first().is_some_and(|&b| (b & 0x20) != 0);
+        let tx_token = frame[0] & 0x0F;
+        Some((psdu, channel, ack_req, tx_token))
+    }
+
+    /// Remove the front queued frame from the outbound raw MAC TX queue without
+    /// disturbing subsequent queued frames.
+    #[cfg(feature = "direct-radio")]
+    pub fn pop_front_raw_mac_tx(&mut self) -> bool {
+        if self.spinel_tx.lens.is_empty() {
+            return false;
+        }
+        let len = usize::from(self.spinel_tx.lens.remove(0));
+        if self.spinel_tx.lens.is_empty() {
+            self.spinel_tx.clear();
+        } else {
+            let end = len.min(self.spinel_tx.buf.len());
+            self.spinel_tx.buf[..end].zeroize();
+            self.spinel_tx.buf.drain(..end);
+        }
+        true
+    }
+
+    /// Return the sorted, deduplicated `(short_addrs, ext_addrs)` sets that currently have
+    /// pending indirect TX frames for sleepy children or newly associating devices.
+    #[cfg(feature = "direct-radio")]
+    pub fn indirect_tx_src_match_addrs(&self) -> (Vec<u16>, Vec<u64>) {
+        match self.host.as_ref() {
+            Some(host) => host.indirect_tx_src_match_addrs(),
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// Drain all queued outbound raw IEEE 802.15.4 MAC PSDU frames through `f(psdu, channel, ack_req, tx_token)`.
+    ///
+    /// Strips the internal 3-byte `[hdr, 0x03, 113]` StreamRaw tag without heap allocation.
+    #[cfg(feature = "direct-radio")]
+    pub fn drain_raw_mac_tx_with(&mut self, mut f: impl FnMut(&[u8], u8, bool, u8)) {
+        let channel = self
+            .server
+            .interpan_channel()
+            .or_else(|| self.host.as_ref().map(|h| h.config().channel))
+            .unwrap_or(15);
+        self.spinel_tx.drain_with(|frame| {
+            if frame.len() > 3 && frame[1] == 0x03 && frame[2] == 113 {
+                let psdu = &frame[3..];
+                let ack_req = psdu.first().is_some_and(|&b| (b & 0x20) != 0);
+                let tx_token = frame[0] & 0x0F;
+                f(psdu, channel, ack_req, tx_token);
+            }
+        });
+    }
+
+    /// Drain all queued outbound raw IEEE 802.15.4 MAC PSDU frames as owned [`zigbee_host::RawMacTx`] records.
+    #[cfg(feature = "direct-radio")]
+    pub fn drain_raw_mac_tx(&mut self) -> Vec<zigbee_host::RawMacTx> {
+        let mut out = Vec::new();
+        self.drain_raw_mac_tx_with(|psdu, channel, ack_req, _tx_token| {
+            out.push(zigbee_host::RawMacTx {
+                psdu: psdu.to_vec(),
+                channel,
+                ack_req,
+                meta: SpinelTxMeta::Other,
+            });
+        });
+        out
+    }
+
+    /// Notify the NCP that a direct-radio MAC TX completed with `status`
+    /// (`0` = OK, `17` = NO_ACK, `14`/`18` = DROPPED/CCA_FAILURE).
+    #[cfg(feature = "direct-radio")]
+    pub fn on_radio_tx_done(&mut self, tx_token: u8, status: u8, now_us: u64) {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        self.handle_spinel_tx_status(tx_token, u32::from(status), now_us);
+    }
+
+    /// Deliver one direct-radio Energy Detection scan channel sample (and optional completion).
+    #[cfg(feature = "direct-radio")]
+    pub fn on_energy_scan_result(&mut self, channel: u8, rssi_dbm: i8, complete: bool, now_us: u64) {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        if (11..=26).contains(&channel) {
+            if let Some(scan) = self.pending_ed_scan.as_mut() {
+                let ed = ((i32::from(rssi_dbm.clamp(-90, -15)) + 90) * 255 / 75) as u8;
+                scan.ed_values[usize::from(channel - 11)] = ed;
+                scan.received_mask |= 1u32 << channel;
+            }
+        }
+        if complete && self.pending_ed_scan.is_some() {
+            self.finish_pending_ed_scan(ZnpStatus::Success.as_u8());
+        }
+    }
+
+    /// Advertise whether the direct-radio driver supports hardware Energy Detection scans.
+    #[cfg(feature = "direct-radio")]
+    pub fn set_radio_supports_energy_scan(&mut self, supported: bool) {
+        self.rcp_supports_energy_scan = supported;
+    }
+
+    /// Enable per-unicast TX token (`1..=15`) tracking for direct-radio mode so
+    /// [`Self::on_radio_tx_done`] correlates `ZIGBEE_NCP_TX_NO_ACK` back to
+    /// `ZigbeeHost::handle_mac_no_ack_for_dst` and single-in-flight pacing stays exact.
+    #[cfg(feature = "direct-radio")]
+    pub fn set_direct_radio_tx_tracking(&mut self, enabled: bool) {
+        self.direct_radio_track_tx = enabled;
+    }
+
+    /// Synchronize the hardware-clamped TX power returned by `radio.set_tx_power` back into
+    /// `ZigbeeNcp` and `ZnpServer`.
+    #[cfg(feature = "direct-radio")]
+    pub(crate) fn apply_direct_radio_tx_power(&mut self, actual_dbm: i8) {
+        self.tx_power_dbm = Some(actual_dbm);
+        self.server.set_tx_power(actual_dbm);
+    }
+
+    /// Snapshot the current direct-radio hardware configuration (`channel`, `pan_id`,
+    /// `short_addr`, `ext_addr`, `tx_power_dbm`, `enabled`, `energy_scan_mask`).
+    #[cfg(feature = "direct-radio")]
+    pub fn radio_config_snapshot(&self) -> DirectRadioConfig {
+        let enabled = self.host.is_some();
+        let channel = self
+            .server
+            .interpan_channel()
+            .or_else(|| self.host.as_ref().map(|h| h.config().channel))
+            .unwrap_or_else(|| self.server.channel());
+        let pan_id = self
+            .host
+            .as_ref()
+            .map_or_else(|| self.server.pan_id(), |h| h.config().pan_id);
+        let ext_addr = self
+            .host
+            .as_ref()
+            .map_or(self.coordinator_ieee, |h| h.config().ext_addr);
+        let tx_power_dbm = self.tx_power_dbm.unwrap_or_else(|| self.server.tx_power());
+        DirectRadioConfig {
+            enabled,
+            channel,
+            pan_id,
+            short_addr: COORD_SHORT_ADDR,
+            ext_addr,
+            tx_power_dbm,
+            rx_on_when_idle: enabled,
+            energy_scan_mask: self
+                .pending_ed_scan
+                .as_ref()
+                .map(|scan| scan.scan_channels_mask),
+        }
+    }
+
+    /// Feed one decoded Spinel `IID 1` frame received from the MultiPAN RCP (MG24).
+    ///
+    /// Auto-detects OpenThread `StreamRaw` RX metadata (`u16 LE len || psdu || meta`)
+    /// vs bare PSDU, handles unsolicited MG24 `STATUS_RESET_*` (`112..=120`) by
+    /// automatically re-emitting radio init frames, dispatches in a single decryption
+    /// pass into [`ZigbeeHost::handle_mac_psdu_rx_raw`], flushes immediate Spinel
+    /// replies into `spinel_tx`, and translates [`HostEvent`]s into ZNP `AREQ` indications.
+    #[cfg(feature = "spinel-rcp")]
+    pub fn feed_spinel_frame(
+        &mut self,
+        frame: &[u8],
+        now_us: u64,
+    ) -> Result<Option<HostEvent>, HostError> {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        if self.host.is_none() {
+            if let Ok(sp) = decode_spinel_frame(frame) {
+                if sp.header.iid == Iid::Zigbee
+                    && sp.cmd == SpinelCmd::PropValueIs
+                    && sp.prop == Some(SpinelProp::RadioCaps)
+                {
+                    if let Ok((caps, _)) = decode_uint21(sp.payload) {
+                        self.rcp_supports_energy_scan = (caps & RADIO_CAPS_ENERGY_SCAN) != 0;
+                    }
+                }
+            }
+            return Ok(None);
+        }
+
+        let sp = decode_spinel_frame(frame)?;
+        if sp.header.iid != Iid::Zigbee {
+            return Err(HostError::WrongIid(sp.header.iid));
+        }
+
+        // Fast-path StreamRaw RX (majority of radio traffic); handle control properties
+        // (unsolicited MG24 reset, Spinel TX completion status, clamped TX power) out-of-line.
+        if sp.prop != Some(SpinelProp::StreamRaw) {
+            return Ok(Some(self.handle_spinel_control_frame(&sp, now_us)));
+        }
+
+        // Auto-detect OpenThread StreamRaw RX framing (`u16 LE len || psdu || meta`)
+        // vs bare PSDU without copying or re-encoding.
+        let (psdu, rx_lqi_opt, rx_rssi, verify_fcs): (&[u8], Option<u8>, Option<i8>, bool) =
+            if sp.cmd == SpinelCmd::PropValueIs {
+                match decode_stream_raw_rx(sp.payload) {
+                    Ok((p, meta)) if p.len() >= 3 && p.len() <= MAX_PSDU_LEN => {
+                        if (meta.flags & (SPINEL_MD_FLAG_TX | SPINEL_MD_FLAG_BAD_FCS)) != 0
+                            || meta.rx_error != 0
+                        {
+                            return Ok(None);
+                        }
+                        let derived_lqi = rssi_to_zigbee_lqi(meta.rssi, meta.lqi);
+                        let rssi_opt = (!matches!(meta.rssi, i8::MIN | 127)).then_some(meta.rssi);
+                        // Stock Silicon Labs OpenThread RCP and `open-multipan` validate CRC-16
+                        // in hardware (`SPINEL_MD_FLAG_BAD_FCS == 0`) and may leave `0x0000` or
+                        // stale bytes in the trailing 2-byte FCS slot.
+                        (p, Some(derived_lqi), rssi_opt, false)
+                    }
+                    _ => (sp.payload, None, None, true),
+                }
+            } else {
+                (sp.payload, None, None, true)
+            };
+
+        self.process_rx_psdu(psdu, rx_lqi_opt, rx_rssi, verify_fcs, now_us)
+    }
+
+    /// No-op stub when `spinel-rcp` is disabled (direct-radio builds).
+    #[cfg(not(feature = "spinel-rcp"))]
+    pub fn feed_spinel_frame(
+        &mut self,
+        _frame: &[u8],
+        now_us: u64,
+    ) -> Result<Option<HostEvent>, HostError> {
+        self.last_tick_us = self.last_tick_us.max(now_us);
+        Ok(None)
+    }
+
+    #[cfg(feature = "spinel-rcp")]
     #[inline(never)]
     fn handle_spinel_control_frame(&mut self, sp: &SpinelFrame<'_>, now_us: u64) -> HostEvent {
         if sp.cmd == SpinelCmd::PropValueIs {
@@ -279,6 +560,48 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
+    /// Emit Spinel RCP radio initialization frames in the exact order compatible with
+    /// both stock OpenThread RCP (`IID 0`, where `PhyEnabled(1)` must precede `PhyChan`
+    /// and `MacRxOnWhenIdle(1)` keeps RX active after TX) and `open-multipan` (`IID 1`):
+    /// `PhyEnabled(1)` -> `MacRawStreamEnabled(1)` -> `PanId` / `Saddr` / `Laddr` /
+    /// `MaxChildren` / `SrcMatch*` -> `PhyChan` -> `PhyTxPower` -> `MacRxOnWhenIdle(1)` ->
+    /// `RadioCaps` get.
+    #[cfg(feature = "spinel-rcp")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn push_rcp_init_sequence(
+        &mut self,
+        init_frames: Vec<Vec<u8>>,
+        src_match_frames: Vec<Vec<u8>>,
+    ) {
+        self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
+        self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
+        let mut phy_chan_frames: Vec<Vec<u8>> = Vec::new();
+        for f in init_frames {
+            if decode_spinel_frame(&f)
+                .ok()
+                .and_then(|sp| sp.prop)
+                == Some(SpinelProp::PhyChan)
+            {
+                phy_chan_frames.push(f);
+            } else {
+                self.push_spinel_tx(&f);
+            }
+        }
+        for f in src_match_frames {
+            self.push_spinel_tx(&f);
+        }
+        for f in phy_chan_frames {
+            self.push_spinel_tx(&f);
+        }
+        if let Some(dbm) = self.tx_power_dbm {
+            self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
+        }
+        self.push_spinel_set(SpinelProp::MacRxOnWhenIdle, &[1]);
+        self.push_spinel_get(SpinelProp::RadioCaps);
+    }
+
+    #[cfg(feature = "spinel-rcp")]
     #[cold]
     #[inline(never)]
     fn emit_radio_recovery_frames(&mut self) {
@@ -308,18 +631,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.pending_ed_scan.is_some() {
             self.finish_pending_ed_scan(0x84);
         }
-        for f in init_frames {
-            self.push_spinel_tx(&f);
-        }
-        for f in src_match_frames {
-            self.push_spinel_tx(&f);
-        }
-        if let Some(dbm) = self.tx_power_dbm {
-            self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
-        }
-        self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
-        self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
-        self.push_spinel_get(SpinelProp::RadioCaps);
+        self.push_rcp_init_sequence(init_frames, src_match_frames);
     }
 
     pub(super) fn push_spinel_tx(&mut self, frame: &[u8]) {
@@ -342,14 +654,19 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if interpan_off_channel {
             return false;
         }
+        #[cfg(feature = "direct-radio")]
+        let direct_track = self.direct_radio_track_tx && !self.use_ot_stream_raw_meta;
+        #[cfg(not(feature = "direct-radio"))]
+        let direct_track = false;
         let mut evicted_confirms = Vec::new();
-        flush_host_spinel_into(
+        flush_host_spinel_into_opts(
             self.host.as_deref_mut(),
             &mut self.spinel_tx,
             &mut evicted_confirms,
             &mut self.pending_spinel_tx,
             &mut self.pending_non_ack_af_confirms,
             self.use_ot_stream_raw_meta,
+            direct_track,
             now_us,
         );
         for (status, ep, trans_id) in evicted_confirms {
@@ -538,6 +855,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.drain_aps_tx_failures_only();
     }
 
+    #[cfg(feature = "spinel-rcp")]
     pub(crate) fn push_spinel_set(&mut self, prop: SpinelProp, payload: &[u8]) {
         // MM1-4: Use TID = 0 for control property sets so they never collide with in-flight
         // StreamRaw TX-done TIDs (1..=15).
@@ -552,6 +870,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         });
     }
 
+    #[cfg(feature = "spinel-rcp")]
     pub(crate) fn push_spinel_get(&mut self, prop: SpinelProp) {
         // Use TID = 0 so control property gets never collide with in-flight StreamRaw TX TIDs.
         let frame = SpinelFrame {
@@ -564,6 +883,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             .push_with(6, |out| encode_spinel_frame(&frame, out).ok());
     }
 
+    #[cfg(feature = "spinel-rcp")]
     pub(super) fn push_spinel_soft_reset_iid(&mut self) {
         let frame = SpinelFrame {
             header: SpinelHeader::new(Iid::Zigbee, 0),
@@ -655,6 +975,26 @@ fn take_non_ack_af_confirm(
     Some((entry.src_endpoint, entry.trans_id))
 }
 
+#[inline]
+fn alloc_free_tid(hdr_tid: u8, occupied_tids: u16) -> u8 {
+    let mut t = hdr_tid;
+    if t == 0 || (occupied_tids & (1u16 << t)) != 0 {
+        let free = !occupied_tids & 0xFFFEu16;
+        if free != 0 {
+            let start = if (1..=15).contains(&t) { t } else { 1 };
+            let above = free & !((1u16 << start) - 1);
+            t = if above != 0 {
+                above.trailing_zeros() as u8
+            } else {
+                free.trailing_zeros() as u8
+            };
+        } else if t == 0 {
+            t = 1;
+        }
+    }
+    t
+}
+
 pub(crate) fn push_spinel_tx_with_channel_into(
     spinel_tx: &mut FrameQueue,
     use_ot_stream_raw_meta: bool,
@@ -663,6 +1003,9 @@ pub(crate) fn push_spinel_tx_with_channel_into(
     track_tid: bool,
     frame: &[u8],
 ) -> Option<u8> {
+    #[cfg(not(feature = "spinel-rcp"))]
+    let _ = (use_ot_stream_raw_meta, channel);
+    #[cfg(feature = "spinel-rcp")]
     if use_ot_stream_raw_meta {
         const CMD_SET: u8 = SpinelCmd::PropValueSet as u8;
         const PROP_RAW: u8 = SpinelProp::StreamRaw.to_u32() as u8;
@@ -691,23 +1034,7 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                 let tid = if !track_tid {
                     0
                 } else {
-                    // MM1-4: Avoid assigning a TID currently occupied in `pending_spinel_tx`.
-                    let mut t = hdr_tid;
-                    if t == 0 || (occupied_tids & (1u16 << t)) != 0 {
-                        let free = !occupied_tids & 0xFFFEu16;
-                        if free != 0 {
-                            let start = if (1..=15).contains(&t) { t } else { 1 };
-                            let above = free & !((1u16 << start) - 1);
-                            t = if above != 0 {
-                                above.trailing_zeros() as u8
-                            } else {
-                                free.trailing_zeros() as u8
-                            };
-                        } else if t == 0 {
-                            t = 1;
-                        }
-                    }
-                    t
+                    alloc_free_tid(hdr_tid, occupied_tids)
                 };
                 let ack_req = psdu.first().is_some_and(|b| (b & (1 << 5)) != 0);
                 // MM10-1: Always emit a valid `C` channel byte (11..=26) in OpenThread
@@ -732,6 +1059,11 @@ pub(crate) fn push_spinel_tx_with_channel_into(
         }
     }
     if let Some((&first, rest)) = frame.split_first() {
+        if track_tid {
+            let tid = alloc_free_tid(first & 0x0F, occupied_tids);
+            spinel_tx.push_spinel_masked((first & 0xF0) | (tid & 0x0F), rest);
+            return (tid != 0).then_some(tid);
+        }
         spinel_tx.push_spinel_masked(first & 0xF0, rest);
     }
     None
@@ -746,6 +1078,29 @@ pub(crate) fn flush_host_spinel_into(
     use_ot_stream_raw_meta: bool,
     now_us: u64,
 ) {
+    flush_host_spinel_into_opts(
+        host,
+        spinel_tx,
+        evicted_confirms,
+        pending_spinel_tx,
+        pending_non_ack_af_confirms,
+        use_ot_stream_raw_meta,
+        false,
+        now_us,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flush_host_spinel_into_opts(
+    host: Option<&mut ZigbeeHost>,
+    spinel_tx: &mut FrameQueue,
+    evicted_confirms: &mut Vec<(u8, u8, u8)>,
+    pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
+    pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
+    use_ot_stream_raw_meta: bool,
+    direct_radio_track_tx: bool,
+    now_us: u64,
+) {
     let Some(host) = host else {
         return;
     };
@@ -755,18 +1110,19 @@ pub(crate) fn flush_host_spinel_into(
     } else {
         usize::MAX
     };
+    let track_tx_status = use_ot_stream_raw_meta || direct_radio_track_tx;
     // NN1-1 / NN9-1 / NN11-1 / Gate 1-1: Pause tracked StormShaper emission when fewer than 2
     // Spinel TIDs (out of 1..=15) remain free so a 2-frame StormShaper tick (1 broadcast + 1
     // unicast) always has >= 2 free TIDs instead of wrapping/evicting, while still draining
     // fire-and-forget (`TID = 0`) immediate replies.
-    let allow_shaper = !use_ot_stream_raw_meta || pending_spinel_tx.len() <= 13;
-    let mut occupied = if use_ot_stream_raw_meta {
+    let allow_shaper = !track_tx_status || pending_spinel_tx.len() <= 13;
+    let mut occupied = if track_tx_status {
         occupied_tid_mask(pending_spinel_tx)
     } else {
         0
     };
     host.tick_with_burst_cap_and_shaper_meta(now_us, burst_cap, allow_shaper, |frame, meta| {
-        let (track_tid, non_ack_confirm) = if use_ot_stream_raw_meta {
+        let (track_tid, non_ack_confirm) = if track_tx_status {
             match meta {
                 SpinelTxMeta::InFlightUnicast { .. } => (true, None),
                 SpinelTxMeta::UnicastNoAck {
@@ -790,19 +1146,28 @@ pub(crate) fn flush_host_spinel_into(
                 SpinelTxMeta::Other => (false, None),
             }
         } else {
-            if let SpinelTxMeta::UnicastNoAck {
-                dst_addr,
-                aps_counter,
-            } = meta
-            {
-                if let Some((ep, trans_id)) = take_non_ack_af_confirm(
-                    pending_non_ack_af_confirms,
-                    false,
+            match meta {
+                SpinelTxMeta::UnicastNoAck {
                     dst_addr,
                     aps_counter,
-                ) {
-                    evicted_confirms.push((ZnpStatus::Success.as_u8(), ep, trans_id));
+                } => {
+                    if let Some((ep, trans_id)) = take_non_ack_af_confirm(
+                        pending_non_ack_af_confirms,
+                        false,
+                        dst_addr,
+                        aps_counter,
+                    ) {
+                        evicted_confirms.push((ZnpStatus::Success.as_u8(), ep, trans_id));
+                    }
                 }
+                SpinelTxMeta::Broadcast { aps_counter } => {
+                    if let Some((ep, trans_id)) = aps_counter.and_then(|cnt| {
+                        take_non_ack_af_confirm(pending_non_ack_af_confirms, true, 0, cnt)
+                    }) {
+                        evicted_confirms.push((ZnpStatus::Success.as_u8(), ep, trans_id));
+                    }
+                }
+                SpinelTxMeta::InFlightUnicast { .. } | SpinelTxMeta::Other => {}
             }
             (false, None)
         };
@@ -814,7 +1179,7 @@ pub(crate) fn flush_host_spinel_into(
             track_tid,
             frame,
         );
-        if use_ot_stream_raw_meta {
+        if track_tx_status {
             if let Some(tid) = emitted_tid {
                 let pending_entry = match meta {
                     SpinelTxMeta::InFlightUnicast { dst_addr, .. } => {
@@ -856,7 +1221,7 @@ pub(crate) fn flush_host_spinel_into(
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod ed_scan_tests {
     use alloc::vec;
     use alloc::vec::Vec;
@@ -1186,5 +1551,182 @@ mod ed_scan_tests {
             }),
             "RCP reset recovery must emit PropValueGet(RadioCaps) with TID=0"
         );
+    }
+
+    #[test]
+    fn rcp_init_and_recovery_emit_phy_enabled_before_phy_chan_and_mac_rx_on_when_idle() {
+        let mut ncp = ZigbeeNcp::new(InMemoryNvStore::new(), 0x0012_4B00_24A0_1122, None);
+        // Set a TX power prior to network formation so PhyTxPower is emitted in the init sequence.
+        ncp.tx_power_dbm = Some(8);
+        ncp.feed_znp_bytes(
+            &AppCnfBdbStartCommissioningReq { mode: 0x04 }
+                .to_frame()
+                .encode(),
+            1_000,
+        );
+
+        let verify_sequence = |label: &str, raw_frames: Vec<Vec<u8>>| {
+            let decoded: Vec<_> = raw_frames
+                .iter()
+                .map(|r| decode_spinel_frame(r).expect("decode init spinel frame"))
+                .collect();
+            let props: Vec<SpinelProp> = decoded.iter().filter_map(|f| f.prop).collect();
+            let expected = vec![
+                SpinelProp::PhyEnabled,
+                SpinelProp::MacRawStreamEnabled,
+                SpinelProp::Mac154PanId,
+                SpinelProp::Mac154Saddr,
+                SpinelProp::Mac154Laddr,
+                SpinelProp::MaxChildren,
+                SpinelProp::MacSrcMatchShortEntries,
+                SpinelProp::MacSrcMatchExtEntries,
+                SpinelProp::MacSrcMatchEnabled,
+                SpinelProp::PhyChan,
+                SpinelProp::PhyTxPower,
+                SpinelProp::MacRxOnWhenIdle,
+                SpinelProp::RadioCaps,
+            ];
+            assert_eq!(props, expected, "{label}: unexpected Spinel init order");
+
+            assert_eq!(decoded[0].cmd, SpinelCmd::PropValueSet);
+            assert_eq!(decoded[0].payload, &[1], "{label}: PhyEnabled must be [1]");
+            assert_eq!(decoded[1].cmd, SpinelCmd::PropValueSet);
+            assert_eq!(
+                decoded[1].payload,
+                &[1],
+                "{label}: MacRawStreamEnabled must be [1]"
+            );
+            assert_eq!(decoded[10].payload, &[8], "{label}: PhyTxPower must be [8]");
+            assert_eq!(decoded[11].cmd, SpinelCmd::PropValueSet);
+            assert_eq!(
+                decoded[11].prop.map(SpinelProp::to_u32),
+                Some(59),
+                "{label}: MacRxOnWhenIdle must be Spinel prop 59"
+            );
+            assert_eq!(
+                decoded[11].payload,
+                &[1],
+                "{label}: MacRxOnWhenIdle must be [1]"
+            );
+            assert_eq!(decoded[12].cmd, SpinelCmd::PropValueGet);
+        };
+
+        verify_sequence("form_network", ncp.drain_spinel_tx());
+
+        // Unsolicited RCP reset (SPINEL_STATUS_RESET_POWER_ON = 112) must emit the same order.
+        let mut st_buf = [0u8; 4];
+        let st_len = encode_uint21(112, &mut st_buf).unwrap();
+        ncp.feed_spinel_frame(
+            &encode_spinel(SpinelProp::LastStatus, &st_buf[..st_len]),
+            5_000,
+        )
+        .unwrap();
+        verify_sequence("radio_recovery", ncp.drain_spinel_tx());
+    }
+
+    #[test]
+    fn hw_crc_zero_fcs_stream_raw_rx_decodes_cleanly_in_spinel_and_direct_radio() {
+        use ieee802154_core::frame::{
+            build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
+        };
+        use ieee802154_core::spinel::{
+            encode_stream_raw_rx, StreamRawRxMeta, SPINEL_MD_FLAG_BAD_FCS,
+        };
+        use zigbee_host::HostEvent;
+
+        let mut ncp = formed_ncp();
+
+        // Build a valid IEEE 802.15.4 Beacon Request PSDU, then overwrite its trailing 2-byte
+        // FCS with `0x00, 0x00` — matching stock Silicon Labs SL-OPENTHREAD/2.7.2.0 RCP and
+        // RAIL hardware-CRC-validated frames that do not populate wire FCS bytes.
+        let builder = FrameBuilder {
+            fcf: FrameControl {
+                frame_type: FrameType::MacCommand,
+                security_enabled: false,
+                frame_pending: false,
+                ack_request: false,
+                pan_id_compression: false,
+                seq_num_suppression: false,
+                ie_present: false,
+                dst_addr_mode: AddrMode::Short,
+                frame_version: FrameVersion::Ieee2003,
+                src_addr_mode: AddrMode::None,
+            },
+            seq_num: Some(0x11),
+            dst_pan_id: Some(0xFFFF),
+            dst_addr: Addr::Short(0xFFFF),
+            src_pan_id: None,
+            src_addr: Addr::None,
+            aux_security: None,
+            header_ies: &[],
+            payload: &[0x07], // MAC_CMD_BEACON_REQUEST
+        };
+        let mut zero_fcs_psdu = [0u8; 32];
+        let psdu_len = build_frame(&builder, &mut zero_fcs_psdu).unwrap();
+        let zero_fcs = &mut zero_fcs_psdu[..psdu_len];
+        zero_fcs[psdu_len - 2] = 0x00;
+        zero_fcs[psdu_len - 1] = 0x00;
+
+        // 1. Spinel StreamRaw RX with OpenThread metadata (`BAD_FCS == 0`) must decode cleanly.
+        let ok_meta = StreamRawRxMeta {
+            rssi: -52,
+            noise_floor: -95,
+            flags: 0,
+            channel: 15,
+            lqi: 240,
+            timestamp_us: 100_000,
+            rx_error: 0,
+            ack_key_id: 0,
+            ack_frame_counter: 0,
+        };
+        let mut raw_payload = [0u8; 96];
+        let raw_len = encode_stream_raw_rx(zero_fcs, &ok_meta, &mut raw_payload).unwrap();
+        let sp_ok = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &raw_payload[..raw_len],
+        };
+        let mut sp_buf = [0u8; 112];
+        let sp_len = encode_spinel_frame(&sp_ok, &mut sp_buf).unwrap();
+
+        let ev = ncp
+            .feed_spinel_frame(&sp_buf[..sp_len], 200_000)
+            .expect("hardware-CRC Spinel StreamRaw RX with 0x0000 FCS must decode cleanly");
+        assert!(
+            matches!(ev, Some(HostEvent::BeaconRequestReplied { .. })),
+            "expected BeaconRequestReplied from Spinel StreamRaw RX, got {ev:?}"
+        );
+
+        // 2. Spinel StreamRaw RX with `SPINEL_MD_FLAG_BAD_FCS` set must still be dropped.
+        let bad_meta = StreamRawRxMeta {
+            flags: SPINEL_MD_FLAG_BAD_FCS,
+            ..ok_meta
+        };
+        let bad_raw_len = encode_stream_raw_rx(zero_fcs, &bad_meta, &mut raw_payload).unwrap();
+        let sp_bad = SpinelFrame {
+            header: SpinelHeader::new(Iid::Zigbee, 0),
+            cmd: SpinelCmd::PropValueIs,
+            prop: Some(SpinelProp::StreamRaw),
+            payload: &raw_payload[..bad_raw_len],
+        };
+        let sp_bad_len = encode_spinel_frame(&sp_bad, &mut sp_buf).unwrap();
+        assert_eq!(
+            ncp.feed_spinel_frame(&sp_buf[..sp_bad_len], 400_000).unwrap(),
+            None,
+            "SPINEL_MD_FLAG_BAD_FCS must still be rejected"
+        );
+
+        // 3. Direct-radio RX (`feed_raw_mac_frame`) with 0x0000 FCS must also decode cleanly.
+        #[cfg(feature = "direct-radio")]
+        {
+            let ev_direct = ncp
+                .feed_raw_mac_frame(zero_fcs, -52, 240, 600_000)
+                .expect("direct-radio RX with 0x0000 FCS must decode cleanly");
+            assert!(
+                matches!(ev_direct, Some(HostEvent::BeaconRequestReplied { .. })),
+                "expected BeaconRequestReplied from feed_raw_mac_frame, got {ev_direct:?}"
+            );
+        }
     }
 }

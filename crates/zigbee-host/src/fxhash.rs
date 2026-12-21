@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Small-table sorting helper for `#![no_std]` embedded targets.
 
 /// Small-table stable insertion sort by key (`O(N^2)` worst case, `O(N)` nearly-sorted,

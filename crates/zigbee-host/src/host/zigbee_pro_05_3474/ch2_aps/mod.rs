@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Application Support Sub-layer (APS) (`05-3474-23` §2.2, `docs/SPEC_INDEX.md` #1):
 //! - APS Data / Command / ACK RX dispatch, `ApsDupTable` duplicate filtering, and APS ACK generation.
 //! - Outbound APS unicast and groupcast Spinel frame builders.
@@ -12,16 +14,20 @@ use ieee802154_core::frame::{Addr, FrameError, MAX_PSDU_LEN};
 use zeroize::Zeroizing;
 
 use crate::aps_zcl::{
-    build_aps_ack_into, build_aps_frag_ack_into, scan_zcl_read_attr_rsp_on_off_body,
-    scan_zcl_report_on_off_body, ApsDeliveryMode, ApsExtendedHeader, ApsFrameType, ApsHeader,
-    ApsZclError, OnOffCmd, ZclFrameType, ZclHeader, APS_CMD_VERIFY_KEY, CLUSTER_ON_OFF, PROFILE_HA,
-    PROFILE_ZDO, ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES, ZDO_DEVICE_ANNCE,
+    build_aps_ack_into, build_aps_frag_ack_into, ApsDeliveryMode, ApsExtendedHeader, ApsFrameType,
+    ApsHeader, ApsZclError, OnOffCmd, ZclHeader, APS_CMD_VERIFY_KEY, CLUSTER_ON_OFF, PROFILE_HA,
+    PROFILE_ZDO, ZDO_DEVICE_ANNCE,
 };
+#[cfg(any(feature = "storm-shaper", feature = "zcl-attr-parse"))]
+use crate::aps_zcl::{ZclFrameType, ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES};
+#[cfg(feature = "storm-shaper")]
+use crate::aps_zcl::{scan_zcl_read_attr_rsp_on_off_body, scan_zcl_report_on_off_body};
 #[cfg(feature = "zcl-attr-parse")]
 use crate::aps_zcl::{
-    parse_zcl_read_attributes_response_body, parse_zcl_report_attributes_body, ZclValue,
-    ZCL_ATTR_ON_OFF,
+    parse_zcl_read_attributes_response_body, parse_zcl_report_attributes_body,
 };
+#[cfg(all(feature = "zcl-attr-parse", feature = "storm-shaper"))]
+use crate::aps_zcl::{ZclValue, ZCL_ATTR_ON_OFF};
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_ERR, DIAG_CONFIRM_KEY_ACK};
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, APS_FRAG_MAX_BLOCKS, APS_FRAG_MAX_PAYLOAD,
@@ -40,7 +46,11 @@ pub(in crate::host) const APS_FRAG_TX_MARKER: u64 = u64::MAX;
 
 /// Maximum concurrent outbound APS TX fragmentation sessions (reserving at least half of
 /// `APS_FRAG_MAX_SLOTS` for RX reassembly).
-const APS_FRAG_TX_MAX_SLOTS: usize = 2;
+const APS_FRAG_TX_MAX_SLOTS: usize = if APS_FRAG_MAX_SLOTS >= 4 {
+    2
+} else {
+    APS_FRAG_MAX_SLOTS / 2
+};
 
 /// Maximum concurrent inbound APS RX reassembly sessions (reserving `APS_FRAG_TX_MAX_SLOTS`
 /// slots so inbound RX floods can never starve outbound APS TX fragmentation).
@@ -839,6 +849,7 @@ impl ZigbeeHost {
                 true
             };
             if run_raw_scan {
+                #[cfg(feature = "storm-shaper")]
                 if cluster_id == CLUSTER_ON_OFF && src_ep == 1 {
                     if let Ok((zcl_hdr, zcl_hdr_len)) = ZclHeader::parse(aps_payload) {
                         if zcl_hdr.frame_type == ZclFrameType::Global
@@ -864,6 +875,7 @@ impl ZigbeeHost {
                         if zcl_hdr.cmd_id == ZCL_CMD_REPORT_ATTRIBUTES {
                             match parse_zcl_report_attributes_body(&aps_payload[zcl_hdr_len..]) {
                                 Ok(reports) => {
+                                    #[cfg(feature = "storm-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -899,6 +911,7 @@ impl ZigbeeHost {
                                     ApsZclError::UnsupportedDataType(_)
                                     | ApsZclError::InvalidStatus(_),
                                 ) => {
+                                    #[cfg(feature = "storm-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -919,6 +932,7 @@ impl ZigbeeHost {
                                 &aps_payload[zcl_hdr_len..],
                             ) {
                                 Ok(records) => {
+                                    #[cfg(feature = "storm-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -955,6 +969,7 @@ impl ZigbeeHost {
                                     ApsZclError::UnsupportedDataType(_)
                                     | ApsZclError::InvalidStatus(_),
                                 ) => {
+                                    #[cfg(feature = "storm-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1

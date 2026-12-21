@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hard Spec Suite 3:
 //! 1. TCLK Dual-Key Cartesian State-Matrix Runner (`13-0402-13` §10.2–10.3, `05-3474-23` §4.4.1.2 / §4.4.7.2.3)
 //! 2. Adversarial Multi-Hop `Update-Device` & Deferred TC-Rejoin Collision State Machine (`05-3474-23` §4.4.11.2 / §4.6.3.2 / §4.7.3)
 //! 3. Cross-Layer Security Downgrade & Spoofing Mutator with Zero-Side-Effect Oracle (`05-3474-23` Table 4-7 & §4.3–§4.5)
 //! 4. Install-Code Join-Storm Simulator (`13-0402-13` §10.1) & 4-Quadrant GP Security / Wildcard EP Lifecycle (`14-0563-19` §A.1.5.4 / §A.3.6–A.3.7)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

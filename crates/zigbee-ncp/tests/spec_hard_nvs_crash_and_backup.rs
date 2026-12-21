@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hard Spec Suite 2: NVS Crash-Consistency, Z-Stack 3.x Heterogeneous Backup Fuzzer,
 //! Network Key Rotation (`255 -> 0` Wraparound & Mid-Rotation Cold Reboot), and
 //! Frame Counter Exhaustion (`u32::MAX`) / `FC = 0` Boundary Matrix.

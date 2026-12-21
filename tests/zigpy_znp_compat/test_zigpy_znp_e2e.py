@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Zero-hardware dual-client E2E compatibility test suite for zigbee-ncp-host.
 
 Runs real ``zigpy`` + ``zigpy-znp`` (ZHA) and a raw Z2M (``zigbee-herdsman``)
@@ -69,6 +70,9 @@ Test matrix:
   T26: Remaining Z-Stack MT commands E2E (APP_CNF_SET_ALLOWREJOIN_TC_POLICY 0x2F03,
        ZDO_EXT_COUNT_ALL_GROUPS 0x254C, ZDO_EXT_FIND_ALL_GROUPS_ENDPOINT 0x2549,
        ZDO_EXT_REMOVE_ALL_GROUPS 0x2548, SYS_RANDOM 0x210C, UTIL_ASSOC_COUNT 0x2748)
+  T27: Hardware-CRC zeroed-FCS (0x00, 0x00) Spinel StreamRaw RX regression test
+       (mimics real Silicon Labs SL-OPENTHREAD/2.7.2.0 RCP: Device_annce, full
+       ZDO/ZCL interview, and ZCL attribute report with trailing 0x00, 0x00 FCS)
 """
 
 from __future__ import annotations
@@ -169,6 +173,7 @@ class NcpHostHarness:
         network_key: Optional[bytes] = None,
         advertise_energy_scan: bool = False,
         energy_scan_dbm: Optional[dict[int, int]] = None,
+        zero_rx_fcs: bool = False,
     ) -> None:
         self.nv_file = nv_file
         self.coordinator_ieee = coordinator_ieee
@@ -177,6 +182,7 @@ class NcpHostHarness:
             network_key=network_key,
             advertise_energy_scan=advertise_energy_scan,
             energy_scan_dbm=energy_scan_dbm,
+            zero_rx_fcs=zero_rx_fcs,
         )
         self.znp_port: int = 0
         self.proc: Optional[subprocess.Popen[bytes]] = None
@@ -3768,5 +3774,112 @@ async def test_t26_remaining_zstack_mt_commands_e2e(tmp_path: Path) -> None:
                 )
             )
             assert assoc_after.Count == before_count + 1
+        finally:
+            await app.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# T27: Hardware-CRC zeroed-FCS (0x00, 0x00) Spinel StreamRaw RX acceptance
+# ---------------------------------------------------------------------------
+
+
+async def test_t27_spinel_rx_zeroed_hw_fcs_accepted(tmp_path: Path) -> None:
+    """Verify Spinel StreamRaw RX frames with zeroed trailing FCS (0x00, 0x00)
+    — matching real Silicon Labs SL-OPENTHREAD/2.7.2.0 hardware-CRC RCP firmware —
+    are accepted end-to-end (Device_annce, full ZDO/ZCL interview, and ZCL report).
+
+    Any future regression that re-enables software IEEE 802.15.4 FCS verification
+    on hardware-CRC-validated StreamRaw RX frames will immediately fail this test.
+    """
+    nv_file = tmp_path / "t27_nv.bin"
+    db_path = tmp_path / "t27_zigbee.db"
+
+    peer = VirtualZigbeeDevice(
+        short_addr=0x7701,
+        ieee=0x54EF_4410_0077_0001,
+        manufacturer="LUMI",
+        model="lumi.airrtc.aeu001",
+        logical_type=1,
+        rx_on_when_idle=True,
+        manufacturer_code=0x115F,
+        endpoints={
+            1: EndpointDescriptor(
+                endpoint=1,
+                profile_id=0x0104,
+                device_id=0x0301,
+                in_clusters=[0x0000, 0x0003, 0x0006, 0x0B04],
+                out_clusters=[0x0019],
+            ),
+        },
+    )
+
+    async with NcpHostHarness(nv_file, zero_rx_fcs=True) as h:
+        app = await ControllerApplication.new(
+            make_zigpy_config(h.znp_port, db_path),
+            auto_form=True,
+            start_radio=True,
+        )
+        try:
+            h.rcp.set_network_key(bytes(app.state.network_info.network_key.key))
+            h.rcp.add_peer(peer)
+
+            # 1. Inject Device_annce + complete full ZDO/ZCL interview with 0x00, 0x00 FCS
+            await h.rcp.inject_device_annce(peer)
+            peer_ieee = zigpy_t.EUI64.convert(f"{peer.ieee:016x}")
+            dev = await _wait_device_initialized(app, peer_ieee, timeout=10.0)
+            assert dev.manufacturer == "LUMI"
+            assert dev.model == "lumi.airrtc.aeu001"
+
+            # 2. Inject a raw ZCL ReportAttributes (ElectricalMeasurement activePower=345)
+            #    explicitly asserting trailing 0x00, 0x00 FCS on the wire
+            power_reported = asyncio.Event()
+            reported: dict[int, Any] = {}
+
+            def on_power_report(event: Any) -> None:
+                reported[event.attribute_id] = event.value
+                if event.attribute_id == 0x050B:
+                    power_reported.set()
+
+            ep1 = dev.endpoints[1]
+            elec_cluster = ep1.in_clusters[zcl_ha.ElectricalMeasurement.cluster_id]
+            elec_cluster.on_event("attribute_report", on_power_report)
+
+            zcl_report = struct.pack("<BBBHBh", 0x18, peer.next_zcl_seq(), 0x0A, 0x050B, 0x29, 345)
+            aps = build_aps_data(
+                dst_ep=1,
+                cluster_id=0x0B04,
+                profile_id=0x0104,
+                src_ep=1,
+                aps_counter=peer.next_aps_counter(),
+                payload=zcl_report,
+            )
+            nwk = encrypt_nwk_frame(
+                dst_addr=0x0000,
+                src_addr=peer.short_addr,
+                src_ieee=peer.ieee,
+                nwk_seq=peer.next_nwk_seq(),
+                nwk_fc=peer.next_nwk_fc(),
+                network_key=bytes(app.state.network_info.network_key.key),
+                aps_payload=aps,
+            )
+            mac_with_zero_fcs = (
+                build_mac_data_frame(
+                    pan_id=h.rcp.pan_id,
+                    dst_short=0x0000,
+                    src_short=peer.short_addr,
+                    seq=peer.next_mac_seq(),
+                    payload=nwk,
+                    ack_req=True,
+                )[:-2]
+                + b"\x00\x00"
+            )
+            assert mac_with_zero_fcs[-2:] == b"\x00\x00"
+            await h.rcp.send_rx_psdu(mac_with_zero_fcs, zero_fcs=False)
+
+            await asyncio.wait_for(power_reported.wait(), timeout=4.0)
+            assert reported.get(0x050B) == 345, (
+                f"Expected activePower=345 from zeroed-FCS StreamRaw RX frame, got {reported}"
+            )
+            assert elec_cluster.get(0x050B) == 345
         finally:
             await app.shutdown()

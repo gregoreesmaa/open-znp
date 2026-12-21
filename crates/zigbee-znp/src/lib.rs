@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Clean-room, `#![no_std]` + `alloc` implementation of the Z-Stack 3.x.0
 //! Monitor & Test (MT) / Zigbee Network Processor (ZNP) serial wire protocol.
 //!

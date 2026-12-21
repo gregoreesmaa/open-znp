@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Pure-Rust `#![no_std]` + `alloc` Zigbee PRO Coordinator Host speaking OpenThread Multi-IID
 //! Spinel (`IID 1`), organized along Zigbee PRO (`05-3474-23`) & BDB (`13-0402`) protocol layers.
 //!
@@ -47,6 +49,7 @@ extern crate std;
 
 pub mod aps_zcl;
 pub(crate) mod fxhash;
+#[cfg(feature = "green-power")]
 pub mod green_power;
 pub mod host;
 pub mod nwk;
@@ -205,6 +208,7 @@ pub use aps_zcl::{
     ZDO_STATUS_INV_REQUESTTYPE, ZDO_STATUS_NOT_ACTIVE, ZDO_STATUS_SUCCESS, ZIGBEE_ALLIANCE_09_KEY,
     ZIGBEE_ALLIANCE_09_KEY_LOAD_KEY, ZIGBEE_ALLIANCE_09_KEY_TRANSPORT_KEY,
 };
+#[cfg(feature = "green-power")]
 pub use green_power::{
     build_gp_nonce, decrypt_gp_frame_into, encode_gp_frame_into, encrypt_gp_frame_into,
     parse_gp_frame, GpAppId, GpDirection, GpDuplicateTable, GpError, GpFrame, GpFrameType,
@@ -214,6 +218,8 @@ pub use green_power::{
     GP_NWK_FCF_AUTO_COMM_BIT, GP_NWK_FCF_EXT_BIT, GP_NWK_FCF_MASK_TYPE, GP_NWK_FCF_PROTO_VER_GP,
     GP_NWK_FCF_PROTO_VER_MASK, GP_REPLAY_CAP, PROFILE_GP,
 };
+#[cfg(feature = "direct-radio")]
+pub use host::RawMacTx;
 pub use host::{
     HostError, HostEvent, LocalEndpointDesc, RxApsMeta, SpinelTxMeta, ZigbeeHost, ZigbeeHostConfig,
     BEACON_COOLDOWN_CLOSED_US, BEACON_COOLDOWN_OPEN_US, LINK_STATUS_JITTER_US,
@@ -259,8 +265,12 @@ pub use persist::{
     MemNvStore, NvError, NvStore, SourceRouteSnapshotEntry, MAX_SNAPSHOT_GP_KEYS,
     MAX_SNAPSHOT_GP_REPLAY, MAX_SNAPSHOT_SOURCE_ROUTES, SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
+#[cfg(feature = "storm-shaper")]
+pub use storm_shaper::StormShaper;
+#[cfg(not(feature = "storm-shaper"))]
+pub use storm_shaper::{TxPacer, TX_PACER_MAX_APS_RETRIES, TX_PACER_MAX_UNICAST_QUEUE};
 pub use storm_shaper::{
-    BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaper, StormShaperConfig,
+    BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaperConfig,
     StormShaperStats, UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US,
     DEFAULT_VERIFICATION_DELAY_US, DEFAULT_VERIFICATION_STAGGER_US,
     DEFAULT_VERIFICATION_TIMEOUT_US, GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US,
@@ -268,7 +278,15 @@ pub use storm_shaper::{
     LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
 };
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 mod tests {
     use super::*;
     use crate::aps_zcl::{

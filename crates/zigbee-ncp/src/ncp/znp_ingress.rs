@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ZNP MT byte ingress, live NV read overlays, deferred `ZnpServer` actions,
 //! and outbound ZCL sniffers.
 
@@ -6,15 +8,17 @@ use core::num::NonZeroU8;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use ieee802154_core::frame::{FrameError, MAX_PSDU_LEN};
+#[cfg(feature = "spinel-rcp")]
 use ieee802154_core::spinel::SpinelProp;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+#[cfg(feature = "storm-shaper")]
 use zigbee_host::{
-    ApsDeliveryMode, ApsHeader, CoalescedZclCmd, HostError, LocalEndpointDesc, ZigbeeHost,
-    CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL, PROFILE_ZDO, ZCL_CMD_COLOR_MOVE_TO_COLOR,
+    CoalescedZclCmd, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL, ZCL_CMD_COLOR_MOVE_TO_COLOR,
     ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
+use zigbee_host::{ApsDeliveryMode, ApsHeader, HostError, LocalEndpointDesc, ZigbeeHost, PROFILE_ZDO};
 use zigbee_znp::nv::{
     EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_LEGACY_ZNP, EX_NWK_SEC_MATERIAL_TABLE,
     EX_TCLK_IC_TABLE, EX_TCLK_TABLE, NV_APS_LINK_KEY_TABLE, NV_NIB, NV_NWKKEY,
@@ -22,11 +26,13 @@ use zigbee_znp::nv::{
     NV_SYS_ID_ZSTACK,
 };
 use zigbee_znp::{
-    af_cmd, app_cnf_cmd, bdb_notif_mode, gp_cmd, sys_cmd, zdo_cmd, AfDataRequestExtRef,
-    AfDataRequestRef, AfDataRequestSrcRtgRef, MtCmdType, MtFrameRef, MtSubsys, NvStore,
-    SysNvKeyReq, SysNvReadReq, SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq,
-    UtilAssocFindDeviceRsp, ZnpActionRef, ZnpStatus, MAX_PAYLOAD_LEN,
+    af_cmd, app_cnf_cmd, bdb_notif_mode, sys_cmd, zdo_cmd, AfDataRequestExtRef, AfDataRequestRef,
+    AfDataRequestSrcRtgRef, MtCmdType, MtFrameRef, MtSubsys, NvStore, SysNvKeyReq, SysNvReadReq,
+    SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq, UtilAssocFindDeviceRsp,
+    ZnpActionRef, ZnpStatus, MAX_PAYLOAD_LEN,
 };
+#[cfg(feature = "green-power")]
+use zigbee_znp::gp_cmd;
 
 use super::{
     flush_host_spinel_into, push_znp_frame_ref_into, FrameQueue, PendingAfConfirm, SmallMap,
@@ -134,6 +140,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
 
             // Capture Green Power device key from GP_SEC_RSP (subsys=Gp 0x15, cmd1=0x02).
+            #[cfg(feature = "green-power")]
             if frame.subsys == MtSubsys::Gp && frame.cmd1 == gp_cmd::SEC_RSP {
                 self.handle_mt_gp_sec_rsp(frame.payload, now_us);
             }
@@ -318,10 +325,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 let non_ep1_group_members = &mut self.non_ep1_group_members;
                 let non_ep1_overflowed = &mut self.non_ep1_overflowed;
                 let group_member_ieee = &mut self.group_member_ieee;
+                #[cfg(feature = "green-power")]
                 let gp_keys = &mut self.gp_keys;
+                #[cfg(feature = "green-power")]
                 let gp_replay = &mut self.gp_replay;
+                #[cfg(feature = "green-power")]
                 let gp_unverified_dedup = &mut self.gp_unverified_dedup;
+                #[cfg(feature = "green-power")]
                 let gp_commissioning_until_us = &mut self.gp_commissioning_until_us;
+                #[cfg(feature = "green-power")]
                 let gp_commissioning_exit_on_pairing = &mut self.gp_commissioning_exit_on_pairing;
                 let pending_install_codes = &mut self.pending_install_codes;
                 let pending_spinel_tx = &mut self.pending_spinel_tx;
@@ -620,10 +632,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                             group_members,
                                             non_ep1_group_members,
                                             non_ep1_overflowed,
+                                            #[cfg(feature = "green-power")]
                                             gp_keys,
+                                            #[cfg(feature = "green-power")]
                                             gp_replay,
+                                            #[cfg(feature = "green-power")]
                                             gp_unverified_dedup,
+                                            #[cfg(feature = "green-power")]
                                             gp_commissioning_until_us,
+                                            #[cfg(feature = "green-power")]
                                             gp_commissioning_exit_on_pairing,
                                             spinel_tx,
                                             &mut evicted_confirms,
@@ -1563,32 +1580,27 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     | sys_cmd::OSAL_NV_LENGTH
             )
         {
-            if let Some(mut raw) = self.server.nv().get(
-                NV_SYS_ID_INTERNAL,
-                NV_ITEM_HOST_SNAPSHOT,
-                NV_SUB_HOST_SNAPSHOT,
-            ) {
-                let decoded = zigbee_host::decode_snapshot(&raw).ok();
-                zeroize::Zeroize::zeroize(raw.as_mut_slice());
-                if let Some(mut snap) = decoded {
+            if let Ok(Some(raw)) = super::persistence::load_snapshot_bytes(self.server.nv()) {
+                let mut h = ZigbeeHost::new_boxed(zigbee_host::ZigbeeHostConfig::new(
+                    0x1A62,
+                    0,
+                    [0u8; 16],
+                    15,
+                ));
+                let ok = h.import_snapshot_bytes(&raw.0, 0).is_ok();
+                drop(raw);
+                if ok {
                     let (persisted_nwk_fc, persisted_aps_fc, _) = self.read_persisted_fcs();
                     if persisted_nwk_fc > 0 {
-                        snap.outgoing_nwk_fc = snap.outgoing_nwk_fc.max(persisted_nwk_fc);
+                        h.raise_nwk_frame_counter(
+                            persisted_nwk_fc.saturating_add(zigbee_host::SNAPSHOT_FC_SAFETY_JUMP),
+                        );
                     }
                     if persisted_aps_fc > 0 {
-                        snap.outgoing_aps_fc = snap.outgoing_aps_fc.max(persisted_aps_fc);
+                        h.raise_aps_frame_counter(
+                            persisted_aps_fc.saturating_add(zigbee_host::SNAPSHOT_FC_SAFETY_JUMP),
+                        );
                     }
-                    let mut cfg = zigbee_host::ZigbeeHostConfig::new(
-                        snap.pan_id,
-                        snap.ext_addr,
-                        snap.network_key,
-                        snap.channel,
-                    );
-                    cfg.extended_pan_id = snap.extended_pan_id;
-                    cfg.network_key_seq_num = snap.network_key_seq_num;
-                    cfg.nwk_update_id = snap.nwk_update_id;
-                    let mut h = ZigbeeHost::new_boxed(cfg);
-                    h.restore_snapshot(&snap);
                     self.pre_start_snapshot_host = Some(h);
                 }
             }
@@ -2009,6 +2021,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             DeferredServerAction::SetTxPower { dbm } => {
                 let clamped = dbm.clamp(-20, 20);
                 self.tx_power_dbm = Some(clamped);
+                #[cfg(feature = "spinel-rcp")]
                 self.push_spinel_set(SpinelProp::PhyTxPower, &[clamped as u8]);
             }
             DeferredServerAction::InterPanCtl(action) => {
@@ -2037,11 +2050,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     self.snapshot_dirty = false;
                     self.rx_fc_snapshot_dirty = false;
                     self.snapshot_had_routes = false;
-                    self.gp_replay = None;
-                    self.gp_keys.clear();
-                    self.gp_commissioning_until_us = None;
-                    self.gp_commissioning_exit_on_pairing = false;
-                    self.gp_unverified_dedup.clear();
+                    #[cfg(feature = "green-power")]
+                    {
+                        self.gp_replay = None;
+                        self.gp_keys.clear();
+                        self.gp_commissioning_until_us = None;
+                        self.gp_commissioning_exit_on_pairing = false;
+                        self.gp_unverified_dedup.clear();
+                    }
                     self.group_members.clear();
                     self.non_ep1_group_members.clear();
                     self.non_ep1_overflowed = false;
@@ -2089,20 +2105,25 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.aps_backup_fc_needs_reconcile = false;
                 self.permit_join_was_open = false;
                 self.pending_install_codes.clear();
-                self.gp_replay = None;
-                self.gp_keys.clear();
-                self.gp_commissioning_until_us = None;
-                self.gp_commissioning_exit_on_pairing = false;
-                self.gp_unverified_dedup.clear();
+                #[cfg(feature = "green-power")]
+                {
+                    self.gp_replay = None;
+                    self.gp_keys.clear();
+                    self.gp_commissioning_until_us = None;
+                    self.gp_commissioning_exit_on_pairing = false;
+                    self.gp_unverified_dedup.clear();
+                }
                 self.pending_af_confirms.clear();
                 self.pending_spinel_tx.clear();
                 self.pending_non_ack_af_confirms.clear();
                 if self.pending_ed_scan.take().is_some() {
+                    #[cfg(feature = "spinel-rcp")]
                     self.push_spinel_set(
                         SpinelProp::MacScanState,
                         &[super::spinel_af_bridge::SPINEL_SCAN_STATE_IDLE],
                     );
                 }
+                #[cfg(feature = "spinel-rcp")]
                 self.push_spinel_soft_reset_iid();
             }
         }
@@ -2190,6 +2211,7 @@ fn live_aps_link_key_cap(host: &ZigbeeHost) -> usize {
 
 /// Parse a ZCL client-to-server cluster-specific On/Off command (`0x00` = Off, `0x01` = On)
 /// eligible for `StormShaper` coalescing (`disable_default_response == 1`).
+#[cfg(feature = "storm-shaper")]
 pub(crate) fn parse_zcl_on_off_state(data: &[u8]) -> Option<bool> {
     if data.len() < 3 {
         return None;
@@ -2210,6 +2232,7 @@ pub(crate) fn parse_zcl_on_off_state(data: &[u8]) -> Option<bool> {
 /// Parse a ZCL client-to-server cluster-specific Level Control (`0x0008`) or Color Control
 /// (`0x0300`) command eligible for full-group `StormShaper` coalescing
 /// (`disable_default_response == 1`).
+#[cfg(feature = "storm-shaper")]
 pub(crate) fn parse_coalesced_light_zcl(cluster_id: u16, data: &[u8]) -> Option<CoalescedZclCmd> {
     if data.len() < 3 || (data[0] & 0x1F) != 0x11 {
         return None;
@@ -2276,7 +2299,7 @@ pub(crate) fn is_zcl_remove_all_groups(data: &[u8]) -> bool {
     data.len() >= 3 && (data[0] & 0x0F) == 0x01 && data[2] == 0x04
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use alloc::vec;
     use alloc::vec::Vec;

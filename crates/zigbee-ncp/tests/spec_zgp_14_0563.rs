@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Clean-room specification compliance tests for Zigbee Green Power Basic
 //! Specification (`14-0563-19` v1.1.2, `specs/14-0563-19_Green-Power-Basic_specification_v1.1.2.pdf`):
 //!

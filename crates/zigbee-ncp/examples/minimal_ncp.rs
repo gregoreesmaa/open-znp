@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! A small, self-contained example showing how to embed [`zigbee_ncp::ZigbeeNcp`]
 //! in your own Rust app or firmware — completely in memory, with no USB radio needed.
 //!

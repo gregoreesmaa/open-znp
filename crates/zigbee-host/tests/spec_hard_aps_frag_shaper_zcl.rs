@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hard Specification Compliance & Differential Fuzzing Suite 5:
 //! 1. APS Fragmentation + APS Security + Replay FC Interleaving Matrix
 //!    (`05-3474-23` §2.2.8.4.5.4, §2.2.8.4.2, §4.4.1.2)
@@ -5,6 +7,8 @@
 //!    (`05-3474-23` §3.6.6, `07-5123-08` §2.4.1.1 / §3.6 / §3.8 / §3.10 / §5.2)
 //! 3. ZCL Foundation Differential Fuzzer
 //!    (`07-5123-08` §2.4–§2.6 Table 2-11)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

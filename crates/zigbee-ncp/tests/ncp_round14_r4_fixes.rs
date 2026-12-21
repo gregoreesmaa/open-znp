@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 4 blind-audit regression tests for `zigbee-znp` and `zigbee-ncp`:
 //! - D9-1: `GpDataIndRef` `SWRA198` Rev 1.19 §3.14.2.3 32-byte header + 4-byte trailing MIC layout
 //! - D9-2: `AF_INTER_PAN_CTL(InterPanReg)` rejects unregistered AF endpoints with `InvalidParam`

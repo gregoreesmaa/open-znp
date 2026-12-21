@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ZDO Descriptor Queries (`05-3474-23` §2.4.3.1):
 //! `Node_Desc`, `Power_Desc`, `Simple_Desc`, `Active_EP`, and `Match_Desc`.
 

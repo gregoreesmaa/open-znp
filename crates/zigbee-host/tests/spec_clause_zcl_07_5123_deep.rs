@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Wave 3 Clause-by-Clause Deep Conformance Suite:
 //! ZCL Specification `07-5123-08` (Rev 8, Chapters 2–5) & Two-Gear 9 s BTT `StormShaper` (`05-3474-23` §3.6.5).
 //!
@@ -8,6 +10,8 @@
 //! - Section 4: Cluster Wire Formats & Semantics — Groups (`0x0004`), Scenes (`0x0005`), On/Off (`0x0006`),
 //!   Level Control (`0x0008`), Color Control (`0x0300`) (`07-5123-08` §3.6–§3.10, §5.2)
 //! - Section 5: `StormShaper` Two-Gear 9 s BTT Window, Priority/Settle, & Unicast-Behind-Groupcast Barriers
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

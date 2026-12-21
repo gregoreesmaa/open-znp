@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 36 + Unknown-Unknowns consolidated fixes in
 //! `zigbee-ncp` and `zigbee-znp` (`UU2-1`, `OO6-1`, `OO6-2`, `OO6-3`, `UU3-5`,
 //! `OO10-1`/`UU2-2`, `OO9-2`, `UU2-3`, `UU3-1`, `UU3-3`, `OO5-1`, `OO7-1`).

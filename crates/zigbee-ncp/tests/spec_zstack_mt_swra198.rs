@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Strict TDD spec-compliance tests for TI Z-Stack Monitor and Test API (`SWRA198` Rev 1.19)
 //! and Zigbee PRO R23.1 §2.4 (ZDP).
 //!

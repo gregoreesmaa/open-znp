@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Comprehensive dual-client (ZHA `zigpy-znp` + Z2M `zigbee-herdsman`) regression tests
 //! for all consolidated P0 + P1 audit fixes (Sections 1-6).
 

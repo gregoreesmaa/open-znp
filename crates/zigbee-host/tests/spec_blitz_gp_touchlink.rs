@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec Test Blitz — Author 6: Zigbee Green Power (`14-0563-19` v1.1.2) & Touchlink / Inter-PAN
 //! (`13-0402-13` §8, `05-3474-23` §2.2.5 / §3.3.1, `07-5123-08` Ch. 13).
 //!
@@ -11,6 +13,8 @@
 //! 4. `ZigbeeHost` Green Power RX integration (`14-0563-19` §A.1.5.1.1 & §A.3.6.1.2)
 //! 5. Touchlink / Inter-PAN Stub NWK, Stub APS, `ZigbeeHost` RX/TX, malformed/truncated frames,
 //!    and own-PAN vs foreign-PAN isolation (`13-0402-13` §8.7–8.8)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::aes_ccm::CcmError;
 use ieee802154_core::frame::{

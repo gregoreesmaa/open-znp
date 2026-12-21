@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hard Spec Suite 4:
 //! 1. Exact-Once `AF_DATA_CONFIRM` Conservation Law Chaos Driver (`SWRA198` §3.2,
 //!    `05-3474-23` §2.2.8.4, Spinel §2.1.3) + `AF_OPT_EN_SECURITY (0x40)` fail-closed,
@@ -2206,7 +2208,8 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
         // Verify exact ordered recovery sequence on RCP (all TID = 0 already enforced by Virtual RCP!).
         let props: Vec<SpinelProp> = rcp.prop_log.iter().map(|&(_, p)| p).collect();
         let expected_prefix = [
-            SpinelProp::PhyChan,
+            SpinelProp::PhyEnabled,
+            SpinelProp::MacRawStreamEnabled,
             SpinelProp::Mac154PanId,
             SpinelProp::Mac154Saddr,
             SpinelProp::Mac154Laddr,
@@ -2220,9 +2223,9 @@ fn virtual_rcp_mid_burst_unsolicited_resets_112_to_120_ordered_recovery_and_src_
             "reset {reset_code}: recovery prefix mismatch: got {props:?}"
         );
         let expected_suffix = [
+            SpinelProp::PhyChan,
             SpinelProp::PhyTxPower,
-            SpinelProp::PhyEnabled,
-            SpinelProp::MacRawStreamEnabled,
+            SpinelProp::MacRxOnWhenIdle,
             SpinelProp::RadioCaps,
         ];
         assert!(

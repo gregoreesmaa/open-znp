@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Chapter 4 Security Services (`05-3474-23` R23.1) specification test suite.
 //!
 //! Covers:
@@ -16,6 +18,8 @@
 //! 5. `05-3474-23` §4.4.11.3 (pp. 465–466; R22 §4.4.9.3) `Remove-Device` (`0x07`), §4.4.11.5
 //!    (p. 467; R22 §4.4.9.5) `Switch-Key` (`0x09`), and §4.7.3.12.5–4.7.3.12.6 (p. 523) network
 //!    key rotation with previous-key NWK decryption fallback.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

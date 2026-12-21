@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Semantic APS Groupcast coalescing, multi-bulb stampede coalescer,
 //! light state cache, and post-groupcast verification sweeps.
 

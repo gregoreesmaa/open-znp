@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Comprehensive ZNP Monitor & Test (MT) protocol compliance, framing torture,
 //! and boundary test suite for `zigbee-znp`.
 
@@ -2791,29 +2793,46 @@ fn gp_subsystem_sreq_and_gp_data_ind_wire_encoding() {
     let mut server = new_server();
 
     // GP_DATA_REQ (0x01) returns BufferFull (LL10-4, gpTxQueueFull = 1);
-    // GP_SEC_RSP (0x02) returns Success SRSP (not RPC_ERROR).
+    // GP_SEC_RSP (0x02) returns Success SRSP (not RPC_ERROR) when green-power is enabled,
+    // or RPC_ERROR(SUBSYSTEM_NOT_SUPPORTED) when disabled.
     for (cmd1, expected) in [
         (gp_cmd::DATA_REQ, ZnpStatus::BufferFull.as_u8()),
         (gp_cmd::SEC_RSP, ZnpStatus::Success.as_u8()),
     ] {
-        let out = wire_dispatch(
-            &mut server,
-            MtFrame::sreq(MtSubsys::Gp, cmd1, vec![0x01, 0x02, 0x03]),
-        );
+        let req = MtFrame::sreq(MtSubsys::Gp, cmd1, vec![0x01, 0x02, 0x03]);
+        let out = wire_dispatch(&mut server, req.clone());
         assert_eq!(out.responses.len(), 1);
         assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);
-        assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
-        assert_eq!(out.responses[0].cmd1, cmd1);
-        assert_eq!(out.responses[0].payload, vec![expected]);
+        #[cfg(feature = "green-power")]
+        {
+            assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
+            assert_eq!(out.responses[0].cmd1, cmd1);
+            assert_eq!(out.responses[0].payload, vec![expected]);
+        }
+        #[cfg(not(feature = "green-power"))]
+        {
+            let _ = expected;
+            assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
+            assert_eq!(
+                out.responses[0].payload,
+                vec![rpc_err::SUBSYSTEM_NOT_SUPPORTED, req.cmd0(), cmd1]
+            );
+        }
         assert!(out.actions.is_empty());
     }
 
-    // Unknown GP SREQ command returns RPC_ERROR(COMMAND_ID_NOT_SUPPORTED)
+    // Unknown GP SREQ command returns RPC_ERROR
     let out = wire_dispatch(&mut server, MtFrame::sreq(MtSubsys::Gp, 0x99, vec![]));
     assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
+    #[cfg(feature = "green-power")]
     assert_eq!(
         out.responses[0].payload,
         vec![rpc_err::COMMAND_ID_NOT_SUPPORTED, 0x35, 0x99]
+    );
+    #[cfg(not(feature = "green-power"))]
+    assert_eq!(
+        out.responses[0].payload,
+        vec![rpc_err::SUBSYSTEM_NOT_SUPPORTED, 0x35, 0x99]
     );
 
     // GpDataIndRef wire layout & round-trip verification (SWRA198 Rev 1.19 §3.14.2.3)
@@ -2958,9 +2977,10 @@ fn util_get_device_info_and_simple_desc_clamp_to_max_payload() {
         MtFrame::sreq(MtSubsys::Util, util_cmd::GET_DEVICE_INFO, vec![]),
     );
     assert_eq!(out.responses.len(), 1);
+    let max_assoc = zigbee_znp::server::MAX_ASSOC_DEVICES;
     let rsp = &out.responses[0];
-    assert_eq!(rsp.payload.len(), MAX_PAYLOAD_LEN);
-    assert_eq!(rsp.payload[13], 118, "assoc count must clamp to 118");
+    assert_eq!(rsp.payload.len(), 14 + max_assoc * 2);
+    assert_eq!(rsp.payload[13], max_assoc as u8, "assoc count must clamp to MAX_ASSOC_DEVICES");
     let wire = rsp.try_encode().expect("clamped frame must fit MT wire");
     let mut dec = MtFrameDecoder::new();
     assert_eq!(dec.feed(&wire), vec![rsp.clone()]);
@@ -3691,10 +3711,14 @@ fn round4_zdo_short_payload_validation_srsp_before_action_and_install_code_actio
 
 #[test]
 fn round5_sys_ping_advertises_gp_and_app_cnf_and_assoc_get_is_ieee_first() {
-    // 1. SYS_PING advertises MT_CAP_GP (0x0200) and MT_CAP_APP_CNF (0x0400) => 0x0679
+    // 1. SYS_PING advertises MT_CAP_GP (0x0200, when green-power enabled) and MT_CAP_APP_CNF (0x0400)
     assert_eq!(mt_cap::GP, 0x0200);
     assert_eq!(mt_cap::APP_CNF, 0x0400);
-    assert_eq!(mt_cap::DEFAULT, 0x0679);
+    #[cfg(feature = "green-power")]
+    let expected_cap = 0x0679u16;
+    #[cfg(not(feature = "green-power"))]
+    let expected_cap = 0x0479u16;
+    assert_eq!(mt_cap::DEFAULT, expected_cap);
 
     let mut server = new_server();
     let out = wire_dispatch(
@@ -3703,8 +3727,11 @@ fn round5_sys_ping_advertises_gp_and_app_cnf_and_assoc_get_is_ieee_first() {
     );
     assert_eq!(out.responses.len(), 1);
     let ping = SysPingRsp::decode(&out.responses[0].payload).unwrap();
-    assert_eq!(ping.capabilities, 0x0679);
+    assert_eq!(ping.capabilities, expected_cap);
+    #[cfg(feature = "green-power")]
     assert_ne!(ping.capabilities & mt_cap::GP, 0);
+    #[cfg(not(feature = "green-power"))]
+    assert_eq!(ping.capabilities & mt_cap::GP, 0);
     assert_ne!(ping.capabilities & mt_cap::APP_CNF, 0);
 
     // 2. UTIL_ASSOC_GET_WITH_ADDRESS resolves by IEEE first even when nwkAddr == 0x0000
@@ -3882,10 +3909,11 @@ fn round8_assoc_devices_bounded_and_prunes_old_short_on_rejoin() {
     );
     let rsp = &out.responses[0].payload;
     assert_eq!(rsp[0], ZnpStatus::Success.as_u8());
+    let max_assoc = zigbee_znp::server::MAX_ASSOC_DEVICES;
     let num_assoc = usize::from(rsp[13]);
     assert_eq!(
-        num_assoc, 118,
-        "assoc_devices must be capped at MAX_ASSOC_DEVICES (118)"
+        num_assoc, max_assoc,
+        "assoc_devices must be capped at MAX_ASSOC_DEVICES"
     );
     let devs: Vec<u16> = rsp[14..14 + num_assoc * 2]
         .as_chunks::<2>()
@@ -3893,10 +3921,11 @@ fn round8_assoc_devices_bounded_and_prunes_old_short_on_rejoin() {
         .iter()
         .map(|&c| u16::from_le_bytes(c))
         .collect();
-    // Oldest entries (0x2002 and 0x3000..=0x300B) evicted; newest 118 (0x300C..=0x3081) retained.
+    // Oldest entries evicted; newest MAX_ASSOC_DEVICES retained.
+    let first_retained = 0x3000 + (130 - max_assoc) as u16;
     assert!(!devs.contains(&0x2002));
-    assert!(!devs.contains(&0x300B));
-    assert_eq!(devs[0], 0x300C);
+    assert!(!devs.contains(&(first_retained - 1)));
+    assert_eq!(devs[0], first_retained);
     assert_eq!(*devs.last().unwrap(), 0x3000 + 129);
 }
 

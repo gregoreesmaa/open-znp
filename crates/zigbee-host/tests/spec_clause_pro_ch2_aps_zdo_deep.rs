@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Wave 3 Clause-by-Clause Deep Conformance Suite — Zigbee PRO Chapter 2 (APS §2.2 & ZDP/ZDO §2.3–§2.5).
 //!
 //! Strictly derived from CSA `05-3474-23-csg-zigbee-specificationR23.1.pdf`:
@@ -7,6 +9,8 @@
 //! - Section 4: ZDO Device & Service Discovery Clusters (`0x0000..=0x001F` & `0x8000..=0x801F`) (§2.3.2, §2.4.3.1, §2.4.4.2)
 //! - Section 5: ZDO Management, Deprecated, Unknown & Response Clusters (`0x0010..=0x0038`, `0x8000..=0x8038`) (§2.4.3.2–§2.4.4.3)
 //! - Section 6: Deep ZDO Codec Roundtrip, `BufferTooSmall`, & Truncation Boundaries (§2.4.3–§2.4.4)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Network Layer Broadcasts & BTT Helpers (`05-3474-23` §3.6.6 / R21 §3.6.5, `docs/SPEC_INDEX.md` #1):
 //! - Incoming multi-hop NWK broadcast relay (`radius > 1` -> `radius - 1`) and 9 s incoming BTT
 //!   deduplication keyed on `(src_addr, nwk_seq)` (`05-3474-23` §3.6.6 pp. 392–395, Table 3-81).
@@ -24,6 +26,10 @@ use crate::nwk::{
 use crate::storm_shaper::{BroadcastTx, BTT_WINDOW_US};
 
 /// Maximum concurrent entries in the incoming Broadcast Transaction Table (`05-3474-23` Table 3-81).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 32;
+/// Maximum concurrent entries in the incoming Broadcast Transaction Table (`05-3474-23` Table 3-81).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 64;
 
 /// Maximum concurrent incoming BTT entries held by a single untrusted `src_addr` (`6`), preventing

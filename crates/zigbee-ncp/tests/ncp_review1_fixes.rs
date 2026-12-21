@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Regression tests for Review-1 fixes and Residual Opt #1 in `zigbee-ncp`:
 //!
 //! 1. `handle_form_network` always applies `+SNAPSHOT_FC_SAFETY_JUMP` (+1024)

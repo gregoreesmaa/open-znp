@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Quick, plain-English fixes for the most common issues with `zigbee-host` on a ZBT-2 stick or with the `zigbee-ncp-host` app.
+Quick, plain-English fixes for the most common issues with `open-znp` on a ZBT-2 stick or with the `zigbee-ncp-host` app.
 
 ## Smart-Home & Home Assistant
 
@@ -40,7 +40,7 @@ advanced:
 **Why:** Zigbee 3.0 devices reject messages whose security frame counter is lower than or equal to the last one they saw from your old coordinator.
 
 **Fix:**
-- **Recommended:** Restore a standard `coordinator_backup.json` (supported by both ZHA and Zigbee2MQTT), or pick ZHA's **Keep radio network settings** (`reuse_settings`). `zigbee-host` automatically bumps the saved counters ahead safely.
+- **Recommended:** Restore a standard `coordinator_backup.json` (supported by both ZHA and Zigbee2MQTT), or pick ZHA's **Keep radio network settings** (`reuse_settings`). `open-znp` automatically bumps the saved counters ahead safely.
 - **Manual `zigbee-ncp-host` migration (no backup file):** Pass `--init-nwk-fc` and `--init-aps-fc` set safely above your old coordinator's counters (for example, +10,000 higher):
   ```bash
   zigbee-ncp-host --spinel /dev/ttyACM1 --listen 127.0.0.1:6638 --nv-file ./zigbee_ncp_nv.bin --init-nwk-fc 500000 --init-aps-fc 500000
@@ -62,7 +62,7 @@ advanced:
 
 **Symptom:** `zigbee-ncp-host` opens the serial or TCP link cleanly, but logs `wrong_iid` receive errors or times out with no radio replies.
 
-**Why:** `zigbee-host` talks Zigbee on Spinel Interface ID (`IID 1`) internally, so `--spinel-wire-iid` must match what the other end expects on the wire:
+**Why:** `open-znp` talks Zigbee on Spinel Interface ID (`IID 1`) internally, so `--spinel-wire-iid` must match what the other end expects on the wire:
 - **`--spinel-wire-iid 1` (default):** Shared Multi-IID transport (`cpcd` or a multi-IID multiplexer where `IID 0` is Thread and `IID 1` is Zigbee on one stream).
 - **`--spinel-wire-iid 0`:** Dedicated Zigbee Spinel port whose bridge already maps that port to `IID 1` (like `open-multipan` `if02` in Spinel-bridge mode) or a standalone single-IID Radio Co-Processor (RCP).
 

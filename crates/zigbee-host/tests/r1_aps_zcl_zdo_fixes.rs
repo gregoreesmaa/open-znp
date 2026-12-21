@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 1 blind-audit regression tests for StormShaper, APS sublayer (§2.2), and ZDP/ZDO (§2.4–2.5).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

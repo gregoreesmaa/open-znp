@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Full IEEE 802.15.4-2015 MAC frame parser & builder (`#![no_std]`).
 //!
 //! Includes:

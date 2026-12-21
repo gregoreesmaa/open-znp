@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ZDO Device & Service Discovery (`05-3474-23` §2.4.3.1):
 //! `Device_annce`, `NWK_addr`, `IEEE_addr`, `Parent_annce`, and `System_Server_Discovery`.
 
@@ -733,7 +735,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use alloc::vec;
     use alloc::vec::Vec;

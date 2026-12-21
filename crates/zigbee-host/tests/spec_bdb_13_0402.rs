@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee Base Device Behavior (`13-0402-13`) & Zigbee PRO R23.1 (`05-3474-23`)
 //! specification compliance tests for Touchlink / Inter-PAN (`sec8_touchlink.rs`)
 //! and Trust Center Link Key exchange (`sec10_tclk.rs`).
@@ -15,6 +17,8 @@
 //! - `13-0402-13` §8.7–8.8 (pp. 56–65):
 //!   Inter-PAN / Touchlink RX destination address filtering (unicast frames addressed
 //!   to another device's IEEE or short address MUST be dropped).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Pure-Rust `#![no_std]` IEEE 802.15.4-2015 MAC, AES-128-CCM*, CRC, and
 //! OpenThread Multi-IID Spinel / HDLC-Lite protocol core.
 //!
@@ -42,10 +44,17 @@
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]
-#![cfg_attr(feature = "esp32s3-hw-aes", deny(unsafe_op_in_unsafe_fn))]
+#![cfg_attr(
+    not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")),
+    forbid(unsafe_code)
+)]
+#![cfg_attr(
+    any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"),
+    deny(unsafe_op_in_unsafe_fn)
+)]
 
 pub mod aes_ccm;
 pub mod crc;
 pub mod frame;
+#[cfg(feature = "spinel")]
 pub mod spinel;

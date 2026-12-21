@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee Base Device Behavior (BDB) Touchlink / Inter-PAN Commissioning
 //! (`13-0402-13` §8.7–8.8 & `07-5123-08` Ch 13, `docs/SPEC_INDEX.md` #2 / #5):
 //! - Unencrypted Inter-PAN stub NWK + APS RX handling.
@@ -7,7 +9,6 @@ use ieee802154_core::frame::{
     build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameError, FrameType, FrameVersion,
     ParsedFrame, MAX_PSDU_LEN,
 };
-use ieee802154_core::spinel::{Iid, SpinelCmd, SpinelHeader, SpinelProp};
 
 use crate::aps_zcl::{ApsDeliveryMode, ApsFrameType, ApsHeader, ApsZclError};
 use crate::host::{
@@ -176,9 +177,9 @@ impl ZigbeeHost {
             payload: &mac_payload[..mac_payload_len],
         };
         let psdu_len = build_frame(&builder, &mut out[3..])?;
-        out[0] = SpinelHeader::new(Iid::Zigbee, tid).to_byte();
-        out[1] = SpinelCmd::PropValueSet as u8;
-        out[2] = SpinelProp::StreamRaw.to_u32() as u8;
+        out[0] = 0x80 | (1 << 4) | (tid & 0x0F);
+        out[1] = 0x03; // SpinelCmd::PropValueSet
+        out[2] = 113; // SpinelProp::StreamRaw
         Ok(3 + psdu_len)
     }
 }

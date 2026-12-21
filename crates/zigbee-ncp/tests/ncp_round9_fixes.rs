@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 9 regression tests for `zigbee-ncp`:
 //! 1. Incoming Green Power `GpDirection::ToZgpd` GPDFs are dropped (never
 //!    forwarded as `AF_INCOMING_MSG` on endpoint 242).

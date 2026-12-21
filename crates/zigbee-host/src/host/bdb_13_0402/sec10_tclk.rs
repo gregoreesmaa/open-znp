@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee Base Device Behavior (BDB) Security (`13-0402-13` §10.1–10.3, `docs/SPEC_INDEX.md` #2):
 //! - §10.1 Install Codes (`register_install_code`, `register_install_code_key`,
 //!   `bdbJoinUsesInstallCodeKey`).
@@ -1677,6 +1679,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
     fn install_code_eviction_uses_true_fifo_insertion_order_within_tiers() {
         let mut host = test_host();
         // Insert descending IEEEs so the oldest entry has the HIGHEST IEEE (1000)

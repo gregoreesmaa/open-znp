@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 31 consolidated audit fixes in `zigbee-host`
 //! (`JJ1-1`, `JJ1-2`, `JJ5-1`, `JJ5-2`, `JJ5-3`, `JJ11-1`, `JJ11-2`, `JJ11-3`).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

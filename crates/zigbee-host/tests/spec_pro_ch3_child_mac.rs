@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO `05-3474-23` (R23.1) Chapter 3 End Device Child Aging / Rejoin & Annex D MAC
 //! Specification Compliance Suite.
 //!
@@ -19,6 +21,8 @@
 //!    `Orphan Notification` (`0x06`) from a known direct child emits `Coordinator Realignment`
 //!    (`0x08`, Frame Version 0) with PAN ID, coordinator short `0x0000`, channel, and child short
 //!    address; `Disassociation Notification` (`0x03`) removes the direct child.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 #![allow(clippy::doc_lazy_continuation)]

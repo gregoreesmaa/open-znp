@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! P2 Spec Compliance TDD Tests (`05-3474-23` Zigbee PRO R23.1):
 //! 1. APS Fragmentation RX (§2.2.5.1.8 p. 89, §2.2.8.4.5.2 p. 104, §2.2.8.4.5.4 p. 105)
 //! 2. NWK Broadcast Passive-ACK Retries (§3.6.6 pp. 392–395)
 //! 3. PAN ID Conflict `Network Report` (`0x09`) & `Network Update` (`0x0A`) (§3.4.9–§3.4.10 pp. 309–312)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::frame::{
     build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,

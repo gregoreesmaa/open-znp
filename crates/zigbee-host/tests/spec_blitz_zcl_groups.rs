@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec Test Blitz — ZCL (`07-5123-08`), Groups/Scenes/Actuators, & Two-Gear 9 s BTT StormShaper (`05-3474-23` §3.6.5).
 //!
 //! Purely spec-derived conformance, boundary, and edge-of-edge-case test suite.
 //! Tests are derived directly from:
 //! - Zigbee Cluster Library Specification `07-5123` Rev 8 (§2.4, §2.5, §2.6.2, §3.6, §3.7, §3.8, §3.10, §5.2)
 //! - Zigbee PRO Specification `05-3474-23` Rev 23.1 (§3.6.5 Broadcast Communication / BTT)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use std::collections::{BTreeMap, BTreeSet};
 

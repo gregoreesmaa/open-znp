@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO `05-3474-23` (R23.1) Chapter 3 Deep Clause-by-Clause NWK Conformance Suite.
 //!
 //! Wave 3 Clause-by-Clause Spec Author 2:
@@ -16,6 +18,8 @@
 //!   Record / MTORR / SourceRouteCache / unicast forwarding & failure reporting.
 //! - Section 7 (§3.4.4, §3.4.6–§3.4.7, §3.4.9–§3.4.10, §3.6.1.6): Rejoin Req/Rsp capability
 //!   matrix, Leave flag matrix, Network Report (`0x09`) & Network Update (`0x0A`) PAN ID conflict.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

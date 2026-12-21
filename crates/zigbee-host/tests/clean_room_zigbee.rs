@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Clean-room Zigbee PRO & StormShaper specification test suite (P0 catalog items).
 //!
 //! Covers:
@@ -15,6 +17,8 @@
 //! - CR47: StormShaper opposite-polarity partial group overlap within the 100 ms coalescing window.
 //! - CR49: IEEE 802.15.4 `macTransactionPersistenceTime` exact boundary (`-1`, `0`, `+1`) and
 //!   Spinel `PropValueRemove` FPB clearing.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

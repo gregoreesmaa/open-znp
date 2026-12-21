@@ -1,14 +1,19 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Coordinator network formation (`handle_form_network`), Z-Stack backup NV restore,
 //! and backup APS frame counter scanning.
 
 use core::num::NonZeroU64;
 
-use ieee802154_core::spinel::SpinelProp;
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(feature = "green-power")]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
+#[cfg(feature = "green-power")]
+use zigbee_host::GpAppId;
 use zigbee_host::{
-    decode_snapshot, derive_domain_key, GpAppId, LocalEndpointDesc, ZigbeeHost, ZigbeeHostConfig,
-    LINK_STATUS_JITTER_US, SNAPSHOT_FC_SAFETY_JUMP,
+    derive_domain_key, LocalEndpointDesc, ZigbeeHost, ZigbeeHostConfig, LINK_STATUS_JITTER_US,
+    SNAPSHOT_FC_SAFETY_JUMP,
 };
 use zigbee_znp::nv::{
     EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_TCLK_IC_TABLE, EX_TCLK_TABLE,
@@ -18,9 +23,10 @@ use zigbee_znp::nv::{
 use zigbee_znp::{NvStore, UtilAssocFindDeviceRsp};
 
 use super::{
-    ZigbeeNcp, COORD_SHORT_ADDR, NV_ITEM_ALT_KEY_IS_STAGED, NV_ITEM_HOST_SNAPSHOT,
-    NV_SUB_ALT_KEY_IS_STAGED, NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
+    ZigbeeNcp, COORD_SHORT_ADDR, NV_ITEM_ALT_KEY_IS_STAGED, NV_SUB_ALT_KEY_IS_STAGED,
+    NV_SYS_ID_INTERNAL,
 };
+#[cfg(feature = "green-power")]
 use crate::zstack_mt_swra198::mt_gp::{new_boxed_gp_replay, GpKeyEntry, GpKeyId, MAX_GP_KEYS};
 
 /// Default fallback 128-bit Zigbee network key when the host forms a network
@@ -53,11 +59,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pending_spinel_tx.clear();
         self.pending_non_ack_af_confirms.clear();
         // MM12-3: Always clear prior Green Power state before forming/restoring a network.
-        self.gp_replay = None;
-        self.gp_keys.clear();
-        self.gp_commissioning_until_us = None;
-        self.gp_commissioning_exit_on_pairing = false;
-        self.gp_unverified_dedup.clear();
+        #[cfg(feature = "green-power")]
+        {
+            self.gp_replay = None;
+            self.gp_keys.clear();
+            self.gp_commissioning_until_us = None;
+            self.gp_commissioning_exit_on_pairing = false;
+            self.gp_unverified_dedup.clear();
+        }
         self.persisted_nwk_fc = 0;
         self.persisted_aps_fc = 0;
         self.fc_fail_until_us = None;
@@ -111,29 +120,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
             pan_id = 1 + (raw % 0xFFF7);
         }
 
-        // Load any persisted CoordinatorSnapshot from internal NV storage (zeroizing raw key bytes).
-        let (persisted_snap, snapshot_io_err) = match self.server.nv().try_len(
-            NV_SYS_ID_INTERNAL,
-            NV_ITEM_HOST_SNAPSHOT,
-            NV_SUB_HOST_SNAPSHOT,
-        ) {
-            Err(()) => (None, true),
-            Ok(None) => (None, false),
-            Ok(Some(_)) => match self.server.nv().get(
-                NV_SYS_ID_INTERNAL,
-                NV_ITEM_HOST_SNAPSHOT,
-                NV_SUB_HOST_SNAPSHOT,
-            ) {
-                Some(mut raw) => {
-                    let is_non_empty = !raw.is_empty();
-                    let decoded = decode_snapshot(&raw).ok();
-                    raw.zeroize();
-                    let corrupt = is_non_empty && decoded.is_none();
-                    (decoded, corrupt)
-                }
-                None => (None, true),
-            },
-        };
+        // Load raw persisted snapshot bytes from internal NV storage (zeroized on drop);
+        // transparently reassembles `ZBC1` chunked snapshots or reads legacy single-blob
+        // snapshots. Decoded in a single streaming pass via `ZigbeeHost::import_snapshot_bytes_with_gp`
+        // without allocating an intermediate `CoordinatorSnapshot`.
+        let (persisted_snap_raw, mut snapshot_io_err) =
+            match super::persistence::load_snapshot_bytes(self.server.nv()) {
+                Err(()) => (None, true),
+                Ok(raw) => (raw, false),
+            };
 
         // Load any persisted hot NWK/APS frame counters from NV_ITEM_HOST_FC,
         // Z-Stack EX_NWK_SEC_MATERIAL_TABLE[0], and legacy NV_NWKKEY[17..21].
@@ -259,22 +254,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
             || nwk_key_seq_io_err
             || fc_io_err;
 
-        let key: Zeroizing<[u8; 16]> = network_key
+        let explicit_key: Option<Zeroizing<[u8; 16]>> = network_key
             .filter(|k| **k != [0u8; 16])
             .or(probed_active_key)
-            .or(probed_precfg_key)
-            .unwrap_or_else(|| {
-                if let Some(ref snap) = persisted_snap {
-                    if snap.ext_addr == coord_ieee
-                        && snap.pan_id == pan_id
-                        && (ext_pan_u64 == 0 || snap.extended_pan_id == ext_pan_u64)
-                        && snap.network_key != [0u8; 16]
-                    {
-                        return Zeroizing::new(snap.network_key);
-                    }
-                }
-                Zeroizing::new(self.derive_default_network_key())
-            });
+            .or(probed_precfg_key);
+        let fallback_key = explicit_key
+            .as_ref()
+            .map(|k| Zeroizing::new(**k))
+            .unwrap_or_else(|| Zeroizing::new(self.derive_default_network_key()));
 
         let safe_persisted_nwk_fc = if persisted_nwk_fc > 0 {
             persisted_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP)
@@ -287,204 +274,313 @@ impl<N: NvStore> ZigbeeNcp<N> {
             0
         };
 
-        let mut cfg = ZigbeeHostConfig::new(pan_id, coord_ieee, *key, channel);
-        if cfg.max_end_device_children == 0 {
-            cfg.auto_bootstrap_end_device_children = 4;
-        }
-        if ext_pan_u64 != 0 {
-            cfg.extended_pan_id = ext_pan_u64;
-        }
-        cfg.network_key_seq_num = network_key_seq_num;
-        cfg.nwk_update_id = nwk_update_id;
-        cfg.tclk_rng_seed = self.tclk_seed.as_deref().copied();
-        // Zigbee PRO (05-3474-22 §4.3.1.1): NWK-layer secured frames SHALL set
-        // ExtendedNonce = 1 (only APS security permits ExtendedNonce = 0).
-        cfg.compact_unicast_nonce = false;
-        cfg.initial_nwk_frame_counter = self.init_nwk_fc.max(safe_persisted_nwk_fc).max(1);
-        cfg.initial_aps_frame_counter = self.init_aps_fc.max(safe_persisted_aps_fc).max(1);
-        cfg.tc_require_key_exchange = self.server.tc_require_key_exchange();
-        cfg.allow_rejoins_with_well_known_key = self
-            .server
-            .allow_rejoin_tc_policy()
-            .unwrap_or(!self.server.tc_require_key_exchange());
-        cfg.mtorr_period_us = Some(120_000_000);
-        cfg.passive_ack_retries = 2;
+        let build_host_cfg = |host_key: &[u8; 16]| {
+            let mut cfg = ZigbeeHostConfig::new(pan_id, coord_ieee, *host_key, channel);
+            cfg.max_end_device_children = zigbee_host::host::DEFAULT_MAX_END_DEVICE_CHILDREN;
+            if cfg.max_end_device_children == 0 {
+                cfg.auto_bootstrap_end_device_children = 4;
+            }
+            if ext_pan_u64 != 0 {
+                cfg.extended_pan_id = ext_pan_u64;
+            }
+            cfg.network_key_seq_num = network_key_seq_num;
+            cfg.nwk_update_id = nwk_update_id;
+            cfg.tclk_rng_seed = self.tclk_seed.as_deref().copied();
+            // Zigbee PRO (05-3474-22 §4.3.1.1): NWK-layer secured frames SHALL set
+            // ExtendedNonce = 1 (only APS security permits ExtendedNonce = 0).
+            cfg.compact_unicast_nonce = false;
+            cfg.initial_nwk_frame_counter = self.init_nwk_fc.max(safe_persisted_nwk_fc).max(1);
+            cfg.initial_aps_frame_counter = self.init_aps_fc.max(safe_persisted_aps_fc).max(1);
+            cfg.tc_require_key_exchange = self.server.tc_require_key_exchange();
+            cfg.allow_rejoins_with_well_known_key = self
+                .server
+                .allow_rejoin_tc_policy()
+                .unwrap_or(!self.server.tc_require_key_exchange());
+            cfg.mtorr_period_us = Some(120_000_000);
+            cfg.passive_ack_retries = 2;
+            cfg
+        };
 
-        let mut host = ZigbeeHost::new_boxed(cfg);
-        // Disable StormShaper's cached On/Off state-dedup TTL in NCP mode so explicit Z2M
-        // `On`/`Off` commands are never silently suppressed by stale cached state.
-        host.set_state_ttl_us(0);
-        host.set_next_mtorr_due_us(now_us.saturating_add(120_000_000));
-        host.set_periodic_link_status(true);
-        host.set_link_status_jitter_us(LINK_STATUS_JITTER_US);
-        host.set_join_uses_install_code_key(self.server.join_uses_install_code_key());
+        let init_host_runtime = |host: &mut ZigbeeHost| {
+            // Disable StormShaper's cached On/Off state-dedup TTL in NCP mode so explicit Z2M
+            // `On`/`Off` commands are never silently suppressed by stale cached state.
+            #[cfg(feature = "storm-shaper")]
+            host.set_state_ttl_us(0);
+            host.set_next_mtorr_due_us(now_us.saturating_add(120_000_000));
+            host.set_periodic_link_status(true);
+            host.set_link_status_jitter_us(LINK_STATUS_JITTER_US);
+            host.set_join_uses_install_code_key(self.server.join_uses_install_code_key());
+        };
 
-        // Restore persisted devices, link keys, and frame counters (ZigbeeHost::restore_snapshot
-        // applies the +1024 FC safety jump) when resuming the same network.
+        let mut host = ZigbeeHost::new_boxed(build_host_cfg(&fallback_key));
+        init_host_runtime(&mut host);
+
+        // Restore persisted devices, link keys, and frame counters via single-pass streaming
+        // `import_snapshot_bytes_with_gp` (which applies the +1024 FC safety jump) when resuming
+        // the same network, without allocating an intermediate `CoordinatorSnapshot`.
         let mut restored = false;
         let mut channel_changed = false;
-        if let Some(mut snap) = persisted_snap {
-            if snap.ext_addr == coord_ieee
-                && snap.pan_id == pan_id
-                && (ext_pan_u64 == 0 || snap.extended_pan_id == ext_pan_u64)
-                && bool::from(snap.network_key.ct_eq(&*key))
-            {
-                channel_changed = snap.channel != channel;
-                snap.channel = channel;
-                #[inline]
-                fn modular_u8_max(a: u8, b: u8) -> u8 {
-                    if b.wrapping_sub(a).wrapping_sub(1) < 127 {
-                        b
-                    } else {
-                        a
-                    }
-                }
-                snap.nwk_update_id = modular_u8_max(snap.nwk_update_id, nwk_update_id);
-                snap.network_key_seq_num =
-                    modular_u8_max(snap.network_key_seq_num, network_key_seq_num);
-                snap.outgoing_nwk_fc = snap
-                    .outgoing_nwk_fc
-                    .max(persisted_nwk_fc)
-                    .max(self.init_nwk_fc);
-                snap.outgoing_aps_fc = snap.outgoing_aps_fc.max(fc_aps).max(self.init_aps_fc);
-                host.restore_snapshot(&snap);
-                self.snapshot_had_routes = !snap.source_routes.is_empty();
-                let _ = host.take_addr_table_dirty();
-                let _ = host.take_rx_fc_dirty();
-                for dev in &snap.devices {
-                    if dev.short_addr != COORD_SHORT_ADDR && dev.short_addr < 0xFFF8 {
-                        let before_first = self.server.assoc_devices().first().copied();
-                        self.server
-                            .register_device_addr(dev.ieee_addr.to_le_bytes(), dev.short_addr);
-                        self.assoc_device_ieee.insert(dev.short_addr, dev.ieee_addr);
-                        if let Some(evicted) = before_first {
-                            if evicted != dev.short_addr
-                                && !self.server.assoc_devices().contains(&evicted)
-                            {
-                                self.assoc_device_ieee.remove(&evicted);
-                            }
-                        }
-                        let rel = if !dev.is_end_device {
-                            0x05
-                        } else if dev.rx_on_when_idle {
-                            0x02
-                        } else {
-                            0x01
-                        };
-                        self.server.set_assoc_node_relation(dev.short_addr, rel);
-                    }
-                }
-                self.gp_keys.clear();
-                self.gp_replay = None;
-                self.gp_commissioning_until_us = None;
-                self.gp_commissioning_exit_on_pairing = false;
-                self.gp_unverified_dedup.clear();
-                for entry in snap.gp_keys.iter().take(MAX_GP_KEYS) {
-                    let key_id = match entry.app_id {
-                        0x00 if entry.device_id != 0 && entry.device_id <= u64::from(u32::MAX) => {
-                            Some(GpKeyId::SrcId(entry.device_id as u32))
-                        }
-                        0x02 if entry.device_id != 0 => Some(GpKeyId::Ieee {
-                            ieee: entry.device_id,
-                            endpoint: entry.endpoint,
-                        }),
-                        _ => None,
-                    };
-                    if let Some(key_id) = key_id {
-                        if entry.key != [0u8; 16] {
-                            let restored_key_type = if (entry.sec_key_type & 0x07) != 0 {
-                                entry.sec_key_type & 0x07
-                            } else if bool::from(entry.key.ct_eq(&key[..])) {
-                                1
-                            } else {
-                                4
-                            };
-                            if let Some(existing) =
-                                self.gp_keys.iter_mut().find(|e| e.id() == key_id)
-                            {
-                                *existing.key = entry.key;
-                                existing.sec_key_type = restored_key_type;
-                            } else {
-                                self.gp_keys.push(GpKeyEntry::new(
-                                    key_id,
-                                    Zeroizing::new(entry.key),
-                                    restored_key_type,
-                                ));
-                            }
-                            if let Some(last_fc) = entry.last_fc {
-                                let (gp_app_id, dev_id, ep) = key_id.to_app_device_and_ep();
-                                let is_individual = matches!(restored_key_type & 0x07, 4 | 7)
-                                    || (restored_key_type == 0
-                                        && !bool::from(entry.key.ct_eq(&key[..])));
-                                self.gp_replay
-                                    .get_or_insert_with(new_boxed_gp_replay)
-                                    .seed_last_fc_ep_with_key_type(
-                                        gp_app_id,
-                                        dev_id,
-                                        ep,
-                                        last_fc,
-                                        is_individual,
-                                    );
-                            }
-                        }
-                    }
-                }
-                for entry in &snap.gp_replay {
-                    let gp_app_id = match entry.app_id {
-                        0x00 if entry.device_id != 0 && entry.device_id <= u64::from(u32::MAX) => {
-                            Some(GpAppId::SrcId)
-                        }
-                        0x02 if entry.device_id != 0 => Some(GpAppId::Ieee),
-                        _ => None,
-                    };
-                    if let Some(gp_app_id) = gp_app_id {
-                        let is_individual = self.gp_keys.iter().any(|k| {
-                            let key_is_individual = matches!(k.sec_key_type & 0x07, 4 | 7)
-                                || (k.sec_key_type == 0 && !bool::from(k.key.ct_eq(&key[..])));
-                            key_is_individual
-                                && match (k.id(), gp_app_id) {
-                                    (GpKeyId::SrcId(src_id), GpAppId::SrcId) => {
-                                        u64::from(src_id) == entry.device_id
-                                    }
-                                    (GpKeyId::Ieee { ieee, endpoint }, GpAppId::Ieee) => {
-                                        ieee == entry.device_id
-                                            && (endpoint == entry.endpoint
-                                                || endpoint == 0x00
-                                                || endpoint == 0xFF
-                                                || entry.endpoint == 0x00
-                                                || entry.endpoint == 0xFF)
-                                    }
-                                    _ => false,
+        if let Some(raw_snap) = persisted_snap_raw {
+            if !raw_snap.0.is_empty() {
+                #[cfg(feature = "green-power")]
+                let mut staged_gp_keys: alloc::vec::Vec<zigbee_host::GpKeySnapshotEntry> =
+                    alloc::vec::Vec::new();
+                #[cfg(feature = "green-power")]
+                let mut staged_gp_replay: alloc::vec::Vec<zigbee_host::GpReplaySnapshotEntry> =
+                    alloc::vec::Vec::new();
+                let import_res = {
+                    #[cfg(feature = "green-power")]
+                    {
+                        host.import_snapshot_bytes_with_gp(
+                            &raw_snap.0,
+                            now_us,
+                            |entry| {
+                                if staged_gp_keys.len() < MAX_GP_KEYS {
+                                    staged_gp_keys.push(entry);
                                 }
-                        });
-                        self.gp_replay
-                            .get_or_insert_with(new_boxed_gp_replay)
-                            .seed_last_fc_ep_with_key_type(
-                                gp_app_id,
-                                entry.device_id,
-                                entry.endpoint,
-                                entry.last_fc,
-                                is_individual,
+                            },
+                            |entry| staged_gp_replay.push(entry),
+                        )
+                    }
+                    #[cfg(not(feature = "green-power"))]
+                    {
+                        host.import_snapshot_bytes_with_gp(&raw_snap.0, now_us, |_| {}, |_| {})
+                    }
+                };
+                match import_res {
+                    Err(_) => {
+                        snapshot_io_err = true;
+                        self.snapshot_fc_needs_reconcile = true;
+                        self.fc_needs_reconcile = true;
+                        self.snapshot_write_blocked = true;
+                    }
+                    Ok(()) => {
+                        let snap_ext_addr = host.config().ext_addr;
+                        let snap_pan_id = host.config().pan_id;
+                        let snap_epid = host.config().extended_pan_id;
+                        let snap_key = Zeroizing::new(host.config().network_key);
+                        let snap_channel = host.config().channel;
+                        let snap_nwk_update_id = host.config().nwk_update_id;
+                        let snap_network_key_seq_num = host.config().network_key_seq_num;
+                        let snap_nwk_fc = host.nwk_frame_counter();
+                        let snap_aps_fc = host.aps_frame_counter();
+                        let key_matches = match explicit_key.as_ref() {
+                            Some(ek) => bool::from(snap_key.ct_eq(&**ek)),
+                            None => *snap_key != [0u8; 16],
+                        };
+                        if snap_ext_addr == coord_ieee
+                            && snap_pan_id == pan_id
+                            && (ext_pan_u64 == 0 || snap_epid == ext_pan_u64)
+                            && key_matches
+                        {
+                            channel_changed = snap_channel != channel;
+                            host.set_channel(channel);
+                            #[inline]
+                            fn modular_u8_max(a: u8, b: u8) -> u8 {
+                                if b.wrapping_sub(a).wrapping_sub(1) < 127 {
+                                    b
+                                } else {
+                                    a
+                                }
+                            }
+                            host.set_nwk_update_id(modular_u8_max(
+                                snap_nwk_update_id,
+                                nwk_update_id,
+                            ));
+                            host.set_network_key_seq_num(modular_u8_max(
+                                snap_network_key_seq_num,
+                                network_key_seq_num,
+                            ));
+                            host.raise_nwk_frame_counter(
+                                persisted_nwk_fc
+                                    .max(self.init_nwk_fc)
+                                    .saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
                             );
+                            host.raise_aps_frame_counter(
+                                fc_aps
+                                    .max(self.init_aps_fc)
+                                    .saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
+                            );
+                            self.snapshot_had_routes = host.has_persistable_routes();
+                            let _ = host.take_addr_table_dirty();
+                            let _ = host.take_rx_fc_dirty();
+                            let dev_count = host.export_device_count();
+                            for idx in 0..dev_count {
+                                if let Some((short_addr, ieee_addr, _)) =
+                                    host.export_device_entry_at(idx)
+                                {
+                                    if short_addr != COORD_SHORT_ADDR && short_addr < 0xFFF8 {
+                                        let before_first =
+                                            self.server.assoc_devices().first().copied();
+                                        self.server.register_device_addr(
+                                            ieee_addr.to_le_bytes(),
+                                            short_addr,
+                                        );
+                                        self.assoc_device_ieee.insert(short_addr, ieee_addr);
+                                        if let Some(evicted) = before_first {
+                                            if evicted != short_addr
+                                                && !self.server.assoc_devices().contains(&evicted)
+                                            {
+                                                self.assoc_device_ieee.remove(&evicted);
+                                            }
+                                        }
+                                        self.server.set_assoc_node_relation(short_addr, 0x05);
+                                    }
+                                }
+                            }
+                            let mut ed_idx = 0usize;
+                            while let Some((ed_short, _, rx_on_when_idle)) =
+                                host.export_direct_end_device_entry(ed_idx)
+                            {
+                                ed_idx += 1;
+                                if ed_short != COORD_SHORT_ADDR && ed_short < 0xFFF8 {
+                                    let rel = if rx_on_when_idle { 0x02 } else { 0x01 };
+                                    self.server.set_assoc_node_relation(ed_short, rel);
+                                }
+                            }
+                            #[cfg(feature = "green-power")]
+                            {
+                                self.gp_keys.clear();
+                                self.gp_replay = None;
+                                self.gp_commissioning_until_us = None;
+                                self.gp_commissioning_exit_on_pairing = false;
+                                self.gp_unverified_dedup.clear();
+                                for entry in staged_gp_keys.iter().take(MAX_GP_KEYS) {
+                                    let key_id = match entry.app_id {
+                                        0x00 if entry.device_id != 0
+                                            && entry.device_id <= u64::from(u32::MAX) =>
+                                        {
+                                            Some(GpKeyId::SrcId(entry.device_id as u32))
+                                        }
+                                        0x02 if entry.device_id != 0 => Some(GpKeyId::Ieee {
+                                            ieee: entry.device_id,
+                                            endpoint: entry.endpoint,
+                                        }),
+                                        _ => None,
+                                    };
+                                    if let Some(key_id) = key_id {
+                                        if entry.key != [0u8; 16] {
+                                            let restored_key_type =
+                                                if (entry.sec_key_type & 0x07) != 0 {
+                                                    entry.sec_key_type & 0x07
+                                                } else if bool::from(entry.key.ct_eq(&snap_key[..]))
+                                                {
+                                                    1
+                                                } else {
+                                                    4
+                                                };
+                                            if let Some(existing) =
+                                                self.gp_keys.iter_mut().find(|e| e.id() == key_id)
+                                            {
+                                                *existing.key = entry.key;
+                                                existing.sec_key_type = restored_key_type;
+                                            } else {
+                                                self.gp_keys.push(GpKeyEntry::new(
+                                                    key_id,
+                                                    Zeroizing::new(entry.key),
+                                                    restored_key_type,
+                                                ));
+                                            }
+                                            if let Some(last_fc) = entry.last_fc {
+                                                let (gp_app_id, dev_id, ep) =
+                                                    key_id.to_app_device_and_ep();
+                                                let is_individual =
+                                                    matches!(restored_key_type & 0x07, 4 | 7)
+                                                        || (restored_key_type == 0
+                                                            && !bool::from(
+                                                                entry.key.ct_eq(&snap_key[..]),
+                                                            ));
+                                                self.gp_replay
+                                                    .get_or_insert_with(new_boxed_gp_replay)
+                                                    .seed_last_fc_ep_with_key_type(
+                                                        gp_app_id,
+                                                        dev_id,
+                                                        ep,
+                                                        last_fc,
+                                                        is_individual,
+                                                    );
+                                            }
+                                        }
+                                    }
+                                }
+                                for entry in &staged_gp_replay {
+                                    let gp_app_id = match entry.app_id {
+                                        0x00 if entry.device_id != 0
+                                            && entry.device_id <= u64::from(u32::MAX) =>
+                                        {
+                                            Some(GpAppId::SrcId)
+                                        }
+                                        0x02 if entry.device_id != 0 => Some(GpAppId::Ieee),
+                                        _ => None,
+                                    };
+                                    if let Some(gp_app_id) = gp_app_id {
+                                        let is_individual = self.gp_keys.iter().any(|k| {
+                                            let key_is_individual =
+                                                matches!(k.sec_key_type & 0x07, 4 | 7)
+                                                    || (k.sec_key_type == 0
+                                                        && !bool::from(
+                                                            k.key.ct_eq(&snap_key[..]),
+                                                        ));
+                                            key_is_individual
+                                                && match (k.id(), gp_app_id) {
+                                                    (GpKeyId::SrcId(src_id), GpAppId::SrcId) => {
+                                                        u64::from(src_id) == entry.device_id
+                                                    }
+                                                    (
+                                                        GpKeyId::Ieee { ieee, endpoint },
+                                                        GpAppId::Ieee,
+                                                    ) => {
+                                                        ieee == entry.device_id
+                                                            && (endpoint == entry.endpoint
+                                                                || endpoint == 0x00
+                                                                || endpoint == 0xFF
+                                                                || entry.endpoint == 0x00
+                                                                || entry.endpoint == 0xFF)
+                                                    }
+                                                    _ => false,
+                                                }
+                                        });
+                                        self.gp_replay
+                                            .get_or_insert_with(new_boxed_gp_replay)
+                                            .seed_last_fc_ep_with_key_type(
+                                                gp_app_id,
+                                                entry.device_id,
+                                                entry.endpoint,
+                                                entry.last_fc,
+                                                is_individual,
+                                            );
+                                    }
+                                }
+                            }
+                            restored = true;
+                        } else {
+                            // Snapshot belongs to a different PAN/EPID/key: rebuild clean host.
+                            host = ZigbeeHost::new_boxed(build_host_cfg(&fallback_key));
+                            init_host_runtime(&mut host);
+                            // PP6-1: Even when PAN/EPID/NWK-key changed and full snapshot device
+                            // restore is skipped, preserve monotonic APS FC (keyed by coord_ieee)
+                            // and NWK FC (when the network key matches) so CCM* nonces are never
+                            // reused across re-form/restore.
+                            if snap_ext_addr == coord_ieee {
+                                if snap_aps_fc > SNAPSHOT_FC_SAFETY_JUMP {
+                                    host.raise_aps_frame_counter(snap_aps_fc);
+                                }
+                                if bool::from(snap_key.ct_eq(&*fallback_key))
+                                    && snap_nwk_fc > SNAPSHOT_FC_SAFETY_JUMP
+                                {
+                                    host.raise_nwk_frame_counter(snap_nwk_fc);
+                                }
+                            }
+                        }
                     }
                 }
-                restored = true;
-            } else if snap.ext_addr == coord_ieee {
-                // PP6-1: Even when PAN/EPID/NWK-key changed and full snapshot device restore is
-                // skipped, preserve monotonic APS FC (keyed by coord_ieee) and NWK FC (when the
-                // network key matches) so CCM* nonces are never reused across re-form/restore.
-                if snap.outgoing_aps_fc > 0 {
-                    host.raise_aps_frame_counter(
-                        snap.outgoing_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
-                    );
-                }
-                if bool::from(snap.network_key.ct_eq(&*key)) && snap.outgoing_nwk_fc > 0 {
-                    host.raise_nwk_frame_counter(
-                        snap.outgoing_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP),
-                    );
+                #[cfg(feature = "green-power")]
+                for entry in &mut staged_gp_keys {
+                    entry.key.zeroize();
                 }
             }
         }
+        let _ = snapshot_io_err;
 
         // Load NV_NWK_ALTERN_KEY_INFO (0x003B) after `restore_snapshot` so the alternate key is
         // validated against the final resolved active key/sequence number (including u8 wraparound
@@ -1050,25 +1146,21 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if host.export_device_count() == 0 {
             self.non_ep1_overflowed = false;
         }
+        #[cfg(feature = "storm-shaper")]
         for &(group_id, ref members) in self.group_members.iter() {
             if !members.is_empty() && !self.non_ep1_group_members.contains_key(&group_id) {
                 host.register_group(group_id, members.iter().copied());
             }
         }
 
-        // Emit Spinel IID 1 radio setup:
-        // PhyChan, Mac154PanId, Mac154Saddr, Mac154Laddr, MaxChildren,
-        // PhyEnabled, MacRawStreamEnabled.
-        let init_frames = host.init_spinel_frames();
-        for f in init_frames {
-            self.push_spinel_tx(&f);
+        // Emit Spinel radio setup in stock OT RCP & open-multipan compatible order:
+        // PhyEnabled(1) -> MacRawStreamEnabled(1) -> PanId/Saddr/Laddr/MaxChildren/SrcMatch*
+        // -> PhyChan -> PhyTxPower -> MacRxOnWhenIdle(1) -> RadioCaps get.
+        #[cfg(feature = "spinel-rcp")]
+        {
+            let init_frames = host.init_spinel_frames();
+            self.push_rcp_init_sequence(init_frames, alloc::vec::Vec::new());
         }
-        if let Some(dbm) = self.tx_power_dbm {
-            self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
-        }
-        self.push_spinel_set(SpinelProp::PhyEnabled, &[1]);
-        self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
-        self.push_spinel_get(SpinelProp::RadioCaps);
 
         host.sync_clock(now_us);
         self.host = Some(host);
@@ -1089,7 +1181,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .host
                 .as_ref()
                 .map_or(network_key_seq_num, |h| h.config().network_key_seq_num);
-            active_key_info[1..17].copy_from_slice(&*key);
+            active_key_info[1..17].copy_from_slice(&*active_key);
             if !self.server.nv_mut().try_set(
                 NV_SYS_ID_OSAL,
                 NV_NWK_ACTIVE_KEY_INFO,
@@ -1114,7 +1206,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", seed, coord_ieee)
             } else {
                 let mut key_buf = Zeroizing::new([0u8; 32]);
-                key_buf[0..16].copy_from_slice(&*key);
+                key_buf[0..16].copy_from_slice(&*active_key);
                 key_buf[16..24].copy_from_slice(&coord_ieee.to_le_bytes());
                 derive_domain_key(b"ZIGBEE_TCLK_SEED_V1", &key_buf, coord_ieee)
             });
@@ -1284,7 +1376,7 @@ pub(crate) fn first_channel_from_mask(mask: u32) -> Option<u8> {
     (valid != 0).then(|| valid.trailing_zeros() as u8)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
@@ -1293,13 +1385,16 @@ mod tests {
         build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
         MAX_PSDU_LEN,
     };
-    use ieee802154_core::spinel::{encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader};
+    use ieee802154_core::spinel::{
+        encode_spinel_frame, Iid, SpinelCmd, SpinelFrame, SpinelHeader, SpinelProp,
+    };
     use zigbee_host::{
         encode_snapshot, encrypt_nwk_frame, ApsDeliveryMode, ApsFrameType, ApsHeader, HostEvent,
         NwkAuxSecHeader, NwkFrameControl, NwkHeader,
     };
     use zigbee_znp::InMemoryNvStore;
 
+    use super::super::{NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT};
     use super::*;
 
     const COORD_IEEE: u64 = 0x0012_4B00_CAFE_0001;

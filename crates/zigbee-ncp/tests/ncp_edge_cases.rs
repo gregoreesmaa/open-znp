@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Edge-case & failure-mode integration test suite for `zigbee-ncp`.
 //!
 //! Covers:
@@ -456,13 +458,22 @@ fn sys_reset_req_emits_soft_reset_iid_and_reset_ind_and_allows_clean_reformation
         zigbee_znp::bdb_notif_mode::FORMATION
     );
 
-    // Verify Spinel IID 1 radio setup emitted with new channel 20 (`W5-09`: 11 init frames).
+    // Verify Spinel IID 1 radio setup emitted with PhyEnabled(1) before PhyChan(20)
+    // and MacRxOnWhenIdle(1) (12 init frames total).
     let reform_spinel = ncp.drain_spinel_tx();
-    assert_eq!(reform_spinel.len(), 11);
-    let ch_sp = decode_spinel_frame(&reform_spinel[0]).unwrap();
+    assert_eq!(reform_spinel.len(), 12);
+    let phy_en_sp = decode_spinel_frame(&reform_spinel[0]).unwrap();
+    assert_eq!(phy_en_sp.header.iid, Iid::Zigbee);
+    assert_eq!(phy_en_sp.prop, Some(SpinelProp::PhyEnabled));
+    assert_eq!(phy_en_sp.payload, &[1]);
+    let ch_sp = decode_spinel_frame(&reform_spinel[9]).unwrap();
     assert_eq!(ch_sp.header.iid, Iid::Zigbee);
     assert_eq!(ch_sp.prop, Some(SpinelProp::PhyChan));
     assert_eq!(ch_sp.payload, &[20]);
+    let rx_idle_sp = decode_spinel_frame(&reform_spinel[10]).unwrap();
+    assert_eq!(rx_idle_sp.header.iid, Iid::Zigbee);
+    assert_eq!(rx_idle_sp.prop, Some(SpinelProp::MacRxOnWhenIdle));
+    assert_eq!(rx_idle_sp.payload, &[1]);
 
     // UTIL_GET_DEVICE_INFO reports DEV_ZB_COORD on the re-formed network.
     ncp.feed_znp_bytes(

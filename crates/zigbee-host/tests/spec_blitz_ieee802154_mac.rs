@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec-First Conformance & Edge-of-Edge-Case Blitz:
 //! IEEE 802.15.4-2015 MAC & Zigbee PRO `05-3474-23` (R23.1) Annex D.
 //!
@@ -11,6 +13,8 @@
 //! 4. MAC Data Request (`0x04`) & Indirect Polling (IEEE 802.15.4 §7.5.4, Annex D.4 Table D-2 & D.10)
 //! 5. MAC Orphan Notification (`0x06`), Coordinator Realignment (`0x08` v0), Disassociation (`0x03`)
 //! 6. Edge-of-Edge-Cases: Seq Wrap, Reserved Commands, Special Short Addrs, Wrong PAN, Malformed Lengths
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 10 regression tests for `zigbee-ncp`:
 //! 1. `NV_NWK_ACTIVE_KEY_INFO[0]` preserves `network_key_seq_num` instead of hardcoding `0x00`.
 //! 2. `sniff_zcl_gp_pairing` rejects `src_id == 0` / `u32::MAX` and `ieee == 0` / `u64::MAX`.

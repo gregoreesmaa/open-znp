@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! TI Z-Stack `MT_ZDO` Subsystem (`SWRA198` §3.12, `docs/SPEC_INDEX.md` #4):
 //! - Outbound ZDO SREQ -> OTA ZDO TX translation (`handle_send_zdo`).
 //! - Typed `ZDO_*_RSP` (`0x4580..=0x45B8`) and `ZDO_MSG_CB_INCOMING` (`0x45FF`) AREQ emission.
@@ -7,6 +9,7 @@
 use alloc::vec::Vec;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
+#[cfg(feature = "spinel-rcp")]
 use ieee802154_core::spinel::SpinelProp;
 use zigbee_host::{
     ApsDeliveryMode, ApsHeader, DeviceAnnce, DeviceType, RxApsMeta, ZigbeeHost, PROFILE_ZDO,
@@ -831,9 +834,14 @@ impl<N: NvStore> ZigbeeNcp<N> {
             .saturating_add(500)
             .saturating_mul(1_000);
 
-        self.push_spinel_set(SpinelProp::MacScanMask, &channels[..ch_len]);
-        self.push_spinel_set(SpinelProp::MacScanPeriod, &period_ms.to_le_bytes());
-        self.push_spinel_set(SpinelProp::MacScanState, &[2]); // SPINEL_SCAN_STATE_ENERGY
+        #[cfg(feature = "spinel-rcp")]
+        {
+            self.push_spinel_set(SpinelProp::MacScanMask, &channels[..ch_len]);
+            self.push_spinel_set(SpinelProp::MacScanPeriod, &period_ms.to_le_bytes());
+            self.push_spinel_set(SpinelProp::MacScanState, &[2]); // SPINEL_SCAN_STATE_ENERGY
+        }
+        #[cfg(not(feature = "spinel-rcp"))]
+        let _ = &channels;
 
         self.pending_ed_scan = Some(PendingEdScan {
             scan_channels_mask: eff_mask,

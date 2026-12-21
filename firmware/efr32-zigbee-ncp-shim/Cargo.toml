@@ -1,0 +1,45 @@
+[workspace]
+
+[package]
+name = "efr32-zigbee-ncp-shim"
+version = "0.2.5"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/gregoreesmaa/open-znp"
+readme = "../../README.md"
+authors = ["Gregor Eesmaa"]
+publish = false
+description = "no_std EFR32 Cortex-M33 staticlib shim for the onboard Rust zigbee-ncp"
+
+[lib]
+name = "zigbee_ncp"
+crate-type = ["staticlib"]
+
+[features]
+default = ["zbt1"]
+# EFR32MG21 (ZBT-1): 64 KiB SRAM (40 KiB static heap), 512 KiB Flash; direct-radio, compact-tables, green-power, touchlink, small-crc, hw-aes-ffi
+zbt1 = ["zigbee-ncp/profile-zbt1"]
+# EFR32MG24 (ZBT-2 radio chip): 256 KiB SRAM (96 KiB static heap), 1536 KiB Flash; direct-radio, full-tables, green-power, touchlink, small-crc, hw-aes-ffi
+mg24 = ["zigbee-ncp/profile-mg24-ncp"]
+# Optional add-ons for custom builds
+green-power = ["zigbee-ncp/green-power"]
+touchlink = ["zigbee-ncp/touchlink"]
+storm-shaper = ["zigbee-ncp/storm-shaper"]
+
+[dependencies]
+zigbee-ncp = { path = "../../crates/zigbee-ncp", default-features = false, features = ["ffi"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+debug = false
+strip = "debuginfo"
+panic = "abort"
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.ieee802154-core]
+opt-level = 3

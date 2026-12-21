@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+#ifndef NVM3_DEFAULT_CONFIG_H
+#define NVM3_DEFAULT_CONFIG_H
+
+/* ZBT-1 (EFR32MG21, 8 KiB flash pages): 32 KiB (4 pages) NVM3 region. */
+#ifndef NVM3_DEFAULT_CACHE_SIZE
+#define NVM3_DEFAULT_CACHE_SIZE       392
+#endif
+
+#ifndef NVM3_DEFAULT_MAX_OBJECT_SIZE
+#define NVM3_DEFAULT_MAX_OBJECT_SIZE  2048
+#endif
+
+#ifndef NVM3_DEFAULT_REPACK_HEADROOM
+#define NVM3_DEFAULT_REPACK_HEADROOM  0
+#endif
+
+#ifndef NVM3_DEFAULT_NVM_SIZE
+#define NVM3_DEFAULT_NVM_SIZE         32768
+#endif
+
+#endif /* NVM3_DEFAULT_CONFIG_H */

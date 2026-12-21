@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Non-volatile (NV) parameter storage abstraction for ZNP.
 //!
 //! Supports both legacy OSAL NV items (mapped to `sys_id = 0x00, sub_id = 0x0000`)
@@ -166,6 +168,11 @@ pub trait NvStore {
     /// Convenience getter for legacy OSAL NV items (`sys_id = 0x00, sub_id = 0x0000`).
     fn get_osal(&self, item_id: u16) -> Option<Vec<u8>> {
         self.get(NV_SYS_ID_OSAL, item_id, NV_OSAL_SUB_ID)
+    }
+
+    /// Zero-allocation convenience getter for legacy OSAL NV items (`sys_id = 0x00, sub_id = 0x0000`).
+    fn get_osal_into(&self, item_id: u16, out: &mut [u8]) -> Option<usize> {
+        self.get_into(NV_SYS_ID_OSAL, item_id, NV_OSAL_SUB_ID, out)
     }
 
     /// Convenience setter for legacy OSAL NV items (`sys_id = 0x00, sub_id = 0x0000`).

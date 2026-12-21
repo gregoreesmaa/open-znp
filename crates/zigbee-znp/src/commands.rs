@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Clean-room typed codecs and builders for Z-Stack 3.x.0 MT / ZNP commands.
 //!
 //! All multi-byte integers on the wire are little-endian.
@@ -109,7 +111,11 @@ pub mod mt_cap {
     pub const APP_CNF: u16 = 0x0400;
 
     /// Default capability bitmask advertised by this ZNP server.
+    #[cfg(feature = "green-power")]
     pub const DEFAULT: u16 = SYS | AF | ZDO | SAPI | UTIL | GP | APP_CNF;
+    /// Default capability bitmask advertised by this ZNP server (without Green Power).
+    #[cfg(not(feature = "green-power"))]
+    pub const DEFAULT: u16 = SYS | AF | ZDO | SAPI | UTIL | APP_CNF;
 }
 
 /// `AF` (`0x04`) command IDs.

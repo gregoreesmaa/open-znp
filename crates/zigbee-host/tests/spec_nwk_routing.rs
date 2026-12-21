@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO §3.4 / §3.6 NWK & Routing Specification Compliance Suite.
 //!
 //! Covers:
@@ -15,6 +17,8 @@
 //!    and fallback source-route seeding from `mac.src_short` on routed incoming frames and on
 //!    APS `Update-Device`.
 //! 5. Incoming NWK frame counter wrap-to-zero (`u32::MAX -> 0` accepted once, duplicate `0` rejected).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Core `ZigbeeNcp<N: NvStore>` state machine wiring `ZnpServer` ↔ `ZigbeeHost`.
 //!
 //! Submodules:
@@ -22,14 +24,19 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::num::{NonZeroU16, NonZeroU64, NonZeroU8};
 
+#[cfg(feature = "spinel-rcp")]
 use ieee802154_core::spinel::SpinelProp;
 use zeroize::{Zeroize, Zeroizing};
+#[cfg(feature = "green-power")]
 use zigbee_host::green_power::GpReplayTable;
-use zigbee_host::{GpAppId, ZigbeeHost};
+#[cfg(feature = "green-power")]
+use zigbee_host::GpAppId;
+use zigbee_host::ZigbeeHost;
 use zigbee_znp::{
     MtCmdType, MtFrame, MtFrameDecoder, MtFrameRef, MtSubsys, NvStore, ZnpServer, MAX_PAYLOAD_LEN,
 };
 
+#[cfg(feature = "green-power")]
 use crate::zstack_mt_swra198::mt_gp::GpKeyEntry;
 
 use spinel_af_bridge::PendingAfConfirm;
@@ -38,16 +45,22 @@ pub(crate) use host_events::{
     register_group_member_ep_in, remove_from_all_groups_ep_in, remove_from_group_ep_in,
 };
 pub(crate) use network_form::first_channel_from_mask;
+#[cfg(feature = "direct-radio")]
+pub use spinel_af_bridge::DirectRadioConfig;
 pub use spinel_af_bridge::rssi_to_zigbee_lqi;
 pub(crate) use spinel_af_bridge::{
-    flush_host_spinel_into, occupied_tid_mask, push_pending_non_ack_af_confirm,
-    push_spinel_tx_with_channel_into, record_pending_spinel_tx_into, PendingNonAckAfConfirm,
+    flush_host_spinel_into, push_pending_non_ack_af_confirm, PendingNonAckAfConfirm,
     PendingSpinelTxConfirm,
 };
-pub(crate) use znp_ingress::{
-    is_zcl_remove_all_groups, parse_coalesced_light_zcl, parse_zcl_add_group_id,
-    parse_zcl_on_off_state, parse_zcl_remove_group_id,
+#[cfg(feature = "touchlink")]
+pub(crate) use spinel_af_bridge::{
+    occupied_tid_mask, push_spinel_tx_with_channel_into, record_pending_spinel_tx_into,
 };
+pub(crate) use znp_ingress::{
+    is_zcl_remove_all_groups, parse_zcl_add_group_id, parse_zcl_remove_group_id,
+};
+#[cfg(feature = "storm-shaper")]
+pub(crate) use znp_ingress::{parse_coalesced_light_zcl, parse_zcl_on_off_state};
 
 /// Coordinator short address (`0x0000`).
 pub(crate) const COORD_SHORT_ADDR: u16 = 0x0000;
@@ -97,6 +110,9 @@ impl FrameQueue {
     }
 
     fn clear(&mut self) {
+        #[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+        const BUF_SHRINK_THRESHOLD: usize = 512;
+        #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
         const BUF_SHRINK_THRESHOLD: usize = 4096;
         const LENS_SHRINK_THRESHOLD: usize = 64;
         if !self.buf.is_empty() {
@@ -131,6 +147,7 @@ impl FrameQueue {
         self.lens.push(total as u16);
     }
 
+    #[cfg(feature = "spinel-rcp")]
     pub(super) fn push_spinel_stream_raw(
         &mut self,
         hdr: u8,
@@ -384,6 +401,8 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) permit_join_was_open: bool,
     pending_install_codes: Vec<(u8, u64, ZeroizedBytes)>,
     pub(crate) use_ot_stream_raw_meta: bool,
+    #[cfg(feature = "direct-radio")]
+    pub(crate) direct_radio_track_tx: bool,
     tx_power_dbm: Option<i8>,
     pub(crate) snapshot_dirty: bool,
     pub(crate) rx_fc_snapshot_dirty: bool,
@@ -414,10 +433,15 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) zdo_tsn: u8,
     init_nwk_fc: u32,
     init_aps_fc: u32,
+    #[cfg(feature = "green-power")]
     pub(crate) gp_replay: Option<Box<GpReplayTable>>,
+    #[cfg(feature = "green-power")]
     pub(crate) gp_keys: Vec<GpKeyEntry>,
+    #[cfg(feature = "green-power")]
     pub(crate) gp_commissioning_until_us: Option<NonZeroU64>,
+    #[cfg(feature = "green-power")]
     pub(crate) gp_commissioning_exit_on_pairing: bool,
+    #[cfg(feature = "green-power")]
     pub(crate) gp_unverified_dedup: Vec<(GpAppId, u64, u8, u32, u64)>,
     pending_af_confirms: Vec<PendingAfConfirm>,
     pub(crate) pending_spinel_tx: Vec<PendingSpinelTxConfirm>,
@@ -519,6 +543,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             permit_join_was_open: false,
             pending_install_codes: Vec::new(),
             use_ot_stream_raw_meta: false,
+            #[cfg(feature = "direct-radio")]
+            direct_radio_track_tx: false,
             tx_power_dbm: None,
             snapshot_dirty: false,
             rx_fc_snapshot_dirty: false,
@@ -549,10 +575,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
             zdo_tsn: 1,
             init_nwk_fc: 1,
             init_aps_fc: 1,
+            #[cfg(feature = "green-power")]
             gp_replay: None,
+            #[cfg(feature = "green-power")]
             gp_keys: Vec::new(),
+            #[cfg(feature = "green-power")]
             gp_commissioning_until_us: None,
+            #[cfg(feature = "green-power")]
             gp_commissioning_exit_on_pairing: false,
+            #[cfg(feature = "green-power")]
             gp_unverified_dedup: Vec::new(),
             pending_af_confirms: Vec::new(),
             pending_spinel_tx: Vec::new(),
@@ -645,6 +676,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.host.is_some() {
             self.save_snapshot_now(now_us);
         }
+        #[cfg(feature = "spinel-rcp")]
         if self.server.interpan_channel().is_none() {
             self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
         }
@@ -667,6 +699,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.host.is_some() {
             self.save_snapshot_now(now_us);
         }
+        #[cfg(feature = "spinel-rcp")]
         self.push_spinel_set(SpinelProp::Mac154PanId, &new_pan_id.to_le_bytes());
         self.push_znp_frame_ref(MtFrameRef::areq(
             MtSubsys::Zdo,
@@ -710,6 +743,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             if now_us.saturating_sub(set_at) >= INTERPAN_SET_TTL_US {
                 self.interpan_set_at_us = None;
                 self.server.clear_interpan_channel();
+                #[cfg(feature = "spinel-rcp")]
                 if let Some(home_ch) = self.host.as_ref().map(|h| h.config().channel) {
                     self.push_spinel_set(SpinelProp::PhyChan, &[home_ch]);
                 }
@@ -781,6 +815,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.pending_non_ack_af_confirms.clear();
         if self.pending_ed_scan.take().is_some() {
+            #[cfg(feature = "spinel-rcp")]
             self.push_spinel_set(
                 SpinelProp::MacScanState,
                 &[spinel_af_bridge::SPINEL_SCAN_STATE_IDLE],
@@ -789,6 +824,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.server.interpan_channel().is_some() {
             self.server.clear_interpan_channel();
             self.interpan_set_at_us = None;
+            #[cfg(feature = "spinel-rcp")]
             if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
                 self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
             }

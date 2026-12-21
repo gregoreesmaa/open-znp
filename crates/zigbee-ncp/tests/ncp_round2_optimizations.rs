@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Integration tests for Round-2 Track 6 optimizations in `zigbee-ncp`:
 //! 1. Flat `FrameQueue` arenas + zero-alloc ZNP RX + external `addr_mgr` delegation.
 //! 2. `StormShaper` full-group Level (`0x0008`) & Color (`0x0300`) coalescing.

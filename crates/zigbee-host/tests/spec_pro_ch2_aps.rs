@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Chapter 2 (APS) & ZCL Chapter 2 / Chapter 5 compliance specification tests.
 //!
 //! Spec references (verified against local CSA PDFs):
@@ -12,6 +14,8 @@
 //!   - §5.2.2.3 Color Control Commands Received Table 5.13 (PDF pp. 384–385, Pages 5-14..5-15),
 //!     §5.2.2.3.4 `Move to Hue` (`0x00`, PDF pp. 386–387),
 //!     §5.2.2.3.7 `Move to Saturation` (`0x03`, PDF p. 390)
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

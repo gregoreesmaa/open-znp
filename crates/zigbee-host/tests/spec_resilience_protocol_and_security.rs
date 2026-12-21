@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec-Grounded Resilience Suite: Protocol, Routing, Broadcast, Fragmentation & Security Cliffs
 //!
 //! Directly hammers the protocol, timing, routing, broadcast, and security cliffs hardened in
@@ -18,6 +20,8 @@
 //!    - `register_install_code` `Zeroizing<[u8; 16]>` & atomic error rejection (`13-0402-13` §10.1)
 //!    - Checked `relays.len()` boundary in source-routed APS & Leave/Remove-Device TX
 //!    - `cancel_in_flight_unicast` indirect queue purge & `import_backup_device_with_rx_fc` monotonicity
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

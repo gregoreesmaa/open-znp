@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! P2 Z-Stack MT (`SWRA198`) Spec Compliance TDD Tests:
 //! 1. `ZDO_EXT_ROUTE_DISC (0x2545)` (§3.12.1.37 p. 167) & `ZDO_EXT_ROUTE_CHECK (0x2546)` (§3.12.1.38 p. 168)
 //! 2. `APP_CNF_BDB_SET_TC_REQUIRE_KEY_EXCHANGE (0x2F09)` (§3.13.1.8 p. 210) propagation to `ZigbeeHost`

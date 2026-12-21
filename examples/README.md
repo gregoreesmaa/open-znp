@@ -1,6 +1,6 @@
 # Examples & Setup Guides
 
-You can run `zigbee-host` in two ways: flashed directly onto a **Home Assistant Connect ZBT-2** stick (no extra software on your server), or as a **Linux/macOS background app** (`zigbee-ncp-host`) bridging a USB radio over localhost. Both work out of the box with **Home Assistant ZHA** and **Zigbee2MQTT**.
+You can run `open-znp` in two ways: flashed directly onto a **Home Assistant Connect ZBT-1 / ZBT-2** stick (no extra software on your server), or as a **Linux/macOS background app** (`zigbee-ncp-host`) bridging a USB radio over localhost. Both work out of the box with **Home Assistant ZHA** and **Zigbee2MQTT**.
 
 | File | When to use it |
 |---|---|

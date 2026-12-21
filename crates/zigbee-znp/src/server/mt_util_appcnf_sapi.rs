@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! UTIL_*, APP_CNF_*, and SAPI_* MT subsystem handlers for [ZnpServer].
 
 use zeroize::Zeroizing;

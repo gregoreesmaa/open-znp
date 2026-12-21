@@ -1,6 +1,6 @@
 # Embedding & Deployment Runbooks
 
-Choose the path that matches how you want to run `zigbee-host`:
+Choose the path that matches how you want to run `open-znp`:
 
 | Path | Best for | Jump to |
 | :--- | :--- | :--- |
@@ -129,7 +129,7 @@ sudo systemctl enable --now zigbee-ncp-host.service
 
 ## Path 2: Build for ZBT-2 (ESP32-S3)
 
-Compile `zigbee-host` directly into the Home Assistant Connect ZBT-2's **ESP32-S3** so USB `if00` serves Thread (OpenThread Border Router / OTBR) and USB `if02` exposes **Z-Stack 3.30 ZNP** natively over USB – no host daemon required.
+Compile `open-znp` directly into the Home Assistant Connect ZBT-2's **ESP32-S3** so USB `if00` serves Thread (OpenThread Border Router / OTBR) and USB `if02` exposes **Z-Stack 3.30 ZNP** natively over USB -- no host daemon required.
 
 ### Step 1: Build `libzigbee_ncp.a`
 
@@ -142,14 +142,14 @@ cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,al
 # Output: target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a
 ```
 
-*You can skip Step 1 by downloading the prebuilt `zigbee-ncp-esp32s3-v0.2.4.tar.gz` archive from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.2.4).*
+*You can skip Step 1 by downloading the prebuilt `zigbee-ncp-esp32s3-v0.2.4.tar.gz` archive from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/tag/v0.2.4).*
 
 ### Step 2: Build `open-multipan` ESP-IDF firmware
 
 In the companion `open-multipan` ESP32-S3 project (see the [open-multipan ESP32-S3 bridge README](https://github.com/gregoreesmaa/open-multipan/blob/main/firmware/zbt2-stock-multipan/esp32s3/README.md), ESP-IDF >= 5.2), copy `libzigbee_ncp.a` into `prebuilt/libzigbee_ncp.a` (or pass `-DZIGBEE_NCP_LIB=/path/to/libzigbee_ncp.a`) and build with the onboard Network Co-Processor (NCP) overlay (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y` + `partitions_ncp.csv`):
 
 ```bash
-cp /path/to/zigbee-host/firmware/esp32s3-zigbee-ncp-shim/target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a \
+cp /path/to/open-znp/firmware/esp32s3-zigbee-ncp-shim/target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a \
    prebuilt/libzigbee_ncp.a
 
 idf.py -B build-ncp \
@@ -209,7 +209,7 @@ Link `libzigbee_ncp.a` directly into your own ESP-IDF or C/C++ firmware via the 
 
 ### Download the prebuilt archive (ESP32-S3)
 
-Download `zigbee-ncp-esp32s3-v0.2.4.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/zigbee-host/releases/tag/v0.2.4). The archive contains 3 files:
+Download `zigbee-ncp-esp32s3-v0.2.4.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/tag/v0.2.4). The archive contains 3 files:
 
 - `libzigbee_ncp.a` – `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, `esp32s3-hw-aes`, fail-closed NV)
 - `include/zigbee_ncp_ffi.h` – C ABI header

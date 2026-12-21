@@ -1,6 +1,6 @@
 # Security Policy
 
-`zigbee-host` implements cryptographic framing, Trust Center key management, and network admission for Zigbee 3.0 networks. Security regressions in a Zigbee coordinator can expose an entire smart-home mesh to spoofing, replay, or key extraction; we treat all cryptographic and protocol-security invariants as strict requirements.
+`open-znp` implements cryptographic framing, Trust Center key management, and network admission for Zigbee 3.0 networks. Security regressions in a Zigbee coordinator can expose an entire smart-home mesh to spoofing, replay, or key extraction; we treat all cryptographic and protocol-security invariants as strict requirements.
 
 ---
 
@@ -49,20 +49,47 @@ The following invariants are enforced across the workspace and covered by automa
 
 ---
 
+## Supported Versions
+
+Security fixes are backported only to the latest minor release line:
+
+| Version | Supported |
+| :--- | :---: |
+| `0.2.x` (latest release) | Yes |
+| `main` (development branch) | Yes |
+| `< 0.2.0` | No |
+
+---
+
 ## Reporting a Vulnerability
 
 **Please do NOT open a public GitHub issue for suspected security vulnerabilities.**
 
 Instead, report vulnerabilities privately using **GitHub Private Vulnerability Reporting**:
 
-1. Navigate to the repository's **Security** tab: `https://github.com/gregoreesmaa/zigbee-host/security/advisories/new`
+1. Navigate to the repository's **Security** tab: `https://github.com/gregoreesmaa/open-znp/security/advisories/new`
 2. Provide:
    - A clear description of the vulnerability and affected crate(s) / version(s).
    - Steps to reproduce, proof-of-concept frame hex, or failing unit test.
    - Impact assessment (e.g., nonce reuse, auth bypass, DoS/panic on malformed frame, FFI UB).
 
-### What to Expect
+### Coordinated Vulnerability Disclosure (CVD) & CVE Process
 
 - **Acknowledgement:** Within 72 hours of submission.
-- **Triage & Fix:** We will work with you to validate the issue, develop a fix with regression tests, and coordinate disclosure once a patched release is available.
+- **Triage & Fix:** We will work with you to validate the issue, develop a fix with regression tests, and prepare a patched release.
+- **90-Day Disclosure Window:** We follow a **90-day Coordinated Vulnerability Disclosure (CVD)** policy from the date of initial report. If a patch requires additional time for complex embedded or downstream firmware coordination, we will communicate an updated target date before day 90.
+- **CVE Assignment:** For confirmed medium-to-critical vulnerabilities in `open-znp` crates or `zigbee-ncp-host`, we request a CVE identifier through GitHub's CNA via the repository's GitHub Security Advisory and publish the advisory alongside the patched release.
 - **Credit:** Reporters will be credited in the security advisory and release notes unless they prefer to remain anonymous.
+
+### Good-Faith Security Research Safe Harbor
+
+We welcome good-faith security research conducted against your own hardware, local test setups, or isolated networks. When you make a good-faith effort to comply with this policy, avoid accessing or disrupting third-party networks or data, and report findings privately under our CVD process, we will not pursue legal action or ask law enforcement to investigate your research.
+
+### Third-Party & Upstream PSIRT Routing
+
+If a vulnerability originates in an upstream vendor SDK, radio stack, or companion repository rather than `open-znp` itself, please report it directly to the responsible PSIRT (and notify us if `open-znp` integration mitigations are needed):
+
+- **Silicon Labs (Simplicity SDK / RAIL / EFR32 hardware):** <https://www.silabs.com/security>
+- **Espressif Systems (ESP-IDF / ESP32-S3 hardware & AES peripheral):** <https://www.espressif.com/en/support/documents/advisories> (`security@espressif.com`)
+- **OpenThread (OTBR / Spinel RCP):** <https://github.com/openthread/openthread/security/policy>
+- **`open-multipan` (ZBT-2 MultiPAN firmware packaging & MG24 RCP):** <https://github.com/gregoreesmaa/open-multipan/security/advisories/new>

@@ -15,21 +15,37 @@ categories = ["embedded", "no-std", "network-programming"]
 crate-type = ["rlib"]
 
 [features]
-default = ["ffi", "ffi-nv-fallback"]
+default = ["ffi", "ffi-nv-fallback", "ffi-nv-cache", "storm-shaper", "green-power", "touchlink", "spinel-rcp", "full-tables"]
 ffi = []
 ffi-nv-fallback = ["ffi"]
+ffi-nv-cache = []
 small-crc = ["zigbee-host/small-crc", "ieee802154-core/small-crc"]
 std = ["dep:ctrlc", "ieee802154-core/std", "zigbee-host/std"]
+storm-shaper = ["zigbee-host/storm-shaper"]
+green-power = ["zigbee-host/green-power", "zigbee-znp/green-power"]
+touchlink = ["zigbee-host/touchlink"]
+spinel-rcp = ["ieee802154-core/spinel", "zigbee-host/spinel-rcp"]
+direct-radio = ["zigbee-host/direct-radio"]
+compact-tables = ["zigbee-host/compact-tables", "zigbee-znp/compact-nv"]
+full-tables = ["zigbee-host/full-tables"]
+hw-aes-ffi = ["ieee802154-core/hw-aes-ffi", "zigbee-host/hw-aes-ffi"]
+esp32s3-hw-aes = ["ieee802154-core/esp32s3-hw-aes"]
+
+# Preset hardware / deployment profiles
+profile-zbt1 = ["ffi", "small-crc", "direct-radio", "compact-tables", "green-power", "touchlink", "hw-aes-ffi"]
+profile-mg24-ncp = ["ffi", "small-crc", "direct-radio", "full-tables", "green-power", "touchlink", "hw-aes-ffi"]
+profile-zbt2 = ["ffi", "small-crc", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables", "ffi-nv-cache", "esp32s3-hw-aes"]
+profile-host = ["std", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables"]
 
 [[bin]]
 name = "zigbee-ncp-host"
 path = "src/bin/zigbee_ncp_host.rs"
-required-features = ["std"]
+required-features = ["std", "spinel-rcp"]
 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"], optional = true }
-ieee802154-core = { version = "0.2.4", path = "../ieee802154-core" }
+ieee802154-core = { version = "0.2.4", path = "../ieee802154-core", default-features = false }
 subtle = { version = "2.6", default-features = false }
 zigbee-host = { version = "0.2.4", path = "../zigbee-host", default-features = false }
-zigbee-znp = { version = "0.2.4", path = "../zigbee-znp" }
+zigbee-znp = { version = "0.2.4", path = "../zigbee-znp", default-features = false }
 zeroize = { version = "1.9", default-features = false }

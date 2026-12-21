@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! End-to-end integration tests for Inter-PAN / Touchlink (`13-0402` §10),
 //! Zigbee Green Power (`14-0563`) stub-NWK RX (EP 242 `AF_INCOMING_MSG` ZCL GP
 //! Notification / Commissioning Notification), and EP 242 `PROFILE_GP` (`0xA1E0`)

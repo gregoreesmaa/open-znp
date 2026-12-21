@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 5 regression tests for `zigbee-ncp`:
 //! 1. `gp_keys` snapshot persistence & restore across cold reboot (both `GP_SEC_RSP` and
 //!    ZCL `GP Pairing` sniff).

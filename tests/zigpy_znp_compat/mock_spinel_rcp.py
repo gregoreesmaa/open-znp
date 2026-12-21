@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Async TCP mock Spinel RCP server (IID 1, HDLC-Lite) + Zigbee 3.0 RF peer simulator.
 
 Implements the exact OpenThread Spinel Multi-IID framing and Zigbee PRO
@@ -792,6 +793,7 @@ class MockSpinelRcpServer:
         channel: int = 15,
         advertise_energy_scan: bool = False,
         energy_scan_dbm: Optional[dict[int, int]] = None,
+        zero_rx_fcs: bool = False,
     ) -> None:
         self.coordinator_ieee = coordinator_ieee
         self.network_key: Optional[bytes] = network_key
@@ -807,6 +809,7 @@ class MockSpinelRcpServer:
         self.src_match_ext: set[int] = set()
         self.max_children = 0
         self.advertise_energy_scan = advertise_energy_scan
+        self.zero_rx_fcs = zero_rx_fcs
         self.energy_scan_dbm: dict[int, int] = (
             dict(energy_scan_dbm)
             if energy_scan_dbm is not None
@@ -865,8 +868,22 @@ class MockSpinelRcpServer:
         self._writer.write(encode_hdlc(frame))
         await self._writer.drain()
 
-    async def send_rx_psdu(self, psdu: bytes, rssi: int = -42, lqi: int = 230) -> None:
-        """Inject an IEEE 802.15.4 PSDU into zigbee-ncp-host via PROP_STREAM_RAW."""
+    async def send_rx_psdu(
+        self,
+        psdu: bytes,
+        rssi: int = -42,
+        lqi: int = 230,
+        zero_fcs: Optional[bool] = None,
+    ) -> None:
+        """Inject an IEEE 802.15.4 PSDU into zigbee-ncp-host via PROP_STREAM_RAW.
+
+        When ``zero_fcs`` (or ``self.zero_rx_fcs``) is enabled, replaces the
+        trailing 2-byte IEEE 802.15.4 FCS with ``0x00, 0x00`` to match real
+        Silicon Labs ``SL-OPENTHREAD/2.7.2.0`` hardware-CRC RCP firmware.
+        """
+        use_zero_fcs = self.zero_rx_fcs if zero_fcs is None else zero_fcs
+        if use_zero_fcs and len(psdu) >= 2:
+            psdu = psdu[:-2] + b"\x00\x00"
         rx_payload = encode_stream_raw_rx(
             psdu,
             rssi=rssi,

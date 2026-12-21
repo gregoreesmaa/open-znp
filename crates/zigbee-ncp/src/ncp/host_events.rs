@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `HostEvent` -> ZNP AREQ translation and device/group table synchronization helpers.
 
 use alloc::vec::Vec;
@@ -315,6 +317,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     now_us,
                 );
             }
+            #[cfg(feature = "green-power")]
             HostEvent::GreenPowerFrame {
                 seq_num,
                 src_addr_mode,
@@ -332,6 +335,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     now_us,
                 );
             }
+            #[cfg(not(feature = "green-power"))]
+            HostEvent::GreenPowerFrame { .. } => {
+                let _ = rx_rssi;
+            }
             HostEvent::Disassociated { short_addr, .. } => {
                 if let Some(short) = *short_addr {
                     self.server.remove_assoc_short_addr(short);
@@ -346,8 +353,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
             } => {
                 let _ = self.handle_pan_id_conflict_reported(*epid, conflicting_pan_ids, now_us);
             }
-            HostEvent::SpinelControl { .. }
-            | HostEvent::BeaconRequestReplied { .. }
+            #[cfg(feature = "spinel-rcp")]
+            HostEvent::SpinelControl { .. } => {}
+            HostEvent::BeaconRequestReplied { .. }
             | HostEvent::BeaconRequestThrottled
             | HostEvent::IndirectPoll { .. }
             | HostEvent::OrphanRealigned { .. }
@@ -607,25 +615,30 @@ fn sync_group_to_host(
     host: Option<&mut ZigbeeHost>,
     group_id: u16,
 ) {
-    let Some(host) = host else {
-        return;
-    };
-    if non_ep1_group_members
-        .get(&group_id)
-        .is_some_and(|v| v.iter().any(|&(m, _)| host.short_to_ieee(m).is_some()))
+    #[cfg(not(feature = "storm-shaper"))]
+    let _ = (group_members, non_ep1_group_members, host, group_id);
+    #[cfg(feature = "storm-shaper")]
     {
-        host.register_group(group_id, core::iter::empty());
-    } else {
-        let members = group_members
+        let Some(host) = host else {
+            return;
+        };
+        if non_ep1_group_members
             .get(&group_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let valid: Vec<u16> = members
-            .iter()
-            .copied()
-            .filter(|&m| host.short_to_ieee(m).is_some())
-            .collect();
-        host.register_group(group_id, valid);
+            .is_some_and(|v| v.iter().any(|&(m, _)| host.short_to_ieee(m).is_some()))
+        {
+            host.register_group(group_id, core::iter::empty());
+        } else {
+            let members = group_members
+                .get(&group_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let valid: Vec<u16> = members
+                .iter()
+                .copied()
+                .filter(|&m| host.short_to_ieee(m).is_some())
+                .collect();
+            host.register_group(group_id, valid);
+        }
     }
 }
 
@@ -691,6 +704,7 @@ pub(crate) fn register_group_member_ep_in(
     if !non_ep1_group_members.contains_key(&group_id) && non_ep1_group_members.len() >= MAX_GROUPS {
         *non_ep1_overflowed = true;
         group_members.remove(&group_id);
+        #[cfg(feature = "storm-shaper")]
         if let Some(h) = host {
             h.register_group(group_id, core::iter::empty());
         }
@@ -851,7 +865,7 @@ pub(crate) fn select_non_colliding_pan_id(
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use alloc::boxed::Box;
     use alloc::vec;

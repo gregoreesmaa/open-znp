@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Spec-Grounded Resilience Suite: `zigbee-ncp` NVS Crash-Safety, Key-Rotation FC,
 //! Z-Stack Backup `rxFrmCntr` Round-Trip, `SoftReset` Backoff Bypass, Silent-SED
 //! Pacing/Expiry Lockstep, Inter-PAN 30 s Watchdog, and Z2M Framing/Payload Cliffs.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for APS Fragmentation, StormShaper, and Coalescer audit fixes:
 //! - `W4-06`: RX 8 s TTL sweep must not clear active TX fragmentation sessions.
 //! - `ZH-06` + `W4-07`: RX cap (`APS_FRAG_RX_MAX_SLOTS = 4`), per-`src_addr` cap = 1, and
@@ -10,6 +12,8 @@
 //!   stale queued and in-flight `OnOff`/`LevelControl`/`ColorControl` unicasts.
 //! - `ZH-12`: Coalescer fallback must retain unflushed `pending_on_off`/`pending_zcl` targets
 //!   for a subsequent tick when `unicast_queue` is full instead of silently dropping them.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

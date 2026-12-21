@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 5 blind-audit regression tests for `ieee802154-core` and `zigbee-host`.
 //!
 //! Covers:
@@ -24,6 +26,8 @@
 //! - S12-2: Direct TC rejoin by battery-swapped Zigbee 3.0 device with `permit_join` closed arms
 //!   `pending_tc_rejoin_fc_reset` so APS-authenticated key proof re-anchors NWK FC
 //! - S12-4: `ZigbeeHost::build_encrypted_nwk_leave_request_spinel` is public and builds valid 1-hop Leave
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, CcmError, SecurityLevel};
 use ieee802154_core::frame::{

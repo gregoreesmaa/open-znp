@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hard Spec Suite 6:
 //! 1. `SWRA198` `SRSP`-Before-`AREQ` Wire Ordering & Chunked Live NV Overlay Monitor
 //!    (`SWRA198` §2.1, §3.2, §3.8, §3.12, §3.13).

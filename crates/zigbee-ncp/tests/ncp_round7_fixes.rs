@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 7 regression tests for `zigbee-ncp`:
 //! 1. `feed_spinel_frame` respects `check_or_retry_fc_persist_blocked()` (blocks immediate
 //!    Spinel TX flush when NV FC persistence failed).

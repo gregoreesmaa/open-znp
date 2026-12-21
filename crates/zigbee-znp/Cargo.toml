@@ -11,5 +11,10 @@ description = "Clean-room no_std Zigbee Network Processor (ZNP) Monitor & Test (
 keywords = ["zigbee", "znp", "mt", "no-std", "embedded"]
 categories = ["embedded", "no-std", "network-programming"]
 
+[features]
+default = ["green-power"]
+green-power = []
+compact-nv = []
+
 [dependencies]
 zeroize = { version = "1.9", default-features = false }

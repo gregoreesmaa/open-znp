@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Black-box specification tests for Outbound APS Fragmentation (TX) per Zigbee PRO
 //! `05-3474-23` §2.2.8.4.5 (`apscWindowSize = 1`, stop-and-wait).
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 #![forbid(unsafe_code)]
 

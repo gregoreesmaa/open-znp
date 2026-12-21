@@ -12,12 +12,18 @@ categories.workspace = true
 description = "Pure-Rust no_std IEEE 802.15.4-2015 MAC, AES-128-CCM*, CRC, and OpenThread Multi-IID Spinel/HDLC-Lite codec"
 
 [features]
-default = []
+default = ["spinel"]
 std = []
 small-crc = []
-# Route AES-128 ECB block operations through the ESP32-S3 hardware AES peripheral
-# via `extern "C"` symbols provided by the ESP-IDF firmware.
+# Enable OpenThread Multi-IID Spinel / HDLC-Lite codec (`pub mod spinel`).
+spinel = []
+# Route AES-128 ECB / CCM* operations through the ESP32-S3 hardware AES peripheral
+# via `esp32s3_hw_aes128_*` `extern "C"` symbols provided by ESP-IDF firmware.
 esp32s3-hw-aes = []
+# Route AES-128 ECB / CCM* operations through target-neutral `zigbee_hw_aes128_*`
+# `extern "C"` hardware AES symbols provided by platform firmware.
+# When both `esp32s3-hw-aes` and `hw-aes-ffi` are enabled, `esp32s3-hw-aes` takes precedence.
+hw-aes-ffi = []
 
 [dependencies]
 aes = { version = "0.8", default-features = false, features = ["zeroize"] }

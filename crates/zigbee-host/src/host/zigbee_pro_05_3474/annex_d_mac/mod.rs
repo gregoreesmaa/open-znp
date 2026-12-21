@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! IEEE 802.15.4 MAC & Zigbee PRO Annex D (`05-3474-23` Annex D, `docs/SPEC_INDEX.md` #1):
 //! - MAC command RX (`Beacon Request`, `Association Request`, `Data Request`).
 //! - Indirect TX queue (`MAC_TRANSACTION_PERSISTENCE_TIME_US`) and rejoin poll aliases.
@@ -11,7 +13,6 @@ use ieee802154_core::frame::{
     build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
     ParsedFrame, MAX_PSDU_LEN,
 };
-use ieee802154_core::spinel::{SpinelCmd, SpinelProp};
 
 use super::ch3_nwk::routing::lqi_to_link_cost;
 use crate::fxhash::insertion_sort_by_key;
@@ -602,12 +603,7 @@ impl ZigbeeHost {
                         }
                     }
                     let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
-                    if let Ok(len) = self.encode_spinel_cmd_into(
-                        SpinelCmd::PropValueSet,
-                        SpinelProp::StreamRaw,
-                        &psdu,
-                        &mut spinel_buf,
-                    ) {
+                    if let Ok(len) = self.encode_stream_raw_psdu_into(&psdu, &mut spinel_buf) {
                         self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
                     if !direct_followup.is_empty() {
@@ -1519,15 +1515,7 @@ impl ZigbeeHost {
                 .map(|(&s, _)| s);
             if let Some(evict_short) = evict_short {
                 self.rejoin_poll_aliases.remove(&evict_short);
-                let mut buf = [0u8; 24];
-                if let Ok(len) = self.encode_spinel_cmd_into(
-                    SpinelCmd::PropValueRemove,
-                    SpinelProp::MacSrcMatchShortEntries,
-                    &evict_short.to_le_bytes(),
-                    &mut buf,
-                ) {
-                    self.push_immediate_tx_slice(&buf[..len]);
-                }
+                self.push_src_match_remove_short_immediate(evict_short);
             } else {
                 return;
             }
@@ -1537,11 +1525,7 @@ impl ZigbeeHost {
             .insert(old_short, device_ieee)
             .is_none()
         {
-            let frame = self.encode_spinel_insert(
-                SpinelProp::MacSrcMatchShortEntries,
-                &old_short.to_le_bytes(),
-            );
-            self.push_immediate_tx(frame);
+            self.push_src_match_insert_short_immediate(old_short);
         }
     }
 
@@ -1562,16 +1546,8 @@ impl ZigbeeHost {
                 true
             }
         });
-        let mut buf = [0u8; 24];
         for &s in &old_shorts[..count] {
-            if let Ok(len) = self.encode_spinel_cmd_into(
-                SpinelCmd::PropValueRemove,
-                SpinelProp::MacSrcMatchShortEntries,
-                &s.to_le_bytes(),
-                &mut buf,
-            ) {
-                self.push_immediate_tx_slice(&buf[..len]);
-            }
+            self.push_src_match_remove_short_immediate(s);
         }
     }
 
@@ -1591,13 +1567,22 @@ impl ZigbeeHost {
                 true
             }
         });
-        let mut frames = Vec::with_capacity(old_shorts.len());
-        for s in old_shorts {
-            frames.push(
-                self.encode_spinel_remove(SpinelProp::MacSrcMatchShortEntries, &s.to_le_bytes()),
-            );
+        #[cfg(feature = "spinel-rcp")]
+        {
+            let mut frames = Vec::with_capacity(old_shorts.len());
+            for s in old_shorts {
+                frames.push(self.encode_spinel_remove(
+                    ieee802154_core::spinel::SpinelProp::MacSrcMatchShortEntries,
+                    &s.to_le_bytes(),
+                ));
+            }
+            frames
         }
-        frames
+        #[cfg(not(feature = "spinel-rcp"))]
+        {
+            let _ = old_shorts;
+            Vec::new()
+        }
     }
 
     #[inline(never)]
@@ -1682,7 +1667,7 @@ impl ZigbeeHost {
         };
         let mut psdu = [0u8; MAX_PSDU_LEN];
         let len = build_frame(&builder, &mut psdu)?;
-        Ok(self.encode_spinel_set(SpinelProp::StreamRaw, &psdu[..len]))
+        Ok(self.encode_stream_raw_psdu(&psdu[..len]))
     }
 
     /// Build an IEEE 802.15.4 `Coordinator Realignment` (`0x08`) MAC command frame in response to
@@ -1731,6 +1716,6 @@ impl ZigbeeHost {
         };
         let mut psdu = [0u8; MAX_PSDU_LEN];
         let len = build_frame(&builder, &mut psdu)?;
-        Ok(self.encode_spinel_set(SpinelProp::StreamRaw, &psdu[..len]))
+        Ok(self.encode_stream_raw_psdu(&psdu[..len]))
     }
 }

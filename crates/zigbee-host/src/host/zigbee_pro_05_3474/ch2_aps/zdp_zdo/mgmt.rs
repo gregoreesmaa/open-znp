@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ZDO Network Management (`05-3474-23` §2.4.3.3):
 //! `Mgmt_Lqi` and `Mgmt_Rtg` (with `Mgmt_Leave` / `Mgmt_Permit_Joining` / `Mgmt_NWK_Update`
 //! handled via the coordinator ZDO/host APIs).

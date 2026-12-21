@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO Network (NWK) Layer (Zigbee PRO `05-3474-23` Chapter 3 & §4.3):
 //! - NWK Header & Frame Control encoding/decoding (§3.3.1)
 //! - Zigbee NWK Auxiliary Security Header & real AES-128-CCM* encryption/decryption (§4.3, §4.5)
@@ -7,6 +9,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 use crate::host::{SmallMapEntry, SmallSortedMap};
 
 use ieee802154_core::aes_ccm::{
@@ -99,9 +102,17 @@ pub const ED_TIMEOUT_PARENT_MAC_DATA_POLL_KEEPALIVE: u8 = 0x01;
 /// End Device Timeout Response Parent Information bit 1: End Device Timeout Request Keepalive supported.
 pub const ED_TIMEOUT_PARENT_END_DEVICE_TIMEOUT_REQ_KEEPALIVE: u8 = 0x02;
 
-/// Maximum number of distinct source routes cached per destination short address (`K <= 3`).
+/// Maximum number of distinct source routes cached per destination short address (`K <= 3` in full mode, `1` in `compact-tables`).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_SOURCE_ROUTES_PER_DEST: usize = 1;
+/// Maximum number of distinct source routes cached per destination short address (`K <= 3` in full mode, `1` in `compact-tables`).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_SOURCE_ROUTES_PER_DEST: usize = 3;
-/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12`, fitting inside 802.15.4 MTU).
+/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12` in full mode, `6` in `compact-tables`).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_SOURCE_ROUTE_HOPS: usize = 6;
+/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12` in full mode, `6` in `compact-tables`).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_SOURCE_ROUTE_HOPS: usize = 12;
 
 /// Periodic Link Status broadcast interval (`15 s` per Zigbee PRO §3.4.8 `nwkLinkStatusPeriod`).
@@ -1143,6 +1154,10 @@ pub struct NeighborEntry {
 }
 
 /// Maximum entries retained in [`NeighborTable`].
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_NEIGHBORS: usize = 64;
+/// Maximum entries retained in [`NeighborTable`].
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_NEIGHBORS: usize = 256;
 
 /// Neighbor & Router table for Zigbee PRO Link Status and topology tracking.
@@ -1501,8 +1516,12 @@ impl NeighborTable {
 /// Fixed-capacity inline relay hop list for [`SourceRouteEntry`] (zero heap allocations).
 #[derive(Clone, Copy, Eq)]
 pub struct InlineRelays {
-    len: u8,
     hops: [u16; MAX_SOURCE_ROUTE_HOPS],
+    len: u8,
+    /// Packed `failover_strikes` counter for [`SourceRouteEntry`], occupying the
+    /// trailing alignment byte of `InlineRelays` so `SourceRouteEntry` packs to
+    /// exactly 24 B in `compact-tables` (6 hops) with zero internal padding.
+    pub(crate) failover_strikes: u8,
 }
 
 impl InlineRelays {
@@ -1512,8 +1531,9 @@ impl InlineRelays {
         let mut hops = [0u16; MAX_SOURCE_ROUTE_HOPS];
         hops[..len].copy_from_slice(&relays[..len]);
         Self {
-            len: len as u8,
             hops,
+            len: len as u8,
+            failover_strikes: 0,
         }
     }
 
@@ -1575,34 +1595,49 @@ impl core::fmt::Debug for InlineRelays {
 }
 
 /// Cached source route for a destination short address (populated from NWK `Route Record` `0x05`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq)]
 pub struct SourceRouteEntry {
     pub dst_addr: u16,
     pub relays: InlineRelays,
     pub updated_us: u64,
-    pub(crate) failover_strikes: u8,
 }
 
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+const _: () = assert!(core::mem::size_of::<SourceRouteEntry>() == 24);
+
+impl PartialEq for SourceRouteEntry {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.dst_addr == other.dst_addr
+            && self.relays == other.relays
+            && self.updated_us == other.updated_us
+            && self.relays.failover_strikes == other.relays.failover_strikes
+    }
+}
+
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 impl SourceRouteEntry {
     const EMPTY: Self = Self {
         dst_addr: 0,
         relays: InlineRelays {
-            len: 0,
             hops: [0u16; MAX_SOURCE_ROUTE_HOPS],
+            len: 0,
+            failover_strikes: 0,
         },
         updated_us: 0,
-        failover_strikes: 0,
     };
 }
 
 /// Fixed-capacity inline slot array storing up to [`MAX_SOURCE_ROUTES_PER_DEST`]
 /// source routes for a single destination with zero heap allocations.
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 #[derive(Clone, Copy, Eq)]
 pub(crate) struct SourceRouteSlots {
     entries: [SourceRouteEntry; MAX_SOURCE_ROUTES_PER_DEST],
     len: u8,
 }
 
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 impl SourceRouteSlots {
     #[inline]
     pub(crate) const fn new() -> Self {
@@ -1659,7 +1694,9 @@ impl SourceRouteSlots {
     #[inline]
     pub(crate) fn insert_front(&mut self, entry: SourceRouteEntry) {
         let keep = self.len().min(MAX_SOURCE_ROUTES_PER_DEST - 1);
-        self.entries.copy_within(0..keep, 1);
+        if keep > 0 {
+            self.entries.copy_within(0..keep, 1);
+        }
         self.entries[0] = entry;
         self.len = (keep + 1) as u8;
     }
@@ -1690,6 +1727,7 @@ impl SourceRouteSlots {
     }
 }
 
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 impl Default for SourceRouteSlots {
     #[inline]
     fn default() -> Self {
@@ -1697,6 +1735,7 @@ impl Default for SourceRouteSlots {
     }
 }
 
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 impl PartialEq for SourceRouteSlots {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -1704,6 +1743,7 @@ impl PartialEq for SourceRouteSlots {
     }
 }
 
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 impl core::fmt::Debug for SourceRouteSlots {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.as_slice().fmt(f)
@@ -1711,15 +1751,233 @@ impl core::fmt::Debug for SourceRouteSlots {
 }
 
 /// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_SOURCE_ROUTE_DESTS: usize = 128;
+/// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_SOURCE_ROUTE_DESTS: usize = 256;
 
 /// Bounded Many-to-One Multi-Route Source Route cache (`K <= MAX_SOURCE_ROUTES_PER_DEST` per dest,
 /// capped at [`MAX_SOURCE_ROUTE_DESTS`] distinct destinations).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[derive(Clone, Debug, Default)]
+pub struct SourceRouteCache {
+    /// Sorted by `dst_addr`; in `compact-tables` (`MAX_SOURCE_ROUTES_PER_DEST == 1`),
+    /// storing packed 24-byte `SourceRouteEntry` values directly avoids duplicating
+    /// `dst_addr` as a map key and keeps 128 destinations in `128 * 24 B = 3,072 B`.
+    routes: Vec<SourceRouteEntry>,
+}
+
+/// Bounded Many-to-One Multi-Route Source Route cache (`K <= MAX_SOURCE_ROUTES_PER_DEST` per dest,
+/// capped at [`MAX_SOURCE_ROUTE_DESTS`] distinct destinations).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 #[derive(Clone, Debug, Default)]
 pub struct SourceRouteCache {
     routes: SmallSortedMap<u16, SourceRouteSlots>,
 }
 
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+impl SourceRouteCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Zero-allocation slice variant of [`Self::insert`]: insert or refresh a source route for
+    /// `dst_addr`.
+    ///
+    /// Routes exceeding [`MAX_SOURCE_ROUTE_HOPS`] are ignored. When inserting a new
+    /// destination at [`MAX_SOURCE_ROUTE_DESTS`], the oldest entry (`min updated_us`)
+    /// is evicted.
+    pub fn insert_slice(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
+        if relays.len() > MAX_SOURCE_ROUTE_HOPS {
+            return;
+        }
+        match self.routes.binary_search_by_key(&dst_addr, |e| e.dst_addr) {
+            Ok(idx) => {
+                let entry = &mut self.routes[idx];
+                if entry.relays.as_slice() != relays {
+                    entry.relays = InlineRelays::from_slice(relays);
+                } else {
+                    entry.relays.failover_strikes = 0;
+                }
+                entry.updated_us = now_us;
+            }
+            Err(mut idx) => {
+                if self.routes.len() >= MAX_SOURCE_ROUTE_DESTS {
+                    self.evict_oldest_dest();
+                    idx = self
+                        .routes
+                        .binary_search_by_key(&dst_addr, |e| e.dst_addr)
+                        .unwrap_or_else(|i| i);
+                }
+                self.routes.insert(
+                    idx,
+                    SourceRouteEntry {
+                        dst_addr,
+                        relays: InlineRelays::from_slice(relays),
+                        updated_us: now_us,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
+    /// primary route. In `compact-tables` (`MAX_SOURCE_ROUTES_PER_DEST == 1`), refreshes the
+    /// timestamp only if `relays` already matches the cached primary route.
+    pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
+        if relays.is_empty() || relays.len() > MAX_SOURCE_ROUTE_HOPS {
+            return;
+        }
+        if let Ok(idx) = self.routes.binary_search_by_key(&dst_addr, |e| e.dst_addr) {
+            let existing = &mut self.routes[idx];
+            if existing.relays.as_slice() == relays {
+                existing.updated_us = now_us;
+            }
+        }
+    }
+
+    /// Insert or refresh a source route for `dst_addr`.
+    pub fn insert(&mut self, dst_addr: u16, relays: Vec<u16>, now_us: u64) {
+        self.insert_slice(dst_addr, &relays, now_us);
+    }
+
+    /// Return the primary cached source route for `dst_addr`.
+    pub fn get(&self, dst_addr: u16) -> Option<&SourceRouteEntry> {
+        self.routes
+            .binary_search_by_key(&dst_addr, |e| e.dst_addr)
+            .ok()
+            .map(|i| &self.routes[i])
+    }
+
+    /// Return all cached source routes (up to [`MAX_SOURCE_ROUTES_PER_DEST`]) for `dst_addr`.
+    pub fn get_all(&self, dst_addr: u16) -> &[SourceRouteEntry] {
+        self.get(dst_addr).map_or(&[], core::slice::from_ref)
+    }
+
+    /// Iterate over the primary source route entry for every cached destination.
+    pub fn iter_primary(&self) -> impl Iterator<Item = &SourceRouteEntry> {
+        self.routes.iter()
+    }
+
+    /// Borrow the primary cached relay slice for `dst_addr` (if non-empty) without cloning.
+    #[inline]
+    pub fn get_relays(&self, dst_addr: u16) -> Option<&[u16]> {
+        if self.routes.is_empty() {
+            return None;
+        }
+        let slice = self.get(dst_addr)?.relays.as_slice();
+        if slice.is_empty() {
+            None
+        } else {
+            Some(slice)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn evict_oldest_dest(&mut self) {
+        if let Some((oldest_idx, _)) = self
+            .routes
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, e)| e.updated_us)
+        {
+            self.routes.remove(oldest_idx);
+        }
+    }
+
+    /// Remove the failed primary route for `dst_addr`. In `compact-tables` no backup route
+    /// is retained, so this always returns `false`.
+    pub fn failover(&mut self, dst_addr: u16) -> bool {
+        if let Ok(idx) = self.routes.binary_search_by_key(&dst_addr, |e| e.dst_addr) {
+            self.routes.remove(idx);
+        }
+        false
+    }
+
+    /// Remove the failed primary route for `dst_addr`. In `compact-tables` no backup route
+    /// is retained, so this always returns `false`.
+    pub fn failover_non_empty(&mut self, dst_addr: u16) -> bool {
+        self.failover(dst_addr)
+    }
+
+    /// Promote the next backup route only when a backup route exists (`false` in `compact-tables`).
+    pub fn failover_if_backup(&mut self, _dst_addr: u16) -> bool {
+        false
+    }
+
+    /// Strip backup routes (index `>= 1`) for `dst_addr` (no-op in `compact-tables`).
+    pub fn retain_backups(&mut self, _dst_addr: u16, _keep: impl FnMut(&[u16]) -> bool) {}
+
+    /// Drop a sole route immediately when `drop_sole_now` is true or after 4 consecutive
+    /// failover strikes so dead routes are not pounded for 30 minutes (LL11-1).
+    pub fn failover_or_drop_dead_sole(&mut self, dst_addr: u16, drop_sole_now: bool) -> bool {
+        let Ok(idx) = self.routes.binary_search_by_key(&dst_addr, |e| e.dst_addr) else {
+            return false;
+        };
+        let sole = &mut self.routes[idx];
+        sole.relays.failover_strikes = sole.relays.failover_strikes.saturating_add(1);
+        if drop_sole_now || sole.relays.failover_strikes >= 4 {
+            self.routes.remove(idx);
+        }
+        false
+    }
+
+    pub fn remove(&mut self, dst_addr: u16) -> Option<SourceRouteEntry> {
+        self.routes
+            .binary_search_by_key(&dst_addr, |e| e.dst_addr)
+            .ok()
+            .map(|idx| self.routes.remove(idx))
+    }
+
+    /// Purge all cached source routes for `addr` as destination AND any route for another
+    /// destination that relays through `addr` (e.g. on `ADDRESS_CONFLICT`).
+    pub fn invalidate_addr(&mut self, addr: u16) {
+        self.routes
+            .retain(|entry| entry.dst_addr != addr && !entry.relays.as_slice().contains(&addr));
+    }
+
+    /// Build a [`SourceRouteSubframe`] from the primary route ready to attach to an outbound [`NwkHeader`].
+    pub fn build_subframe(&self, dst_addr: u16) -> Option<SourceRouteSubframe> {
+        let entry = self.get(dst_addr)?;
+        let slice = entry.relays.as_slice();
+        if slice.is_empty() {
+            return None;
+        }
+        Some(SourceRouteSubframe {
+            relay_index: (slice.len() - 1) as u8,
+            relays: slice.to_vec(),
+        })
+    }
+
+    /// Return `true` if no cached source routes are stored.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.routes.is_empty()
+    }
+
+    /// Remove all cached source routes.
+    pub fn clear(&mut self) {
+        self.routes.clear();
+    }
+
+    /// Rebase all cached source-route timestamps onto `now_us` (used after restoring
+    /// persisted routes before [`crate::ZigbeeHost::sync_clock`]).
+    pub fn rebase_timestamps(&mut self, now_us: u64) {
+        for entry in &mut self.routes {
+            entry.updated_us = now_us;
+        }
+    }
+
+    /// Expire cached source routes older than `max_age_us`.
+    pub fn expire_stale(&mut self, now_us: u64, max_age_us: u64) {
+        self.routes
+            .retain(|v| now_us.saturating_sub(v.updated_us) <= max_age_us);
+    }
+}
+
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 impl SourceRouteCache {
     pub fn new() -> Self {
         Self::default()
@@ -1743,7 +2001,7 @@ impl SourceRouteCache {
         if let Some(primary) = list.first_mut() {
             if primary.relays.as_slice() == relays {
                 primary.updated_us = now_us;
-                primary.failover_strikes = 0;
+                primary.relays.failover_strikes = 0;
                 return;
             }
         }
@@ -1755,14 +2013,13 @@ impl SourceRouteCache {
             let slice = list.as_mut_slice();
             slice[..=pos].rotate_right(1);
             slice[0].updated_us = now_us;
-            slice[0].failover_strikes = 0;
+            slice[0].relays.failover_strikes = 0;
             return;
         }
         list.insert_front(SourceRouteEntry {
             dst_addr,
             relays: InlineRelays::from_slice(relays),
             updated_us: now_us,
-            failover_strikes: 0,
         });
     }
 
@@ -1789,7 +2046,6 @@ impl SourceRouteCache {
             dst_addr,
             relays: InlineRelays::from_slice(relays),
             updated_us: now_us,
-            failover_strikes: 0,
         });
     }
 
@@ -1937,8 +2193,8 @@ impl SourceRouteCache {
             return false;
         }
         if let Some(sole) = list.first_mut() {
-            sole.failover_strikes = sole.failover_strikes.saturating_add(1);
-            if drop_sole_now || sole.failover_strikes >= 4 {
+            sole.relays.failover_strikes = sole.relays.failover_strikes.saturating_add(1);
+            if drop_sole_now || sole.relays.failover_strikes >= 4 {
                 entries.remove(idx);
             }
         }
@@ -2616,7 +2872,10 @@ pub fn parse_network_update_cmd(bytes: &[u8]) -> Result<NetworkUpdateCmd, NwkErr
     })
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    not(all(feature = "compact-tables", not(feature = "full-tables")))
+))]
 mod source_route_slots_tests {
     use super::*;
 
@@ -2625,7 +2884,6 @@ mod source_route_slots_tests {
             dst_addr: dst,
             relays: InlineRelays::from_slice(relays),
             updated_us: ts,
-            failover_strikes: 0,
         }
     }
 
@@ -2696,5 +2954,39 @@ mod source_route_slots_tests {
         assert_eq!(cache.get_relays(0x2000), Some(&[0x0020][..]));
         assert!(!cache.failover(0x2000));
         assert!(cache.get(0x2000).is_none());
+    }
+}
+
+#[cfg(all(test, feature = "compact-tables", not(feature = "full-tables")))]
+mod compact_source_route_tests {
+    use super::*;
+
+    #[test]
+    fn compact_source_route_entry_is_24_bytes_and_holds_128_dests() {
+        assert_eq!(core::mem::size_of::<SourceRouteEntry>(), 24);
+        assert_eq!(MAX_SOURCE_ROUTE_DESTS, 128);
+        assert_eq!(MAX_SOURCE_ROUTE_HOPS, 6);
+        assert_eq!(MAX_SOURCE_ROUTES_PER_DEST, 1);
+
+        let mut cache = SourceRouteCache::new();
+        for i in 0..MAX_SOURCE_ROUTE_DESTS {
+            cache.insert_slice(0x1000 + i as u16, &[0x2000, 0x2001], (i as u64 + 1) * 10);
+        }
+        assert_eq!(cache.iter_primary().count(), 128);
+        assert_eq!(cache.get_relays(0x1000), Some(&[0x2000, 0x2001][..]));
+
+        // Inserting a 129th destination evicts the oldest (0x1000, ts = 10).
+        cache.insert_slice(0x1FFF, &[0x3000], 9999);
+        assert_eq!(cache.iter_primary().count(), 128);
+        assert!(cache.get(0x1000).is_none());
+        assert_eq!(cache.get_relays(0x1FFF), Some(&[0x3000][..]));
+
+        // 4 strikes drop a sole dead route.
+        for _ in 0..3 {
+            assert!(!cache.failover_or_drop_dead_sole(0x1FFF, false));
+            assert!(cache.get(0x1FFF).is_some());
+        }
+        assert!(!cache.failover_or_drop_dead_sole(0x1FFF, false));
+        assert!(cache.get(0x1FFF).is_none());
     }
 }

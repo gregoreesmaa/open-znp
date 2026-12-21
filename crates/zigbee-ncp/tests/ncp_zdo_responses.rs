@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Unit & end-to-end tests for remote ZDO response translation (`0x80xx` OTA ZDO
 //! frames on endpoint 0 -> typed TI Z-Stack MT ZDO AREQs `0x4580..=0x45B8` +
 //! optional `ZDO_MSG_CB_INCOMING` `0x45FF`).

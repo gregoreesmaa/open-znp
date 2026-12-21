@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee PRO NWK Leave RX (`05-3474-23` §3.4.4) and encrypted NWK TX Spinel builders
 //! (`05-3474-23` §3.2–3.4, §3.4.10).
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Coordinator persistent state snapshot & backup/restore helpers
 //! (`export_snapshot`, `restore_snapshot`, device/key/child/frame-counter tables).
 
@@ -13,10 +15,13 @@ use super::{
     DEV_FLAG_SENT_EXT_NONCE, MAX_DEVICES, SNAPSHOT_FC_SAFETY_JUMP,
 };
 use crate::aps_zcl::ZIGBEE_ALLIANCE_09_KEY;
-use crate::nwk::{DeviceType, NeighborEntry};
+use crate::nwk::{DeviceType, NeighborEntry, SourceRouteEntry};
 use crate::persist::{
-    is_valid_source_route, CoordinatorSnapshot, DeviceSnapshotEntry, SourceRouteSnapshotEntry,
-    MAX_SNAPSHOT_SOURCE_ROUTES,
+    device_tlv_len, gp_key_tlv_len, gp_replay_tlv_len, is_valid_source_route,
+    source_route_tlv_len, stream_snapshot_tlvs, validate_snapshot_bytes, CoordinatorSnapshot,
+    DeviceSnapshotEntry, GpKeySnapshotEntry, GpReplaySnapshotEntry, NvError, SnapshotScalars,
+    SnapshotStreamWriter, SnapshotTlv, SourceRouteSnapshotEntry, MAX_SNAPSHOT_SOURCE_ROUTES,
+    SNAPSHOT_FIXED_OVERHEAD_LEN,
 };
 
 impl ZigbeeHost {
@@ -464,6 +469,292 @@ impl ZigbeeHost {
     /// Applies a [`SNAPSHOT_FC_SAFETY_JUMP`] (`+1024`) offset to restored outgoing NWK/APS frame
     /// counters to prevent AES-CCM* nonce reuse after a crash, and never regresses any counter.
     pub fn restore_snapshot(&mut self, snap: &CoordinatorSnapshot) {
+        let scalars = SnapshotScalars {
+            pan_id: snap.pan_id,
+            extended_pan_id: snap.extended_pan_id,
+            ext_addr: snap.ext_addr,
+            channel: snap.channel,
+            nwk_update_id: snap.nwk_update_id,
+            network_key: snap.network_key,
+            network_key_seq_num: snap.network_key_seq_num,
+            outgoing_nwk_fc: snap.outgoing_nwk_fc,
+            tc_link_key: snap.tc_link_key,
+            outgoing_aps_fc: snap.outgoing_aps_fc,
+        };
+        let ts_us = self.last_tick_us;
+        self.restore_snapshot_scalars(&scalars);
+        for dev in snap.devices.iter().take(MAX_DEVICES) {
+            self.restore_snapshot_device(dev, ts_us);
+        }
+        for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
+            self.restore_snapshot_source_route(sr.dst_addr, &sr.relays, ts_us);
+        }
+    }
+
+    #[inline]
+    fn is_direct_ed_short(&self, short_addr: u16) -> bool {
+        self.short_to_ieee
+            .get(&short_addr)
+            .is_some_and(|ieee| self.end_device_children.contains(ieee))
+    }
+
+    #[inline]
+    fn is_eligible_primary_route(&self, entry: &SourceRouteEntry) -> bool {
+        (self.restored_routes_need_rebase
+            || self.last_tick_us.saturating_sub(entry.updated_us) <= SOURCE_ROUTE_MAX_AGE_US)
+            && is_valid_source_route(entry.dst_addr, entry.relays.as_slice())
+            && !self.is_direct_ed_short(entry.dst_addr)
+    }
+
+    #[inline]
+    fn is_eligible_direct_router_neighbor(&self, nb: &NeighborEntry) -> bool {
+        nb.device_type == DeviceType::Router
+            && nb.outgoing_cost > 0
+            && is_valid_source_route(nb.short_addr, &[])
+            && !self.is_direct_ed_short(nb.short_addr)
+            && self
+                .source_routes
+                .get(nb.short_addr)
+                .is_none_or(|sr| !self.is_eligible_primary_route(sr))
+    }
+
+    /// Visit every persistable `(dst_addr, relays)` source route in ascending `dst_addr` order
+    /// without allocating any intermediate `Vec` (exact parity with [`Self::export_snapshot`]).
+    fn for_each_snapshot_source_route<F: FnMut(u16, &[u16])>(&self, mut f: F) {
+        let mut n_primary = 0usize;
+        for entry in self.source_routes.iter_primary() {
+            if n_primary >= MAX_SNAPSHOT_SOURCE_ROUTES {
+                break;
+            }
+            if self.is_eligible_primary_route(entry) {
+                n_primary += 1;
+            }
+        }
+        let direct_budget = MAX_SNAPSHOT_SOURCE_ROUTES.saturating_sub(n_primary);
+
+        let mut p_iter = self
+            .source_routes
+            .iter_primary()
+            .filter(|e| self.is_eligible_primary_route(e))
+            .take(MAX_SNAPSHOT_SOURCE_ROUTES);
+        let mut d_iter = self
+            .neighbors
+            .iter()
+            .filter(|nb| self.is_eligible_direct_router_neighbor(nb))
+            .take(direct_budget);
+        let mut p_next = p_iter.next();
+        let mut d_next = d_iter.next();
+
+        loop {
+            match (p_next, d_next) {
+                (Some(p), Some(d)) => {
+                    if p.dst_addr < d.short_addr {
+                        f(p.dst_addr, p.relays.as_slice());
+                        p_next = p_iter.next();
+                    } else {
+                        f(d.short_addr, &[]);
+                        d_next = d_iter.next();
+                    }
+                }
+                (Some(p), None) => {
+                    f(p.dst_addr, p.relays.as_slice());
+                    p_next = p_iter.next();
+                }
+                (None, Some(d)) => {
+                    f(d.short_addr, &[]);
+                    d_next = d_iter.next();
+                }
+                (None, None) => break,
+            }
+        }
+    }
+
+    /// Compute the exact encoded v2 snapshot byte length directly from live tables without
+    /// materializing a [`CoordinatorSnapshot`].
+    pub fn snapshot_encoded_len_direct(&self) -> usize {
+        self.snapshot_encoded_len_direct_with_gp(&[], &[])
+    }
+
+    /// Compute the exact encoded v2 snapshot byte length including external Green Power entries
+    /// directly from live tables without materializing a [`CoordinatorSnapshot`].
+    pub fn snapshot_encoded_len_direct_with_gp(
+        &self,
+        gp_keys: &[GpKeySnapshotEntry],
+        gp_replay: &[GpReplaySnapshotEntry],
+    ) -> usize {
+        let mut total = SNAPSHOT_FIXED_OVERHEAD_LEN;
+        for rec in self.devices.values() {
+            total += device_tlv_len(rec.link_key.is_some());
+        }
+        for gp in gp_keys {
+            total += gp_key_tlv_len(gp);
+        }
+        for entry in gp_replay {
+            total += gp_replay_tlv_len(entry);
+        }
+        self.for_each_snapshot_source_route(|_, relays| {
+            total += source_route_tlv_len(relays.len());
+        });
+        total
+    }
+
+    /// Stream the `SNAPSHOT_VERSION = 2` binary TLV snapshot (plus trailing IEEE 802.3
+    /// `TAG_CRC32`) directly from `self`'s live tables into `emit` with zero heap allocations.
+    ///
+    /// Produces byte-for-byte identical output to `encode_snapshot(&self.export_snapshot())`.
+    pub fn encode_snapshot_streaming<F: FnMut(&[u8])>(&self, emit: F) {
+        self.encode_snapshot_streaming_with_gp(&[], &[], emit);
+    }
+
+    /// Stream the `SNAPSHOT_VERSION = 2` binary TLV snapshot (including external Green Power
+    /// entries and trailing IEEE 802.3 `TAG_CRC32`) directly from `self`'s live tables into `emit`
+    /// with zero heap allocations.
+    pub fn encode_snapshot_streaming_with_gp<F: FnMut(&[u8])>(
+        &self,
+        gp_keys: &[GpKeySnapshotEntry],
+        gp_replay: &[GpReplaySnapshotEntry],
+        emit: F,
+    ) {
+        let total_len = self.snapshot_encoded_len_direct_with_gp(gp_keys, gp_replay);
+        self.encode_snapshot_streaming_with_len(total_len, gp_keys, gp_replay, emit);
+    }
+
+    fn encode_snapshot_streaming_with_len<F: FnMut(&[u8])>(
+        &self,
+        total_len: usize,
+        gp_keys: &[GpKeySnapshotEntry],
+        gp_replay: &[GpReplaySnapshotEntry],
+        emit: F,
+    ) {
+        let mut writer = SnapshotStreamWriter::new(total_len, emit);
+        let scalars = SnapshotScalars {
+            pan_id: self.config.pan_id,
+            extended_pan_id: self.config.extended_pan_id,
+            ext_addr: self.config.ext_addr,
+            channel: self.config.channel,
+            nwk_update_id: self.config.nwk_update_id,
+            network_key: self.config.network_key,
+            network_key_seq_num: self.config.network_key_seq_num,
+            outgoing_nwk_fc: self.nwk_frame_counter,
+            tc_link_key: ZIGBEE_ALLIANCE_09_KEY,
+            outgoing_aps_fc: self.aps_frame_counter,
+        };
+        writer.write_scalars(&scalars);
+        for (&ieee_addr, rec) in &self.devices {
+            let short_opt = rec.short_opt();
+            writer.write_device(
+                ieee_addr,
+                rec.short_addr,
+                if rec.has_nwk_fc() {
+                    rec.incoming_nwk_fc
+                } else {
+                    0
+                },
+                if rec.has_aps_fc() {
+                    rec.incoming_aps_fc
+                } else {
+                    0
+                },
+                rec.link_key.as_ref(),
+                rec.has_nwk_fc(),
+                rec.has_aps_fc(),
+                self.end_device_children.contains(&ieee_addr),
+                short_opt.is_none_or(|s| !self.sleepy_neighbors.contains(&s)),
+                short_opt.and_then(|s| self.end_device_timeouts.get(&s).copied()),
+            );
+        }
+        for gp in gp_keys {
+            writer.write_gp_key(gp);
+        }
+        for entry in gp_replay {
+            writer.write_gp_replay(entry);
+        }
+        self.for_each_snapshot_source_route(|dst_addr, relays| {
+            writer.write_source_route(dst_addr, relays);
+        });
+        writer.finish();
+    }
+
+    /// Encode the `SNAPSHOT_VERSION = 2` binary TLV snapshot directly into `out` without
+    /// allocating an intermediate [`CoordinatorSnapshot`], `Vec<DeviceSnapshotEntry>`, or
+    /// `Vec<SourceRouteSnapshotEntry>`.
+    ///
+    /// Clears `out`, reserves exact capacity, and writes byte-for-byte identical output to
+    /// `encode_snapshot(&self.export_snapshot())`.
+    pub fn encode_snapshot_direct(&self, out: &mut Vec<u8>) {
+        self.encode_snapshot_direct_with_gp(&[], &[], out);
+    }
+
+    /// Encode the `SNAPSHOT_VERSION = 2` binary TLV snapshot (including external Green Power
+    /// entries) directly into `out` without allocating an intermediate [`CoordinatorSnapshot`].
+    pub fn encode_snapshot_direct_with_gp(
+        &self,
+        gp_keys: &[GpKeySnapshotEntry],
+        gp_replay: &[GpReplaySnapshotEntry],
+        out: &mut Vec<u8>,
+    ) {
+        let total_len = self.snapshot_encoded_len_direct_with_gp(gp_keys, gp_replay);
+        out.clear();
+        out.reserve_exact(total_len);
+        self.encode_snapshot_streaming_with_len(total_len, gp_keys, gp_replay, |chunk| {
+            out.extend_from_slice(chunk);
+        });
+    }
+
+    /// Validate a serialized snapshot blob (header, TLV framing, and IEEE 802.3 CRC-32) and
+    /// populate `self` directly without allocating an intermediate [`CoordinatorSnapshot`].
+    ///
+    /// Atomic on error: if validation fails, `self` is left completely unmodified.
+    pub fn import_snapshot_bytes(&mut self, bytes: &[u8], now_us: u64) -> Result<(), NvError> {
+        self.import_snapshot_bytes_with_gp(bytes, now_us, |_| {}, |_| {})
+    }
+
+    /// Validate a serialized snapshot blob and populate `self` directly while forwarding decoded
+    /// Green Power key and replay entries to `on_gp_key` and `on_gp_replay`, without allocating
+    /// an intermediate [`CoordinatorSnapshot`].
+    ///
+    /// Atomic on error: if validation fails, `self` is left completely unmodified and neither
+    /// callback is invoked.
+    pub fn import_snapshot_bytes_with_gp<FK, FR>(
+        &mut self,
+        bytes: &[u8],
+        now_us: u64,
+        mut on_gp_key: FK,
+        mut on_gp_replay: FR,
+    ) -> Result<(), NvError>
+    where
+        FK: FnMut(GpKeySnapshotEntry),
+        FR: FnMut(GpReplaySnapshotEntry),
+    {
+        let scalars = validate_snapshot_bytes(bytes)?;
+        let ts_us = now_us.max(self.last_tick_us);
+        self.restore_snapshot_scalars(&scalars);
+        stream_snapshot_tlvs(bytes, |tlv| match tlv {
+            SnapshotTlv::Device(dev) => self.restore_snapshot_device(dev, ts_us),
+            SnapshotTlv::GpKey(entry) => on_gp_key(entry),
+            SnapshotTlv::GpReplay(entry) => on_gp_replay(entry),
+            SnapshotTlv::SourceRoute { dst_addr, relays } => {
+                self.restore_snapshot_source_route(dst_addr, relays, ts_us)
+            }
+        });
+        Ok(())
+    }
+
+    /// Explicitly set the coordinator's active network key sequence number
+    /// (e.g. when reconciling a restored snapshot against a newer NV `NV_NWK_ACTIVE_KEY_INFO`
+    /// or `NV_NWKKEY` sequence number).
+    pub fn set_network_key_seq_num(&mut self, seq: u8) {
+        self.config.network_key_seq_num = seq;
+        if self
+            .prev_network_key
+            .as_deref()
+            .is_some_and(|(prev_seq, _, _)| *prev_seq == seq)
+        {
+            self.clear_previous_network_key();
+        }
+    }
+
+    fn restore_snapshot_scalars(&mut self, snap: &SnapshotScalars) {
         let same_network = self.config.pan_id == snap.pan_id
             && self.config.extended_pan_id == snap.extended_pan_id
             && self.config.ext_addr == snap.ext_addr;
@@ -508,88 +799,81 @@ impl ZigbeeHost {
             *slot = None;
         }
         self.tclk_cipher_cache_next = 0;
+        self.invalidate_export_order();
 
         let safe_nwk_fc = snap.outgoing_nwk_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP);
         let safe_aps_fc = snap.outgoing_aps_fc.saturating_add(SNAPSHOT_FC_SAFETY_JUMP);
         self.nwk_frame_counter = self.nwk_frame_counter.max(safe_nwk_fc);
         self.aps_frame_counter = self.aps_frame_counter.max(safe_aps_fc);
-        for dev in snap.devices.iter().take(MAX_DEVICES) {
-            if !self.devices.contains_key(&dev.ieee_addr) && self.devices.len() >= MAX_DEVICES {
-                continue;
+    }
+
+    fn restore_snapshot_device(&mut self, dev: &DeviceSnapshotEntry, ts_us: u64) {
+        if !self.devices.contains_key(&dev.ieee_addr) && self.devices.len() >= MAX_DEVICES {
+            return;
+        }
+        let has_valid_short = dev.short_addr != COORDINATOR_SHORT_ADDR && dev.short_addr < 0xFFF8;
+        if has_valid_short {
+            self.bind_short_to_ieee_inner(dev.short_addr, dev.ieee_addr, true, false);
+        }
+        let dev_has_nwk_fc = dev.has_nwk_fc || dev.incoming_nwk_fc > 0;
+        let dev_has_aps_fc = dev.has_aps_fc || dev.incoming_aps_fc > 0;
+        if dev_has_nwk_fc || dev_has_aps_fc || dev.link_key.is_some() || has_valid_short {
+            let rec = self.ensure_trusted_device_entry_mut(dev.ieee_addr);
+            if dev_has_nwk_fc && (!rec.has_nwk_fc() || dev.incoming_nwk_fc > rec.incoming_nwk_fc) {
+                rec.incoming_nwk_fc = dev.incoming_nwk_fc;
+                rec.flags |= DEV_FLAG_HAS_NWK_FC;
             }
-            let has_valid_short =
-                dev.short_addr != COORDINATOR_SHORT_ADDR && dev.short_addr < 0xFFF8;
-            if has_valid_short {
-                self.bind_short_to_ieee_inner(dev.short_addr, dev.ieee_addr, true, false);
+            if dev_has_nwk_fc || has_valid_short {
+                rec.flags |= DEV_FLAG_SENT_EXT_NONCE;
             }
-            let dev_has_nwk_fc = dev.has_nwk_fc || dev.incoming_nwk_fc > 0;
-            let dev_has_aps_fc = dev.has_aps_fc || dev.incoming_aps_fc > 0;
-            if dev_has_nwk_fc || dev_has_aps_fc || dev.link_key.is_some() || has_valid_short {
-                let rec = self.ensure_trusted_device_entry_mut(dev.ieee_addr);
-                if dev_has_nwk_fc
-                    && (!rec.has_nwk_fc() || dev.incoming_nwk_fc > rec.incoming_nwk_fc)
-                {
-                    rec.incoming_nwk_fc = dev.incoming_nwk_fc;
-                    rec.flags |= DEV_FLAG_HAS_NWK_FC;
-                }
-                if dev_has_nwk_fc || has_valid_short {
-                    rec.flags |= DEV_FLAG_SENT_EXT_NONCE;
-                }
-                if dev_has_aps_fc
-                    && (!rec.has_aps_fc() || dev.incoming_aps_fc > rec.incoming_aps_fc)
-                {
-                    rec.incoming_aps_fc = dev.incoming_aps_fc;
-                    rec.flags |= DEV_FLAG_HAS_APS_FC;
-                }
-                if let Some(key) = dev.link_key {
-                    if let Some(ref mut old) = rec.link_key {
-                        old.zeroize();
-                    }
-                    rec.link_key = Some(key);
-                }
+            if dev_has_aps_fc && (!rec.has_aps_fc() || dev.incoming_aps_fc > rec.incoming_aps_fc) {
+                rec.incoming_aps_fc = dev.incoming_aps_fc;
+                rec.flags |= DEV_FLAG_HAS_APS_FC;
             }
-            if dev.is_end_device && has_valid_short {
-                self.add_end_device_child(dev.ieee_addr);
-                self.child_keepalive_received.remove(&dev.ieee_addr);
-                self.source_routes.remove(dev.short_addr);
-                self.set_neighbor_rx_on_when_idle(dev.short_addr, dev.rx_on_when_idle);
-                if self
-                    .neighbors
-                    .get(dev.short_addr)
-                    .is_none_or(|n| n.device_type != DeviceType::EndDevice)
-                {
-                    self.upsert_neighbor(NeighborEntry {
-                        short_addr: dev.short_addr,
-                        ext_addr: Some(dev.ieee_addr),
-                        device_type: DeviceType::EndDevice,
-                        incoming_cost: 1,
-                        outgoing_cost: 1,
-                        age: 0,
-                        lqi: 255,
-                        last_seen_us: self.last_tick_us,
-                    });
+            if let Some(key) = dev.link_key {
+                if let Some(ref mut old) = rec.link_key {
+                    old.zeroize();
                 }
-                self.restored_children_need_rebase = true;
-                if let Some(idx) = dev.end_device_timeout_idx {
-                    self.end_device_timeouts.insert(dev.short_addr, idx);
-                }
+                rec.link_key = Some(key);
             }
         }
-        for sr in snap.source_routes.iter().take(MAX_SNAPSHOT_SOURCE_ROUTES) {
-            if !is_valid_source_route(sr.dst_addr, &sr.relays) {
-                continue;
+        if dev.is_end_device && has_valid_short {
+            self.add_end_device_child(dev.ieee_addr);
+            self.child_keepalive_received.remove(&dev.ieee_addr);
+            self.source_routes.remove(dev.short_addr);
+            self.set_neighbor_rx_on_when_idle(dev.short_addr, dev.rx_on_when_idle);
+            if self
+                .neighbors
+                .get(dev.short_addr)
+                .is_none_or(|n| n.device_type != DeviceType::EndDevice)
+            {
+                self.upsert_neighbor(NeighborEntry {
+                    short_addr: dev.short_addr,
+                    ext_addr: Some(dev.ieee_addr),
+                    device_type: DeviceType::EndDevice,
+                    incoming_cost: 1,
+                    outgoing_cost: 1,
+                    age: 0,
+                    lqi: 255,
+                    last_seen_us: ts_us,
+                });
             }
-            let is_direct_ed = self
-                .short_to_ieee
-                .get(&sr.dst_addr)
-                .is_some_and(|ieee| self.end_device_children.contains(ieee));
-            if is_direct_ed {
-                continue;
+            self.restored_children_need_rebase = true;
+            if let Some(idx) = dev.end_device_timeout_idx {
+                self.end_device_timeouts.insert(dev.short_addr, idx);
             }
-            self.source_routes
-                .insert_slice(sr.dst_addr, &sr.relays, self.last_tick_us);
-            self.restored_routes_need_rebase = true;
         }
+    }
+
+    fn restore_snapshot_source_route(&mut self, dst_addr: u16, relays: &[u16], ts_us: u64) {
+        if !is_valid_source_route(dst_addr, relays) {
+            return;
+        }
+        if self.is_direct_ed_short(dst_addr) {
+            return;
+        }
+        self.source_routes.insert_slice(dst_addr, relays, ts_us);
+        self.restored_routes_need_rebase = true;
     }
 }
 
@@ -882,5 +1166,337 @@ mod tests {
         );
         assert_eq!(snap.source_routes[0].dst_addr, router);
         assert!(snap.source_routes[0].relays.is_empty());
+    }
+
+    #[test]
+    fn encode_snapshot_direct_and_streaming_match_legacy_byte_for_byte_with_devices_routes_and_gp()
+    {
+        use crate::persist::{decode_snapshot, encode_snapshot};
+
+        let mut cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, 20);
+        cfg.extended_pan_id = 0xDEAD_BEEF_CAFE_0001;
+        cfg.nwk_update_id = 3;
+        cfg.network_key_seq_num = 2;
+        let mut host = ZigbeeHost::new(cfg);
+        host.nwk_frame_counter = 0x0001_2345;
+        host.aps_frame_counter = 0x0000_6789;
+
+        // 1. Router with custom TCLK + incoming NWK/APS FCs.
+        host.import_backup_device_with_rx_fc(
+            0x3CF5,
+            0x0017_8801_0DC9_6052,
+            Some([0x5A; 16]),
+            Some(42),
+        );
+        host.restore_incoming_frame_counters(&[(0x0017_8801_0DC9_6052, 999)]);
+        // 2. Direct router without custom TCLK.
+        host.import_backup_device(0x1059, 0x60B6_47FF_FE26_6E91, None);
+        // 3. Sleepy direct end-device child with custom TCLK + ED timeout index.
+        host.import_backup_device_with_rx_fc(
+            0x2222,
+            0x0015_8D00_0000_2222,
+            Some([0xA5; 16]),
+            Some(7),
+        );
+        assert!(host.mark_backup_end_device(0x2222, false));
+        host.end_device_timeouts.insert(0x2222, 8);
+        // 4. Non-sleepy direct end-device child without link key.
+        host.import_backup_device(0x2223, 0x0015_8D00_0000_2223, None);
+        assert!(host.mark_backup_end_device(0x2223, true));
+        // 5. Asymmetric router (must NOT be exported as 0-hop route).
+        host.import_backup_device(0x3333, 0x0015_8D00_0000_3333, None);
+
+        // Multi-hop primary source routes (including one that will expire) + direct symmetric routers.
+        host.seed_source_route(0x3CF5, &[0x1680, 0x2001], 100_000);
+        host.seed_source_route(0x4C64, &[0x83D1], 100_000);
+        host.seed_source_route(0x0500, &[0x1680], 10); // will expire once clock advances
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: 0x1059,
+            ext_addr: Some(0x60B6_47FF_FE26_6E91),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost: 2,
+            age: 0,
+            lqi: 130,
+            last_seen_us: 100_000,
+        });
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: 0x4000,
+            ext_addr: None,
+            device_type: DeviceType::Router,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+            age: 0,
+            lqi: 160,
+            last_seen_us: 100_000,
+        });
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: 0x3333,
+            ext_addr: Some(0x0015_8D00_0000_3333),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost: 0,
+            age: 0,
+            lqi: 100,
+            last_seen_us: 100_000,
+        });
+        host.sync_clock(10 + SOURCE_ROUTE_MAX_AGE_US + 1);
+
+        // Plain host snapshot (no GP entries): byte-for-byte parity.
+        let legacy_snap = host.export_snapshot();
+        let legacy_bytes = encode_snapshot(&legacy_snap);
+
+        let mut direct_bytes = alloc::vec![0xFF; 128]; // pre-filled to verify clear()
+        host.encode_snapshot_direct(&mut direct_bytes);
+        assert_eq!(direct_bytes.len(), host.snapshot_encoded_len_direct());
+        assert_eq!(
+            direct_bytes, legacy_bytes,
+            "encode_snapshot_direct must match encode_snapshot(&export_snapshot()) byte-for-byte"
+        );
+
+        let mut streamed_bytes = Vec::new();
+        host.encode_snapshot_streaming(|chunk| streamed_bytes.extend_from_slice(chunk));
+        assert_eq!(
+            streamed_bytes, legacy_bytes,
+            "encode_snapshot_streaming must match encode_snapshot(&export_snapshot()) byte-for-byte"
+        );
+
+        // With GP keys & GP replay entries (all optional field combinations): byte-for-byte parity.
+        let gp_keys = alloc::vec![
+            GpKeySnapshotEntry {
+                app_id: 0x00,
+                device_id: 0x0102_0304,
+                endpoint: 0,
+                key: [0x11; 16],
+                last_fc: None,
+                sec_key_type: 0,
+            },
+            GpKeySnapshotEntry {
+                app_id: 0x02,
+                device_id: 0x0015_8D00_0102_0304,
+                endpoint: 2,
+                key: [0x22; 16],
+                last_fc: Some(0xDEAD_BEEF),
+                sec_key_type: 7,
+            },
+            GpKeySnapshotEntry {
+                app_id: 0x02,
+                device_id: 0x0015_8D00_0506_0708,
+                endpoint: 3,
+                key: [0x33; 16],
+                last_fc: None,
+                sec_key_type: 0,
+            },
+        ];
+        let gp_replay = alloc::vec![
+            GpReplaySnapshotEntry {
+                app_id: 0x00,
+                device_id: 0x0102_0304,
+                endpoint: 0,
+                last_fc: 77,
+            },
+            GpReplaySnapshotEntry {
+                app_id: 0x02,
+                device_id: 0x0015_8D00_0102_0304,
+                endpoint: 2,
+                last_fc: 0xDEAD_BEEF,
+            },
+        ];
+
+        let mut legacy_gp_snap = legacy_snap;
+        legacy_gp_snap.gp_keys = gp_keys.clone();
+        legacy_gp_snap.gp_replay = gp_replay.clone();
+        let legacy_gp_bytes = encode_snapshot(&legacy_gp_snap);
+
+        let mut direct_gp_bytes = Vec::new();
+        host.encode_snapshot_direct_with_gp(&gp_keys, &gp_replay, &mut direct_gp_bytes);
+        assert_eq!(
+            direct_gp_bytes, legacy_gp_bytes,
+            "encode_snapshot_direct_with_gp must match encode_snapshot byte-for-byte"
+        );
+        assert_eq!(decode_snapshot(&direct_gp_bytes).unwrap(), legacy_gp_snap);
+    }
+
+    #[test]
+    fn import_snapshot_bytes_roundtrip_parity_with_devices_keys_routes_and_gp() {
+        use crate::persist::decode_snapshot;
+
+        let mut src_cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_1, 15);
+        src_cfg.extended_pan_id = 0x1122_3344_5566_7788;
+        src_cfg.nwk_update_id = 4;
+        src_cfg.network_key_seq_num = 1;
+        let mut src = ZigbeeHost::new(src_cfg);
+        src.nwk_frame_counter = 5_000;
+        src.aps_frame_counter = 900;
+
+        src.import_backup_device_with_rx_fc(
+            0x3CF5,
+            0x0017_8801_0DC9_6052,
+            Some([0x77; 16]),
+            Some(33),
+        );
+        src.restore_incoming_frame_counters(&[(0x0017_8801_0DC9_6052, 888)]);
+        src.import_backup_device(0x2222, 0x0015_8D00_0000_2222, Some([0x88; 16]));
+        assert!(src.mark_backup_end_device(0x2222, false));
+        src.end_device_timeouts.insert(0x2222, 6);
+        src.seed_source_route(0x3CF5, &[0x1680], 10_000);
+        src.upsert_neighbor(NeighborEntry {
+            short_addr: 0x1059,
+            ext_addr: Some(0x60B6_47FF_FE26_6E91),
+            device_type: DeviceType::Router,
+            incoming_cost: 2,
+            outgoing_cost: 2,
+            age: 0,
+            lqi: 130,
+            last_seen_us: 10_000,
+        });
+
+        let gp_keys = alloc::vec![GpKeySnapshotEntry {
+            app_id: 0x02,
+            device_id: 0x0015_8D00_AAAA_BBBB,
+            endpoint: 4,
+            key: [0xCD; 16],
+            last_fc: Some(1234),
+            sec_key_type: 4,
+        }];
+        let gp_replay = alloc::vec![GpReplaySnapshotEntry {
+            app_id: 0x02,
+            device_id: 0x0015_8D00_AAAA_BBBB,
+            endpoint: 4,
+            last_fc: 1234,
+        }];
+
+        let mut blob = Vec::new();
+        src.encode_snapshot_direct_with_gp(&gp_keys, &gp_replay, &mut blob);
+
+        // Restore via legacy decode_snapshot + restore_snapshot.
+        let fresh_cfg = ZigbeeHostConfig::new(0x0001, 0x0000_0000_0000_0001, KEY_0, 11);
+        let mut legacy_dst = ZigbeeHost::new(fresh_cfg.clone());
+        let decoded = decode_snapshot(&blob).unwrap();
+        legacy_dst.restore_snapshot(&decoded);
+
+        // Restore via zero-intermediate-struct import_snapshot_bytes_with_gp.
+        let mut direct_dst = ZigbeeHost::new(fresh_cfg);
+        let mut got_gp_keys = Vec::new();
+        let mut got_gp_replay = Vec::new();
+        direct_dst
+            .import_snapshot_bytes_with_gp(
+                &blob,
+                0,
+                |k| got_gp_keys.push(k),
+                |r| got_gp_replay.push(r),
+            )
+            .expect("import_snapshot_bytes_with_gp must succeed");
+
+        assert_eq!(got_gp_keys, gp_keys);
+        assert_eq!(got_gp_replay, gp_replay);
+        assert_eq!(
+            direct_dst.export_snapshot(),
+            legacy_dst.export_snapshot(),
+            "import_snapshot_bytes_with_gp must produce identical coordinator state to decode+restore"
+        );
+        assert_eq!(direct_dst.nwk_frame_counter, 5_000 + SNAPSHOT_FC_SAFETY_JUMP);
+        assert_eq!(direct_dst.aps_frame_counter, 900 + SNAPSHOT_FC_SAFETY_JUMP);
+        assert!(direct_dst.is_direct_end_device_child(0x0015_8D00_0000_2222));
+        assert_eq!(direct_dst.source_routes().get_relays(0x3CF5), Some(&[0x1680][..]));
+        assert!(direct_dst.source_routes().get(0x1059).is_some());
+
+        // Plain import_snapshot_bytes also works and rebases routes on later tick.
+        let mut plain_dst = ZigbeeHost::new(ZigbeeHostConfig::new(0x0001, 1, KEY_0, 11));
+        plain_dst
+            .import_snapshot_bytes(&blob, 50_000)
+            .expect("import_snapshot_bytes must succeed");
+        let long_uptime_us = 3_600_000_000u64;
+        let _ = plain_dst.tick(long_uptime_us);
+        assert_eq!(
+            plain_dst.source_routes().get_relays(0x3CF5),
+            Some(&[0x1680][..])
+        );
+    }
+
+    #[test]
+    fn import_snapshot_bytes_rejects_corrupt_blobs_atomically() {
+        let mut host = ZigbeeHost::new(ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15));
+        host.import_backup_device(0x1234, 0x0015_8D00_0000_1234, Some([0x44; 16]));
+        let before = host.export_snapshot();
+
+        let mut valid_blob = Vec::new();
+        let mut other = ZigbeeHost::new(ZigbeeHostConfig::new(0x2222, COORD_IEEE + 1, KEY_1, 20));
+        other.import_backup_device(0x5678, 0x0015_8D00_0000_5678, None);
+        other.encode_snapshot_direct(&mut valid_blob);
+
+        // 1. Corrupted CRC-32 byte.
+        let mut bad_crc = valid_blob.clone();
+        let last = bad_crc.len() - 1;
+        bad_crc[last] ^= 0x01;
+        assert_eq!(
+            host.import_snapshot_bytes(&bad_crc, 0),
+            Err(NvError::BackendError)
+        );
+        assert_eq!(host.export_snapshot(), before);
+
+        // 2. Bad magic.
+        let mut bad_magic = valid_blob.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            host.import_snapshot_bytes(&bad_magic, 0),
+            Err(NvError::BackendError)
+        );
+        assert_eq!(host.export_snapshot(), before);
+
+        // 3. Truncated blob.
+        assert_eq!(
+            host.import_snapshot_bytes(&valid_blob[..valid_blob.len() - 5], 0),
+            Err(NvError::BackendError)
+        );
+        assert_eq!(host.export_snapshot(), before);
+
+        // 4. Unsupported version (version = 99).
+        let mut bad_ver = valid_blob.clone();
+        bad_ver[4..6].copy_from_slice(&99u16.to_le_bytes());
+        assert_eq!(
+            host.import_snapshot_bytes(&bad_ver, 0),
+            Err(NvError::BackendError)
+        );
+        assert_eq!(host.export_snapshot(), before);
+    }
+
+    #[test]
+    fn restore_snapshot_invalidates_cached_export_order_for_link_keys() {
+        let cfg = ZigbeeHostConfig::new(PAN_ID, COORD_IEEE, KEY_0, 15);
+        let dev_ieee = 0x0015_8D00_0000_7777;
+        let tclk = [0xAB; 16];
+
+        // Build a snapshot containing a device with a verified TCLK.
+        let mut src = ZigbeeHost::new(cfg.clone());
+        src.import_backup_device(0x1234, dev_ieee, Some(tclk));
+        let snap = src.export_snapshot();
+        let mut blob = Vec::new();
+        src.encode_snapshot_direct(&mut blob);
+
+        // Pre-populate destination with the same device (no TCLK) and warm the export cache.
+        let mut dst = ZigbeeHost::new(cfg.clone());
+        dst.import_backup_device(0x1234, dev_ieee, None);
+        assert_eq!(dst.export_device_count(), 1);
+        assert_eq!(dst.export_link_key_at(0), None);
+
+        // restore_snapshot must invalidate the cached export order so export_link_key_at sees tclk.
+        dst.restore_snapshot(&snap);
+        assert_eq!(
+            dst.export_link_key_at(0),
+            Some(&tclk),
+            "export_link_key_at must see newly restored TCLK after prior export call"
+        );
+
+        // Same check for import_snapshot_bytes.
+        let mut dst2 = ZigbeeHost::new(cfg);
+        dst2.import_backup_device(0x1234, dev_ieee, None);
+        assert_eq!(dst2.export_link_key_at(0), None);
+        dst2.import_snapshot_bytes(&blob, 0).unwrap();
+        assert_eq!(
+            dst2.export_link_key_at(0),
+            Some(&tclk),
+            "export_link_key_at must see TCLK restored via import_snapshot_bytes"
+        );
     }
 }

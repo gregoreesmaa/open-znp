@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 1 blind-audit regression tests for `zigbee-ncp` (S11, S12, A8, S9, A7).
 
 use std::cell::Cell;

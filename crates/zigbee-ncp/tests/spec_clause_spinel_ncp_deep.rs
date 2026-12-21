@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Wave 3 Clause-by-Clause Deep Conformance Suite (Author 8):
 //! OpenThread Spinel (`specs/openthread-spinel.h`, `specs/draft-rquattle-spinel-unified-00.txt`),
 //! Z-Stack Monitor & Test (`SWRA198`), Zigbee Green Power (`14-0563-19`),

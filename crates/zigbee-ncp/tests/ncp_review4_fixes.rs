@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 1 Review fixes in `zigbee-ncp`:
 //! 1. `NV_NIB` backup restore (`channel`, `pan_id`, `extended_pan_id`) + `EX_ADDRMGR` import &
 //!    `SYS_NV_READ` / `SYS_NV_LENGTH` live overlay + `keySeqNum` preservation.

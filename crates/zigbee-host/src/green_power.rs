@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Zigbee Green Power (ZGP `14-0563` §A.1.4 & §A.1.5) Stub NWK Framing, AES-128-CCM*
 //! Security, and Replay Protection.
 //!

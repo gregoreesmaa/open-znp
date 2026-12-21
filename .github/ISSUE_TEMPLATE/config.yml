@@ -1,10 +1,10 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a Security Issue (Private)
-    url: https://github.com/gregoreesmaa/zigbee-host/security/advisories/new
+    url: https://github.com/gregoreesmaa/open-znp/security/advisories/new
     about: Privately report a security vulnerability instead of opening a public issue (see SECURITY.md).
   - name: Troubleshooting Guide
-    url: https://github.com/gregoreesmaa/zigbee-host/blob/main/docs/TROUBLESHOOTING.md
+    url: https://github.com/gregoreesmaa/open-znp/blob/main/docs/TROUBLESHOOTING.md
     about: Check common setup, pairing, and Home Assistant ZHA / Zigbee2MQTT fixes before filing a bug.
   - name: ZBT-2 Flashing, USB & Multi-Protocol Hardware Issues
     url: https://github.com/gregoreesmaa/open-multipan/issues

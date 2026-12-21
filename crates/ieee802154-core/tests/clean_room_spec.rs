@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Clean-room protocol specification test suite for `ieee802154-core`.
 //!
 //! Covers P0 specification invariants across IEEE 802.15.4-2003/2006/2015 MAC framing,
@@ -17,6 +19,7 @@ use ieee802154_core::frame::{
     Addr, AddrMode, AuxSecurityHeader, CslIe, EnhAckParams, EnhAckSecurity, FrameBuilder,
     FrameControl, FrameError, FrameType, FrameVersion, KeyIdMode, KeyIdentifier, MAX_PSDU_LEN,
 };
+#[cfg(feature = "spinel")]
 use ieee802154_core::spinel::{
     decode_spinel_frame, decode_uint21, encode_hdlc, encode_spinel_frame, encode_uint21,
     HdlcDecoder, Iid, SpinelCmd, SpinelError, SpinelFrame, SpinelHeader, SpinelProp, HDLC_ESCAPE,
@@ -1312,6 +1315,7 @@ fn cr10_cr11_ccm_star_all_8_levels_zero_len_and_exhaustive_bit_tamper() {
 // ============================================================================
 // 8. CR13 & CR14: Spinel uint21 boundaries + Multi-IID headers & flag checks
 // ============================================================================
+#[cfg(feature = "spinel")]
 #[test]
 fn cr13_cr14_spinel_uint21_boundaries_and_multi_iid_flags() {
     // 8a. Canonical uint21 boundary values
@@ -1417,6 +1421,7 @@ fn cr13_cr14_spinel_uint21_boundaries_and_multi_iid_flags() {
 // ============================================================================
 // 9. CR18 & CR19: HDLC special bytes in body & FCS, abort, shared flag, overflow
 // ============================================================================
+#[cfg(feature = "spinel")]
 #[test]
 fn cr18_cr19_hdlc_all_5_special_bytes_in_payload_and_fcs_plus_abort_and_overflow() {
     let specials = [HDLC_FLAG, HDLC_ESCAPE, HDLC_XON, HDLC_XOFF, HDLC_VENDOR];

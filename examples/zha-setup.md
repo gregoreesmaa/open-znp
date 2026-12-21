@@ -1,6 +1,6 @@
 # Setting Up Home Assistant ZHA
 
-`zigbee-host` speaks the standard TI Z-Stack ZNP protocol, so it works out of the box with Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration – no custom add-on or patches needed.
+`open-znp` speaks the standard TI Z-Stack ZNP protocol, so it works out of the box with Home Assistant's built-in **Zigbee Home Automation (ZHA)** integration -- no custom add-on or patches needed.
 
 ## Option A: ZBT-2 Direct USB (Recommended)
 

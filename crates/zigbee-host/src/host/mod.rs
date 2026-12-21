@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `ZigbeeHost` Coordinator State Machine, organized into one top-level module per official
 //! specification (`docs/SPEC_INDEX.md`):
 //! - `zigbee_pro_05_3474` — `05-3474-23` Rev 23.1 (`ch2_aps`, `ch3_nwk`, `ch4_security`,
@@ -12,7 +14,9 @@
 mod bdb_13_0402;
 mod persist_snapshot;
 mod spinel_rcp;
+#[cfg(feature = "storm-shaper")]
 mod zcl_07_5123;
+#[cfg(feature = "green-power")]
 mod zgp_14_0563;
 mod zigbee_pro_05_3474;
 
@@ -21,7 +25,10 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use ieee802154_core::aes_ccm::Aes128;
-use ieee802154_core::frame::{parse_frame, FrameError, FrameType, MAX_PSDU_LEN};
+use ieee802154_core::frame::{
+    parse_frame, parse_frame_without_fcs_check, FrameError, FrameType, MAX_PSDU_LEN,
+};
+#[cfg(feature = "spinel-rcp")]
 use ieee802154_core::spinel::{Iid, SpinelCmd, SpinelError, SpinelProp};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -33,11 +40,13 @@ use crate::aps_zcl::{
     AttributeReport, DeviceAnnce, ReadAttributeStatusRecord, UpdateDeviceCommand, APS_DUP_TTL_US,
     ZDO_CLUSTER_MGMT_PERMIT_JOINING_REQ,
 };
+#[cfg(not(all(feature = "direct-radio", not(feature = "storm-shaper"))))]
+use crate::nwk::MAX_END_DEVICE_CHILDREN;
 use crate::nwk::{
     is_green_power_nwk_fcf, is_interpan_nwk_fcf, NeighborEntry, NeighborTable, NwkError,
-    SourceRouteCache, ZigbeeBeaconPayload, MAX_END_DEVICE_CHILDREN, NWK_BROADCAST_ROUTERS,
+    SourceRouteCache, ZigbeeBeaconPayload, NWK_BROADCAST_ROUTERS,
 };
-use crate::storm_shaper::{HostScheduledTx, StormShaper, StormShaperConfig, StormShaperStats};
+use crate::storm_shaper::{HostScheduledTx, HostShaper, StormShaperConfig, StormShaperStats};
 
 /// IEEE 802.15.4 MAC Command ID for Association Request (`0x01`).
 pub const MAC_CMD_ASSOCIATION_REQUEST: u8 = 0x01;
@@ -81,13 +90,24 @@ pub const BEACON_COOLDOWN_CLOSED_US: u64 = 100_000;
 /// Minimum cooldown between coordinator Beacon Responses when Permit-Join is open (`50 ms`).
 pub const BEACON_COOLDOWN_OPEN_US: u64 = 50_000;
 
-/// Maximum buffered indirect TX PSDUs per sleepy child device (`16`).
+/// Maximum buffered indirect TX PSDUs per sleepy child device (`16` in full mode, `4` in `compact-tables`).
 ///
 /// Oldest frames are evicted when this cap is reached so a dead or unpolling sleepy child
 /// cannot cause unbounded heap growth.
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_INDIRECT_TX_PER_DEVICE: usize = 4;
+/// Maximum buffered indirect TX PSDUs per sleepy child device (`16` in full mode, `4` in `compact-tables`).
+///
+/// Oldest frames are evicted when this cap is reached so a dead or unpolling sleepy child
+/// cannot cause unbounded heap growth.
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_INDIRECT_TX_PER_DEVICE: usize = 16;
 
-/// Maximum distinct destination IEEE addresses buffered simultaneously in `indirect_tx_queue` (`32`).
+/// Maximum distinct destination IEEE addresses buffered simultaneously in `indirect_tx_queue` (`32` in full mode, `16` in `compact-tables`).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_INDIRECT_TX_DEVICES: usize = 16;
+/// Maximum distinct destination IEEE addresses buffered simultaneously in `indirect_tx_queue` (`32` in full mode, `16` in `compact-tables`).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_INDIRECT_TX_DEVICES: usize = 32;
 
 /// Maximum distinct unverified pending-join IEEE addresses allowed simultaneously in
@@ -147,10 +167,35 @@ pub const SNAPSHOT_FC_SAFETY_JUMP: u32 = 1024;
 pub const LINK_STATUS_JITTER_US: u64 = 1_000_000;
 
 /// Maximum number of per-IEEE device records tracked in [`ZigbeeHost`].
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_DEVICES: usize = 128;
+/// Maximum number of per-IEEE device records tracked in [`ZigbeeHost`].
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_DEVICES: usize = 256;
 const _: () = assert!(MAX_DEVICES <= 256);
 
+/// Default maximum direct end-device children for [`ZigbeeHostConfig::new`].
+///
+/// - Standalone Zigbee-only (`direct-radio` without `storm-shaper` / MultiPAN): `32`
+///   (matching EmberZNet's 32 direct sleepy end-device children when there is no Thread contention).
+/// - MultiPAN (`storm-shaper` enabled or non-`direct-radio`): [`MAX_END_DEVICE_CHILDREN`] (`0`),
+///   preserving `end_device_capacity = false` so sleepy children attach to mains-powered routers.
+#[cfg(all(feature = "direct-radio", not(feature = "storm-shaper")))]
+pub const DEFAULT_MAX_END_DEVICE_CHILDREN: u8 = 32;
+/// Default maximum direct end-device children for [`ZigbeeHostConfig::new`].
+///
+/// - Standalone Zigbee-only (`direct-radio` without `storm-shaper` / MultiPAN): `32`
+///   (matching EmberZNet's 32 direct sleepy end-device children when there is no Thread contention).
+/// - MultiPAN (`storm-shaper` enabled or non-`direct-radio`): [`MAX_END_DEVICE_CHILDREN`] (`0`),
+///   preserving `end_device_capacity = false` so sleepy children attach to mains-powered routers.
+#[cfg(not(all(feature = "direct-radio", not(feature = "storm-shaper"))))]
+pub const DEFAULT_MAX_END_DEVICE_CHILDREN: u8 = MAX_END_DEVICE_CHILDREN;
+
 /// Maximum number of staged unverified Trust Center Link Keys held simultaneously.
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_PENDING_TCLK: usize = 16;
+/// Maximum number of staged unverified Trust Center Link Keys held simultaneously.
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_PENDING_TCLK: usize = 64;
 
 /// Maximum number of locally registered coordinator application endpoints.
@@ -158,7 +203,17 @@ pub const MAX_LOCAL_ENDPOINTS: usize = 32;
 
 /// Maximum queued frames in `ZigbeeHost::immediate_tx` before oldest frames are dropped
 /// so NVS or Inter-PAN stalls cannot cause unbounded heap growth.
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const MAX_IMMEDIATE_TX: usize = 16;
+/// Maximum queued frames in `ZigbeeHost::immediate_tx` before oldest frames are dropped
+/// so NVS or Inter-PAN stalls cannot cause unbounded heap growth.
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const MAX_IMMEDIATE_TX: usize = 64;
+
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+const IMMEDIATE_TX_SHRINK_THRESHOLD: usize = 256;
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+const IMMEDIATE_TX_SHRINK_THRESHOLD: usize = 1024;
 
 /// Per-IEEE cooldown for unsecured NWK `Rejoin Request` (`0x06`) frames while Permit-Join is open (`5 s`).
 const UNSECURED_REJOIN_PER_IEEE_COOLDOWN_US: u64 = 5_000_000;
@@ -216,10 +271,26 @@ pub enum SpinelTxMeta {
     Other,
 }
 
+/// A raw IEEE 802.15.4 MAC PSDU ready for direct-radio transmission without Spinel framing.
+#[cfg(feature = "direct-radio")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawMacTx {
+    /// Raw IEEE 802.15.4 PSDU bytes (MAC header + payload + 2-byte FCS).
+    pub psdu: Vec<u8>,
+    /// IEEE 802.15.4 channel (`11..=26`) from coordinator configuration.
+    pub channel: u8,
+    /// Whether the MAC FCF Ack Request bit (bit 5 of FCF byte 0) is set.
+    pub ack_req: bool,
+    /// Per-frame TX origin metadata for APS confirm correlation.
+    pub meta: SpinelTxMeta,
+}
+
 /// Errors returned by [`ZigbeeHost`] operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostError {
+    #[cfg(feature = "spinel-rcp")]
     WrongIid(Iid),
+    #[cfg(feature = "spinel-rcp")]
     Spinel(SpinelError),
     Frame(FrameError),
     Nwk(NwkError),
@@ -232,7 +303,9 @@ pub enum HostError {
 impl core::fmt::Display for HostError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            #[cfg(feature = "spinel-rcp")]
             Self::WrongIid(iid) => write!(f, "unexpected Spinel IID: {iid:?}"),
+            #[cfg(feature = "spinel-rcp")]
             Self::Spinel(e) => write!(f, "Spinel error: {e}"),
             Self::Frame(e) => write!(f, "IEEE 802.15.4 frame error: {e}"),
             Self::Nwk(e) => write!(f, "NWK error: {e}"),
@@ -250,15 +323,19 @@ impl core::fmt::Display for HostError {
 impl core::error::Error for HostError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "spinel-rcp")]
             Self::Spinel(e) => Some(e),
             Self::Frame(e) => Some(e),
             Self::Nwk(e) => Some(e),
             Self::ApsZcl(e) => Some(e),
-            Self::WrongIid(_) | Self::MissingPendingTclk(_) => None,
+            #[cfg(feature = "spinel-rcp")]
+            Self::WrongIid(_) => None,
+            Self::MissingPendingTclk(_) => None,
         }
     }
 }
 
+#[cfg(feature = "spinel-rcp")]
 impl From<SpinelError> for HostError {
     fn from(e: SpinelError) -> Self {
         Self::Spinel(e)
@@ -296,7 +373,7 @@ pub struct ZigbeeHostConfig {
     /// Initial outgoing APS security frame counter (load from NV storage on restart; default `1`).
     pub initial_aps_frame_counter: u32,
     pub channel: u8,
-    /// Maximum direct end-device children (default [`MAX_END_DEVICE_CHILDREN`]).
+    /// Maximum direct end-device children (default [`DEFAULT_MAX_END_DEVICE_CHILDREN`]).
     pub max_end_device_children: u8,
     /// Temporary direct end-device child capacity enabled automatically when
     /// `max_end_device_children == 0` AND the network has zero known routers (neither in
@@ -392,7 +469,7 @@ impl Drop for ZigbeeHostConfig {
 }
 
 impl ZigbeeHostConfig {
-    /// Construct a coordinator config with `max_end_device_children = MAX_END_DEVICE_CHILDREN`
+    /// Construct a coordinator config with `max_end_device_children = DEFAULT_MAX_END_DEVICE_CHILDREN`
     /// and default storm shaper.
     pub fn new(pan_id: u16, ext_addr: u64, network_key: [u8; 16], channel: u8) -> Self {
         Self {
@@ -404,7 +481,7 @@ impl ZigbeeHostConfig {
             initial_nwk_frame_counter: 1,
             initial_aps_frame_counter: 1,
             channel,
-            max_end_device_children: MAX_END_DEVICE_CHILDREN,
+            max_end_device_children: DEFAULT_MAX_END_DEVICE_CHILDREN,
             auto_bootstrap_end_device_children: 0,
             nwk_update_id: 0,
             compact_unicast_nonce: false,
@@ -423,6 +500,7 @@ impl ZigbeeHostConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostEvent {
     /// Non-`StreamRaw` Spinel frame ignored or acknowledged.
+    #[cfg(feature = "spinel-rcp")]
     SpinelControl {
         cmd: SpinelCmd,
         prop: Option<SpinelProp>,
@@ -562,6 +640,10 @@ const DEV_FLAG_HAS_APS_FC: u8 = 1 << 1;
 const DEV_FLAG_SENT_EXT_NONCE: u8 = 1 << 2;
 
 /// Maximum concurrent APS fragmented RX+TX transactions (`#![no_std]` fixed capacity).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub(in crate::host) const APS_FRAG_MAX_SLOTS: usize = 2;
+/// Maximum concurrent APS fragmented RX+TX transactions (`#![no_std]` fixed capacity).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub(in crate::host) const APS_FRAG_MAX_SLOTS: usize = 6;
 /// Maximum number of fragments per APS fragmented RX transaction.
 pub(in crate::host) const APS_FRAG_MAX_BLOCKS: u8 = 6;
@@ -868,6 +950,7 @@ impl<K: Ord, V> SmallSortedMap<K, V> {
     }
 }
 
+#[cfg(feature = "storm-shaper")]
 impl<V> SmallSortedMap<(u16, u8), V> {
     #[inline]
     pub(crate) fn range_for_addr(&self, addr: u16) -> &[((u16, u8), V)] {
@@ -1020,11 +1103,11 @@ impl ImmediateTxQueue {
         }
         if self.lens.is_empty() {
             self.data.clear();
-            if self.data.capacity() > 2048 {
-                self.data.shrink_to(1024);
+            if self.data.capacity() > IMMEDIATE_TX_SHRINK_THRESHOLD * 2 {
+                self.data.shrink_to(IMMEDIATE_TX_SHRINK_THRESHOLD);
             }
             self.read_pos = 0;
-        } else if self.read_pos >= 1024 {
+        } else if self.read_pos >= IMMEDIATE_TX_SHRINK_THRESHOLD {
             self.data.drain(..self.read_pos);
             self.read_pos = 0;
         }
@@ -1222,7 +1305,7 @@ pub struct ZigbeeHost {
     #[allow(clippy::type_complexity)]
     prev_network_key: Option<Box<(u8, Zeroizing<[u8; 16]>, Aes128)>>,
     prev_nwk_incoming_fc: SmallSortedMap<u64, u32>,
-    shaper: Box<StormShaper>,
+    shaper: Box<HostShaper>,
     neighbors: NeighborTable,
     neighbor_link_costs: SmallSortedMap<u16, (u8, u8)>,
     source_routes: SourceRouteCache,
@@ -1257,6 +1340,7 @@ pub struct ZigbeeHost {
     next_indirect_tx_expiry_us: u64,
     next_child_aging_due_us: u64,
     aps_dup_table: Box<ApsDupTable>,
+    #[cfg(feature = "green-power")]
     gp_dup: Option<Box<crate::green_power::GpDuplicateTable>>,
     end_device_timeouts: SmallSortedMap<u16, u8>,
     sleepy_neighbors: SmallSortedSet<u16>,
@@ -1350,8 +1434,8 @@ impl Drop for ZigbeeHost {
 
 impl ZigbeeHost {
     #[inline(never)]
-    fn new_boxed_shaper(cfg: StormShaperConfig) -> Box<StormShaper> {
-        Box::new(StormShaper::new(cfg))
+    fn new_boxed_shaper(cfg: StormShaperConfig) -> Box<HostShaper> {
+        Box::new(HostShaper::new(cfg))
     }
 
     #[inline(never)]
@@ -1364,6 +1448,7 @@ impl ZigbeeHost {
         Box::new(ApsDupTable::new(APS_DUP_TTL_US))
     }
 
+    #[cfg(feature = "green-power")]
     #[inline(never)]
     pub(in crate::host) fn new_boxed_gp_dup() -> Box<crate::green_power::GpDuplicateTable> {
         Box::new(crate::green_power::GpDuplicateTable::new())
@@ -1437,6 +1522,7 @@ impl ZigbeeHost {
             next_indirect_tx_expiry_us: u64::MAX,
             next_child_aging_due_us: 0,
             aps_dup_table: Self::new_boxed_aps_dup_table(),
+            #[cfg(feature = "green-power")]
             gp_dup: None,
             end_device_timeouts: SmallSortedMap::new(),
             sleepy_neighbors: SmallSortedSet::new(),
@@ -2061,7 +2147,7 @@ impl ZigbeeHost {
         &self.neighbors
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "spinel-rcp"))]
     pub(crate) fn neighbors_mut(&mut self) -> &mut NeighborTable {
         &mut self.neighbors
     }
@@ -2187,10 +2273,7 @@ impl ZigbeeHost {
         if self.rejoin_poll_aliases.remove(&short_addr).is_some()
             && (evicted_short.is_some() || !self.indirect_tx_queue.contains_key(&device_ieee))
         {
-            self.push_spinel_remove_immediate(
-                SpinelProp::MacSrcMatchShortEntries,
-                &short_addr.to_le_bytes(),
-            );
+            self.push_src_match_remove_short_immediate(short_addr);
         }
         let displaced_ieee = self.short_to_ieee.insert(short_addr, device_ieee);
         if let Some(old_ieee) = displaced_ieee {
@@ -2251,15 +2334,9 @@ impl ZigbeeHost {
         self.last_confirm_keys.retain(|&(s, _, _)| s != short_addr);
         if self.remove_indirect_tx_entry(old_ieee) {
             if had_evicted_short || !self.indirect_tx_queue.contains_key(&device_ieee) {
-                self.push_spinel_remove_immediate(
-                    SpinelProp::MacSrcMatchShortEntries,
-                    &short_addr.to_le_bytes(),
-                );
+                self.push_src_match_remove_short_immediate(short_addr);
             }
-            self.push_spinel_remove_immediate(
-                SpinelProp::MacSrcMatchExtEntries,
-                &old_ieee.to_be_bytes(),
-            );
+            self.push_src_match_remove_ext_immediate(old_ieee);
             self.push_remove_rejoin_poll_aliases_immediate(old_ieee);
         }
     }
@@ -2286,21 +2363,23 @@ impl ZigbeeHost {
             .retain(|r| r.dst_short != old_short);
         self.last_confirm_keys.retain(|&(s, _, _)| s != old_short);
         if self.remove_indirect_tx_entry(device_ieee) {
-            self.push_spinel_remove_immediate(
-                SpinelProp::MacSrcMatchShortEntries,
-                &old_short.to_le_bytes(),
-            );
-            self.push_spinel_remove_immediate(
-                SpinelProp::MacSrcMatchExtEntries,
-                &device_ieee.to_be_bytes(),
-            );
+            self.push_src_match_remove_short_immediate(old_short);
+            self.push_src_match_remove_ext_immediate(device_ieee);
             self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
         }
     }
 
     /// Return `true` if `short_addr` belongs to at least one registered Zigbee group.
     pub fn is_in_registered_group(&self, short_addr: u16) -> bool {
-        self.shaper.is_in_registered_group(short_addr)
+        #[cfg(feature = "storm-shaper")]
+        {
+            self.shaper.is_in_registered_group(short_addr)
+        }
+        #[cfg(not(feature = "storm-shaper"))]
+        {
+            let _ = short_addr;
+            false
+        }
     }
 
     pub fn in_flight_count(&self) -> usize {
@@ -2532,12 +2611,9 @@ impl ZigbeeHost {
                 let mut psdu_copy = [0u8; MAX_PSDU_LEN];
                 if psdu_len <= MAX_PSDU_LEN {
                     psdu_copy[..psdu_len].copy_from_slice(&self.pending_direct_followups[idx].psdu);
-                    if let Ok(len) = self.encode_spinel_cmd_into(
-                        SpinelCmd::PropValueSet,
-                        SpinelProp::StreamRaw,
-                        &psdu_copy[..psdu_len],
-                        &mut spinel_buf,
-                    ) {
+                    if let Ok(len) =
+                        self.encode_stream_raw_psdu_into(&psdu_copy[..psdu_len], &mut spinel_buf)
+                    {
                         self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
                     psdu_copy[..psdu_len].zeroize();
@@ -3032,10 +3108,62 @@ impl ZigbeeHost {
         self.scheduled_scratch = scheduled;
     }
 
-    /// Re-emit `MAC_SRC_MATCH_SHORT_ENTRIES` and `MAC_SRC_MATCH_EXT_ENTRIES` insert frames for
-    /// all active `indirect_tx_queue` targets and `rejoin_poll_aliases` after an unsolicited RCP
-    /// reset (`MM1-5` / `MM11-3a` / `MM12-1`).
-    pub fn recovery_src_match_frames(&mut self) -> Vec<Vec<u8>> {
+    /// Advance timers and emit raw IEEE 802.15.4 MAC PSDU frames (`psdu`, `channel`, `ack_req`,
+    /// `meta`) directly to `emit` without Spinel framing, skipping any non-`StreamRaw` control
+    /// frames. Zero per-frame heap allocation.
+    #[cfg(feature = "direct-radio")]
+    pub fn tick_raw_mac_tx_with_burst_cap(
+        &mut self,
+        now_us: u64,
+        max_immediate: usize,
+        mut emit: impl FnMut(&[u8], u8, bool, SpinelTxMeta),
+    ) {
+        let channel = self.config.channel;
+        let mut cb = |frame: &[u8], meta: SpinelTxMeta| {
+            if frame.len() > 3
+                && frame[1] == spinel_rcp::SPINEL_CMD_PROP_VALUE_SET
+                && frame[2] == spinel_rcp::SPINEL_PROP_STREAM_RAW
+            {
+                let psdu = &frame[3..];
+                let ack_req = psdu.first().is_some_and(|&fcf0| (fcf0 & 0x20) != 0);
+                emit(psdu, channel, ack_req, meta);
+            }
+        };
+        self.tick_with_burst_cap_and_shaper_meta_dyn(now_us, max_immediate, true, &mut cb);
+    }
+
+    /// Advance timers and drain all ready raw IEEE 802.15.4 MAC PSDU frames (plus channel and
+    /// MAC `ack_req` flag) into `out` without Spinel headers.
+    #[cfg(feature = "direct-radio")]
+    pub fn drain_raw_mac_tx_into(
+        &mut self,
+        now_us: u64,
+        max_immediate: usize,
+        out: &mut Vec<RawMacTx>,
+    ) {
+        self.tick_raw_mac_tx_with_burst_cap(now_us, max_immediate, |psdu, channel, ack_req, meta| {
+            out.push(RawMacTx {
+                psdu: psdu.to_vec(),
+                channel,
+                ack_req,
+                meta,
+            });
+        });
+    }
+
+    /// Advance timers and return all ready raw IEEE 802.15.4 MAC PSDU frames (plus channel and
+    /// MAC `ack_req` flag) without Spinel headers.
+    #[cfg(feature = "direct-radio")]
+    pub fn drain_raw_mac_tx(&mut self, now_us: u64, max_immediate: usize) -> Vec<RawMacTx> {
+        let mut out = Vec::new();
+        self.drain_raw_mac_tx_into(now_us, max_immediate, &mut out);
+        out
+    }
+
+    /// Return the sorted, deduplicated `(short_addrs, ext_addrs)` sets that currently have
+    /// pending indirect TX frames (including `rejoin_poll_aliases`) and therefore require
+    /// IEEE 802.15.4 hardware Frame-Pending (`FPB = 1`) source matching.
+    pub fn indirect_tx_src_match_addrs(&self) -> (Vec<u16>, Vec<u64>) {
         let mut short_entries: Vec<u16> = Vec::new();
         let mut ext_entries: Vec<u64> = Vec::new();
         for (&ieee, queue) in &self.indirect_tx_queue {
@@ -3054,6 +3182,16 @@ impl ZigbeeHost {
                 short_entries.push(alias_short);
             }
         }
+        short_entries.sort_unstable();
+        (short_entries, ext_entries)
+    }
+
+    /// Re-emit `MAC_SRC_MATCH_SHORT_ENTRIES` and `MAC_SRC_MATCH_EXT_ENTRIES` insert frames for
+    /// all active `indirect_tx_queue` targets and `rejoin_poll_aliases` after an unsolicited RCP
+    /// reset (`MM1-5` / `MM11-3a` / `MM12-1`).
+    #[cfg(feature = "spinel-rcp")]
+    pub fn recovery_src_match_frames(&mut self) -> Vec<Vec<u8>> {
+        let (short_entries, ext_entries) = self.indirect_tx_src_match_addrs();
         let mut frames = Vec::with_capacity(short_entries.len() + ext_entries.len());
         for short_addr in short_entries {
             frames.push(self.encode_spinel_insert(
@@ -3112,7 +3250,7 @@ impl ZigbeeHost {
         rx_lqi: Option<u8>,
         now_us: u64,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
-        self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, false)
+        self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, false, true)
     }
 
     /// Zero-alloc ZCL raw RX path for transparent NCP callers: runs zero-allocation OnOff
@@ -3126,7 +3264,7 @@ impl ZigbeeHost {
         rx_lqi: Option<u8>,
         now_us: u64,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
-        self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, true)
+        self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, true, true)
     }
 
     /// Zero-allocation variant of [`Self::handle_mac_psdu_rx_raw`]: for `HostEvent::ZclFrame`
@@ -3141,7 +3279,26 @@ impl ZigbeeHost {
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         self.rx_zcl_scratch_len = 0;
         self.use_rx_zcl_scratch = true;
-        let res = self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, true);
+        let res = self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, true, true);
+        self.use_rx_zcl_scratch = false;
+        res
+    }
+
+    /// Hardware-CRC-verified variant of [`Self::handle_mac_psdu_rx_raw_zero_alloc`].
+    ///
+    /// Skips software IEEE 802.15.4 CRC-16 verification on the trailing 2-byte FCS slot
+    /// because the underlying radio/RCP (e.g. Silicon Labs RAIL or OpenThread Spinel
+    /// `StreamRaw` with `SPINEL_MD_FLAG_BAD_FCS == 0`) already validated CRC-16 in hardware
+    /// and may leave placeholder (`0x0000`) or stale bytes in the trailing 2-byte FCS slot.
+    pub fn handle_mac_psdu_rx_raw_zero_alloc_hw_crc(
+        &mut self,
+        psdu: &[u8],
+        rx_lqi: Option<u8>,
+        now_us: u64,
+    ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
+        self.rx_zcl_scratch_len = 0;
+        self.use_rx_zcl_scratch = true;
+        let res = self.handle_mac_psdu_rx_inner(psdu, rx_lqi, now_us, true, true, false);
         self.use_rx_zcl_scratch = false;
         res
     }
@@ -3160,13 +3317,18 @@ impl ZigbeeHost {
         now_us: u64,
         capture_meta: bool,
         raw_zcl_only: bool,
+        verify_fcs: bool,
     ) -> Result<(HostEvent, Option<RxApsMeta>), HostError> {
         self.last_tick_us = self.last_tick_us.max(now_us);
         let (incoming_cost, lqi) = match rx_lqi {
             Some(l) => (lqi_to_link_cost(l), l),
             None => (1, 255),
         };
-        let mac = parse_frame(psdu)?;
+        let mac = if verify_fcs {
+            parse_frame(psdu)?
+        } else {
+            parse_frame_without_fcs_check(psdu)?
+        };
         match mac.prefix.fcf.frame_type {
             FrameType::MacCommand => {
                 self.handle_mac_command_rx(&mac, rx_lqi, incoming_cost, lqi, now_us)
@@ -3181,13 +3343,19 @@ impl ZigbeeHost {
                         == ieee802154_core::frame::Addr::Extended(self.config.ext_addr)
                 {
                     if is_interpan_nwk_fcf(mac.payload) {
+                        #[cfg(feature = "touchlink")]
                         return self.handle_interpan_rx(&mac);
+                        #[cfg(not(feature = "touchlink"))]
+                        return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
                     }
                     if (mac.prefix.dst_pan_id == Some(MAC_BROADCAST_ADDR)
                         || mac.prefix.dst_pan_id == Some(self.config.pan_id))
                         && is_green_power_nwk_fcf(mac.payload)
                     {
+                        #[cfg(feature = "green-power")]
                         return self.handle_green_power_rx(&mac, now_us);
+                        #[cfg(not(feature = "green-power"))]
+                        return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
                     }
                 }
                 self.handle_nwk_data_frame_rx(
@@ -3321,7 +3489,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod auto_bootstrap_tests {
     use super::*;
     use crate::nwk::{

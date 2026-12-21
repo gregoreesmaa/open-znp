@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Targeted regression tests for Round 21 consolidated audit fixes in `zigbee-ncp` & `zigbee-znp`
 //! (`Z5-1`, `Z6-2`, `Z7-1`, `Z7-2`).
 

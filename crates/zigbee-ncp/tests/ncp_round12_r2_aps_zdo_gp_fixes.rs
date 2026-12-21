@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Round 2 blind-audit regression tests for `zigbee-ncp` (`mt_zdo.rs` B3 #3–#6 & `mt_gp.rs` B8 #1–#6).
 
 use ieee802154_core::aes_ccm::Aes128;

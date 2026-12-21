@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! TI Z-Stack `MT_AF` Subsystem (`SWRA198` §3.2, `docs/SPEC_INDEX.md` #4):
 //! - `AF_DATA_REQUEST`, `AF_DATA_REQUEST_EXT`, `AF_DATA_REQUEST_SRC_RTG` outbound translation
 //!   (including transparent outbound APS fragmentation per Zigbee PRO `05-3474-23` §2.2.8.4.5
@@ -9,36 +11,52 @@
 //!   because neither ZHA (`zigpy-znp`) nor Zigbee2MQTT (`zigbee-herdsman`) ever invokes them;
 //!   single-frame MT `AF_DATA_REQUEST*` and `AF_INCOMING_MSG` already carry up to 230 B directly.
 
+#[cfg(feature = "green-power")]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+#[cfg(feature = "green-power")]
 use core::num::NonZeroU64;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
+#[cfg(feature = "spinel-rcp")]
 use ieee802154_core::spinel::SpinelProp;
+#[cfg(feature = "green-power")]
+use zigbee_host::{GpReplayTable, CLUSTER_GREEN_POWER, ENDPOINT_GREEN_POWER, PROFILE_GP};
+#[cfg(feature = "storm-shaper")]
+use zigbee_host::CLUSTER_ON_OFF;
+#[cfg(feature = "touchlink")]
+use zigbee_host::{CLUSTER_TOUCHLINK, PROFILE_ZLL};
 use zigbee_host::{
-    ApsDeliveryMode, ApsFrameType, ApsHeader, GpReplayTable, RxApsMeta, ZigbeeHost,
-    CLUSTER_GREEN_POWER, CLUSTER_GROUPS, CLUSTER_ON_OFF, CLUSTER_TOUCHLINK, ENDPOINT_GREEN_POWER,
-    PROFILE_GP, PROFILE_HA, PROFILE_ZDO, PROFILE_ZLL,
+    ApsDeliveryMode, ApsFrameType, ApsHeader, RxApsMeta, ZigbeeHost, CLUSTER_GROUPS, PROFILE_HA,
+    PROFILE_ZDO,
 };
 use zigbee_znp::{
     af_cmd, AfIncomingMsgExtRef, AfIncomingMsgRef, AfSendRequestRef, MtCmdType, MtFrameRef,
     MtSubsys, NvStore, ZnpServer, ZnpStatus, MAX_PAYLOAD_LEN,
 };
 
+#[cfg(feature = "storm-shaper")]
+use crate::ncp::{parse_coalesced_light_zcl, parse_zcl_on_off_state};
+#[cfg(feature = "touchlink")]
 use crate::ncp::{
-    flush_host_spinel_into, is_zcl_remove_all_groups, occupied_tid_mask, parse_coalesced_light_zcl,
-    parse_zcl_add_group_id, parse_zcl_on_off_state, parse_zcl_remove_group_id,
-    push_pending_non_ack_af_confirm, push_spinel_tx_with_channel_into, push_znp_frame_with_into,
-    record_pending_spinel_tx_into, register_group_member_ep_in, remove_from_all_groups_ep_in,
-    remove_from_group_ep_in, FrameQueue, PendingNonAckAfConfirm, PendingSpinelTxConfirm, SmallMap,
-    ZigbeeNcp, COORD_SHORT_ADDR, MAC_BROADCAST_ADDR, NWK_BROADCAST_RX_ON_IDLE,
+    occupied_tid_mask, push_spinel_tx_with_channel_into, record_pending_spinel_tx_into,
+    MAC_BROADCAST_ADDR,
 };
+use crate::ncp::{
+    flush_host_spinel_into, is_zcl_remove_all_groups, parse_zcl_add_group_id,
+    parse_zcl_remove_group_id, push_pending_non_ack_af_confirm, push_znp_frame_with_into,
+    register_group_member_ep_in, remove_from_all_groups_ep_in, remove_from_group_ep_in, FrameQueue,
+    PendingNonAckAfConfirm, PendingSpinelTxConfirm, SmallMap, ZigbeeNcp, COORD_SHORT_ADDR,
+    NWK_BROADCAST_RX_ON_IDLE,
+};
+#[cfg(feature = "green-power")]
 use crate::zstack_mt_swra198::mt_gp::{
     sniff_zcl_gp_commissioning_mode, sniff_zcl_gp_pairing, GpKeyEntry,
 };
 
 impl<N: NvStore> ZigbeeNcp<N> {
     /// Emit an `AF_INCOMING_MSG` (`SWRA198` §3.2.2.8) AREQ frame.
+    #[cfg(feature = "green-power")]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_af_incoming(
         &mut self,
@@ -142,13 +160,19 @@ impl<N: NvStore> ZigbeeNcp<N> {
             zigbee_znp::InterPanCtlAction::Set { channel } => {
                 if self.host.is_some() {
                     self.interpan_set_at_us = Some(now_us);
+                    #[cfg(feature = "spinel-rcp")]
                     self.push_spinel_set(SpinelProp::PhyChan, &[channel]);
+                    #[cfg(not(feature = "spinel-rcp"))]
+                    let _ = channel;
                 }
             }
             zigbee_znp::InterPanCtlAction::Clr => {
                 self.interpan_set_at_us = None;
                 if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
+                    #[cfg(feature = "spinel-rcp")]
                     self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
+                    #[cfg(not(feature = "spinel-rcp"))]
+                    let _ = ch;
                     self.flush_host_spinel(now_us);
                 }
             }
@@ -167,11 +191,17 @@ pub(crate) fn handle_send_af_data(
     group_members: &mut SmallMap<u16, Vec<u16>>,
     non_ep1_group_members: &mut SmallMap<u16, Vec<(u16, u8)>>,
     non_ep1_overflowed: &mut bool,
-    gp_keys: &mut Vec<GpKeyEntry>,
-    gp_replay: &mut Option<Box<GpReplayTable>>,
-    gp_unverified_dedup: &mut Vec<(zigbee_host::GpAppId, u64, u8, u32, u64)>,
-    gp_commissioning_until_us: &mut Option<NonZeroU64>,
-    gp_commissioning_exit_on_pairing: &mut bool,
+    #[cfg(feature = "green-power")] gp_keys: &mut Vec<GpKeyEntry>,
+    #[cfg(feature = "green-power")] gp_replay: &mut Option<Box<GpReplayTable>>,
+    #[cfg(feature = "green-power")] gp_unverified_dedup: &mut Vec<(
+        zigbee_host::GpAppId,
+        u64,
+        u8,
+        u32,
+        u64,
+    )>,
+    #[cfg(feature = "green-power")] gp_commissioning_until_us: &mut Option<NonZeroU64>,
+    #[cfg(feature = "green-power")] gp_commissioning_exit_on_pairing: &mut bool,
     spinel_tx: &mut FrameQueue,
     evicted_confirms: &mut Vec<(u8, u8, u8)>,
     pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
@@ -204,18 +234,23 @@ pub(crate) fn handle_send_af_data(
         if aps_security {
             return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
         }
-        let (status, confirm_deferred) = handle_send_af_interpan(
-            host,
-            spinel_tx,
-            evicted_confirms,
-            pending_spinel_tx,
-            use_ot_stream_raw_meta,
-            interpan_channel,
-            registered_profile_id,
-            req,
-            now_us,
-        );
-        return (status, false, None, confirm_deferred);
+        #[cfg(feature = "touchlink")]
+        {
+            let (status, confirm_deferred) = handle_send_af_interpan(
+                host,
+                spinel_tx,
+                evicted_confirms,
+                pending_spinel_tx,
+                use_ot_stream_raw_meta,
+                interpan_channel,
+                registered_profile_id,
+                req,
+                now_us,
+            );
+            return (status, false, None, confirm_deferred);
+        }
+        #[cfg(not(feature = "touchlink"))]
+        return (ZnpStatus::UnsupportedMode.as_u8(), false, None, false);
     }
 
     if fc_persist_blocked
@@ -235,15 +270,26 @@ pub(crate) fn handle_send_af_data(
     // the host (e.g. zigbee-herdsman) submits `AF_DATA_REQUEST` from EP 1
     // (registered as `PROFILE_HA = 0x0104`). The caller still emits
     // `AF_DATA_CONFIRM` with `req.src_endpoint` so Z2M matches its pending TX.
+    #[cfg(feature = "green-power")]
     let is_green_power = !is_zdo
         && (req.dst_endpoint == ENDPOINT_GREEN_POWER
             || req.src_endpoint == ENDPOINT_GREEN_POWER
             || req.cluster_id == CLUSTER_GREEN_POWER);
+    #[cfg(not(feature = "green-power"))]
+    let is_green_power = false;
     let (profile_id, effective_src_ep) = if is_zdo {
         (PROFILE_ZDO, req.src_endpoint)
-    } else if is_green_power {
-        (PROFILE_GP, ENDPOINT_GREEN_POWER)
     } else {
+        #[cfg(feature = "green-power")]
+        if is_green_power {
+            (PROFILE_GP, ENDPOINT_GREEN_POWER)
+        } else {
+            (
+                registered_profile_id.unwrap_or(PROFILE_HA),
+                req.src_endpoint,
+            )
+        }
+        #[cfg(not(feature = "green-power"))]
         (
             registered_profile_id.unwrap_or(PROFILE_HA),
             req.src_endpoint,
@@ -445,6 +491,7 @@ pub(crate) fn handle_send_af_data(
                 }
 
                 let mut non_ack_aps_cnt: Option<u8> = None;
+                #[cfg(feature = "storm-shaper")]
                 let coalesced = if !aps_security
                     && !ack_req
                     && !skip_routing
@@ -467,6 +514,8 @@ pub(crate) fn handle_send_af_data(
                 } else {
                     None
                 };
+                #[cfg(not(feature = "storm-shaper"))]
+                let coalesced: Option<bool> = None;
                 let ok = if aps_security {
                     match host.send_aps_encrypted_unicast(
                         dst_short,
@@ -601,6 +650,7 @@ pub(crate) fn handle_send_af_data(
         _ => return (ZnpStatus::UnsupportedMode.as_u8(), false, None, false),
     };
 
+    #[cfg(feature = "green-power")]
     let gp_keys_mutated = if tx_ok
         && !is_zdo
         && req.cluster_id == CLUSTER_GREEN_POWER
@@ -626,6 +676,8 @@ pub(crate) fn handle_send_af_data(
     } else {
         false
     };
+    #[cfg(not(feature = "green-power"))]
+    let gp_keys_mutated = false;
 
     let status = if tx_ok {
         ZnpStatus::Success.as_u8()
@@ -731,7 +783,7 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
                 });
             }
         } else if server.endpoints().contains_key(&dst_endpoint)
-            || dst_endpoint == ENDPOINT_GREEN_POWER
+            || dst_endpoint == 242
         {
             emit_for_ep(dst_endpoint);
         }
@@ -770,11 +822,7 @@ fn emit_af_groupcast_incoming_into<N: NvStore>(
         }
     }
     if target_eps_len == 0 {
-        emit_for_ep(if cluster_id == CLUSTER_GREEN_POWER {
-            ENDPOINT_GREEN_POWER
-        } else {
-            1
-        });
+        emit_for_ep(if cluster_id == 0x0021 { 242 } else { 1 });
     } else {
         for &ep in &target_eps[..target_eps_len] {
             emit_for_ep(ep);
@@ -782,6 +830,7 @@ fn emit_af_groupcast_incoming_into<N: NvStore>(
     }
 }
 
+#[cfg(feature = "touchlink")]
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -925,7 +974,7 @@ fn enqueue_af_broadcast_or_groupcast(
     Ok(ok)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spinel-rcp"))]
 mod tests {
     use alloc::boxed::Box;
     use alloc::vec;

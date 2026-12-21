@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! AF_* and GP_* MT subsystem handlers for [ZnpServer].
 
 use crate::commands::*;
@@ -22,7 +24,9 @@ impl<N: NvStore> ZnpServer<N> {
         options: u8,
     ) -> Result<(), ZnpStatus> {
         const AF_OPT_EN_SECURITY: u8 = 0x40;
+        #[cfg(feature = "green-power")]
         const ENDPOINT_GREEN_POWER: u8 = 242;
+        #[cfg(feature = "green-power")]
         const CLUSTER_GREEN_POWER: u16 = 0x0021;
 
         if dst_addr_mode == 0x00 {
@@ -49,9 +53,15 @@ impl<N: NvStore> ZnpServer<N> {
             }
             if dst_addr_mode == 0x02 && dst_short == 0x0000 {
                 let is_zdo = dst_endpoint == 0 || src_endpoint == 0;
+                #[cfg(feature = "green-power")]
                 let is_green_power = dst_endpoint == ENDPOINT_GREEN_POWER
                     || src_endpoint == ENDPOINT_GREEN_POWER
                     || cluster_id == CLUSTER_GREEN_POWER;
+                #[cfg(not(feature = "green-power"))]
+                let is_green_power = {
+                    let _ = cluster_id;
+                    false
+                };
                 if !is_zdo && !is_green_power {
                     return Err(ZnpStatus::InvalidParam);
                 }
@@ -332,6 +342,7 @@ impl<N: NvStore> ZnpServer<N> {
         if frame.cmd_type != MtCmdType::Sreq {
             return;
         }
+        #[cfg(feature = "green-power")]
         match frame.cmd1 {
             gp_cmd::DATA_REQ => {
                 // LL10-4: Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`.
@@ -351,6 +362,10 @@ impl<N: NvStore> ZnpServer<N> {
                 );
             }
             _ => emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response),
+        }
+        #[cfg(not(feature = "green-power"))]
+        {
+            emit_rpc_error(rpc_err::SUBSYSTEM_NOT_SUPPORTED, frame, on_response);
         }
     }
 }

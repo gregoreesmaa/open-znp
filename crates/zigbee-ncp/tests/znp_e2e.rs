@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! End-to-end integration tests for `zigbee-ncp` (`ZnpServer` ↔ `ZigbeeHost` + C FFI).
 
 #[cfg(feature = "ffi")]
@@ -350,7 +352,8 @@ fn z2m_zstack_boot_and_commissioning_flow() {
     assert_eq!(
         props,
         vec![
-            Some(SpinelProp::PhyChan),
+            Some(SpinelProp::PhyEnabled),
+            Some(SpinelProp::MacRawStreamEnabled),
             Some(SpinelProp::Mac154PanId),
             Some(SpinelProp::Mac154Saddr),
             Some(SpinelProp::Mac154Laddr),
@@ -358,21 +361,25 @@ fn z2m_zstack_boot_and_commissioning_flow() {
             Some(SpinelProp::MacSrcMatchShortEntries),
             Some(SpinelProp::MacSrcMatchExtEntries),
             Some(SpinelProp::MacSrcMatchEnabled),
-            Some(SpinelProp::PhyEnabled),
-            Some(SpinelProp::MacRawStreamEnabled),
+            Some(SpinelProp::PhyChan),
+            Some(SpinelProp::MacRxOnWhenIdle),
             Some(SpinelProp::RadioCaps),
         ]
     );
     assert_eq!(
         decode_spinel_frame(&spinel_frames[0]).unwrap().payload,
-        &[15]
-    );
-    assert_eq!(
-        decode_spinel_frame(&spinel_frames[7]).unwrap().payload,
         &[1]
     );
     assert_eq!(
         decode_spinel_frame(&spinel_frames[8]).unwrap().payload,
+        &[1]
+    );
+    assert_eq!(
+        decode_spinel_frame(&spinel_frames[9]).unwrap().payload,
+        &[15]
+    );
+    assert_eq!(
+        decode_spinel_frame(&spinel_frames[10]).unwrap().payload,
         &[1]
     );
 }
@@ -855,8 +862,8 @@ fn c_ffi_create_feed_tick_and_destroy_roundtrip() {
     assert!(decoded_znp
         .iter()
         .any(|f| f.subsys == MtSubsys::Zdo && f.cmd1 == zdo_cmd::STATE_CHANGE_IND));
-    // 11 radio init frames (incl. MacSrcMatch clears + RadioCaps query) + 1 beacon response + 1 initial Link Status broadcast
-    assert_eq!(spinel_out.len(), 13);
+    // 12 radio init frames (incl. MacSrcMatch clears + MacRxOnWhenIdle + RadioCaps query) + 1 beacon response + 1 initial Link Status broadcast
+    assert_eq!(spinel_out.len(), 14);
     // NV vtable received persisted items (NV_EXTADDR, NV_PANID, NV_EXTENDED_PAN_ID, NV_BDBNODEISONANETWORK)
     assert!(!nv_ctx.map.is_empty());
 }

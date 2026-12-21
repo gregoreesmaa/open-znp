@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! R3-6: Property-Based & Adversarial Fuzz-Style Parser Regression Suite (`zigbee-host`).
 //!
 //! Uses a deterministic, zero-dependency `xorshift64` PRNG so CI is 100% reproducible and fast
@@ -6,6 +8,8 @@
 //! `zigbee-host`, asserting:
 //! - Zero panics, zero integer overflows, zero OOB slices, zero infinite loops.
 //! - Encode-decode roundtrip invariants on valid randomized inputs.
+
+#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
 
 use ieee802154_core::frame::{
     build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion, MAX_PSDU_LEN,

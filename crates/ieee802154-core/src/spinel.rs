@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! OpenThread Spinel Multi-IID protocol & HDLC-Lite framing (`#![no_std]`).
 //!
 //! Supports:
