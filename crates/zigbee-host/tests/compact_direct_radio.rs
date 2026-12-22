@@ -185,8 +185,8 @@ fn lean_tx_pacer_caps_unicast_queue_at_16_and_retries_up_to_3_times() {
     // 3 retries at 1.5 s intervals (1.5 s, 3.0 s, 4.5 s).
     // Early failover on retry #2 also triggers a failover MTORR broadcast when no backup route exists.
     assert_eq!(host.tick(1_500_000).len(), 1);
-    assert!(host.tick(3_000_000).len() >= 1);
-    assert!(host.tick(4_500_000).len() >= 1);
+    assert!(!host.tick(3_000_000).is_empty());
+    assert!(!host.tick(4_500_000).is_empty());
     assert_eq!(host.shaper_stats().aps_retries_sent, 3);
     assert_eq!(host.in_flight_count(), 1);
 

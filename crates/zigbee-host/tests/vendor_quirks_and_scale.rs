@@ -23,9 +23,10 @@ use zigbee_host::nwk::{
     build_end_device_timeout_req_cmd, build_link_status_cmd, build_rejoin_request_cmd,
     decrypt_nwk_frame, encrypt_nwk_frame, parse_leave_cmd, EndDeviceTimeoutReqCmd, LinkStatusEntry,
     NwkAuxSecHeader, NwkFrameControl, NwkHeader, RejoinRequestCmd, MAX_NEIGHBORS,
-    MAX_SOURCE_ROUTE_DESTS, NWK_BROADCAST_ALL, NWK_BROADCAST_RX_ON_IDLE, NWK_CMD_LEAVE,
-    NWK_INTERPAN_FCF,
+    MAX_SOURCE_ROUTE_DESTS, NWK_CMD_LEAVE, NWK_INTERPAN_FCF,
 };
+#[cfg(feature = "vendor-quirks")]
+use zigbee_host::nwk::{NWK_BROADCAST_ALL, NWK_BROADCAST_RX_ON_IDLE};
 use zigbee_host::persist::encode_snapshot;
 use zigbee_host::storm_shaper::MAX_IN_FLIGHT_PER_DEST;
 
@@ -516,6 +517,7 @@ fn tuya_rapid_rejoin_storm_rate_limited_without_starving_other_routers() {
 // Test 5: Tuya missing APS ACK does not HoL-block healthy peers
 // ============================================================================
 
+#[cfg(feature = "vendor-quirks")]
 #[test]
 fn tuya_missing_aps_ack_does_not_hol_block_healthy_peers() {
     let mut host = new_host(0);
@@ -708,6 +710,7 @@ fn tuya_ef00_large_payload_fragmented_with_ack_and_rejected_without_ack() {
 // Test 7: IKEA RODRET burst of 12 groupcasts in 2s + 0x0000 broadcast all delivered
 // ============================================================================
 
+#[cfg(feature = "vendor-quirks")]
 #[test]
 fn ikea_rodret_burst_12_groupcasts_in_2s_and_0x0000_bcast_all_delivered() {
     let mut host = new_host(0);
