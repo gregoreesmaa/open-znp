@@ -71,14 +71,20 @@ impl StormShaper {
                 .map_or(0, |last| last.saturating_add(LINK_STATUS_SPACING_US)),
             BroadcastClass::Priority => {
                 let active = self.active_btt_slice(now_us);
-                let spacing_us = if active.len() < 3 {
-                    PRIORITY_BCAST_FAST_SPACING_US
+                let fast_at = self.last_multihop_bcast_us.map_or(0, |last| {
+                    last.saturating_add(PRIORITY_BCAST_FAST_SPACING_US)
+                });
+                let spacing_at = if active.len() < 3 {
+                    fast_at
                 } else {
-                    PRIORITY_BCAST_SPACING_US
+                    let normal_at = self
+                        .last_multihop_bcast_us
+                        .map_or(0, |last| last.saturating_add(PRIORITY_BCAST_SPACING_US));
+                    let drop_to_2 = active[active.len() - 3]
+                        .saturating_add(BTT_WINDOW_US)
+                        .max(fast_at);
+                    normal_at.min(drop_to_2)
                 };
-                let spacing_at = self
-                    .last_multihop_bcast_us
-                    .map_or(0, |last| last.saturating_add(spacing_us));
                 if active.len() < BTT_MAX_ACTIVE {
                     spacing_at
                 } else {
@@ -106,11 +112,16 @@ impl StormShaper {
                         gear2_at.min(drop_to_3)
                     }
                     6 => {
-                        let drop_to_5 = active[0].saturating_add(BTT_WINDOW_US).max(gear2_at);
+                        let leave_6_at = active[0].saturating_add(BTT_WINDOW_US);
+                        let drop_to_5 = leave_6_at.max(gear2_at);
                         let drop_to_3 = active[active.len() - 4]
                             .saturating_add(BTT_WINDOW_US)
                             .max(gear1_at);
-                        settle_at.min(drop_to_5).min(drop_to_3)
+                        if settle_at < leave_6_at {
+                            settle_at
+                        } else {
+                            drop_to_5.min(drop_to_3)
+                        }
                     }
                     _ => {
                         const _: () = assert!(BTT_MAX_ACTIVE <= 7);
@@ -119,13 +130,17 @@ impl StormShaper {
                             .copied()
                             .unwrap_or(now_us)
                             .saturating_add(BTT_WINDOW_US);
-                        let drop_to_5 = active[active.len() - 6]
-                            .saturating_add(BTT_WINDOW_US)
-                            .max(gear2_at);
+                        let leave_6_at = active[active.len() - 6].saturating_add(BTT_WINDOW_US);
+                        let drop_to_5 = leave_6_at.max(gear2_at);
                         let drop_to_3 = active[active.len() - 4]
                             .saturating_add(BTT_WINDOW_US)
                             .max(gear1_at);
-                        drop_to_6.max(settle_at).min(drop_to_5).min(drop_to_3)
+                        let in_6_at = drop_to_6.max(settle_at);
+                        if in_6_at < leave_6_at {
+                            in_6_at
+                        } else {
+                            drop_to_5.min(drop_to_3)
+                        }
                     }
                 }
             }
@@ -680,5 +695,61 @@ impl StormShaper {
             self.broadcast_queue.push_back(item);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod btt_priority_wakeup_tests {
+    use super::*;
+    use crate::storm_shaper::StormShaperConfig;
+
+    #[test]
+    fn priority_bcast_wakeup_accounts_for_btt_drop_below_3() {
+        let mut s = StormShaper::new(StormShaperConfig::default());
+        s.record_multihop_bcast(0);
+        s.record_multihop_bcast(8_900_000);
+        s.record_multihop_bcast(8_950_000);
+        // At 8_990_000, active.len() == 3; at 9_000_000, slot 0 expires leaving 2 < 3
+        // and fast spacing (8_950_000 + 40_000 = 8_990_000) is already met.
+        assert_eq!(
+            s.btt_eligible_at_us(BroadcastClass::Priority, None, 8_990_000),
+            9_000_000
+        );
+
+        let mut s7 = StormShaper::new(StormShaperConfig::default());
+        for _ in 0..5 {
+            s7.record_multihop_bcast(0);
+        }
+        s7.record_multihop_bcast(8_950_000);
+        s7.record_multihop_bcast(8_960_000);
+        // At 8_990_000, active.len() == 7; at 9_000_000 all five 0-slots expire leaving 2 < 3
+        // and fast spacing (8_960_000 + 40_000 = 9_000_000) is met immediately at 9_000_000.
+        assert_eq!(
+            s7.btt_eligible_at_us(BroadcastClass::Priority, None, 8_990_000),
+            9_000_000
+        );
+    }
+
+    #[test]
+    fn interactive_bcast_wakeup_avoids_spurious_early_wakeup_at_6_and_7() {
+        let mut s6 = StormShaper::new(StormShaperConfig::default());
+        for ts in [0, 8_000_000, 8_100_000, 8_200_000, 8_300_000, 8_900_000] {
+            s6.record_multihop_bcast(ts);
+        }
+        let pred6 = s6.btt_eligible_at_us(BroadcastClass::Interactive, Some(8_950_000), 8_950_000);
+        assert_eq!(pred6, 10_100_000);
+        assert!(
+            s6.btt_eligible_at_us(BroadcastClass::Interactive, Some(8_950_000), pred6) <= pred6
+        );
+
+        let mut s7 = StormShaper::new(StormShaperConfig::default());
+        for ts in [0, 0, 8_000_000, 8_100_000, 8_200_000, 8_300_000, 8_900_000] {
+            s7.record_multihop_bcast(ts);
+        }
+        let pred7 = s7.btt_eligible_at_us(BroadcastClass::Interactive, Some(8_950_000), 8_950_000);
+        assert_eq!(pred7, 10_100_000);
+        assert!(
+            s7.btt_eligible_at_us(BroadcastClass::Interactive, Some(8_950_000), pred7) <= pred7
+        );
     }
 }

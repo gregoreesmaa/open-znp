@@ -691,6 +691,9 @@ impl ApsHeader {
                     aps_counter = fields[6];
                     cur = rest;
                 } else {
+                    if extended_header {
+                        return Err(ApsZclError::UnsupportedExtendedHeader);
+                    }
                     let (&cnt, rest) = cur.split_first().ok_or(ApsZclError::TooShort)?;
                     aps_counter = cnt;
                     cur = rest;
@@ -864,11 +867,11 @@ pub fn parse_aps_ack(bytes: &[u8]) -> Result<ApsHeader, ApsZclError> {
     Ok(hdr)
 }
 
-/// Fixed capacity of [`ApsDupTable`] (64 slots in full mode, 32 in `compact-tables`, strictly bounded SRAM, zero heap allocations).
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+/// Fixed capacity of [`ApsDupTable`] (64 slots in full mode, 32 in `tables-128`, strictly bounded SRAM, zero heap allocations).
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub const APS_DUP_CAP: usize = 32;
-/// Fixed capacity of [`ApsDupTable`] (64 slots in full mode, 32 in `compact-tables`, strictly bounded SRAM, zero heap allocations).
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+/// Fixed capacity of [`ApsDupTable`] (64 slots in full mode, 32 in `tables-128`, strictly bounded SRAM, zero heap allocations).
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub const APS_DUP_CAP: usize = 64;
 
 /// Maximum number of active [`ApsDupTable`] slots a single `src_addr` may occupy.

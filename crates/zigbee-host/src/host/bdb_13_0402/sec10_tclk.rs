@@ -822,6 +822,9 @@ impl ZigbeeHost {
                 }
             }
         }
+        if verified {
+            self.recently_left_ieees.remove(&cmd.src_ieee);
+        }
         if verified && (promote_pending || aps_secured) {
             self.clear_aged_out_child(cmd.src_ieee);
             let pending_join = self.pending_join_timeouts.remove(&cmd.src_ieee);
@@ -1684,7 +1687,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     fn install_code_eviction_uses_true_fifo_insertion_order_within_tiers() {
         let mut host = test_host();
         // Insert descending IEEEs so the oldest entry has the HIGHEST IEEE (1000)

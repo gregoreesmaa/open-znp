@@ -11,12 +11,12 @@
 //! - `W6-01`: `send_aps_encrypted_unicast` ACK tracking, bounded 2× retry, `on_aps_enc_ack`, and `aps_tx_failures`
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::frame::{
@@ -251,7 +251,7 @@ fn zh01_multiframe_link_status_splits_over_20_routers_sorted_with_first_last_fla
             10_000 + u64::from(i) * 100,
         );
     }
-    // Also associate 2 EndDevices (RFDs) — they must NOT appear in Link Status.
+    // Also associate 2 EndDevices (RFDs) -- they must NOT appear in Link Status.
     for i in 1u16..=2 {
         let ed_ieee = 0x0015_8D00_0001_0000 + u64::from(i);
         let assoc = build_mac_cmd_rx(
@@ -632,16 +632,16 @@ fn w4_05_nwk_status_0x07_0x08_0x09_carry_target_addr_and_trigger_route_failover(
         );
 
         let rx = build_secured_nwk_rx(
-            Addr::Short(router_short),
+            Addr::Short(relay_primary),
             Addr::Short(COORDINATOR_SHORT_ADDR),
-            router_short,
+            relay_primary,
             COORDINATOR_SHORT_ADDR,
-            router_ieee,
-            Some(router_ieee),
+            relay_primary_ieee,
+            Some(relay_primary_ieee),
             NwkFrameType::Command,
-            1,
+            10,
             3,
-            3,
+            10,
             &payload,
         );
         host.handle_spinel_rx(&rx, 10_000).unwrap();

@@ -72,11 +72,11 @@ advanced:
 
 **Symptom:** Linking `libzigbee_ncp.a` fails with undefined references to `esp32s3_hw_aes128_ecb_encrypt`, `esp32s3_hw_aes128_ecb_encrypt_blocks`, and `esp32s3_hw_aes128_ccm_star_crypt`.
 
-**Why:** Prebuilt `libzigbee_ncp.a` archives enable `ieee802154-core/esp32s3-hw-aes` to use the ESP32-S3 hardware AES engine, which expects your ESP-IDF firmware to provide those three C functions.
+**Why:** Prebuilt `libzigbee_ncp.a` archives enable `ieee802154-core/aes-hw-esp32s3` to use the ESP32-S3 hardware AES engine, which expects your ESP-IDF firmware to provide those three C functions.
 
 **Fix (pick one):**
 - **Keep hardware AES:** Implement the three functions matching [`crates/zigbee-ncp/include/zigbee_ncp_ffi.h`](../crates/zigbee-ncp/include/zigbee_ncp_ffi.h). See the working reference in [`open-multipan/.../zigbee_ncp_task.c`](https://github.com/gregoreesmaa/open-multipan/blob/main/firmware/zbt2-stock-multipan/esp32s3/main/zigbee_ncp_task.c).
-- **Use pure-Rust software AES instead:** Remove `"esp32s3-hw-aes"` from [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml) and rebuild (zero external AES symbols required):
+- **Use pure-Rust software AES instead:** Remove `"aes-hw-esp32s3"` from [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml) and rebuild (zero external AES symbols required):
   ```toml
-  ieee802154-core = { path = "../../crates/ieee802154-core", features = ["small-crc"] }
+  ieee802154-core = { path = "../../crates/ieee802154-core", features = ["crc-small-table"] }
   ```

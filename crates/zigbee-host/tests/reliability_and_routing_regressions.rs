@@ -3,9 +3,9 @@
 //! Regression tests for core mesh reliability and routing performance.
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
-    feature = "full-tables"
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

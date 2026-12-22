@@ -1,35 +1,35 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tests for `compact-tables`, lean `TxPacer` (`not(feature = "storm-shaper")`),
-//! `direct-radio` raw MAC TX draining, and disabled `green-power`/`touchlink` feature gates.
+//! Tests for `tables-128`, lean `TxPacer` (`not(feature = "multipan-shaper")`),
+//! `radio-direct` raw MAC TX draining, and disabled `green-power`/`touchlink` feature gates.
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 use ieee802154_core::frame::parse_frame;
 #[cfg(any(
-    feature = "direct-radio",
+    feature = "radio-direct",
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 use ieee802154_core::frame::Addr;
 #[cfg(any(
-    all(feature = "direct-radio", not(feature = "storm-shaper")),
+    all(feature = "radio-direct", not(feature = "multipan-shaper")),
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 use ieee802154_core::frame::{
     build_frame, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion, MAX_PSDU_LEN,
 };
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 use zigbee_host::aps_zcl::ApsHeader;
 use zigbee_host::aps_zcl::APS_DUP_CAP;
-#[cfg(any(feature = "direct-radio", not(feature = "storm-shaper")))]
+#[cfg(any(feature = "radio-direct", not(feature = "multipan-shaper")))]
 use zigbee_host::aps_zcl::{CLUSTER_ON_OFF, PROFILE_HA};
 #[cfg(any(
-    all(feature = "direct-radio", not(feature = "storm-shaper")),
+    all(feature = "radio-direct", not(feature = "multipan-shaper")),
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 use zigbee_host::host::HostEvent;
 #[cfg(any(
-    feature = "direct-radio",
-    not(feature = "storm-shaper"),
+    feature = "radio-direct",
+    not(feature = "multipan-shaper"),
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 use zigbee_host::host::{ZigbeeHost, ZigbeeHostConfig};
@@ -37,12 +37,12 @@ use zigbee_host::host::{
     DEFAULT_MAX_END_DEVICE_CHILDREN, MAX_DEVICES, MAX_IMMEDIATE_TX, MAX_INDIRECT_TX_DEVICES,
     MAX_INDIRECT_TX_PER_DEVICE, MAX_PENDING_TCLK,
 };
-#[cfg(all(feature = "direct-radio", not(feature = "storm-shaper")))]
+#[cfg(all(feature = "radio-direct", not(feature = "multipan-shaper")))]
 use zigbee_host::host::{
     MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS, MAC_CMD_ASSOCIATION_REQUEST,
     MAC_CMD_BEACON_REQUEST, MAC_CMD_DATA_REQUEST,
 };
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 use zigbee_host::nwk::decrypt_nwk_frame;
 #[cfg(all(not(feature = "green-power"), not(feature = "touchlink")))]
 use zigbee_host::nwk::NWK_INTERPAN_FCF;
@@ -52,21 +52,21 @@ use zigbee_host::nwk::{
 };
 
 #[cfg(any(
-    feature = "direct-radio",
-    not(feature = "storm-shaper"),
+    feature = "radio-direct",
+    not(feature = "multipan-shaper"),
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 const TEST_KEY: [u8; 16] = [0x42u8; 16];
 #[cfg(any(
-    feature = "direct-radio",
-    not(feature = "storm-shaper"),
+    feature = "radio-direct",
+    not(feature = "multipan-shaper"),
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 const COORD_IEEE: u64 = 0x0012_4B00_1122_3344;
 
 #[test]
 fn table_capacities_match_active_feature_profile() {
-    #[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+    #[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
     {
         assert_eq!(MAX_DEVICES, 128);
         assert_eq!(MAX_NEIGHBORS, 64);
@@ -79,13 +79,13 @@ fn table_capacities_match_active_feature_profile() {
         assert_eq!(MAX_PENDING_TCLK, 16);
         assert_eq!(APS_DUP_CAP, 32);
 
-        // SourceRouteCache must enforce the compact-tables destination cap (128).
+        // SourceRouteCache must enforce the tables-128 destination cap (128).
         let mut cache = SourceRouteCache::new();
         for i in 0..140u16 {
             cache.insert_slice(0x1000 + i, &[0x2001, 0x2002], (i as u64 + 1) * 1_000);
         }
         assert_eq!(cache.iter_primary().count(), MAX_SOURCE_ROUTE_DESTS);
-        // Routes > 6 hops are rejected in compact-tables mode.
+        // Routes > 6 hops are rejected in tables-128 mode.
         cache.insert_slice(0x5555, &[1, 2, 3, 4, 5, 6, 7], 1_000_000);
         assert!(cache.get(0x5555).is_none());
         // Routes == 6 hops are accepted.
@@ -93,7 +93,7 @@ fn table_capacities_match_active_feature_profile() {
         assert_eq!(cache.get_relays(0x5556), Some(&[1, 2, 3, 4, 5, 6][..]));
     }
 
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     {
         assert_eq!(MAX_DEVICES, 256);
         assert_eq!(MAX_NEIGHBORS, 256);
@@ -108,13 +108,13 @@ fn table_capacities_match_active_feature_profile() {
         let _ = SourceRouteCache::new();
     }
 
-    #[cfg(all(feature = "direct-radio", not(feature = "storm-shaper")))]
+    #[cfg(all(feature = "radio-direct", not(feature = "multipan-shaper")))]
     assert_eq!(DEFAULT_MAX_END_DEVICE_CHILDREN, 32);
-    #[cfg(not(all(feature = "direct-radio", not(feature = "storm-shaper"))))]
+    #[cfg(not(all(feature = "radio-direct", not(feature = "multipan-shaper"))))]
     assert_eq!(DEFAULT_MAX_END_DEVICE_CHILDREN, 0);
 }
 
-#[cfg(not(feature = "storm-shaper"))]
+#[cfg(not(feature = "multipan-shaper"))]
 #[test]
 fn lean_tx_pacer_caps_unicast_queue_at_16_and_retries_up_to_3_times() {
     use zigbee_host::{
@@ -197,7 +197,7 @@ fn lean_tx_pacer_caps_unicast_queue_at_16_and_retries_up_to_3_times() {
     assert_eq!(host.drain_aps_tx_failures(), vec![(0x3001, cnt)]);
 }
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[test]
 fn direct_radio_drain_raw_mac_tx_strips_spinel_and_sets_channel_and_ack_req() {
     let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_KEY, 20);
@@ -292,7 +292,7 @@ fn disabled_green_power_and_touchlink_ignore_frames_cleanly() {
     assert_eq!(gp_ev, HostEvent::IgnoredMacFrame(FrameType::Data));
 }
 
-#[cfg(all(feature = "direct-radio", not(feature = "storm-shaper")))]
+#[cfg(all(feature = "radio-direct", not(feature = "multipan-shaper")))]
 #[test]
 fn standalone_direct_radio_advertises_end_device_capacity_and_accepts_32_sleepy_children() {
     const PAN_ID: u16 = 0x1A62;
@@ -403,7 +403,7 @@ fn standalone_direct_radio_advertises_end_device_capacity_and_accepts_32_sleepy_
         psdu[..len].to_vec()
     };
 
-    // 1. Standalone direct-radio coordinator must advertise end_device_capacity = true in beacons.
+    // 1. Standalone radio-direct coordinator must advertise end_device_capacity = true in beacons.
     match host
         .handle_mac_psdu_rx_raw(&build_beacon_req(1), Some(200), now_us)
         .unwrap()
@@ -412,7 +412,7 @@ fn standalone_direct_radio_advertises_end_device_capacity_and_accepts_32_sleepy_
         HostEvent::BeaconRequestReplied { beacon } => {
             assert!(
                 beacon.end_device_capacity,
-                "standalone direct-radio beacon must advertise end_device_capacity = true"
+                "standalone radio-direct beacon must advertise end_device_capacity = true"
             );
         }
         other => panic!("expected BeaconRequestReplied, got {other:?}"),

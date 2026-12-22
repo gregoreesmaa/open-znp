@@ -1,0 +1,108 @@
+name: Device Quirk / PCAP Interoperability Report
+description: Report a Zigbee device pairing, reporting, or cluster quirk with a sanitized .pcapng capture and debug logs
+title: "[device-quirk] "
+labels: ["device-quirk", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Security Warning: Never Share Production Network Keys
+
+        Before attaching any packet capture (`.pcapng`) or debug log:
+        - **Do NOT share your production Zigbee network key or Trust Center Link Keys.**
+        - Reproduce the issue on a **throwaway test network** (with a fresh temporary key) or redact production keys before uploading.
+        - If Wireshark decryption is needed, share **only** the throwaway test network key used for the capture.
+
+  - type: input
+    id: device
+    attributes:
+      label: Zigbee device details
+      description: Manufacturer, model number, firmware version, and power type (mains router vs battery end device).
+      placeholder: "e.g., Aqara W500 (lumi.airrtc.aeu001), fw 1.0.3.0, mains router"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: open-znp deployment mode
+      options:
+        - "Mode 1: EFR32MG21 (Home Assistant Connect ZBT-1)"
+        - "Mode 1: EFR32MG24 (Home Assistant Connect ZBT-2)"
+        - "Mode 2: ESP32-S3 on ZBT-2 (Zigbee-only)"
+        - "Mode 3: Host zigbee-ncp-host + stock OpenThread RCP"
+        - "Mode 4: open-multipan (ZBT-2 Thread + Zigbee)"
+        - "Other / custom board"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: controller
+    attributes:
+      label: Smart-home controller / ZNP client
+      options:
+        - "Home Assistant ZHA (zigpy-znp)"
+        - "Zigbee2MQTT (zigbee-herdsman)"
+        - "Custom ZNP client"
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Software & firmware versions
+      description: open-znp tag or commit SHA, plus ZHA / Zigbee2MQTT / Home Assistant version.
+      placeholder: "e.g., open-znp v0.2.5 (commit 36bb386), HA 2026.12.2 / ZHA 2.5.2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Observed quirk vs expected behavior
+      description: Describe what fails (joining, interview, TCLK exchange, attribute reporting, polling, Green Power, Touchlink, etc.) and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal sequence of actions to trigger the quirk.
+      placeholder: |
+        1. Enable Permit Join for 120 s
+        2. Factory-reset and pair the device
+        3. Observe interview timeout / missing report
+    validations:
+      required: true
+
+  - type: textarea
+    id: pcap
+    attributes:
+      label: Sanitized .pcapng capture & throwaway decryption key
+      description: Drag and drop your sanitized .pcapng file here. Include the channel and throwaway test network key (if encrypted) so maintainers can decrypt it in Wireshark.
+      placeholder: |
+        - Capture file: (attach .pcapng)
+        - Zigbee channel: 15
+        - Throwaway test network key (NOT production!): 00:11:22:...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug logs (zigbee-ncp-host --verbose / ZHA / Zigbee2MQTT)
+      description: Paste relevant logs around the failure timestamp (remove any production keys or personal tokens).
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: security_ack
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I confirm any attached .pcapng or log contains ONLY a throwaway test network key (or has no production network key).
+          required: true
+        - label: I have checked docs/TROUBLESHOOTING.md for known issues.
+          required: false

@@ -433,10 +433,10 @@ impl ZigbeeHost {
                 let mut child_state_changed = false;
                 let had_pending_sleepy = self.pending_rejoin_sleepy.remove(&ieee).is_some();
                 if !already && (!had_neighbor || had_pending_sleepy) {
-                    // Re-admitting an untracked direct SED on 0x0B: mark sleepy so
+                    // Re-admitting an untracked or sleepy direct SED on 0x0B: mark sleepy so
                     // End_Device_Timeout_Rsp and future downlinks go via indirect_tx_queue
-                    // (05-3474-23 R23.1 §3.6.10.2, pp. 400-401), without flipping an
-                    // existing awake neighbor to sleepy.
+                    // (05-3474-23 R23.1 §3.6.10.2, pp. 400-401), without flipping a tracked
+                    // awake EndDevice (e.g. mains-powered Sengled bulb) to sleepy.
                     child_state_changed |= self.set_neighbor_rx_on_when_idle(src_addr, false);
                 }
                 let prev = self

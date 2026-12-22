@@ -2,7 +2,7 @@
 
 [package]
 name = "efr32-zigbee-ncp-shim"
-version = "0.2.5"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -18,14 +18,14 @@ crate-type = ["staticlib"]
 
 [features]
 default = ["zbt1"]
-# EFR32MG21 (ZBT-1): 64 KiB SRAM (40 KiB static heap), 512 KiB Flash; direct-radio, compact-tables, green-power, touchlink, small-crc, hw-aes-ffi
-zbt1 = ["zigbee-ncp/profile-zbt1"]
-# EFR32MG24 (ZBT-2 radio chip): 256 KiB SRAM (96 KiB static heap), 1536 KiB Flash; direct-radio, full-tables, green-power, touchlink, small-crc, hw-aes-ffi
-mg24 = ["zigbee-ncp/profile-mg24-ncp"]
+# EFR32MG21 (ZBT-1): 64 KiB SRAM (40 KiB static heap), 512 KiB Flash; radio-direct, tables-128, green-power, touchlink, crc-small-table, aes-hw-ffi
+zbt1 = ["zigbee-ncp/profile-zbt1-mg21"]
+# EFR32MG24 (ZBT-2 radio chip): 256 KiB SRAM (96 KiB static heap), 1536 KiB Flash; radio-direct, tables-256, green-power, touchlink, crc-small-table, aes-hw-ffi
+mg24 = ["zigbee-ncp/profile-zbt2-mg24"]
 # Optional add-ons for custom builds
 green-power = ["zigbee-ncp/green-power"]
 touchlink = ["zigbee-ncp/touchlink"]
-storm-shaper = ["zigbee-ncp/storm-shaper"]
+multipan-shaper = ["zigbee-ncp/multipan-shaper"]
 
 [dependencies]
 zigbee-ncp = { path = "../../crates/zigbee-ncp", default-features = false, features = ["ffi"] }

@@ -1136,9 +1136,108 @@ impl ZigbeeHost {
         Ok(())
     }
 
+    /// Reallocate a conflicting short address owned by a direct End-Device child per
+    /// `05-3474-23` §3.6.1.10.5 (PDF p. 363), sending an encrypted unsolicited NWK
+    /// `Rejoin Response` (`0x07`) with the newly allocated short address.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::host) fn resolve_direct_child_address_conflict(
+        &mut self,
+        target_addr: u16,
+        now_us: u64,
+    ) -> bool {
+        if target_addr == COORDINATOR_SHORT_ADDR || target_addr >= 0xFFF8 {
+            return false;
+        }
+        let Some(child_ieee) = self
+            .short_to_ieee
+            .get(&target_addr)
+            .copied()
+            .filter(|ieee| self.end_device_children.contains(ieee))
+        else {
+            return false;
+        };
+        const ADDR_CONFLICT_COOLDOWN_US: u64 = 30_000_000;
+        const MAX_ADDR_CONFLICT_TRACKED: usize = 32;
+        let has_active_poll_alias = self.rejoin_poll_aliases.values().any(|&e| e == child_ieee);
+        let in_cooldown = self
+            .addr_conflict_last_us
+            .get(&child_ieee)
+            .is_some_and(|&prev| now_us.saturating_sub(prev) < ADDR_CONFLICT_COOLDOWN_US);
+        if has_active_poll_alias || in_cooldown {
+            return false;
+        }
+        let Some(new_short) = self.alloc_router_short_addr() else {
+            return false;
+        };
+        if self.addr_conflict_last_us.len() >= MAX_ADDR_CONFLICT_TRACKED {
+            self.addr_conflict_last_us
+                .retain(|_, &mut ts| now_us.saturating_sub(ts) < ADDR_CONFLICT_COOLDOWN_US);
+            if self.addr_conflict_last_us.len() >= MAX_ADDR_CONFLICT_TRACKED {
+                if let Some(oldest) = self
+                    .addr_conflict_last_us
+                    .iter()
+                    .min_by_key(|(_, &ts)| ts)
+                    .map(|(&k, _)| k)
+                {
+                    self.addr_conflict_last_us.remove(&oldest);
+                }
+            }
+        }
+        self.addr_conflict_last_us.insert(child_ieee, now_us);
+        let was_sleepy = self.sleepy_neighbors.contains(&target_addr);
+        let old_timeout = self.end_device_timeouts.get(&target_addr).copied();
+        let old_nb = self.neighbors.get(target_addr).copied();
+        if !self.bind_short_to_ieee(new_short, child_ieee) {
+            return false;
+        }
+        self.neighbors.remove(target_addr);
+        self.neighbor_link_costs.remove(&target_addr);
+        self.sleepy_neighbors.remove(&target_addr);
+        self.end_device_timeouts.remove(&target_addr);
+        if was_sleepy {
+            self.sleepy_neighbors.insert(new_short);
+        }
+        if let Some(t) = old_timeout {
+            self.end_device_timeouts.insert(new_short, t);
+        }
+        if let Some(mut nb) = old_nb {
+            nb.short_addr = new_short;
+            nb.last_seen_us = now_us;
+            self.upsert_neighbor(nb);
+        }
+        let rsp_bytes = build_rejoin_response_cmd(&RejoinResponseCmd {
+            network_addr: new_short,
+            status: MAC_ASSOC_STATUS_SUCCESS,
+        });
+        if let Ok(frame) = self.build_encrypted_nwk_rejoin_response_spinel(
+            target_addr,
+            target_addr,
+            child_ieee,
+            &rsp_bytes,
+        ) {
+            // Clear any stale indirect frames queued for `child_ieee`
+            // under the conflicting short address before enqueueing
+            // the unsolicited Rejoin Response (0x07).
+            if self.remove_indirect_tx_entry(child_ieee) {
+                self.push_src_match_remove_short_immediate(target_addr);
+                if !was_sleepy {
+                    self.push_src_match_remove_ext_immediate(child_ieee);
+                    self.push_remove_rejoin_poll_aliases_immediate(child_ieee);
+                }
+            }
+            self.enqueue_reply_spinel(new_short, frame, now_us);
+            if was_sleepy && self.indirect_tx_len(child_ieee) > 0 {
+                self.register_rejoin_poll_alias(target_addr, child_ieee);
+            }
+        }
+        true
+    }
+
     /// Handle incoming NWK `Network Status` (`0x03`) per `05-3474-23` §3.4.3, §3.6.1.10.5 & §3.6.4.8.1.
     pub(in crate::host) fn handle_nwk_network_status_rx(
         &mut self,
+        nwk_src: u16,
         mac_src: Addr,
         auth_src_ieee: u64,
         nwk_payload: &[u8],
@@ -1148,11 +1247,15 @@ impl ZigbeeHost {
         if !rx_ctx.mac_src_ok || !rx_ctx.auth_known_or_bound {
             return Ok(());
         }
-        if let Addr::Short(mac_hop) = mac_src {
-            if self.short_to_ieee.get(&mac_hop) != Some(&auth_src_ieee) {
-                return Ok(());
+        let mac_hop = match mac_src {
+            Addr::Short(s) => {
+                if self.short_to_ieee.get(&s) != Some(&auth_src_ieee) {
+                    return Ok(());
+                }
+                Some(s)
             }
-        }
+            _ => None,
+        };
         let status = parse_network_status_cmd(nwk_payload)?;
         match status.status_code {
             NWK_STATUS_NO_ROUTE_AVAILABLE
@@ -1164,6 +1267,52 @@ impl ZigbeeHost {
             | NWK_STATUS_SOURCE_ROUTE_FAILURE
             | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE => {
                 if let Some(target_addr) = status.target_addr {
+                    let affects_primary = match self.source_routes.get_relays(target_addr) {
+                        Some(relays) => {
+                            nwk_src == target_addr
+                                || relays.contains(&nwk_src)
+                                || mac_hop.is_some_and(|h| relays.contains(&h))
+                        }
+                        None => true,
+                    };
+                    if !affects_primary {
+                        return Ok(());
+                    }
+                    if self
+                        .route_status_failover_last_us
+                        .get(&target_addr)
+                        .is_some_and(|&prev| {
+                            now_us.saturating_sub(prev)
+                                < crate::host::ROUTE_STATUS_FAILOVER_COOLDOWN_US
+                        })
+                    {
+                        return Ok(());
+                    }
+                    if !self
+                        .route_status_failover_last_us
+                        .contains_key(&target_addr)
+                        && self.route_status_failover_last_us.len()
+                            >= crate::host::MAX_ROUTE_STATUS_FAILOVER_TRACKED
+                    {
+                        self.route_status_failover_last_us.retain(|_, &mut ts| {
+                            now_us.saturating_sub(ts)
+                                < crate::host::ROUTE_STATUS_FAILOVER_COOLDOWN_US
+                        });
+                        if self.route_status_failover_last_us.len()
+                            >= crate::host::MAX_ROUTE_STATUS_FAILOVER_TRACKED
+                        {
+                            if let Some(oldest) = self
+                                .route_status_failover_last_us
+                                .iter()
+                                .min_by_key(|(_, &ts)| ts)
+                                .map(|(&k, _)| k)
+                            {
+                                self.route_status_failover_last_us.remove(&oldest);
+                            }
+                        }
+                    }
+                    self.route_status_failover_last_us
+                        .insert(target_addr, now_us);
                     self.prune_asymmetric_backups_for(target_addr);
                     let is_sym_neighbor = self
                         .neighbors
@@ -1185,103 +1334,7 @@ impl ZigbeeHost {
                         // Invalidate stale source routes for the conflicting address and any
                         // routes relaying through it.
                         self.source_routes.invalidate_addr(target_addr);
-                        // Per 05-3474-23 §3.6.1.10.5 (PDF p. 363), if the conflicting address
-                        // belongs to a direct End-Device child, pick a new non-conflicting short
-                        // address and send a NWK-encrypted unsolicited Rejoin Response (0x07).
-                        let child_ieee = self
-                            .short_to_ieee
-                            .get(&target_addr)
-                            .copied()
-                            .filter(|ieee| self.end_device_children.contains(ieee));
-                        if let Some(child_ieee) = child_ieee {
-                            const ADDR_CONFLICT_COOLDOWN_US: u64 = 30_000_000;
-                            const MAX_ADDR_CONFLICT_TRACKED: usize = 32;
-                            let has_active_poll_alias =
-                                self.rejoin_poll_aliases.values().any(|&e| e == child_ieee);
-                            let in_cooldown = self
-                                .addr_conflict_last_us
-                                .get(&child_ieee)
-                                .is_some_and(|&prev| {
-                                    now_us.saturating_sub(prev) < ADDR_CONFLICT_COOLDOWN_US
-                                });
-                            if has_active_poll_alias || in_cooldown {
-                                return Ok(());
-                            }
-                            if let Some(new_short) = self.alloc_router_short_addr() {
-                                if self.addr_conflict_last_us.len() >= MAX_ADDR_CONFLICT_TRACKED {
-                                    self.addr_conflict_last_us.retain(|_, &mut ts| {
-                                        now_us.saturating_sub(ts) < ADDR_CONFLICT_COOLDOWN_US
-                                    });
-                                    if self.addr_conflict_last_us.len() >= MAX_ADDR_CONFLICT_TRACKED
-                                    {
-                                        if let Some(oldest) = self
-                                            .addr_conflict_last_us
-                                            .iter()
-                                            .min_by_key(|(_, &ts)| ts)
-                                            .map(|(&k, _)| k)
-                                        {
-                                            self.addr_conflict_last_us.remove(&oldest);
-                                        }
-                                    }
-                                }
-                                self.addr_conflict_last_us.insert(child_ieee, now_us);
-                                let was_sleepy = self.sleepy_neighbors.contains(&target_addr);
-                                let old_timeout =
-                                    self.end_device_timeouts.get(&target_addr).copied();
-                                let old_nb = self.neighbors.get(target_addr).copied();
-                                if self.bind_short_to_ieee(new_short, child_ieee) {
-                                    self.neighbors.remove(target_addr);
-                                    self.neighbor_link_costs.remove(&target_addr);
-                                    self.sleepy_neighbors.remove(&target_addr);
-                                    self.end_device_timeouts.remove(&target_addr);
-                                    if was_sleepy {
-                                        self.sleepy_neighbors.insert(new_short);
-                                    }
-                                    if let Some(t) = old_timeout {
-                                        self.end_device_timeouts.insert(new_short, t);
-                                    }
-                                    if let Some(mut nb) = old_nb {
-                                        nb.short_addr = new_short;
-                                        nb.last_seen_us = now_us;
-                                        self.upsert_neighbor(nb);
-                                    }
-                                    let rsp_bytes = build_rejoin_response_cmd(&RejoinResponseCmd {
-                                        network_addr: new_short,
-                                        status: MAC_ASSOC_STATUS_SUCCESS,
-                                    });
-                                    if let Ok(frame) = self
-                                        .build_encrypted_nwk_rejoin_response_spinel(
-                                            target_addr,
-                                            target_addr,
-                                            child_ieee,
-                                            &rsp_bytes,
-                                        )
-                                    {
-                                        // Clear any stale indirect frames queued for `child_ieee`
-                                        // under the conflicting short address before enqueueing
-                                        // the unsolicited Rejoin Response (0x07).
-                                        if self.remove_indirect_tx_entry(child_ieee) {
-                                            self.push_src_match_remove_short_immediate(target_addr);
-                                            if !was_sleepy {
-                                                self.push_src_match_remove_ext_immediate(
-                                                    child_ieee,
-                                                );
-                                                self.push_remove_rejoin_poll_aliases_immediate(
-                                                    child_ieee,
-                                                );
-                                            }
-                                        }
-                                        self.enqueue_reply_spinel(new_short, frame, now_us);
-                                        if was_sleepy && self.indirect_tx_len(child_ieee) > 0 {
-                                            self.register_rejoin_poll_alias(
-                                                target_addr,
-                                                child_ieee,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        self.resolve_direct_child_address_conflict(target_addr, now_us);
                     }
                 }
             }
@@ -1378,13 +1431,13 @@ impl ZigbeeHost {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     use alloc::vec;
 
     use super::*;
     use crate::host::{RxContext, ZigbeeHostConfig};
     use crate::nwk::LinkStatusEntry;
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     use crate::nwk::{build_network_status_cmd, NetworkStatusCmd};
 
     const TEST_COORD_IEEE: u64 = 0x0012_4B00_0000_0001;
@@ -1414,7 +1467,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     fn route_failover_prunes_asymmetric_backup_and_triggers_mtorr() {
         let mut host = make_host();
         let r1 = 0x1001u16;
@@ -1483,7 +1536,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     fn network_status_prunes_asymmetric_backup_and_triggers_mtorr() {
         let mut host = make_host();
         let r1 = 0x1001u16;
@@ -1509,8 +1562,15 @@ mod tests {
             status_code: NWK_STATUS_SOURCE_ROUTE_FAILURE,
             target_addr: Some(dst_a),
         });
-        host.handle_nwk_network_status_rx(Addr::Short(r1), r1_ieee, &payload_a, rx_ctx, 5_000_000)
-            .unwrap();
+        host.handle_nwk_network_status_rx(
+            r1,
+            Addr::Short(r1),
+            r1_ieee,
+            &payload_a,
+            rx_ctx,
+            5_000_000,
+        )
+        .unwrap();
 
         assert!(
             host.source_routes.get(dst_a).is_none(),
@@ -1534,8 +1594,15 @@ mod tests {
             status_code: NWK_STATUS_LINK_FAILURE,
             target_addr: Some(dst_b),
         });
-        host.handle_nwk_network_status_rx(Addr::Short(r1), r1_ieee, &payload_b, rx_ctx, 50_000_000)
-            .unwrap();
+        host.handle_nwk_network_status_rx(
+            r1,
+            Addr::Short(r1),
+            r1_ieee,
+            &payload_b,
+            rx_ctx,
+            50_000_000,
+        )
+        .unwrap();
 
         assert_eq!(
             host.source_routes.get_relays(dst_b),
@@ -1550,7 +1617,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+    #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
     fn link_status_outgoing_cost_zero_demotes_primary_routes() {
         let mut host = make_host();
         let r1 = 0x1001u16;

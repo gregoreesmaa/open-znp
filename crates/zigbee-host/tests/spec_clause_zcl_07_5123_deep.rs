@@ -12,12 +12,12 @@
 //! - Section 5: `StormShaper` Two-Gear 9 s BTT Window, Priority/Settle, & Unicast-Behind-Groupcast Barriers
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

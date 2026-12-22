@@ -9,7 +9,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 use crate::host::{SmallMapEntry, SmallSortedMap};
 
 use ieee802154_core::aes_ccm::{
@@ -102,17 +102,17 @@ pub const ED_TIMEOUT_PARENT_MAC_DATA_POLL_KEEPALIVE: u8 = 0x01;
 /// End Device Timeout Response Parent Information bit 1: End Device Timeout Request Keepalive supported.
 pub const ED_TIMEOUT_PARENT_END_DEVICE_TIMEOUT_REQ_KEEPALIVE: u8 = 0x02;
 
-/// Maximum number of distinct source routes cached per destination short address (`K <= 3` in full mode, `1` in `compact-tables`).
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+/// Maximum number of distinct source routes cached per destination short address (`K <= 3` in full mode, `1` in `tables-128`).
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub const MAX_SOURCE_ROUTES_PER_DEST: usize = 1;
-/// Maximum number of distinct source routes cached per destination short address (`K <= 3` in full mode, `1` in `compact-tables`).
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+/// Maximum number of distinct source routes cached per destination short address (`K <= 3` in full mode, `1` in `tables-128`).
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub const MAX_SOURCE_ROUTES_PER_DEST: usize = 3;
-/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12` in full mode, `6` in `compact-tables`).
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12` in full mode, `6` in `tables-128`).
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub const MAX_SOURCE_ROUTE_HOPS: usize = 6;
-/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12` in full mode, `6` in `compact-tables`).
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+/// Maximum number of relay hops permitted in a Zigbee PRO source route (`12` in full mode, `6` in `tables-128`).
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub const MAX_SOURCE_ROUTE_HOPS: usize = 12;
 
 /// Periodic Link Status broadcast interval (`15 s` per Zigbee PRO §3.4.8 `nwkLinkStatusPeriod`).
@@ -1154,10 +1154,10 @@ pub struct NeighborEntry {
 }
 
 /// Maximum entries retained in [`NeighborTable`].
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub const MAX_NEIGHBORS: usize = 64;
 /// Maximum entries retained in [`NeighborTable`].
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub const MAX_NEIGHBORS: usize = 256;
 
 /// Neighbor & Router table for Zigbee PRO Link Status and topology tracking.
@@ -1520,7 +1520,7 @@ pub struct InlineRelays {
     len: u8,
     /// Packed `failover_strikes` counter for [`SourceRouteEntry`], occupying the
     /// trailing alignment byte of `InlineRelays` so `SourceRouteEntry` packs to
-    /// exactly 24 B in `compact-tables` (6 hops) with zero internal padding.
+    /// exactly 24 B in `tables-128` (6 hops) with zero internal padding.
     pub(crate) failover_strikes: u8,
 }
 
@@ -1602,7 +1602,7 @@ pub struct SourceRouteEntry {
     pub updated_us: u64,
 }
 
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 const _: () = assert!(core::mem::size_of::<SourceRouteEntry>() == 24);
 
 impl PartialEq for SourceRouteEntry {
@@ -1615,7 +1615,7 @@ impl PartialEq for SourceRouteEntry {
     }
 }
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 impl SourceRouteEntry {
     const EMPTY: Self = Self {
         dst_addr: 0,
@@ -1630,14 +1630,14 @@ impl SourceRouteEntry {
 
 /// Fixed-capacity inline slot array storing up to [`MAX_SOURCE_ROUTES_PER_DEST`]
 /// source routes for a single destination with zero heap allocations.
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 #[derive(Clone, Copy, Eq)]
 pub(crate) struct SourceRouteSlots {
     entries: [SourceRouteEntry; MAX_SOURCE_ROUTES_PER_DEST],
     len: u8,
 }
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 impl SourceRouteSlots {
     #[inline]
     pub(crate) const fn new() -> Self {
@@ -1727,7 +1727,7 @@ impl SourceRouteSlots {
     }
 }
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 impl Default for SourceRouteSlots {
     #[inline]
     fn default() -> Self {
@@ -1735,7 +1735,7 @@ impl Default for SourceRouteSlots {
     }
 }
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 impl PartialEq for SourceRouteSlots {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -1743,7 +1743,7 @@ impl PartialEq for SourceRouteSlots {
     }
 }
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 impl core::fmt::Debug for SourceRouteSlots {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.as_slice().fmt(f)
@@ -1754,18 +1754,18 @@ impl core::fmt::Debug for SourceRouteSlots {
 const SOLE_ROUTE_MAX_FAILOVER_STRIKES: u8 = 5;
 
 /// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub const MAX_SOURCE_ROUTE_DESTS: usize = 128;
 /// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub const MAX_SOURCE_ROUTE_DESTS: usize = 256;
 
 /// Bounded Many-to-One Multi-Route Source Route cache (`K <= MAX_SOURCE_ROUTES_PER_DEST` per dest,
 /// capped at [`MAX_SOURCE_ROUTE_DESTS`] distinct destinations).
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 #[derive(Clone, Debug, Default)]
 pub struct SourceRouteCache {
-    /// Sorted by `dst_addr`; in `compact-tables` (`MAX_SOURCE_ROUTES_PER_DEST == 1`),
+    /// Sorted by `dst_addr`; in `tables-128` (`MAX_SOURCE_ROUTES_PER_DEST == 1`),
     /// storing packed 24-byte `SourceRouteEntry` values directly avoids duplicating
     /// `dst_addr` as a map key and keeps 128 destinations in `128 * 24 B = 3,072 B`.
     routes: Vec<SourceRouteEntry>,
@@ -1773,13 +1773,13 @@ pub struct SourceRouteCache {
 
 /// Bounded Many-to-One Multi-Route Source Route cache (`K <= MAX_SOURCE_ROUTES_PER_DEST` per dest,
 /// capped at [`MAX_SOURCE_ROUTE_DESTS`] distinct destinations).
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 #[derive(Clone, Debug, Default)]
 pub struct SourceRouteCache {
     routes: SmallSortedMap<u16, SourceRouteSlots>,
 }
 
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 impl SourceRouteCache {
     pub fn new() -> Self {
         Self::default()
@@ -1826,7 +1826,7 @@ impl SourceRouteCache {
     }
 
     /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
-    /// primary route. In `compact-tables` (`MAX_SOURCE_ROUTES_PER_DEST == 1`), refreshes the
+    /// primary route. In `tables-128` (`MAX_SOURCE_ROUTES_PER_DEST == 1`), refreshes the
     /// timestamp only if `relays` already matches the cached primary route.
     pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
         if relays.is_empty() || relays.len() > MAX_SOURCE_ROUTE_HOPS {
@@ -1890,7 +1890,7 @@ impl SourceRouteCache {
         }
     }
 
-    /// Remove the failed primary route for `dst_addr`. In `compact-tables` no backup route
+    /// Remove the failed primary route for `dst_addr`. In `tables-128` no backup route
     /// is retained, so this always returns `false`.
     pub fn failover(&mut self, dst_addr: u16) -> bool {
         if let Ok(idx) = self.routes.binary_search_by_key(&dst_addr, |e| e.dst_addr) {
@@ -1899,18 +1899,18 @@ impl SourceRouteCache {
         false
     }
 
-    /// Remove the failed primary route for `dst_addr`. In `compact-tables` no backup route
+    /// Remove the failed primary route for `dst_addr`. In `tables-128` no backup route
     /// is retained, so this always returns `false`.
     pub fn failover_non_empty(&mut self, dst_addr: u16) -> bool {
         self.failover(dst_addr)
     }
 
-    /// Promote the next backup route only when a backup route exists (`false` in `compact-tables`).
+    /// Promote the next backup route only when a backup route exists (`false` in `tables-128`).
     pub fn failover_if_backup(&mut self, _dst_addr: u16) -> bool {
         false
     }
 
-    /// Strip backup routes (index `>= 1`) for `dst_addr` (no-op in `compact-tables`).
+    /// Strip backup routes (index `>= 1`) for `dst_addr` (no-op in `tables-128`).
     pub fn retain_backups(&mut self, _dst_addr: u16, _keep: impl FnMut(&[u16]) -> bool) {}
 
     /// Drop a sole route immediately when `drop_sole_now` is true or after
@@ -1981,7 +1981,7 @@ impl SourceRouteCache {
     }
 }
 
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 impl SourceRouteCache {
     pub fn new() -> Self {
         Self::default()
@@ -2877,10 +2877,7 @@ pub fn parse_network_update_cmd(bytes: &[u8]) -> Result<NetworkUpdateCmd, NwkErr
     })
 }
 
-#[cfg(all(
-    test,
-    not(all(feature = "compact-tables", not(feature = "full-tables")))
-))]
+#[cfg(all(test, not(all(feature = "tables-128", not(feature = "tables-256")))))]
 mod source_route_slots_tests {
     use super::*;
 
@@ -2962,7 +2959,7 @@ mod source_route_slots_tests {
     }
 }
 
-#[cfg(all(test, feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(test, feature = "tables-128", not(feature = "tables-256")))]
 mod compact_source_route_tests {
     use super::*;
 

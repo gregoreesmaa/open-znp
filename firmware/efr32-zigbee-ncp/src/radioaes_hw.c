@@ -350,7 +350,7 @@ bool zigbee_hw_aes128_ccm_star_decrypt_verify(
 {
     if (key == NULL || nonce == NULL || aad_len >= 0xFF00u || buf_len > 0xFFFFu
         || (aad_len > 0u && aad == NULL) || (buf_len > 0u && buf == NULL)) {
-        if (buf != NULL && buf_len > 0u) {
+        if (buf != NULL && buf_len > 0u && buf_len <= 0xFFFFu) {
             zigbee_hw_secure_zero(buf, buf_len);
         }
         return false;

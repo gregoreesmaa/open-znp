@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /**
  * @file rail_driver.h
- * @brief Silicon Labs RAIL 2.x IEEE 802.15.4 2.4 GHz direct-radio driver for
+ * @brief Silicon Labs RAIL 2.x IEEE 802.15.4 2.4 GHz radio-direct driver for
  *        EFR32MG21 (ZBT-1) and EFR32MG24 (ZBT-2) bare-metal `zigbee-ncp`.
  *
  * Enforces zero ISR re-entrancy into Rust: RAIL RX callbacks push frames into a

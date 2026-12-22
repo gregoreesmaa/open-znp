@@ -573,7 +573,7 @@ fn zh11_pending_af_confirm_does_not_timeout_when_refreshed() {
     assert_eq!(dec.trans_id, 0x42);
 }
 
-#[cfg(all(feature = "ffi", not(feature = "ffi-nv-fallback")))]
+#[cfg(all(feature = "ffi", not(feature = "nv-ffi-fallback")))]
 #[test]
 fn zh14_ffi_create_rejects_partial_or_null_vtable_without_fallback() {
     use zigbee_ncp::ffi::{zigbee_ncp_create, ZigbeeNcpNvVtable};

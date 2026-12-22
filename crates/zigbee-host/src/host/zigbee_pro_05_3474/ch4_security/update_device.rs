@@ -13,8 +13,8 @@ use crate::aps_zcl::{
 };
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_ASSOC_JOIN, DIAG_DEV_LEAVE};
 use crate::host::{
-    HostError, HostEvent, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC,
-    DEV_FLAG_SENT_EXT_NONCE, SHORT_ADDR_UNKNOWN,
+    HostError, HostEvent, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_APS_FC,
+    DEV_FLAG_HAS_NWK_FC, DEV_FLAG_SENT_EXT_NONCE, SHORT_ADDR_UNKNOWN,
 };
 
 impl ZigbeeHost {
@@ -158,9 +158,14 @@ impl ZigbeeHost {
                             .get(&existing_ieee)
                             .is_some_and(|r| r.link_key.is_some())
                     {
+                        self.maybe_enqueue_address_conflict_status(upd.device_short, now_us);
+                        if self.end_device_children.contains(&existing_ieee) {
+                            self.resolve_direct_child_address_conflict(upd.device_short, now_us);
+                        }
                         return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                     }
                 }
+                self.recently_left_ieees.remove(&upd.device_ieee);
                 const UPDATE_DEVICE_JOIN_PER_IEEE_COOLDOWN_US: u64 = 1_000_000;
                 const MAX_UPDATE_DEVICE_JOIN_TRACKED: usize = 32;
                 if parent_short != COORDINATOR_SHORT_ADDR
@@ -373,6 +378,10 @@ impl ZigbeeHost {
                             .get(&existing_ieee)
                             .is_some_and(|r| r.link_key.is_some())
                     {
+                        self.maybe_enqueue_address_conflict_status(upd.device_short, now_us);
+                        if self.end_device_children.contains(&existing_ieee) {
+                            self.resolve_direct_child_address_conflict(upd.device_short, now_us);
+                        }
                         return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                     }
                 }
@@ -380,6 +389,7 @@ impl ZigbeeHost {
                 if !self.bind_short_to_ieee_with_eviction(upd.device_short, upd.device_ieee, true) {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
+                self.recently_left_ieees.remove(&upd.device_ieee);
                 self.seed_fallback_source_route_from_parent(parent_short, upd.device_short, now_us);
                 Ok(HostEvent::UpdateDevice {
                     parent_short,
@@ -479,6 +489,16 @@ impl ZigbeeHost {
                                 .get(&existing_ieee)
                                 .is_some_and(|r| r.link_key.is_some());
                             if existing_has_verified_tclk || !self.is_permit_join_open(now_us) {
+                                self.maybe_enqueue_address_conflict_status(
+                                    upd.device_short,
+                                    now_us,
+                                );
+                                if self.end_device_children.contains(&existing_ieee) {
+                                    self.resolve_direct_child_address_conflict(
+                                        upd.device_short,
+                                        now_us,
+                                    );
+                                }
                                 return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                             }
                         }
@@ -502,9 +522,14 @@ impl ZigbeeHost {
                     );
                     if let Some(rec) = self.devices.get_mut(&upd.device_ieee) {
                         // Authenticated router-mediated Trust Center Rejoin: reset incoming
-                        // NWK frame counter so the rejoined device is not locked out by replay checks.
+                        // NWK and APS frame counters for non-TCLK devices so the rejoined device
+                        // is not locked out by replay checks.
                         rec.incoming_nwk_fc = 0;
                         rec.flags &= !(DEV_FLAG_HAS_NWK_FC | DEV_FLAG_SENT_EXT_NONCE);
+                        if rec.link_key.is_none() {
+                            rec.incoming_aps_fc = 0;
+                            rec.flags &= !DEV_FLAG_HAS_APS_FC;
+                        }
                         self.rx_fc_dirty = true;
                     }
                     self.prev_nwk_incoming_fc.remove(&upd.device_ieee);
@@ -512,6 +537,7 @@ impl ZigbeeHost {
                     self.shaper
                         .purge_device_queues_keep_groups(upd.device_short);
                 }
+                self.recently_left_ieees.remove(&upd.device_ieee);
                 if !has_unique_key && !is_known_well_known {
                     self.record_pending_join_timeout(
                         upd.device_ieee,

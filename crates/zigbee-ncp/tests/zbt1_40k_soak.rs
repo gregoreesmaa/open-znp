@@ -3,7 +3,7 @@
 //! ZBT-1 `40 KiB` (`40,960 B`) Static Heap Arena Soak Test (128 Devices + 32 Sleepy End Devices).
 //!
 //! Proves empirically that `zigbee-ncp` under the exact ZBT-1 feature profile
-//! (`--no-default-features --features "ffi,small-crc,direct-radio,compact-tables,green-power,touchlink"`)
+//! (`--no-default-features --features "ffi,crc-small-table,radio-direct,tables-128,green-power,touchlink"`)
 //! runs a full-capacity lifecycle cleanly inside ZBT-1's `40 KiB` static heap with:
 //! - ZERO OOM (strict `< 40,960 B` peak heap assertion even on 64-bit host, a conservative upper
 //!   bound over 32-bit ARM Cortex-M33 EFR32MG21)
@@ -11,7 +11,7 @@
 //! - Chunked `ZBC1` snapshot persistence under a strict `2048 B` NVM3 object-size ceiling
 //! - Zero leaked bytes after `zigbee_ncp_destroy`
 
-#![cfg(all(feature = "ffi", feature = "direct-radio", feature = "compact-tables"))]
+#![cfg(all(feature = "ffi", feature = "radio-direct", feature = "tables-128"))]
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
@@ -924,7 +924,7 @@ fn zbt1_40k_arena_128_device_32_sed_soak() {
 
     for (idx, &short_addr) in route_dests.iter().enumerate() {
         now_us += 2_000;
-        // 3-hop relay chain strictly distinct from `short_addr` (within compact-tables MAX_SOURCE_ROUTE_HOPS = 6).
+        // 3-hop relay chain strictly distinct from `short_addr` (within tables-128 MAX_SOURCE_ROUTE_HOPS = 6).
         // Last hop `r3` forwards the Route Record to the coordinator (MAC src = r3, NWK aux = r3_ieee).
         let r1 = routers[(idx + 1) % 96].0;
         let r2 = routers[(idx + 2) % 96].0;
@@ -1059,7 +1059,7 @@ fn zbt1_40k_arena_128_device_32_sed_soak() {
         "all 32 direct SEDs must be associated"
     );
 
-    // Queue 16 simultaneous indirect AF unicast TX frames (fills compact-tables MAX_INDIRECT_TX_DEVICES = 16)
+    // Queue 16 simultaneous indirect AF unicast TX frames (fills tables-128 MAX_INDIRECT_TX_DEVICES = 16)
     // spaced by 25 ms (> 20 ms unicast pacer, total 400 ms << 7.68 s persistence timeout)
     // and verify src_match_short(true) -> MAC Data Request poll drain -> src_match_short(false).
     radio_ctx.src_match_short_calls.clear();

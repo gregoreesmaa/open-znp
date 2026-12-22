@@ -51,7 +51,7 @@ typedef void (*zigbee_ncp_tx_fn)(const uint8_t *data, size_t len, void *ctx);
  * Callback requirements:
  * - `get` and `set` are **required**: if either `get` or `set` is NULL,
  *   `zigbee_ncp_create` fails closed and returns NULL unless built with the
- *   `ffi-nv-fallback` Cargo feature (in-memory fallback for bring-up and unit
+ *   `nv-ffi-fallback` Cargo feature (in-memory fallback for bring-up and unit
  *   tests; disabled in `esp32s3-zigbee-ncp-shim`).
  * - `del` and `len` are optional (may be NULL).
  * - **WARNING (`len == NULL`):** When `len` is NULL, reads are capped at
@@ -130,7 +130,7 @@ typedef struct zigbee_ncp_nv_vtable {
  *                          CSPRNG (e.g., `esp_fill_random()`).
  * @param nv                NV storage vtable (`get` and `set` are required;
  *                          if either is NULL, `zigbee_ncp_create` fails closed
- *                          and returns NULL unless built with `ffi-nv-fallback`).
+ *                          and returns NULL unless built with `nv-ffi-fallback`).
  * @param znp_tx_cb         Callback for outbound ZNP MT serial frames (may be NULL).
  * @param znp_tx_ctx        Context pointer for `znp_tx_cb`.
  * @param spinel_tx_cb      Callback for outbound HDLC-Lite decoded Spinel `IID 1`
@@ -138,7 +138,7 @@ typedef struct zigbee_ncp_nv_vtable {
  * @param spinel_tx_ctx     Context pointer for `spinel_tx_cb`.
  *
  * @return Newly allocated handle, or NULL if `nv` is rejected (`get` or `set`
- *         is NULL without `ffi-nv-fallback`). Under `no_std` builds configured
+ *         is NULL without `nv-ffi-fallback`). Under `no_std` builds configured
  *         with `panic = "abort"`, out-of-memory conditions abort via the global
  *         allocation error handler rather than returning NULL.
  */
@@ -229,7 +229,7 @@ enum {
 
 /**
  * Direct-RAIL / onboard IEEE 802.15.4 radio driver vtable for single-chip
- * builds compiled with the `direct-radio` Cargo feature (e.g., EFR32MG21 ZBT-1
+ * builds compiled with the `radio-direct` Cargo feature (e.g., EFR32MG21 ZBT-1
  * and EFR32MG24 NCP).
  *
  * All function pointers are optional (may be NULL if a capability is unused);
@@ -307,11 +307,11 @@ typedef struct zigbee_ncp_radio_vtable {
 
 /**
  * Create a new Zigbee 3.0 NCP instance wired directly to an onboard IEEE 802.15.4
- * radio driver (`direct-radio` Cargo feature) without Spinel framing.
+ * radio driver (`radio-direct` Cargo feature) without Spinel framing.
  *
  * @param coordinator_ieee  64-bit IEEE extended address of the coordinator.
  * @param tclk_seed_32      Optional pointer to 32-byte CSPRNG seed (see `zigbee_ncp_create`).
- * @param nv                NV storage vtable (`get` and `set` required unless `ffi-nv-fallback`).
+ * @param nv                NV storage vtable (`get` and `set` required unless `nv-ffi-fallback`).
  * @param znp_tx_cb         Callback for outbound ZNP MT serial frames (may be NULL).
  * @param znp_tx_ctx        Context pointer for `znp_tx_cb`.
  * @param radio             Direct-radio driver vtable.
@@ -329,8 +329,8 @@ ZigbeeNcpHandle *zigbee_ncp_create_direct_radio(
 /**
  * Feed one raw IEEE 802.15.4 MAC PSDU (including the trailing 2-byte FCS slot;
  * trailing 2 FCS bytes may be zeroed/placeholder when hardware already validated
- * CRC-16) received from the onboard radio driver into a direct-radio NCP handle
- * (`direct-radio` feature).
+ * CRC-16) received from the onboard radio driver into a radio-direct NCP handle
+ * (`radio-direct` feature).
  */
 void zigbee_ncp_feed_raw_frame(
     ZigbeeNcpHandle *handle,
@@ -341,8 +341,8 @@ void zigbee_ncp_feed_raw_frame(
     uint64_t now_us);
 
 /**
- * Notify a direct-radio NCP handle that an outbound MAC PSDU transmission
- * identified by `tx_token` completed with `status` (`direct-radio` feature).
+ * Notify a radio-direct NCP handle that an outbound MAC PSDU transmission
+ * identified by `tx_token` completed with `status` (`radio-direct` feature).
  */
 void zigbee_ncp_on_radio_tx_done(
     ZigbeeNcpHandle *handle,
@@ -352,7 +352,7 @@ void zigbee_ncp_on_radio_tx_done(
 
 /**
  * Deliver one hardware Energy Detection scan channel sample (and optional
- * completion flag) into a direct-radio NCP handle (`direct-radio` feature).
+ * completion flag) into a radio-direct NCP handle (`radio-direct` feature).
  */
 void zigbee_ncp_on_energy_scan_result(
     ZigbeeNcpHandle *handle,
@@ -372,16 +372,28 @@ void zigbee_ncp_on_energy_scan_result(
 void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
 
 /**
+ * Query live static-heap usage, peak watermark, and total arena capacity (in
+ * bytes).
+ *
+ * Exported by `firmware/efr32-zigbee-ncp-shim` (bare-metal EFR32 staticlib).
+ * Any output pointer may be NULL if that metric is not needed.
+ */
+void zigbee_ncp_heap_stats(
+    uint32_t *used_out,
+    uint32_t *peak_out,
+    uint32_t *capacity_out);
+
+/**
  * External C Linker Contract for `firmware/esp32s3-zigbee-ncp-shim` &
- * `ieee802154-core/esp32s3-hw-aes`
+ * `ieee802154-core/aes-hw-esp32s3`
  *
  * Required libc symbols (`firmware/esp32s3-zigbee-ncp-shim`):
  * - `malloc`, `free`, `realloc`, `memalign`, and `abort` (provided by ESP-IDF
  *   newlib/FreeRTOS heap).
  *
- * Hardware AES-128 symbols (`ieee802154-core/esp32s3-hw-aes`):
+ * Hardware AES-128 symbols (`ieee802154-core/aes-hw-esp32s3`):
  * When linking a `libzigbee_ncp.a` static library built with the
- * `ieee802154-core/esp32s3-hw-aes` Cargo feature enabled (such as
+ * `ieee802154-core/aes-hw-esp32s3` Cargo feature enabled (such as
  * `firmware/esp32s3-zigbee-ncp-shim`), the host firmware MUST provide the
  * three ESP32-S3 hardware AES-128 C symbols declared below. Define
  * `ZIGBEE_NCP_ESP32S3_HW_AES` before including this header to expose their
@@ -402,7 +414,7 @@ void zigbee_ncp_set_znp_tx_batching(ZigbeeNcpHandle *handle, bool enabled);
  *   recovered plaintext `buf`, and writes `mic_len` bytes to `mic_out` (Rust
  *   performs constant-time MIC verification and zeroes `buf` on failure).
  *
- * Note: Builds without `ieee802154-core/esp32s3-hw-aes` use pure-Rust software
+ * Note: Builds without `ieee802154-core/aes-hw-esp32s3` use pure-Rust software
  * AES-128 and do NOT require any of these external symbols.
  */
 #ifdef ZIGBEE_NCP_ESP32S3_HW_AES
@@ -430,10 +442,10 @@ extern void esp32s3_hw_aes128_ccm_star_crypt(
 #endif /* ZIGBEE_NCP_ESP32S3_HW_AES */
 
 /**
- * Target-neutral Hardware AES-128 symbols (`ieee802154-core/hw-aes-ffi`,
+ * Target-neutral Hardware AES-128 symbols (`ieee802154-core/aes-hw-ffi`,
  * `firmware/efr32-zigbee-ncp-shim`):
- * When linking a `libzigbee_ncp.a` built with `hw-aes-ffi` (and without
- * `esp32s3-hw-aes`), the host firmware MUST provide these four C symbols
+ * When linking a `libzigbee_ncp.a` built with `aes-hw-ffi` (and without
+ * `aes-hw-esp32s3`), the host firmware MUST provide these four C symbols
  * following the exact same RFC 3610 / IEEE 802.15.4 CCM* contract documented
  * above. Define `ZIGBEE_NCP_HW_AES` before including this header to expose
  * their `extern` prototypes for compile-time signature verification.

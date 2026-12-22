@@ -15,7 +15,8 @@ categories = ["embedded", "no-std", "network-programming"]
 [features]
 default = ["green-power"]
 green-power = []
-compact-nv = []
+nv-compact = []
+nv-full = []
 
 [dependencies]
 zeroize = { version = "1.9", default-features = false }

@@ -13,12 +13,12 @@
 //! 6. `StormShaper` User Retry (>1 s) & Payload Boundary (0 B / 128 B / 129 B)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -484,7 +484,10 @@ fn run_direct_tc_rejoin_anti_replay_scenario(
         "spoofed Device_annce must not re-anchor incoming NWK frame counter"
     );
 
-    // (c) Genuine Device_annce at fc=0 re-anchors and allows subsequent ZCL Data at fc=1, 2.
+    // (c) For HA 1.2 (no TCLK), genuine Device_annce at fc=0 re-anchors and allows subsequent
+    // ZCL Data at fc=1, 2. For Z3.0 verified-TCLK devices (V1-TR-1 #1), unauthenticated direct
+    // Device_annce at fc=0 MUST NOT rewind incoming_nwk_fc (anti-downgrade), while strictly
+    // monotonic traffic (fc=501) still succeeds.
     let genuine_annce = build_secured_nwk_spinel(
         assigned_short,
         assigned_short,
@@ -495,6 +498,47 @@ fn run_direct_tc_rejoin_anti_replay_scenario(
         NwkFrameType::Data,
         &build_device_annce_aps(5, 5, assigned_short, device_ieee, 0x8E),
     );
+    if tclk.is_some() {
+        assert_eq!(
+            host.handle_spinel_rx(&genuine_annce, 3_300_000),
+            Err(HostError::Nwk(NwkError::ReplayDetected)),
+            "verified-TCLK device must reject unauthenticated direct Device_annce low-FC rewind"
+        );
+        let zcl_fc1 = build_secured_nwk_spinel(
+            assigned_short,
+            assigned_short,
+            COORD_SHORT,
+            16,
+            device_ieee,
+            1,
+            NwkFrameType::Data,
+            &build_zcl_on_off_unicast_aps(6, 6, OnOffCmd::On),
+        );
+        assert_eq!(
+            host.handle_spinel_rx(&zcl_fc1, 3_400_000),
+            Err(HostError::Nwk(NwkError::ReplayDetected)),
+            "verified-TCLK device must reject ZCL Data at fc=1 after rejected low-FC Device_annce"
+        );
+        let zcl_fc501 = build_secured_nwk_spinel(
+            assigned_short,
+            assigned_short,
+            COORD_SHORT,
+            17,
+            device_ieee,
+            501,
+            NwkFrameType::Data,
+            &build_zcl_on_off_unicast_aps(7, 7, OnOffCmd::Off),
+        );
+        assert!(
+            matches!(
+                host.handle_spinel_rx(&zcl_fc501, 3_500_000),
+                Ok(HostEvent::ZclFrame { src_addr, .. }) if src_addr == assigned_short
+            ),
+            "ZCL Data at strictly-increasing fc=501 must succeed"
+        );
+        return;
+    }
+
     let ev = host
         .handle_spinel_rx(&genuine_annce, 3_300_000)
         .expect("genuine Device_annce at fc=0 after TC rejoin must succeed");

@@ -20,11 +20,11 @@ use crate::aps_zcl::{
 };
 #[cfg(feature = "zcl-attr-parse")]
 use crate::aps_zcl::{parse_zcl_read_attributes_response_body, parse_zcl_report_attributes_body};
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use crate::aps_zcl::{scan_zcl_read_attr_rsp_on_off_body, scan_zcl_report_on_off_body};
-#[cfg(any(feature = "storm-shaper", feature = "zcl-attr-parse"))]
+#[cfg(any(feature = "multipan-shaper", feature = "zcl-attr-parse"))]
 use crate::aps_zcl::{ZclFrameType, ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES};
-#[cfg(all(feature = "zcl-attr-parse", feature = "storm-shaper"))]
+#[cfg(all(feature = "zcl-attr-parse", feature = "multipan-shaper"))]
 use crate::aps_zcl::{ZclValue, ZCL_ATTR_ON_OFF};
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_ERR, DIAG_CONFIRM_KEY_ACK};
 use crate::host::{
@@ -191,6 +191,16 @@ impl ZigbeeHost {
             None
         };
         let aps_aux_source_ieee = aps_aux.and_then(|(a, _)| a.source_ieee);
+        let is_invalid_peer_ieee =
+            |ieee: u64| ieee == 0 || ieee == u64::MAX || ieee == self.config.ext_addr;
+        if nwk_header.src_ieee.is_some_and(is_invalid_peer_ieee)
+            || aps_aux_source_ieee.is_some_and(is_invalid_peer_ieee)
+        {
+            return Ok((
+                HostEvent::IgnoredMacFrame(ieee802154_core::frame::FrameType::Data),
+                None,
+            ));
+        }
         let verify_key_cmd_ieee = if aps.frame_type == ApsFrameType::Command
             && !aps.security
             && nwk_header.src_ieee.is_none()
@@ -316,6 +326,12 @@ impl ZigbeeHost {
                 })
                 .or(aux.source_ieee)
                 .unwrap_or(auth_src_ieee);
+            if is_invalid_peer_ieee(aps_originator_ieee) {
+                return Ok((
+                    HostEvent::IgnoredMacFrame(ieee802154_core::frame::FrameType::Data),
+                    None,
+                ));
+            }
 
             if aps.frame_type == ApsFrameType::Command {
                 let was_relayed = match mac_src {
@@ -615,12 +631,14 @@ impl ZigbeeHost {
                                     None,
                                 ));
                             }
-                            let mut active_frag_dup = false;
-                            if let Some(slots) = self.aps_frag_slots.as_deref() {
-                                for slot in slots.iter() {
+                            let frag_ttl_us =
+                                self.config.indirect_tx_persistence_us.max(APS_FRAG_TTL_US);
+                            let mut active_frag_ack_bitfield = None;
+                            if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
+                                for slot in slots.iter_mut() {
                                     if slot.in_use
                                         && slot.originator_ieee != APS_FRAG_TX_MARKER
-                                        && now_us.saturating_sub(slot.last_rx_us) < APS_FRAG_TTL_US
+                                        && now_us.saturating_sub(slot.last_rx_us) < frag_ttl_us
                                         && slot.src_addr == src_addr
                                         && slot.aps_counter == aps.aps_counter
                                         && slot.security
@@ -631,14 +649,24 @@ impl ZigbeeHost {
                                         && slot.profile_id == aps.profile_id
                                         && ack_blk < slot.next_expected_block
                                     {
-                                        active_frag_dup = true;
+                                        slot.last_rx_us = now_us;
+                                        active_frag_ack_bitfield = Some(
+                                            ((1u16 << (slot.next_expected_block - ack_blk).min(8))
+                                                - 1)
+                                                as u8,
+                                        );
                                         break;
                                     }
                                 }
                             }
-                            if active_frag_dup {
+                            if let Some(ack_bitfield) = active_frag_ack_bitfield {
                                 self.enqueue_aps_frag_ack(
-                                    src_addr, aps, ack_blk, 0x01, rx_ctx, now_us,
+                                    src_addr,
+                                    aps,
+                                    ack_blk,
+                                    ack_bitfield,
+                                    rx_ctx,
+                                    now_us,
                                 );
                                 return Ok((
                                     HostEvent::DuplicateApsFrame {
@@ -847,7 +875,7 @@ impl ZigbeeHost {
                 true
             };
             if run_raw_scan {
-                #[cfg(feature = "storm-shaper")]
+                #[cfg(feature = "multipan-shaper")]
                 if cluster_id == CLUSTER_ON_OFF && src_ep == 1 {
                     if let Ok((zcl_hdr, zcl_hdr_len)) = ZclHeader::parse(aps_payload) {
                         if zcl_hdr.frame_type == ZclFrameType::Global
@@ -873,7 +901,7 @@ impl ZigbeeHost {
                         if zcl_hdr.cmd_id == ZCL_CMD_REPORT_ATTRIBUTES {
                             match parse_zcl_report_attributes_body(&aps_payload[zcl_hdr_len..]) {
                                 Ok(reports) => {
-                                    #[cfg(feature = "storm-shaper")]
+                                    #[cfg(feature = "multipan-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -905,11 +933,8 @@ impl ZigbeeHost {
                                         meta,
                                     ));
                                 }
-                                Err(
-                                    ApsZclError::UnsupportedDataType(_)
-                                    | ApsZclError::InvalidStatus(_),
-                                ) => {
-                                    #[cfg(feature = "storm-shaper")]
+                                Err(_) => {
+                                    #[cfg(feature = "multipan-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -923,14 +948,13 @@ impl ZigbeeHost {
                                         );
                                     }
                                 }
-                                Err(e) => return Err(e.into()),
                             }
                         } else if zcl_hdr.cmd_id == ZCL_CMD_READ_ATTRIBUTES_RESPONSE {
                             match parse_zcl_read_attributes_response_body(
                                 &aps_payload[zcl_hdr_len..],
                             ) {
                                 Ok(records) => {
-                                    #[cfg(feature = "storm-shaper")]
+                                    #[cfg(feature = "multipan-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -963,11 +987,8 @@ impl ZigbeeHost {
                                         meta,
                                     ));
                                 }
-                                Err(
-                                    ApsZclError::UnsupportedDataType(_)
-                                    | ApsZclError::InvalidStatus(_),
-                                ) => {
-                                    #[cfg(feature = "storm-shaper")]
+                                Err(_) => {
+                                    #[cfg(feature = "multipan-shaper")]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -981,7 +1002,6 @@ impl ZigbeeHost {
                                         );
                                     }
                                 }
-                                Err(e) => return Err(e.into()),
                             }
                         }
                     }
@@ -1215,11 +1235,12 @@ impl ZigbeeHost {
         // Expire stale RX reassembly slots (zeroizing any buffered plaintext).
         // Never touch outbound TX fragmentation sessions (`APS_FRAG_TX_MARKER`), which are
         // pruned against `StormShaper::in_flight` via `prune_stale_tx_frag_slots`.
+        let frag_ttl_us = self.config.indirect_tx_persistence_us.max(APS_FRAG_TTL_US);
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
                 if slot.in_use
                     && slot.originator_ieee != APS_FRAG_TX_MARKER
-                    && now_us.saturating_sub(slot.last_rx_us) >= APS_FRAG_TTL_US
+                    && now_us.saturating_sub(slot.last_rx_us) >= frag_ttl_us
                 {
                     slot.clear();
                 }
@@ -1314,9 +1335,11 @@ impl ZigbeeHost {
                     && s.cluster_id == aps.cluster_id
                     && s.profile_id == aps.profile_id
             }) {
-                let reack_first = slots[existing_idx].next_expected_block == 1;
-                if reack_first {
-                    self.enqueue_aps_frag_ack(src_addr, aps, 0, 0x01, rx_ctx, now_us);
+                let expected = slots[existing_idx].next_expected_block;
+                if expected >= 1 {
+                    slots[existing_idx].last_rx_us = now_us;
+                    let ack_bitfield = ((1u16 << expected.min(8)) - 1) as u8;
+                    self.enqueue_aps_frag_ack(src_addr, aps, 0, ack_bitfield, rx_ctx, now_us);
                 }
                 return Ok((
                     HostEvent::DuplicateApsFrame {
@@ -1443,10 +1466,11 @@ impl ZigbeeHost {
         let total_blocks = slots[slot_idx].total_blocks;
         let expected = slots[slot_idx].next_expected_block;
         if block_idx < expected {
-            // Duplicate retransmit of the most recently received block: re-ACK so sender advances.
-            if block_idx + 1 == expected {
-                self.enqueue_aps_frag_ack(src_addr, aps, block_idx, 0x01, rx_ctx, now_us);
-            }
+            // Duplicate retransmit of a previously received block: refresh TTL and re-ACK
+            // with cumulative bitfield so multi-block window senders advance.
+            slots[slot_idx].last_rx_us = now_us;
+            let ack_bitfield = ((1u16 << (expected - block_idx).min(8)) - 1) as u8;
+            self.enqueue_aps_frag_ack(src_addr, aps, block_idx, ack_bitfield, rx_ctx, now_us);
             return Ok((
                 HostEvent::DuplicateApsFrame {
                     src_addr,

@@ -5,12 +5,12 @@
 //!  `X11-1` part 2, `X11-2`, `X11-3`, `X11-4`, `X11-5`, `X11-6`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -508,7 +508,9 @@ fn r19_x2_1_x2_3_closed_pj_well_known_key_sed_rejoin_and_roam_from_router() {
         }
     );
 
-    // X2-1: Stale FC <= 50 MUST still be rejected (`allow_fc_reset == false`).
+    // X2-1: Stale FC <= 50 MUST still be rejected (`allow_fc_reset == false`) for ZCL data.
+    let mut stale_zcl_aps = ApsHeader::unicast_ha(1, 1, 0x0006, 2, false).encode();
+    stale_zcl_aps.extend_from_slice(&[0x11, 0x01, 0x01]);
     let stale_rx = build_secured_nwk_rx(
         Addr::Short(sed_short),
         Addr::Short(COORD_SHORT),
@@ -520,7 +522,7 @@ fn r19_x2_1_x2_3_closed_pj_well_known_key_sed_rejoin_and_roam_from_router() {
         1,
         4,
         10,
-        &seed_aps,
+        &stale_zcl_aps,
     );
     assert_eq!(
         host.handle_spinel_rx(&stale_rx, 1_050_000).unwrap_err(),

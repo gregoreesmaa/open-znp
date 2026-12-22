@@ -147,10 +147,16 @@ impl ZigbeeHost {
             && annce.nwk_addr < 0xFFF8
         {
             self.maybe_enqueue_address_conflict_status(annce.nwk_addr, now_us);
+            if existing_short_owner
+                .is_some_and(|existing_ieee| self.end_device_children.contains(&existing_ieee))
+            {
+                self.resolve_direct_child_address_conflict(annce.nwk_addr, now_us);
+            }
         }
         if decision != DeviceAnnceDecision::Accept {
             return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
         }
+        let was_known_device = self.is_known_joined_device(annce.ieee_addr);
         let mut child_state_changed = false;
         let mut cleared_sleepy = false;
         let already_bound = if let Some(parent_short) = tc_rejoin_parent {
@@ -269,6 +275,23 @@ impl ZigbeeHost {
             // directly from the announcing device (not relayed by a router).
             if is_direct_hop {
                 let effective_max = self.effective_max_end_device_children();
+                let is_confirmed_router =
+                    !self.passively_seeded_neighbors.contains(&annce.nwk_addr)
+                        && self
+                            .neighbors
+                            .get(annce.nwk_addr)
+                            .is_some_and(|n| n.device_type == DeviceType::Router);
+                let has_active_source_route = self
+                    .source_routes
+                    .get_relays(annce.nwk_addr)
+                    .is_some_and(|r| !r.is_empty());
+                let can_admit_awake_direct_ed = was_known_device
+                    && annce.rx_on_when_idle()
+                    && tc_rejoin_parent.is_none()
+                    && effective_max > 0
+                    && self.end_device_children.len() < usize::from(effective_max)
+                    && !is_confirmed_router
+                    && !has_active_source_route;
                 if dev_type == DeviceType::EndDevice
                     && !self.end_device_children.contains(&annce.ieee_addr)
                     && (self.restore_pending_rejoin_sleepy_on_device_annce(annce.ieee_addr, now_us)
@@ -280,9 +303,12 @@ impl ZigbeeHost {
                                 .neighbors
                                 .get(annce.nwk_addr)
                                 .is_none_or(|n| n.device_type != DeviceType::Router)
+                            && self.add_end_device_child(annce.ieee_addr))
+                        || (can_admit_awake_direct_ed
                             && self.add_end_device_child(annce.ieee_addr)))
                 {
                     self.child_keepalive_received.insert(annce.ieee_addr);
+                    self.passively_seeded_neighbors.remove(&annce.nwk_addr);
                     child_state_changed = true;
                 }
                 let allow_neighbor = if dev_type == DeviceType::EndDevice {
@@ -362,7 +388,7 @@ impl ZigbeeHost {
     /// `NWK_BROADCAST_RX_ON_IDLE` (`0xFFFD`) per Zigbee PRO `05-3474-23` §3.6.1.11.
     #[cold]
     #[inline(never)]
-    fn maybe_enqueue_address_conflict_status(
+    pub(in crate::host) fn maybe_enqueue_address_conflict_status(
         &mut self,
         conflicting_short: u16,
         now_us: u64,
@@ -735,7 +761,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use alloc::vec;
     use alloc::vec::Vec;

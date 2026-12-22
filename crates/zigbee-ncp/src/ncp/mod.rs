@@ -24,7 +24,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::num::{NonZeroU16, NonZeroU64, NonZeroU8};
 
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 use ieee802154_core::spinel::SpinelProp;
 use zeroize::{Zeroize, Zeroizing};
 #[cfg(feature = "green-power")]
@@ -46,7 +46,7 @@ pub(crate) use host_events::{
 };
 pub(crate) use network_form::first_channel_from_mask;
 pub use spinel_af_bridge::rssi_to_zigbee_lqi;
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub use spinel_af_bridge::DirectRadioConfig;
 pub(crate) use spinel_af_bridge::{
     flush_host_spinel_into, push_pending_non_ack_af_confirm, PendingNonAckAfConfirm,
@@ -59,7 +59,7 @@ pub(crate) use spinel_af_bridge::{
 pub(crate) use znp_ingress::{
     is_zcl_remove_all_groups, parse_zcl_add_group_id, parse_zcl_remove_group_id,
 };
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 pub(crate) use znp_ingress::{parse_coalesced_light_zcl, parse_zcl_on_off_state};
 
 /// Coordinator short address (`0x0000`).
@@ -127,9 +127,9 @@ impl FrameQueue {
     }
 
     fn clear(&mut self) {
-        #[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+        #[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
         const BUF_SHRINK_THRESHOLD: usize = 512;
-        #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+        #[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
         const BUF_SHRINK_THRESHOLD: usize = 4096;
         const LENS_SHRINK_THRESHOLD: usize = 64;
         if !self.buf.is_empty() {
@@ -164,7 +164,7 @@ impl FrameQueue {
         self.lens.push(total as u16);
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(super) fn push_spinel_stream_raw(
         &mut self,
         hdr: u8,
@@ -407,7 +407,7 @@ impl<K: Ord, V> SmallMap<K, V> {
 /// (`scan_duration = 0..=5`) over Spinel (`MacScanMask` / `MacScanPeriod` / `MacScanState = 2`).
 pub(crate) struct PendingEdScan {
     pub(crate) scan_channels_mask: u32,
-    #[cfg_attr(not(feature = "direct-radio"), allow(dead_code))]
+    #[cfg_attr(not(feature = "radio-direct"), allow(dead_code))]
     pub(crate) period_ms: u16,
     pub(crate) ed_values: [u8; 16],
     pub(crate) received_mask: u32,
@@ -431,7 +431,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     pub(crate) permit_join_was_open: bool,
     pending_install_codes: Vec<(u8, u64, ZeroizedBytes)>,
     pub(crate) use_ot_stream_raw_meta: bool,
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub(crate) direct_radio_track_tx: bool,
     tx_power_dbm: Option<i8>,
     pub(crate) snapshot_dirty: bool,
@@ -445,6 +445,7 @@ pub struct ZigbeeNcp<N: NvStore> {
     fc_needs_reconcile: bool,
     fc_mirror_dirty: bool,
     fc_mirror_key_rotated: bool,
+    fc_host_write_dirty: bool,
     snapshot_fc_needs_reconcile: bool,
     aps_backup_fc_needs_reconcile: bool,
     last_tick_us: u64,
@@ -573,7 +574,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             permit_join_was_open: false,
             pending_install_codes: Vec::new(),
             use_ot_stream_raw_meta: false,
-            #[cfg(feature = "direct-radio")]
+            #[cfg(feature = "radio-direct")]
             direct_radio_track_tx: false,
             tx_power_dbm: None,
             snapshot_dirty: false,
@@ -587,6 +588,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             fc_needs_reconcile: false,
             fc_mirror_dirty: false,
             fc_mirror_key_rotated: false,
+            fc_host_write_dirty: false,
             snapshot_fc_needs_reconcile: false,
             aps_backup_fc_needs_reconcile: false,
             last_tick_us: 0,
@@ -793,21 +795,22 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if target_ch == 26 {
             let effective = effective_tx_power_for_channel(26, self.tx_power_dbm.unwrap_or(0));
             self.server.set_tx_power(effective);
-            #[cfg(feature = "spinel-rcp")]
+            #[cfg(feature = "radio-spinel")]
             {
                 self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
                 self.push_spinel_set(SpinelProp::PhyChan, &[target_ch]);
             }
         } else {
-            #[cfg(feature = "spinel-rcp")]
+            #[cfg(feature = "radio-spinel")]
             self.push_spinel_set(SpinelProp::PhyChan, &[target_ch]);
             if prev_ch == Some(26) {
-                if let Some(req) = self.tx_power_dbm {
-                    let effective = effective_tx_power_for_channel(target_ch, req);
-                    self.server.set_tx_power(effective);
-                    #[cfg(feature = "spinel-rcp")]
-                    self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
-                }
+                let req = self
+                    .tx_power_dbm
+                    .unwrap_or(zigbee_znp::server::DEFAULT_TX_POWER_DBM);
+                let effective = effective_tx_power_for_channel(target_ch, req);
+                self.server.set_tx_power(effective);
+                #[cfg(feature = "radio-spinel")]
+                self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
             }
         }
     }
@@ -850,7 +853,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.host.is_some() {
             self.save_snapshot_now(now_us);
         }
-        #[cfg(feature = "spinel-rcp")]
+        #[cfg(feature = "radio-spinel")]
         self.push_spinel_set(SpinelProp::Mac154PanId, &new_pan_id.to_le_bytes());
         self.push_znp_frame_ref(MtFrameRef::areq(
             MtSubsys::Zdo,
@@ -965,7 +968,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.pending_non_ack_af_confirms.clear();
         if self.pending_ed_scan.take().is_some() {
-            #[cfg(feature = "spinel-rcp")]
+            #[cfg(feature = "radio-spinel")]
             self.push_spinel_set(
                 SpinelProp::MacScanState,
                 &[spinel_af_bridge::SPINEL_SCAN_STATE_IDLE],

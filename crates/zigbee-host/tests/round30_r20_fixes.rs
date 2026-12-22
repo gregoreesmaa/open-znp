@@ -5,12 +5,12 @@
 //!  `Y9-1`..`Y9-5`, `Y11-1`..`Y11-6`, `Y12-1`, `Y12-2`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

@@ -5,12 +5,12 @@
 //! `GG4-1`, `GG5-3`, `GG11-1`, `GG11-2`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -1031,7 +1031,7 @@ fn gg3_4_broadcast_passive_ack_ignores_spoofed_mac_src_short() {
 
     // `other_router` relays it with `mac_src = victim_router` (spoofed!) but `aux_ieee = other_ieee`.
     // With GG3-4, `victim_router` is bound to `victim_ieee != other_ieee`, so `relayer_short` falls
-    // back to `other_router` — `victim_router` is NOT marked as having passively ACKed.
+    // back to `other_router` -- `victim_router` is NOT marked as having passively ACKed.
     let spoofed_relay = build_nwk_secured_spinel(
         Addr::Short(victim_router),
         Addr::Short(0xFFFF),
@@ -1327,8 +1327,8 @@ fn gg11_2_unhandled_aps_cmd_emits_no_ack_and_duplicate_respects_headroom() {
     );
 
     // 3. Fill `immediate_tx` to `MAX_IMMEDIATE_TX - 8` (120) using a separate device first,
-    //    then send a handled APS-secured Update-Device (aps_counter=3) — which IS exempt as a
-    //    critical handled APS-secured command (+1 ACK -> 121) — and immediately replay aps_counter=3
+    //    then send a handled APS-secured Update-Device (aps_counter=3) -- which IS exempt as a
+    //    critical handled APS-secured command (+1 ACK -> 121) -- and immediately replay aps_counter=3
     //    as a duplicate: the duplicate ACK must be dropped by the headroom guard (still 121).
     let child_ieee = 0x0015_8D00_2890_0099;
     host.import_backup_device(0x2899, child_ieee, Some([0x29; 16]));

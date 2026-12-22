@@ -1151,7 +1151,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use super::*;
     use crate::host::ZigbeeHostConfig;

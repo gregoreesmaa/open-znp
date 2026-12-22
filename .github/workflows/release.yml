@@ -53,10 +53,6 @@ jobs:
             cd "${OUT}"
             sha256sum "${ARCHIVE}" > SHA256SUMS.txt
           )
-          (
-            cd "${STAGE}"
-            sha256sum libzigbee_ncp.a include/zigbee_ncp_ffi.h >> "${OUT}/SHA256SUMS.txt"
-          )
           cat "${OUT}/SHA256SUMS.txt"
 
       - name: Upload release bundle artifact
@@ -94,13 +90,13 @@ jobs:
           cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a \
             "${{ github.workspace }}/dist/efr32/libzigbee_ncp_zbt1.a"
 
-          cargo build --release --target thumbv8m.main-none-eabihf \
+          cargo build --profile release-mg24 --target thumbv8m.main-none-eabihf \
             --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml \
             --no-default-features --features mg24
-          cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a \
+          cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release-mg24/libzigbee_ncp.a \
             "${{ github.workspace }}/dist/efr32/libzigbee_ncp_mg24.a"
 
-      - name: Build EFR32MG21 (zbt1) & EFR32MG24 (zbt2_mg24) GBL images
+      - name: Build EFR32MG21 (zbt1-mg21) & EFR32MG24 (zbt2-mg24) GBL images
         run: |
           docker run --rm \
             --entrypoint bash \
@@ -109,12 +105,12 @@ jobs:
             ghcr.io/nabucasa/silabs-firmware-builder:latest@sha256:aaeedf3cceb95dc15a9d3333093e76957ef20d06f94d3f7b23d5bd88d337a85d \
             -euo pipefail -c '
               bash firmware/efr32-zigbee-ncp/build_gbl.sh \
-                --board zbt1 \
+                --board zbt1-mg21 \
                 --rust-lib dist/efr32/libzigbee_ncp_zbt1.a
               test -s firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt1_mg21.gbl
 
               bash firmware/efr32-zigbee-ncp/build_gbl.sh \
-                --board zbt2_mg24 \
+                --board zbt2-mg24 \
                 --rust-lib dist/efr32/libzigbee_ncp_mg24.a
               test -s firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt2_mg24.gbl
             '

@@ -6,7 +6,7 @@
 //! firmware (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y`), forwarding Rust global
 //! allocations to ESP-IDF's libc `malloc`/`free`/`realloc`, aborts to
 //! ESP-IDF `abort()`, and AES-128-ECB block encryption (via
-//! `ieee802154-core/esp32s3-hw-aes`) to the ESP32-S3 hardware AES peripheral.
+//! `ieee802154-core/aes-hw-esp32s3`) to the ESP32-S3 hardware AES peripheral.
 //!
 //! # Required C symbols provided by ESP-IDF firmware
 //!

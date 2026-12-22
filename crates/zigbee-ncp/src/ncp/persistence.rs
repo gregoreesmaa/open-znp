@@ -522,6 +522,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
         key_rotated: bool,
         now_us: u64,
     ) -> bool {
+        if self.host.is_none() {
+            return true;
+        }
+        let was_mirror_dirty = self.fc_mirror_dirty;
+        let was_key_rotated = self.fc_mirror_key_rotated;
+        let effective_key_rotated = key_rotated || was_key_rotated;
+        self.fc_mirror_dirty |= mirror_sec_material || key_rotated;
+        self.fc_mirror_key_rotated |= key_rotated;
+        if !was_mirror_dirty || (key_rotated && !was_key_rotated) {
+            self.fc_host_write_dirty = true;
+        }
         if self
             .fc_fail_until_us
             .is_some_and(|until| now_us < until.get())
@@ -586,7 +597,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 (0u32, 0u32)
             };
             if let Some(host) = self.host.as_mut() {
-                if !key_rotated {
+                if !effective_key_rotated {
                     let max_nwk_fc = stored_nwk_fc.max(snap_nwk_fc);
                     if max_nwk_fc > 0 {
                         host.raise_nwk_frame_counter(
@@ -608,11 +619,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let Some(host) = self.host.as_ref() else {
             return true;
         };
-        let effective_key_rotated = key_rotated || self.fc_mirror_key_rotated;
         let nwk_fc = host.nwk_frame_counter();
         let aps_fc = host.aps_frame_counter();
-        let need_host_fc_write = !self.fc_mirror_dirty
-            || (key_rotated && !self.fc_mirror_key_rotated)
+        let need_host_fc_write = self.fc_host_write_dirty
+            || !was_mirror_dirty
+            || (key_rotated && !was_key_rotated)
             || self.persisted_nwk_fc == 0
             || self.persisted_aps_fc == 0
             || nwk_fc.saturating_sub(self.persisted_nwk_fc) >= FC_PERSIST_STEP
@@ -631,6 +642,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.fc_fail_until_us = NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
                 return false;
             }
+            self.fc_host_write_dirty = false;
         }
         let mut mirror_ok = true;
         let mut nwk_fc_mirrored = false;
@@ -786,6 +798,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let key_rotated = nwk_fc < self.persisted_nwk_fc || self.fc_mirror_key_rotated;
         if key_rotated
             || self.fc_mirror_dirty
+            || self.fc_host_write_dirty
             || nwk_fc.saturating_sub(self.persisted_nwk_fc) >= FC_PERSIST_STEP
             || host
                 .aps_frame_counter()
@@ -1243,7 +1256,7 @@ mod security_hardening_tests {
 
         // Populate paired devices with unique per-device APS link keys so the encoded
         // CoordinatorSnapshot exceeds 4096 bytes (well past NVM3's 2048 B object limit),
-        // respecting `zigbee_host::MAX_DEVICES` under `compact-tables` (128).
+        // respecting `zigbee_host::MAX_DEVICES` under `tables-128` (128).
         const DEVICE_COUNT: u16 = if zigbee_host::MAX_DEVICES < 160 {
             zigbee_host::MAX_DEVICES as u16
         } else {

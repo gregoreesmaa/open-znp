@@ -10,12 +10,12 @@
 //! - Encode-decode roundtrip invariants on valid randomized inputs.
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::frame::{
@@ -530,14 +530,14 @@ fn fuzz_aps_zcl_zdo_gp_parsers_roundtrip_and_adversarial() {
                         ack_format: true,
                         security,
                         ack_request: false,
-                        extended_header,
+                        extended_header: false,
                         dst_endpoint: None,
                         group_id: None,
                         cluster_id: None,
                         profile_id: None,
                         src_endpoint: None,
                         aps_counter: rng.next_u8(),
-                        ext_hdr,
+                        ext_hdr: None,
                     }
                 } else {
                     ApsHeader {

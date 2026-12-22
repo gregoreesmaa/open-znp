@@ -218,7 +218,7 @@ pub use green_power::{
     GP_NWK_FCF_AUTO_COMM_BIT, GP_NWK_FCF_EXT_BIT, GP_NWK_FCF_MASK_TYPE, GP_NWK_FCF_PROTO_VER_GP,
     GP_NWK_FCF_PROTO_VER_MASK, GP_REPLAY_CAP, PROFILE_GP,
 };
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub use host::RawMacTx;
 pub use host::{
     HostError, HostEvent, LocalEndpointDesc, RxApsMeta, SpinelTxMeta, ZigbeeHost, ZigbeeHostConfig,
@@ -265,7 +265,7 @@ pub use persist::{
     MemNvStore, NvError, NvStore, SourceRouteSnapshotEntry, MAX_SNAPSHOT_GP_KEYS,
     MAX_SNAPSHOT_GP_REPLAY, MAX_SNAPSHOT_SOURCE_ROUTES, SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 pub use storm_shaper::StormShaper;
 pub use storm_shaper::{
     BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaperConfig,
@@ -275,17 +275,17 @@ pub use storm_shaper::{
     INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US,
     LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
 };
-#[cfg(not(feature = "storm-shaper"))]
+#[cfg(not(feature = "multipan-shaper"))]
 pub use storm_shaper::{TxPacer, TX_PACER_MAX_APS_RETRIES, TX_PACER_MAX_UNICAST_QUEUE};
 
 #[cfg(all(
     test,
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 mod tests {
     use super::*;
@@ -12322,7 +12322,9 @@ mod tests {
         let md_rsp = MatchDescRsp::parse(&nwk3.payload[aps_len3..]).unwrap();
         assert_eq!(md_rsp.match_list, vec![11]);
 
-        // 4. Broadcast Match_Desc_req with non-matching cluster suppresses response per PRO §2.4.3.1.7
+        // 4. Broadcast Match_Desc_req with non-matching cluster suppresses OTA Match_Desc_rsp
+        //    per PRO §2.4.3.1.7, while forwarding HostEvent::ZclFrame so ZDO_MSG_CB_INCOMING(0x0006)
+        //    still fires for custom clusters (e.g. Legrand 0xFC01).
         let md_nomatch = MatchDescReq {
             tsn: 0x13,
             nwk_addr_of_interest: 0xFFFD,
@@ -12346,8 +12348,13 @@ mod tests {
         let ev4 = host.handle_spinel_rx(&rx4, 4_000).unwrap();
         assert_eq!(
             ev4,
-            HostEvent::IgnoredMacFrame(FrameType::Data),
-            "broadcast Match_Desc_req with empty match_list must suppress Match_Desc_rsp"
+            HostEvent::ZclFrame {
+                src_addr: 0x3333,
+                src_ep: 0,
+                cluster_id: ZDO_MATCH_DESC_REQ,
+                payload: md_nomatch.encode(),
+            },
+            "broadcast Match_Desc_req with empty match_list must forward ZDO_MSG_CB_INCOMING without OTA rsp"
         );
         // No unicast Match_Desc_rsp should be emitted to 0x3333 (any TX is only NWK broadcast rebroadcast).
         for tx in host.tick(4_000) {
@@ -17807,16 +17814,12 @@ mod tests {
         assert!(host.neighbors().get(0x3001).is_none());
 
         // 4. Valid direct-hop request from untracked EndDevice -> admits child1 as sleepy SED
-        //    and queues SUCCESS rsp in indirect_tx_queue.
+        //    and buffers SUCCESS rsp in indirect_tx_queue until child1 polls.
         host.permit_join(60, 0);
         let rx_ok = build_ed_timeout_rx(0x3001, 0x3001, Some(child1_ieee), child1_ieee, 4, 8, 0);
         host.handle_spinel_rx(&rx_ok, 4_000).unwrap();
         assert!(host.is_sleepy_direct_neighbor(0x3001));
         assert_eq!(host.indirect_tx_len(child1_ieee), 1);
-        let tx_setup = host.tick(4_000);
-        assert!(tx_setup
-            .iter()
-            .all(|f| decode_spinel_frame(f).unwrap().prop != Some(SpinelProp::StreamRaw)));
         let mut poll_psdu = [0u8; MAX_PSDU_LEN];
         let poll_len = build_frame(
             &FrameBuilder {
@@ -17844,7 +17847,7 @@ mod tests {
             &mut poll_psdu,
         )
         .unwrap();
-        let mut poll_sp = [0u8; MAX_PSDU_LEN + 32];
+        let mut poll_sp = [0u8; MAX_PSDU_LEN + 16];
         let poll_sp_len = encode_spinel_frame(
             &SpinelFrame {
                 header: SpinelHeader::new(Iid::Zigbee, 0),
@@ -17855,13 +17858,19 @@ mod tests {
             &mut poll_sp,
         )
         .unwrap();
-        host.handle_spinel_rx(&poll_sp[..poll_sp_len], 4_500)
-            .unwrap();
-        let tx_ok = host.tick(4_500);
+        assert_eq!(
+            host.handle_spinel_rx(&poll_sp[..poll_sp_len], 4_100)
+                .unwrap(),
+            HostEvent::IndirectPoll {
+                device_ieee: child1_ieee,
+                frame_sent: true,
+            }
+        );
+        let tx_ok = host.tick(4_100);
         let ok_frame = tx_ok
             .iter()
             .find(|f| decode_spinel_frame(f).unwrap().prop == Some(SpinelProp::StreamRaw))
-            .expect("EndDeviceTimeoutRsp delivered on Data Request for re-admitted SED");
+            .expect("EndDeviceTimeoutRsp delivered via indirect TX poll");
         let sp_ok = decode_spinel_frame(ok_frame).unwrap();
         let mac_ok = parse_frame(sp_ok.payload).unwrap();
         let dec_ok = decrypt_nwk_frame(mac_ok.payload, &TEST_NWK_KEY, None).unwrap();
@@ -19188,18 +19197,22 @@ mod tests {
             "SOURCE_ROUTE_FAILURE with remaining backup route must not emit MTORR"
         );
 
-        // 4. Exhausting the last route via NWK_STATUS_SOURCE_ROUTE_FAILURE DOES emit MTORR.
+        // 4. Exhausting the last route via NWK_STATUS_SOURCE_ROUTE_FAILURE from the active
+        //    relay (0x1002) after the 2 s route-error storm cooldown DOES emit MTORR.
+        let router2_short = 0x1002u16;
+        let router2_ieee = 0x0015_8D00_7900_0002u64;
+        host.import_backup_device(router2_short, router2_ieee, None);
         let rx4 = wrap_device_spinel_data(
             0x1A62,
-            router_short,
-            router_ieee,
+            router2_short,
+            router2_ieee,
             &TEST_NWK_KEY,
-            4,
+            1,
             NwkFrameType::Command,
             &ns_srf,
         );
-        host.handle_spinel_rx(&rx4, 36_000_000).unwrap();
-        let tx4 = host.tick(36_000_000);
+        host.handle_spinel_rx(&rx4, 38_000_000).unwrap();
+        let tx4 = host.tick(38_000_000);
         assert_eq!(
             tx4.iter().filter(|f| is_mtorr(f)).count(),
             1,

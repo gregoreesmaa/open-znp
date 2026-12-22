@@ -11,12 +11,12 @@
 //! - Section 6: Deep ZDO Codec Roundtrip, `BufferTooSmall`, & Truncation Boundaries (§2.4.3–§2.4.4)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -359,6 +359,14 @@ fn s1_01_aps_fcf_exhaustive_all_256_bytes_parse_and_rejection_matrix() {
             );
             continue;
         }
+        if ft == 2 && ack_fmt && ext {
+            assert_eq!(
+                res,
+                Err(ApsZclError::UnsupportedExtendedHeader),
+                "§2.2.5.2.3.1: Command ACK (ack_format=1) MUST reject extended_header=1 for FCF 0x{fc:02X}"
+            );
+            continue;
+        }
         if ft == 3 && (ack_fmt || sec || ack_req || ext) {
             assert_eq!(
                 res,
@@ -404,9 +412,10 @@ fn s1_02_aps_fcf_exhaustive_valid_bytes_encode_parse_roundtrip() {
     // Breakdown of 256 FCF bytes:
     // - 64 rejected for reserved delivery_mode 0b01
     // - 24 rejected for Command with ext=1 (3 valid dm * 8 flag combos)
+    // - 12 rejected for Command ACK (ack_format=1) with ext=1 (3 valid dm * 4 sec/ack_req combos)
     // - 45 rejected for InterPan with any of bits 4..7 set (3 valid dm * 15 flag combos)
-    // Remaining = 256 - 64 - 24 - 45 = 123 valid FCF bytes.
-    assert_eq!(valid_count, 123);
+    // Remaining = 256 - 64 - 24 - 12 - 45 = 111 valid FCF bytes.
+    assert_eq!(valid_count, 111);
 }
 
 #[test]
@@ -595,29 +604,15 @@ fn s1_08_aps_ext_hdr_exhaustive_all_256_bytes_data_ack_frame() {
 
 #[test]
 fn s1_09_aps_ext_hdr_exhaustive_all_256_bytes_command_ack_frame() {
+    // §2.2.5.2.3.1: Command ACK (ack_format=1) cannot carry an extended header.
     for ext_fc in 0x00u8..=0xFF {
         let buf = [0x92, 0x33, ext_fc, 0x01, 0xFF];
         let res = ApsHeader::parse(&buf);
-        match ext_fc {
-            0x00 => {
-                let (hdr, len) = res.expect("Cmd ACK ext_fc 0x00 valid");
-                assert_eq!(len, 3);
-                assert_eq!(hdr.ext_hdr.unwrap().block_number, None);
-            }
-            0x01 | 0x02 => {
-                let (hdr, len) = res.expect("Cmd ACK ext_fc 0x01/0x02 valid");
-                assert_eq!(len, 5);
-                assert_eq!(hdr.ext_hdr.unwrap().block_number, Some(0x01));
-                assert_eq!(hdr.ext_hdr.unwrap().ack_bitfield, Some(0xFF));
-            }
-            _ => {
-                assert_eq!(
-                    res,
-                    Err(ApsZclError::UnsupportedExtendedHeader),
-                    "Cmd ACK ext_fc 0x{ext_fc:02X} MUST be rejected"
-                );
-            }
-        }
+        assert_eq!(
+            res,
+            Err(ApsZclError::UnsupportedExtendedHeader),
+            "Cmd ACK with extended_header=1 MUST be rejected for ext_fc 0x{ext_fc:02X}"
+        );
     }
 }
 
@@ -1560,7 +1555,7 @@ fn s3_39_aps_frag_w1_total_blocks_exceeding_max_rejected_no_ack() {
     let mut host = new_test_host();
     let dev_short = 0x3005u16;
     let dev_ieee = 0x0015_8D00_3005_0001u64;
-    for (idx, total) in [7u8, 8, 9, 255].into_iter().enumerate() {
+    for (idx, total) in [9u8, 10, 16, 255].into_iter().enumerate() {
         let aps = build_frag_aps(
             ApsDeliveryMode::Unicast,
             0x41 + idx as u8,
@@ -1803,7 +1798,8 @@ fn s3_46_aps_frag_w1_stale_duplicate_block_0_after_block_1_does_not_re_ack() {
         .expect("blk1");
     let _ = drain_tx(&mut host, 10_100_000);
 
-    // Late/stale duplicate of block 0 when next_expected_block == 2 -> DuplicateApsFrame, NO re-ACK
+    // Late/stale duplicate of block 0 when next_expected_block == 2 -> DuplicateApsFrame +
+    // cumulative re-ACK (block 0, bitfield 0x03 covering blocks 0 and 1).
     let ev = host
         .handle_spinel_rx(
             &build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, COORD_SHORT, 3, &aps0),
@@ -1817,10 +1813,13 @@ fn s3_46_aps_frag_w1_stale_duplicate_block_0_after_block_1_does_not_re_ack() {
             aps_counter: 0x52,
         }
     );
-    assert!(
-        drain_tx(&mut host, 10_200_000).is_empty(),
-        "stale block 0 when window already at block 2 must not re-ACK block 0"
-    );
+    let tx = drain_tx(&mut host, 10_200_000);
+    let ack = tx
+        .iter()
+        .find(|f| f.aps_hdr.frame_type == ApsFrameType::Ack)
+        .expect("cumulative re-ACK for duplicate block 0");
+    assert_eq!(ack.aps_hdr.ext_hdr.unwrap().block_number, Some(0));
+    assert_eq!(ack.aps_hdr.ext_hdr.unwrap().ack_bitfield, Some(0x03));
 }
 
 #[test]

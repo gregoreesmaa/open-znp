@@ -16,37 +16,37 @@ categories = ["embedded", "no-std", "network-programming"]
 crate-type = ["rlib"]
 
 [features]
-default = ["ffi", "ffi-nv-fallback", "ffi-nv-cache", "storm-shaper", "green-power", "touchlink", "spinel-rcp", "full-tables"]
+default = ["ffi", "nv-ffi-fallback", "nv-ram-cache", "multipan-shaper", "green-power", "touchlink", "radio-spinel", "tables-256"]
 ffi = []
-ffi-nv-fallback = ["ffi"]
-ffi-nv-cache = []
-small-crc = ["zigbee-host/small-crc", "ieee802154-core/small-crc"]
+nv-ffi-fallback = ["ffi"]
+nv-ram-cache = []
+crc-small-table = ["zigbee-host/crc-small-table", "ieee802154-core/crc-small-table"]
 std = ["dep:ctrlc", "ieee802154-core/std", "zigbee-host/std"]
-storm-shaper = ["zigbee-host/storm-shaper"]
+multipan-shaper = ["zigbee-host/multipan-shaper"]
 green-power = ["zigbee-host/green-power", "zigbee-znp/green-power"]
 touchlink = ["zigbee-host/touchlink"]
-spinel-rcp = ["ieee802154-core/spinel", "zigbee-host/spinel-rcp"]
-direct-radio = ["zigbee-host/direct-radio"]
-compact-tables = ["zigbee-host/compact-tables", "zigbee-znp/compact-nv"]
-full-tables = ["zigbee-host/full-tables"]
-hw-aes-ffi = ["ieee802154-core/hw-aes-ffi", "zigbee-host/hw-aes-ffi"]
-esp32s3-hw-aes = ["ieee802154-core/esp32s3-hw-aes"]
+radio-spinel = ["ieee802154-core/spinel", "zigbee-host/radio-spinel"]
+radio-direct = ["zigbee-host/radio-direct"]
+tables-128 = ["zigbee-host/tables-128", "zigbee-znp/nv-compact"]
+tables-256 = ["zigbee-host/tables-256", "zigbee-znp/nv-full"]
+aes-hw-ffi = ["ieee802154-core/aes-hw-ffi", "zigbee-host/aes-hw-ffi"]
+aes-hw-esp32s3 = ["ieee802154-core/aes-hw-esp32s3"]
 
 # Preset hardware / deployment profiles
-profile-zbt1 = ["ffi", "small-crc", "direct-radio", "compact-tables", "green-power", "touchlink", "hw-aes-ffi"]
-profile-mg24-ncp = ["ffi", "small-crc", "direct-radio", "full-tables", "green-power", "touchlink", "ffi-nv-cache", "hw-aes-ffi"]
-profile-zbt2 = ["ffi", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables", "ffi-nv-cache", "esp32s3-hw-aes"]
-profile-host = ["std", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables"]
+profile-zbt1-mg21 = ["ffi", "crc-small-table", "radio-direct", "tables-128", "green-power", "touchlink", "aes-hw-ffi"]
+profile-zbt2-mg24 = ["ffi", "crc-small-table", "radio-direct", "tables-256", "green-power", "touchlink", "nv-ram-cache", "aes-hw-ffi"]
+profile-zbt2-esp32s3 = ["ffi", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256", "nv-ram-cache", "aes-hw-esp32s3"]
+profile-host = ["std", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256"]
 
 [[bin]]
 name = "zigbee-ncp-host"
 path = "src/bin/zigbee_ncp_host.rs"
-required-features = ["std", "spinel-rcp"]
+required-features = ["std", "radio-spinel"]
 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"], optional = true }
-ieee802154-core = { version = "0.2.5", path = "../ieee802154-core", default-features = false }
+ieee802154-core = { version = "1.0.0", path = "../ieee802154-core", default-features = false }
 subtle = { version = "2.6", default-features = false }
-zigbee-host = { version = "0.2.5", path = "../zigbee-host", default-features = false }
-zigbee-znp = { version = "0.2.5", path = "../zigbee-znp", default-features = false }
+zigbee-host = { version = "1.0.0", path = "../zigbee-host", default-features = false }
+zigbee-znp = { version = "1.0.0", path = "../zigbee-znp", default-features = false }
 zeroize = { version = "1.9", default-features = false }

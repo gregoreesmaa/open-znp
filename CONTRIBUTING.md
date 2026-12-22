@@ -36,7 +36,7 @@ When fixing a bug or adding interoperability for a real-world COTS device (IKEA,
 Because the same crates run on bare-metal microcontrollers and Linux hosts, keep embedded safety guarantees intact:
 
 - `zigbee-host` and `zigbee-znp` **must** compile with `#![no_std]` and `#![forbid(unsafe_code)]`.
-- `ieee802154-core` **must** compile with `#![no_std]` and `#![cfg_attr(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")), forbid(unsafe_code))]`: default/software-AES builds forbid `unsafe` entirely, while the optional `esp32s3-hw-aes` and `hw-aes-ffi` features confine `unsafe` strictly to the `extern "C"` hardware AES-128 hooks (with `#![cfg_attr(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"), deny(unsafe_op_in_unsafe_fn))]` and mandatory `// SAFETY:` comments).
+- `ieee802154-core` **must** compile with `#![no_std]` and `#![cfg_attr(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")), forbid(unsafe_code))]`: default/software-AES builds forbid `unsafe` entirely, while the optional `aes-hw-esp32s3` and `aes-hw-ffi` features confine `unsafe` strictly to the `extern "C"` hardware AES-128 hooks (with `#![cfg_attr(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"), deny(unsafe_op_in_unsafe_fn))]` and mandatory `// SAFETY:` comments).
 - `zigbee-ncp` confines all `unsafe` strictly to the optional `ffi` module (`#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]`). Every `unsafe` block must carry a `// SAFETY:` comment.
 - Do not add `std`-only dependencies to library crates unless they are gated behind a `std` feature flag.
 
@@ -56,7 +56,7 @@ cargo clippy -p zigbee-ncp --features std --all-targets -- -D warnings
 
 # 3. Full test suite (matches CI; avoids linking external esp32s3_hw_aes128_* symbols in downstream crates)
 cargo test --workspace
-cargo test -p ieee802154-core --lib --features std,small-crc,esp32s3-hw-aes
+cargo test -p ieee802154-core --lib --features std,crc-small-table,aes-hw-esp32s3
 cargo test -p zigbee-host --all-features
 cargo test -p zigbee-znp --all-features
 cargo test -p zigbee-ncp --all-features

@@ -4,12 +4,12 @@
 //! (`KK1-1`, `KK2-1`, `KK2-2`, `KK3-1`, `KK5-1`, `KK5-2`, `KK11-1`, `KK11-2`, `KK11-3`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /**
  * @file rail_driver.c
- * @brief Silicon Labs RAIL 2.x IEEE 802.15.4 2.4 GHz direct-radio driver for
+ * @brief Silicon Labs RAIL 2.x IEEE 802.15.4 2.4 GHz radio-direct driver for
  *        `zigbee-ncp` on EFR32MG21 (ZBT-1) and EFR32MG24 (ZBT-2).
  *
  * Key properties:
@@ -97,7 +97,9 @@ typedef struct {
 static rail_rx_slot_t g_rx_ring[RAIL_DRV_RX_RING_SLOTS];
 static volatile uint32_t g_rx_head = 0u;
 static volatile uint32_t g_rx_tail = 0u;
+static uint32_t g_rx_reset_gen = 0u;
 static volatile uint32_t g_rx_overflow_drops = 0u;
+static volatile bool g_rx_fifo_overflow_reset = false;
 static volatile uint32_t g_rail_start_rx_errors = 0u;
 
 /* Active TX state and atomic completion slot. */
@@ -377,7 +379,7 @@ static ZIGBEE_RAMFUNC void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_
     }
 
     /* 3. Completed RX frames: hardware ACK completes TX; data frames push to SPSC ring. */
-    if ((events & RAIL_EVENT_RX_PACKET_RECEIVED) != 0u) {
+    if ((events & (RAIL_EVENT_RX_PACKET_RECEIVED | RAIL_EVENT_RX_FIFO_OVERFLOW)) != 0u) {
         for (uint32_t iter = 0u; iter < (RAIL_DRV_RX_RING_SLOTS * 2u); iter++) {
             RAIL_RxPacketInfo_t pkt_info;
             RAIL_RxPacketHandle_t pkt_handle = RAIL_GetRxPacketInfo(
@@ -423,6 +425,10 @@ static ZIGBEE_RAMFUNC void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_
             (void)RAIL_ReleaseRxPacket(handle, pkt_handle);
         }
     }
+    if ((events & RAIL_EVENT_RX_FIFO_OVERFLOW) != 0u) {
+        g_rx_overflow_drops++;
+        g_rx_fifo_overflow_reset = true;
+    }
 
     /* 4. Non-blocking Energy Detection sample completion. */
     if ((events & RAIL_EVENT_RSSI_AVERAGE_DONE) != 0u) {
@@ -441,6 +447,7 @@ int32_t rail_driver_init(void)
     g_rx_head = 0u;
     g_rx_tail = 0u;
     g_rx_overflow_drops = 0u;
+    g_rx_fifo_overflow_reset = false;
     g_rail_start_rx_errors = 0u;
     g_tx_in_flight = false;
     g_tx_ack_retries_left = 0u;
@@ -517,12 +524,11 @@ int32_t rail_driver_init(void)
     if (RAIL_IEEE802154_Config2p4GHzRadio(g_rail_handle) != RAIL_STATUS_NO_ERROR) {
         return -1;
     }
-    (void)RAIL_Calibrate(g_rail_handle, NULL, RAIL_CAL_ALL_PENDING);
-
     if (RAIL_ConfigTxPower(g_rail_handle, sl_rail_util_pa_get_tx_power_config_2p4ghz())
         != RAIL_STATUS_NO_ERROR) {
         return -1;
     }
+    (void)RAIL_Calibrate(g_rail_handle, NULL, RAIL_CAL_ALL_PENDING);
     (void)apply_tx_power_if_needed(g_active_channel);
 
     /* Keep trailing 2-byte FCS in RX FIFO as expected by `ieee802154-core`. */
@@ -535,6 +541,7 @@ int32_t rail_driver_init(void)
 
     RAIL_Events_t mask =
         RAIL_EVENT_RX_PACKET_RECEIVED
+        | RAIL_EVENT_RX_FIFO_OVERFLOW
         | RAIL_EVENT_RX_ACK_TIMEOUT
         | RAIL_EVENT_TX_PACKET_SENT
         | RAIL_EVENT_TX_CHANNEL_BUSY
@@ -640,6 +647,8 @@ static void cb_set_enabled(void *ctx, bool enabled)
         g_tx_done_pending = false;
         g_rx_head = 0u;
         g_rx_tail = 0u;
+        g_rx_fifo_overflow_reset = false;
+        g_rx_reset_gen++;
 #ifdef EFR32_GSDK_PRESENT
         CORE_EXIT_CRITICAL();
 #endif
@@ -852,6 +861,7 @@ static void cb_stop_energy_scan(void *ctx)
     g_ed_rssi_ready = false;
 #ifdef EFR32_GSDK_PRESENT
     if (g_radio_initialized && g_radio_enabled && !g_tx_in_flight) {
+        (void)apply_tx_power_if_needed(g_active_channel);
         rail_start_rx_checked(g_active_channel);
     }
 #endif
@@ -879,6 +889,8 @@ static void cb_reset(void *ctx)
     g_tx_done_pending = false;
     g_rx_head = 0u;
     g_rx_tail = 0u;
+    g_rx_fifo_overflow_reset = false;
+    g_rx_reset_gen++;
 #ifdef EFR32_GSDK_PRESENT
     CORE_EXIT_CRITICAL();
 #endif
@@ -988,6 +1000,7 @@ ZIGBEE_RAMFUNC void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
         if (tail == g_rx_head) {
             break;
         }
+        uint32_t gen = g_rx_reset_gen;
         rail_mem_barrier();
         const rail_rx_slot_t *slot = &g_rx_ring[tail];
         g_rail_last_activity_us = now_us;
@@ -1002,11 +1015,29 @@ ZIGBEE_RAMFUNC void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
                 now_us);
         }
         rail_mem_barrier();
-        if (g_rx_tail != tail || g_rx_head == tail) {
+        if (g_rx_reset_gen != gen) {
             break;
         }
         g_rx_tail = (tail + 1u) & RAIL_DRV_RX_RING_MASK;
     }
+
+#ifdef EFR32_GSDK_PRESENT
+    /* 3b. Recover RAIL RX FIFO after overflow so RX never wedges suspended. */
+    if (g_rx_fifo_overflow_reset && !g_tx_in_flight && !g_ed_active) {
+        CORE_DECLARE_IRQ_STATE;
+        CORE_ENTER_CRITICAL();
+        bool do_rx_reset = g_rx_fifo_overflow_reset;
+        g_rx_fifo_overflow_reset = false;
+        CORE_EXIT_CRITICAL();
+        if (do_rx_reset) {
+            RAIL_ResetFifo(g_rail_handle, false, true);
+            if (g_radio_enabled) {
+                (void)apply_tx_power_if_needed(g_active_channel);
+                rail_start_rx_checked(g_active_channel);
+            }
+        }
+    }
+#endif
 
     /* 4. Advance non-blocking Energy Detection scan when no TX is active. */
     if (g_ed_active && !g_tx_in_flight) {
@@ -1015,6 +1046,7 @@ ZIGBEE_RAMFUNC void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
             g_ed_sample_started = false;
 #ifdef EFR32_GSDK_PRESENT
             if (g_radio_enabled) {
+                (void)apply_tx_power_if_needed(g_active_channel);
                 rail_start_rx_checked(g_active_channel);
             }
 #endif
@@ -1109,14 +1141,19 @@ ZIGBEE_RAMFUNC void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
         }
     }
 
-    /* 5. Service deferred RF calibration when completely idle. */
+    /* 5. Ensure channel TX power cap is active whenever idle/RX, and service
+     *    deferred RF calibration when completely idle. */
 #ifdef EFR32_GSDK_PRESENT
+    if (g_radio_enabled && !g_ed_active && !g_tx_in_flight) {
+        (void)apply_tx_power_if_needed(g_active_channel);
+    }
     if (g_cal_needed && rail_driver_is_idle()) {
         RAIL_Idle(g_rail_handle, RAIL_IDLE, true);
         if (RAIL_Calibrate(g_rail_handle, NULL, RAIL_CAL_ALL_PENDING) == RAIL_STATUS_NO_ERROR) {
             g_cal_needed = false;
         }
         if (g_radio_enabled) {
+            (void)apply_tx_power_if_needed(g_active_channel);
             rail_start_rx_checked(g_active_channel);
         }
     }
@@ -1128,6 +1165,7 @@ bool rail_driver_is_idle(void)
     return !g_tx_in_flight
         && !g_tx_done_pending
         && !g_ed_active
+        && !g_rx_fifo_overflow_reset
         && (g_rx_head == g_rx_tail);
 }
 

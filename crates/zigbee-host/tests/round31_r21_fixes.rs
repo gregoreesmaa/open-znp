@@ -5,12 +5,12 @@
 //!  `Z9-1`..`Z9-4`, `Z11-1`..`Z11-5`, `Z12-1`..`Z12-4`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -791,6 +791,7 @@ fn r21_security_and_cross_table_invariants() {
     // Z11-4 & Z12-2: Make victim a direct sleepy child, then verify:
     // (a) spoofed routed frame with wrong nwk_header.src_ieee does not evict victim or seed route
     // (b) relayed FFD Device_annce does not strip victim's direct child / sleepy state.
+    host.set_neighbor_rx_on_when_idle(victim_short, false);
     let ed_req = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {
         requested_timeout: 5,
         end_device_config: 0,

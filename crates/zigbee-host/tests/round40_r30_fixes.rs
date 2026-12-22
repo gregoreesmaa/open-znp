@@ -4,12 +4,12 @@
 //! (`II1-1`, `II2-1`, `II2-2`, `II3-1`, `II5-1`, `II7-2`, `II11-1`, `II11-2`, `II11-3`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

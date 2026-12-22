@@ -75,9 +75,12 @@ typedef struct {
 static zigbee_boot_guard_t g_boot_guard __attribute__((section(".noinit")));
 
 /* Target-sized bounded-wait ZNP TX ring buffer (power of 2). */
-#if defined(ZIGBEE_NCP_TARGET_MG24) || defined(EFR32MG24A420F1536IM40) \
-    || defined(_SILICON_LABS_32B_SERIES_2_CONFIG_4)
+#if defined(BOARD_ZBT2_MG24) || defined(ZIGBEE_NCP_TARGET_MG24) \
+    || defined(EFR32MG24A420F1536IM40) || defined(_SILICON_LABS_32B_SERIES_2_CONFIG_4)
 #define ZIGBEE_UART_TX_RING_BYTES 4096u
+#elif defined(BOARD_ZBT1_MG21) || defined(EFR32MG21A020F512IM32) \
+    || defined(_SILICON_LABS_32B_SERIES_2_CONFIG_1)
+#define ZIGBEE_UART_TX_RING_BYTES 1024u
 #else
 #define ZIGBEE_UART_TX_RING_BYTES 2048u
 #endif
@@ -150,6 +153,8 @@ __attribute__((noreturn)) void zigbee_efr32_panic_trap(void)
     if (g_boot_guard.magic != ZIGBEE_BOOT_GUARD_MAGIC) {
         g_boot_guard.magic = ZIGBEE_BOOT_GUARD_MAGIC;
         g_boot_guard.crash_count = 1u;
+    } else if (!g_early_boot_checked) {
+        g_boot_guard.crash_count++;
     }
     if (g_boot_guard.crash_count >= ZIGBEE_BOOT_GUARD_MAX_CRASHES) {
         enter_gecko_bootloader();
@@ -219,6 +224,8 @@ static void wdog0_init_4s(void)
         while (WDOG0->SYNCBUSY != 0u) {
         }
         WDOG0->EN_CLR = WDOG_EN_EN;
+        while (WDOG0->SYNCBUSY != 0u) {
+        }
 #ifdef WDOG_EN_DISABLING
         while ((WDOG0->EN & WDOG_EN_DISABLING) != 0u) {
         }
@@ -410,9 +417,11 @@ static void collect_hw_tclk_seed(uint8_t seed_out[32], uint64_t eui64)
 #ifdef EFR32_GSDK_PRESENT
     (void)eui64;
     sl_se_command_context_t se_ctx;
-    if (sl_se_init_command_context(&se_ctx) == SL_STATUS_OK
-        && sl_se_get_random(&se_ctx, seed_out, 32u) == SL_STATUS_OK) {
-        got = 32u;
+    if (sl_se_init_command_context(&se_ctx) == SL_STATUS_OK) {
+        if (sl_se_get_random(&se_ctx, seed_out, 32u) == SL_STATUS_OK) {
+            got = 32u;
+        }
+        (void)sl_se_deinit_command_context(&se_ctx);
     }
 #endif
     for (uint8_t attempt = 0u; attempt < 16u && got < 32u; attempt++) {

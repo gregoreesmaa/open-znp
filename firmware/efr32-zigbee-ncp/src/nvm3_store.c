@@ -33,6 +33,13 @@ static inline void nvm3_feed_wdog(void)
 {
     WDOGn_Feed(WDOG0);
 }
+
+static inline void nvm3_feed_wdog_nonblocking(void)
+{
+    if ((WDOG0->SYNCBUSY & WDOG_SYNCBUSY_CMD) == 0u) {
+        WDOGn_Feed(WDOG0);
+    }
+}
 #else
 #ifdef NVM3_SIM_WDOG_HOOK
 extern void nvm3_sim_wdog_feed(void);
@@ -43,6 +50,10 @@ static inline void nvm3_feed_wdog(void)
 #else
 static inline void nvm3_feed_wdog(void) {}
 #endif
+static inline void nvm3_feed_wdog_nonblocking(void)
+{
+    nvm3_feed_wdog();
+}
 #endif
 
 #if defined(BOARD_ZBT2_MG24) || defined(ZIGBEE_NCP_TARGET_MG24) \
@@ -142,7 +153,7 @@ static int32_t migrate_legacy_index_pages(void)
             if (packed == NVM3_STORE_SLOT_EMPTY) {
                 continue;
             }
-            nvm3_feed_wdog();
+            nvm3_feed_wdog_nonblocking();
             uint32_t slot = (page * NVM3_STORE_ENTRIES_PER_PAGE) + idx;
             uint32_t old_key = NVM3_STORE_LEGACY_DATA_BASE + slot;
             uint32_t new_key = NVM3_STORE_DATA_BASE_KEY + slot;
@@ -234,7 +245,7 @@ int32_t nvm3_store_init(void)
     }
 
     for (uint32_t base = 0u; base < NVM3_STORE_MAX_SLOTS; base += NVM3_STORE_ENTRIES_PER_PAGE) {
-        nvm3_feed_wdog();
+        nvm3_feed_wdog_nonblocking();
         nvm3_ObjectKey_t keys[NVM3_STORE_ENTRIES_PER_PAGE];
         uint32_t min_key = NVM3_STORE_DATA_BASE_KEY + base;
         uint32_t max_key = min_key + (NVM3_STORE_ENTRIES_PER_PAGE - 1u);
@@ -393,7 +404,7 @@ static int32_t nvm3_cb_set(
 
     /* Skip flash write if existing object already has identical length and bytes.
      * Compare in 64-byte chunks via nvm3_readPartialData() to keep stack usage
-     * bounded on the 4 KiB EFR32MG21 stack. */
+     * bounded on the 7 KiB EFR32MG21 stack. */
     if (!is_new && len <= NVM3_STORE_DEDUP_MAX_BYTES) {
         uint32_t obj_type = 0u;
         size_t obj_len = 0u;

@@ -4,12 +4,12 @@
 //! (`FF1-1`, `FF2-1`, `FF2-3`, `FF3-1`, `FF3-2`, `FF5-1`, `FF11-1`, `FF11-2`, `FF11-3`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

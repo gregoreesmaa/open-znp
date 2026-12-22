@@ -16,12 +16,12 @@
 //! - S12-6..S12-7: `ImmediateTxQueue` flat byte-arena + O(1) `export_link_key_at` / `export_aps_link_key_table_slice` / `export_direct_end_device_entry`
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, SecurityLevel};

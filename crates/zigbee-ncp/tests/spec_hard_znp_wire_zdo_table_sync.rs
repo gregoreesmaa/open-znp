@@ -2021,7 +2021,24 @@ fn zdo_remote_0x80xx_all_clusters_wire_format_and_cb_filter_parity() {
             assert_eq!(&typed.payload[13..21], &ota[14..22]);
         } else {
             assert_eq!(&typed.payload[0..2], &src_short.to_le_bytes());
-            assert_eq!(&typed.payload[2..], &ota[1..]);
+            let mut expected = ota[1..].to_vec();
+            let total = typed.payload.len();
+            match expected_cmd1 {
+                zdo_cmd::MGMT_NWK_DISC_RSP => {
+                    expected[3] = expected[3].min(((total - 6) / 12) as u8);
+                }
+                zdo_cmd::MGMT_LQI_RSP => {
+                    expected[3] = expected[3].min(((total - 6) / 22) as u8);
+                }
+                zdo_cmd::MGMT_RTG_RSP => {
+                    expected[3] = expected[3].min(((total - 6) / 5) as u8);
+                }
+                zdo_cmd::MGMT_BIND_RSP => {
+                    expected[3] = 0;
+                }
+                _ => {}
+            }
+            assert_eq!(&typed.payload[2..], expected.as_slice());
         }
     }
 

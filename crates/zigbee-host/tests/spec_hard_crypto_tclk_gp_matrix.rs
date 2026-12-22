@@ -7,12 +7,12 @@
 //! 4. Install-Code Join-Storm Simulator (`13-0402-13` §10.1) & 4-Quadrant GP Security / Wildcard EP Lifecycle (`14-0563-19` §A.1.5.4 / §A.3.6–A.3.7)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

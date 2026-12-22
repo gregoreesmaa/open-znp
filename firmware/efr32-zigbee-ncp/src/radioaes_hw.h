@@ -5,7 +5,7 @@
  *        Silicon Labs direct-MMIO RADIOAES (`sli_aes_crypt_ecb_radio`).
  *
  * Works identically on EFR32MG21 (ZBT-1) and EFR32MG24 (ZBT-2) with zero SE or
- * RTOS overhead. Implements the C ABI expected by `ieee802154-core/hw-aes-ffi`.
+ * RTOS overhead. Implements the C ABI expected by `ieee802154-core/aes-hw-ffi`.
  */
 
 #ifndef ZIGBEE_EFR32_RADIOAES_HW_H

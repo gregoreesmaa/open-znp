@@ -14,18 +14,18 @@ use ieee802154_core::frame::{
     build_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameError, FrameType, FrameVersion,
     MAX_PSDU_LEN,
 };
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 use ieee802154_core::spinel::{
     decode_spinel_frame, decode_stream_raw_rx, encode_spinel_frame, Iid, SpinelCmd, SpinelError,
     SpinelFrame, SpinelHeader, SpinelProp, SPINEL_MD_FLAG_BAD_FCS, SPINEL_MD_FLAG_TX,
 };
 
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 use crate::host::HostEvent;
 use crate::host::{HostError, ZigbeeHost, COORDINATOR_SHORT_ADDR};
 
 /// Internal 3-byte `PropValueSet(StreamRaw)` Spinel prefix constants (`IID = 1`, `cmd = 3`,
-/// `prop = 113`). Used both by `spinel-rcp` and as the internal tag stripped by `direct-radio`.
+/// `prop = 113`). Used both by `radio-spinel` and as the internal tag stripped by `radio-direct`.
 pub(in crate::host) const SPINEL_CMD_PROP_VALUE_SET: u8 = 0x03;
 pub(in crate::host) const SPINEL_PROP_STREAM_RAW: u8 = 113;
 
@@ -39,7 +39,7 @@ impl ZigbeeHost {
     /// `PhyChan`, `Mac154PanId`, `Mac154Saddr`, `Mac154Laddr`, `MaxChildren`, clearing
     /// `MacSrcMatchShortEntries` / `MacSrcMatchExtEntries`, and
     /// `MacSrcMatchEnabled` (`[1]`).
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub fn init_spinel_frames(&mut self) -> Vec<Vec<u8>> {
         let pan = self.config.pan_id.to_le_bytes();
         let saddr = COORDINATOR_SHORT_ADDR.to_le_bytes();
@@ -62,7 +62,7 @@ impl ZigbeeHost {
 
     /// Ingest an incoming Spinel `IID 1` frame from the RCP / bridge
     /// (`draft-rquattle-spinel-unified-00` §2, §5 `STREAM_RAW`).
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub fn handle_spinel_rx(
         &mut self,
         raw_spinel: &[u8],
@@ -99,7 +99,7 @@ impl ZigbeeHost {
     /// Build Spinel `PROP_VALUE_REMOVE` frames for `MAC_SRC_MATCH_SHORT_ENTRIES` and
     /// `MAC_SRC_MATCH_EXT_ENTRIES` (`openthread-spinel.h`) for `dst_ieee` and any temporary
     /// rejoin poll aliases.
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(in crate::host) fn build_src_match_remove_frames(&mut self, dst_ieee: u64) -> Vec<Vec<u8>> {
         let short_opt = self.ieee_to_short(dst_ieee);
         let mut frames = Vec::with_capacity(usize::from(short_opt.is_some()) + 1);
@@ -116,7 +116,7 @@ impl ZigbeeHost {
         frames
     }
 
-    #[cfg(not(feature = "spinel-rcp"))]
+    #[cfg(not(feature = "radio-spinel"))]
     pub(in crate::host) fn build_src_match_remove_frames(&mut self, dst_ieee: u64) -> Vec<Vec<u8>> {
         let _ = self.remove_rejoin_poll_aliases_for_ieee(dst_ieee);
         Vec::new()
@@ -124,7 +124,7 @@ impl ZigbeeHost {
 
     /// Push Spinel `PROP_VALUE_INSERT` frames for `MAC_SRC_MATCH_SHORT_ENTRIES` and
     /// `MAC_SRC_MATCH_EXT_ENTRIES` directly onto `immediate_tx` without heap allocation.
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(in crate::host) fn push_src_match_insert_immediate(&mut self, dst_ieee: u64) {
         let mut buf = [0u8; 24];
         if let Some(short_addr) = self.ieee_to_short(dst_ieee) {
@@ -147,13 +147,13 @@ impl ZigbeeHost {
         }
     }
 
-    #[cfg(not(feature = "spinel-rcp"))]
+    #[cfg(not(feature = "radio-spinel"))]
     #[inline]
     pub(in crate::host) fn push_src_match_insert_immediate(&mut self, _dst_ieee: u64) {}
 
     /// Push a single `PROP_VALUE_INSERT(MacSrcMatchShortEntries)` onto `immediate_tx`.
     pub(in crate::host) fn push_src_match_insert_short_immediate(&mut self, short_addr: u16) {
-        #[cfg(feature = "spinel-rcp")]
+        #[cfg(feature = "radio-spinel")]
         {
             let mut buf = [0u8; 24];
             if let Ok(len) = self.encode_spinel_cmd_into(
@@ -165,31 +165,31 @@ impl ZigbeeHost {
                 self.push_immediate_tx_slice(&buf[..len]);
             }
         }
-        #[cfg(not(feature = "spinel-rcp"))]
+        #[cfg(not(feature = "radio-spinel"))]
         let _ = short_addr;
     }
 
     /// Push a single `PROP_VALUE_REMOVE(MacSrcMatchShortEntries)` onto `immediate_tx`.
     pub(in crate::host) fn push_src_match_remove_short_immediate(&mut self, short_addr: u16) {
-        #[cfg(feature = "spinel-rcp")]
+        #[cfg(feature = "radio-spinel")]
         self.push_spinel_remove_immediate(
             SpinelProp::MacSrcMatchShortEntries,
             &short_addr.to_le_bytes(),
         );
-        #[cfg(not(feature = "spinel-rcp"))]
+        #[cfg(not(feature = "radio-spinel"))]
         let _ = short_addr;
     }
 
     /// Push a single `PROP_VALUE_REMOVE(MacSrcMatchExtEntries)` onto `immediate_tx`.
     pub(in crate::host) fn push_src_match_remove_ext_immediate(&mut self, ieee: u64) {
-        #[cfg(feature = "spinel-rcp")]
+        #[cfg(feature = "radio-spinel")]
         self.push_spinel_remove_immediate(SpinelProp::MacSrcMatchExtEntries, &ieee.to_be_bytes());
-        #[cfg(not(feature = "spinel-rcp"))]
+        #[cfg(not(feature = "radio-spinel"))]
         let _ = ieee;
     }
 
     /// Push a single Spinel `PROP_VALUE_REMOVE` frame directly onto `immediate_tx` without heap allocation.
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(in crate::host) fn push_spinel_remove_immediate(
         &mut self,
         prop: SpinelProp,
@@ -371,7 +371,7 @@ impl ZigbeeHost {
         Ok(out)
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(in crate::host) fn encode_spinel_cmd_into(
         &mut self,
         cmd: SpinelCmd,
@@ -393,7 +393,7 @@ impl ZigbeeHost {
         encode_spinel_frame(&frame, out)
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(in crate::host) fn encode_spinel_cmd(
         &mut self,
         cmd: SpinelCmd,
@@ -410,7 +410,7 @@ impl ZigbeeHost {
         }
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     #[inline]
     pub(in crate::host) fn encode_spinel_set(
         &mut self,
@@ -420,7 +420,7 @@ impl ZigbeeHost {
         self.encode_spinel_cmd(SpinelCmd::PropValueSet, prop, payload)
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     #[inline]
     pub(in crate::host) fn encode_spinel_insert(
         &mut self,
@@ -430,7 +430,7 @@ impl ZigbeeHost {
         self.encode_spinel_cmd(SpinelCmd::PropValueInsert, prop, payload)
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     #[inline]
     pub(in crate::host) fn encode_spinel_remove(
         &mut self,
@@ -447,7 +447,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use super::*;
     use crate::host::ZigbeeHostConfig;

@@ -34,11 +34,16 @@
 //! ```
 //!
 //! Hardware AES-128 / PSA Crypto / Direct-RAIL FFI callbacks required by
-//! `zigbee-ncp` (`hw-aes-ffi`, `direct-radio`) are declared by `zigbee-ncp`
+//! `zigbee-ncp` (`aes-hw-ffi`, `radio-direct`) are declared by `zigbee-ncp`
 //! and `ieee802154-core`.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(all(feature = "zbt1", feature = "mg24"))]
+compile_error!(
+    "Enable exactly one of `zbt1` or `mg24` (use `--no-default-features --features mg24`)"
+);
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -730,6 +735,7 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     unsafe { zigbee_efr32_panic_trap() }
 }
 
+#[cfg(not(test))]
 pub use zigbee_ncp::ffi::*;
 
 #[cfg(test)]

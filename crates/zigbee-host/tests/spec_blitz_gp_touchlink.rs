@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Spec Test Blitz — Author 6: Zigbee Green Power (`14-0563-19` v1.1.2) & Touchlink / Inter-PAN
+//! Spec Test Blitz -- Author 6: Zigbee Green Power (`14-0563-19` v1.1.2) & Touchlink / Inter-PAN
 //! (`13-0402-13` §8, `05-3474-23` §2.2.5 / §3.3.1, `07-5123-08` Ch. 13).
 //!
 //! Pure spec-derived conformance, boundary, and edge-case matrix suite:
@@ -15,12 +15,12 @@
 //!    and own-PAN vs foreign-PAN isolation (`13-0402-13` §8.7–8.8)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::aes_ccm::CcmError;

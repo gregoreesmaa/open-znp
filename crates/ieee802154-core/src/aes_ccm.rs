@@ -6,14 +6,14 @@
 //! and `L = 2` (13-byte nonces), with constant-time MIC verification (`subtle`) and
 //! automatic key/plaintext zeroization (`zeroize`).
 
-#[cfg(any(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")), test))]
+#[cfg(any(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")), test))]
 use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
-#[cfg(any(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")), test))]
+#[cfg(any(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")), test))]
 use aes::Aes128Enc;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
-#[cfg(feature = "esp32s3-hw-aes")]
+#[cfg(feature = "aes-hw-esp32s3")]
 extern "C" {
     /// Encrypt a single 16-byte block with AES-128-ECB using the ESP32-S3 hardware AES peripheral.
     ///
@@ -87,14 +87,14 @@ extern "C" {
     );
 }
 
-#[cfg(feature = "esp32s3-hw-aes")]
+#[cfg(feature = "aes-hw-esp32s3")]
 use esp32s3_hw_aes128_ccm_star_crypt as hw_aes128_ccm_star_crypt;
-#[cfg(feature = "esp32s3-hw-aes")]
+#[cfg(feature = "aes-hw-esp32s3")]
 use esp32s3_hw_aes128_ecb_encrypt as hw_aes128_ecb_encrypt;
-#[cfg(feature = "esp32s3-hw-aes")]
+#[cfg(feature = "aes-hw-esp32s3")]
 use esp32s3_hw_aes128_ecb_encrypt_blocks as hw_aes128_ecb_encrypt_blocks;
 
-#[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+#[cfg(all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")))]
 extern "C" {
     /// Encrypt a single 16-byte block with AES-128-ECB using a platform hardware AES peripheral.
     ///
@@ -183,11 +183,11 @@ extern "C" {
     ) -> bool;
 }
 
-#[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+#[cfg(all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")))]
 use zigbee_hw_aes128_ccm_star_crypt as hw_aes128_ccm_star_crypt;
-#[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+#[cfg(all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")))]
 use zigbee_hw_aes128_ecb_encrypt as hw_aes128_ecb_encrypt;
-#[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+#[cfg(all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")))]
 use zigbee_hw_aes128_ecb_encrypt_blocks as hw_aes128_ecb_encrypt_blocks;
 
 /// Abstraction over an AES-128 block cipher (encryption direction) for CCM*.
@@ -252,26 +252,26 @@ pub trait KeyedAes128Cipher: Aes128BlockCipher {
 
 /// Lightweight AES-128 encryption cipher wrapper without storing a copy of the raw key
 /// (software backend) or holding only the zeroized 16-byte key for hardware AES offload
-/// (`esp32s3-hw-aes` or `hw-aes-ffi`).
+/// (`aes-hw-esp32s3` or `aes-hw-ffi`).
 ///
 /// Retains automatic key/round-key zeroization on drop and is shared between [`Aes128`] and
 /// one-shot `ccm_star_encrypt`/`ccm_star_decrypt` so CCM* backend loops monomorphize only once.
-#[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+#[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
 #[derive(Clone)]
 pub(crate) struct OneshotAes128Enc(Aes128Enc);
 
-#[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+#[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
 #[derive(Clone)]
 pub(crate) struct OneshotAes128Enc(Zeroizing<[u8; 16]>);
 
 impl OneshotAes128Enc {
     #[inline]
     pub(crate) fn new(key: &[u8; 16]) -> Self {
-        #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+        #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
             Self(Aes128Enc::new(GenericArray::from_slice(key)))
         }
-        #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+        #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
             Self(Zeroizing::new(*key))
         }
@@ -288,11 +288,11 @@ impl KeyedAes128Cipher for OneshotAes128Enc {
 impl Aes128BlockCipher for OneshotAes128Enc {
     #[inline]
     fn encrypt_block(&self, block: &mut [u8; 16]) {
-        #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+        #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
             self.0.encrypt_block(GenericArray::from_mut_slice(block));
         }
-        #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+        #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
             let mut out = [0u8; 16];
             // SAFETY: `self.0`, `block`, and `out` are valid, non-overlapping 16-byte buffers.
@@ -305,7 +305,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
     }
 
     fn encrypt_two_blocks(&self, b0: &mut [u8; 16], b1: &mut [u8; 16]) {
-        #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+        #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
             let mut blocks = [GenericArray::from(*b0), GenericArray::from(*b1)];
             self.0.encrypt_blocks(&mut blocks);
@@ -314,7 +314,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
             blocks[0].as_mut_slice().zeroize();
             blocks[1].as_mut_slice().zeroize();
         }
-        #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+        #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
             let mut in_buf = [*b0, *b1];
             let mut out_buf = [[0u8; 16]; 2];
@@ -335,7 +335,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
         }
     }
 
-    #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+    #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
     fn ccm_star_encrypt_hw(
         &self,
         nonce: &[u8; 13],
@@ -388,7 +388,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
         true
     }
 
-    #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+    #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
     fn ccm_star_decrypt_hw(
         &self,
         nonce: &[u8; 13],
@@ -416,7 +416,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
         } else {
             payload.as_mut_ptr()
         };
-        #[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+        #[cfg(all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")))]
         {
             let mic_ptr = if mic_len > 0 {
                 mic.as_ptr()
@@ -447,7 +447,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
             }
             Some(Ok(()))
         }
-        #[cfg(feature = "esp32s3-hw-aes")]
+        #[cfg(feature = "aes-hw-esp32s3")]
         {
             let mut computed_mic = [0u8; 16];
             let mic_ptr = if mic_len > 0 {
@@ -490,12 +490,12 @@ impl Aes128BlockCipher for OneshotAes128Enc {
 /// FIPS-197 AES-128 block cipher (encryption direction, sufficient for CCM*).
 ///
 /// Backed by RustCrypto's [`Aes128Enc`] by default, or by a platform hardware AES
-/// peripheral when `esp32s3-hw-aes` or `hw-aes-ffi` is enabled, with automatic zeroization
+/// peripheral when `aes-hw-esp32s3` or `aes-hw-ffi` is enabled, with automatic zeroization
 /// of key material on drop.
 #[derive(Clone)]
 pub struct Aes128 {
     cipher: OneshotAes128Enc,
-    #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+    #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
     raw_key: Zeroizing<[u8; 16]>,
 }
 
@@ -510,18 +510,18 @@ impl Aes128 {
     pub fn new(key: &[u8; 16]) -> Self {
         Self {
             cipher: OneshotAes128Enc::new(key),
-            #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+            #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
             raw_key: Zeroizing::new(*key),
         }
     }
 
     /// Return the original 16-byte key.
     pub fn raw_key(&self) -> [u8; 16] {
-        #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+        #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
             *self.raw_key
         }
-        #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+        #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
             *self.cipher.0
         }
@@ -535,11 +535,11 @@ impl Aes128 {
     /// Constant-time comparison against a 16-byte key.
     #[inline]
     pub fn matches_key(&self, key: &[u8; 16]) -> bool {
-        #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+        #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
             bool::from(self.raw_key.ct_eq(key))
         }
-        #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+        #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
             bool::from(self.cipher.0.ct_eq(key))
         }
@@ -619,17 +619,17 @@ impl Aes128BlockCipher for Aes128 {
 }
 
 /// Encrypt a single 16-byte block in place with a one-shot AES-128 key expansion
-/// (or direct hardware AES FFI call when `esp32s3-hw-aes` or `hw-aes-ffi` is enabled).
+/// (or direct hardware AES FFI call when `aes-hw-esp32s3` or `aes-hw-ffi` is enabled).
 ///
 /// Avoids copying raw key material while preserving automatic zeroization on drop.
 #[inline]
 pub fn encrypt_block_oneshot(key: &[u8; 16], block: &mut [u8; 16]) {
-    #[cfg(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")))]
+    #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
     {
         let cipher = Aes128Enc::new(GenericArray::from_slice(key));
         cipher.encrypt_block(GenericArray::from_mut_slice(block));
     }
-    #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+    #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
     {
         let mut out = [0u8; 16];
         // SAFETY: `key`, `block`, and `out` are valid, non-overlapping 16-byte buffers.
@@ -2429,7 +2429,7 @@ mod tests {
         assert_eq!(b1, expected1);
     }
 
-    #[cfg(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"))]
+    #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
     mod hw_aes_mock {
         use super::*;
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -2450,11 +2450,11 @@ mod tests {
         }
 
         #[cfg_attr(
-            feature = "esp32s3-hw-aes",
+            feature = "aes-hw-esp32s3",
             export_name = "esp32s3_hw_aes128_ccm_star_crypt"
         )]
         #[cfg_attr(
-            all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")),
+            all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")),
             export_name = "zigbee_hw_aes128_ccm_star_crypt"
         )]
         pub unsafe extern "C" fn mock_hw_aes128_ccm_star_crypt(
@@ -2537,7 +2537,7 @@ mod tests {
             }
         }
 
-        #[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+        #[cfg(all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")))]
         #[export_name = "zigbee_hw_aes128_ccm_star_decrypt_verify"]
         pub unsafe extern "C" fn mock_hw_aes128_ccm_star_decrypt_verify(
             key: *const u8,
@@ -2583,11 +2583,11 @@ mod tests {
         }
 
         #[cfg_attr(
-            feature = "esp32s3-hw-aes",
+            feature = "aes-hw-esp32s3",
             export_name = "esp32s3_hw_aes128_ecb_encrypt"
         )]
         #[cfg_attr(
-            all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")),
+            all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")),
             export_name = "zigbee_hw_aes128_ecb_encrypt"
         )]
         pub unsafe extern "C" fn mock_hw_aes128_ecb_encrypt(
@@ -2611,11 +2611,11 @@ mod tests {
         }
 
         #[cfg_attr(
-            feature = "esp32s3-hw-aes",
+            feature = "aes-hw-esp32s3",
             export_name = "esp32s3_hw_aes128_ecb_encrypt_blocks"
         )]
         #[cfg_attr(
-            all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")),
+            all(feature = "aes-hw-ffi", not(feature = "aes-hw-esp32s3")),
             export_name = "zigbee_hw_aes128_ecb_encrypt_blocks"
         )]
         pub unsafe extern "C" fn mock_hw_aes128_ecb_encrypt_blocks(

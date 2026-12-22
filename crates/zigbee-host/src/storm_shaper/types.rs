@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Shared types, constants, compact tables, and ZCL/broadcast classifiers for [StormShaper].
-#![cfg_attr(not(feature = "storm-shaper"), allow(dead_code))]
+#![cfg_attr(not(feature = "multipan-shaper"), allow(dead_code))]
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use zeroize::Zeroize;
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use crate::aps_zcl::{
     ApsDeliveryMode, ApsFrameType, ApsHeader, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL,
     CLUSTER_ON_OFF, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
 use crate::host::SmallSortedMap;
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use crate::nwk::{NWK_CMD_LINK_STATUS, NWK_CMD_ROUTE_REQUEST};
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use super::StormShaper;
 
 /// Default TTL for cached light On/Off states used in command deduplication (`1_000_000` us = 1 s).
@@ -66,12 +66,12 @@ pub const GENERAL_BCAST_MAX_ACTIVE: usize = 5;
 /// Minimum spacing for general/maintenance multi-hop broadcasts (`550_000` us = 550 ms).
 pub const GENERAL_BCAST_SPACING_US: u64 = 550_000;
 /// Maximum concurrent in-flight ACK-tracked unicasts in [`StormShaper`]
-/// (`32` in full mode, `16` in `compact-tables`).
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+/// (`32` in full mode, `16` in `tables-128`).
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub const STORM_SHAPER_MAX_IN_FLIGHT: usize = 16;
 /// Maximum concurrent in-flight ACK-tracked unicasts in [`StormShaper`]
-/// (`32` in full mode, `16` in `compact-tables`).
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+/// (`32` in full mode, `16` in `tables-128`).
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub const STORM_SHAPER_MAX_IN_FLIGHT: usize = 32;
 
 /// Configuration for [`StormShaper`].
@@ -357,14 +357,14 @@ pub struct UnicastTx {
 
 /// Internal wrapper pairing a queued [`UnicastTx`] with its monotonic `bcast_seq`
 /// so newer unicasts never overtake older BTT-delayed APS groupcasts for the same bulb.
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 #[derive(Clone, Debug)]
 pub(super) struct QueuedUnicast {
     pub(super) tx: UnicastTx,
     pub(super) seq: u64,
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 impl core::ops::Deref for QueuedUnicast {
     type Target = UnicastTx;
 
@@ -374,7 +374,7 @@ impl core::ops::Deref for QueuedUnicast {
     }
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 impl core::ops::DerefMut for QueuedUnicast {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
@@ -464,7 +464,7 @@ pub(crate) enum HostScheduledTx {
     },
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 pub(super) trait ScheduledSink {
     fn push_groupcast(&mut self, group_id: u16, on: bool);
     fn push_groupcast_zcl(&mut self, group_id: u16, src_ep: u8, cmd: CoalescedZclCmd);
@@ -480,7 +480,7 @@ pub(super) trait ScheduledSink {
     );
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 impl ScheduledSink for Vec<ScheduledTx> {
     #[inline]
     fn push_groupcast(&mut self, group_id: u16, on: bool) {
@@ -528,7 +528,7 @@ impl ScheduledSink for Vec<ScheduledTx> {
     }
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 impl ScheduledSink for Vec<HostScheduledTx> {
     #[inline]
     fn push_groupcast(&mut self, group_id: u16, on: bool) {
@@ -1145,7 +1145,7 @@ pub(super) struct ParsedBroadcastMeta {
     pub(super) aps_counter: Option<u8>,
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 impl StormShaper {
     #[inline]
     pub(super) fn is_level_with_on_off_cmd(tx: &UnicastTx) -> bool {

@@ -3031,12 +3031,36 @@ impl AppCnfBdbStartCommissioningReq {
 }
 
 /// `APP_CNF_BDB_ADD_INSTALLCODE` request (`SREQ 0x2F 0x04`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct AppCnfBdbAddInstallCodeReq {
     /// `0x01` = 16-byte install code + 2-byte CRC, `0x02` = 16-byte derived key.
     pub install_code_format: u8,
     pub ieee_addr: [u8; 8],
     pub install_code: Vec<u8>,
+}
+
+impl core::fmt::Debug for AppCnfBdbAddInstallCodeReq {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AppCnfBdbAddInstallCodeReq")
+            .field("install_code_format", &self.install_code_format)
+            .field("ieee_addr", &self.ieee_addr)
+            .field("install_code", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl PartialEq for AppCnfBdbAddInstallCodeReq {
+    fn eq(&self, other: &Self) -> bool {
+        self.install_code_format == other.install_code_format
+            && self.ieee_addr == other.ieee_addr
+            && ct_eq(&self.install_code, &other.install_code)
+    }
+}
+
+impl Drop for AppCnfBdbAddInstallCodeReq {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(self.install_code.as_mut_slice());
+    }
 }
 
 impl AppCnfBdbAddInstallCodeReq {

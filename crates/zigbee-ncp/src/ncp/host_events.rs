@@ -358,7 +358,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             } => {
                 let _ = self.handle_pan_id_conflict_reported(*epid, conflicting_pan_ids, now_us);
             }
-            #[cfg(feature = "spinel-rcp")]
+            #[cfg(feature = "radio-spinel")]
             HostEvent::SpinelControl { .. } => {}
             HostEvent::BeaconRequestReplied { .. }
             | HostEvent::BeaconRequestThrottled
@@ -621,9 +621,9 @@ fn sync_group_to_host(
     host: Option<&mut ZigbeeHost>,
     group_id: u16,
 ) {
-    #[cfg(not(feature = "storm-shaper"))]
+    #[cfg(not(feature = "multipan-shaper"))]
     let _ = (group_members, non_ep1_group_members, host, group_id);
-    #[cfg(feature = "storm-shaper")]
+    #[cfg(feature = "multipan-shaper")]
     {
         let Some(host) = host else {
             return;
@@ -710,7 +710,7 @@ pub(crate) fn register_group_member_ep_in(
     if !non_ep1_group_members.contains_key(&group_id) && non_ep1_group_members.len() >= MAX_GROUPS {
         *non_ep1_overflowed = true;
         group_members.remove(&group_id);
-        #[cfg(feature = "storm-shaper")]
+        #[cfg(feature = "multipan-shaper")]
         if let Some(h) = host {
             h.register_group(group_id, core::iter::empty());
         }
@@ -871,7 +871,7 @@ pub(crate) fn select_non_colliding_pan_id(
     None
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use alloc::boxed::Box;
     use alloc::vec;

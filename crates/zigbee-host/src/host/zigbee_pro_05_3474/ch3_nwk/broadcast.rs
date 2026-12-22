@@ -26,10 +26,10 @@ use crate::nwk::{
 use crate::storm_shaper::{BroadcastTx, BTT_WINDOW_US};
 
 /// Maximum concurrent entries in the incoming Broadcast Transaction Table (`05-3474-23` Table 3-81).
-#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
 pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 32;
 /// Maximum concurrent entries in the incoming Broadcast Transaction Table (`05-3474-23` Table 3-81).
-#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
 pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 64;
 
 /// Maximum concurrent incoming BTT entries held by a single untrusted `src_addr` (`6`), preventing

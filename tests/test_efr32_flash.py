@@ -20,6 +20,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import efr32_flash  # noqa: E402
 
+ZBT1_PRODUCT_ID = bytes.fromhex("e9926794bb2c4ec89f36d9c6794a81fb")
+
 
 def _tlv(tag_id: int, payload: bytes) -> bytes:
     return struct.pack("<II", tag_id, len(payload)) + payload
@@ -84,11 +86,47 @@ class FakeSerialStream:
 
 
 class TestGblValidation(unittest.TestCase):
-    def test_valid_zbt1_mg21_gbl(self) -> None:
+    def test_valid_zbt1_mg21_gbl_default_product_id(self) -> None:
+        self.assertEqual(
+            efr32_flash.BOARD_PROFILES["zbt1-mg21"].product_id,
+            ZBT1_PRODUCT_ID,
+        )
+        gbl = build_synthetic_gbl(
+            prog_addr=0x00004000,
+            prog_data=b"\x55" * 1024,
+            product_id=ZBT1_PRODUCT_ID,
+        )
+        res = efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
+        self.assertEqual(res.board, "zbt1-mg21")
+        self.assertEqual(res.min_addr, 0x00004000)
+        self.assertEqual(res.max_addr, 0x00004400)
+        self.assertEqual(res.total_bytes, len(gbl))
+        self.assertIsNotNone(res.app_info)
+        assert res.app_info is not None
+        self.assertEqual(res.app_info.product_id, ZBT1_PRODUCT_ID)
+
+    def test_zbt1_mg21_rejects_zeroed_and_missing_product_id_by_default(self) -> None:
+        gbl_zero = build_synthetic_gbl(
+            prog_addr=0x00004000,
+            prog_data=b"\x55" * 64,
+            product_id=b"\x00" * 16,
+        )
+        with self.assertRaisesRegex(
+            efr32_flash.GblValidationError, "SL_APPLICATION_PRODUCT_ID mismatch"
+        ):
+            efr32_flash.validate_gbl_image(gbl_zero, board="zbt1-mg21")
+
+        gbl_no_app = build_synthetic_gbl(prog_addr=0x00004000, prog_data=b"\x55" * 64)
+        with self.assertRaisesRegex(
+            efr32_flash.GblValidationError, "GBL_TAG_APPLICATION missing"
+        ):
+            efr32_flash.validate_gbl_image(gbl_no_app, board="zbt1-mg21")
+
+    def test_valid_zbt1_mg21_gbl_with_expected_product_id_override(self) -> None:
         pid = bytes(range(16))
         gbl = build_synthetic_gbl(prog_addr=0x00004000, prog_data=b"\x55" * 1024, product_id=pid)
-        res = efr32_flash.validate_gbl_image(gbl, board="zbt1", expected_product_id=pid)
-        self.assertEqual(res.board, "zbt1")
+        res = efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21", expected_product_id=pid)
+        self.assertEqual(res.board, "zbt1-mg21")
         self.assertEqual(res.min_addr, 0x00004000)
         self.assertEqual(res.max_addr, 0x00004400)
         self.assertEqual(res.total_bytes, len(gbl))
@@ -98,8 +136,8 @@ class TestGblValidation(unittest.TestCase):
 
     def test_valid_zbt2_mg24_gbl(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x08006000, prog_data=b"\x33" * 2048)
-        res = efr32_flash.validate_gbl_image(gbl, board="zbt2_mg24")
-        self.assertEqual(res.board, "zbt2_mg24")
+        res = efr32_flash.validate_gbl_image(gbl, board="zbt2-mg24")
+        self.assertEqual(res.board, "zbt2-mg24")
         self.assertEqual(res.min_addr, 0x08006000)
         self.assertEqual(res.max_addr, 0x08006800)
 
@@ -110,89 +148,98 @@ class TestGblValidation(unittest.TestCase):
             prog_addr=0x00004000,
             prog_data=lz4_block,
             prog_tag=efr32_flash.GBL_TAG_PROG_LZ4,
+            product_id=ZBT1_PRODUCT_ID,
         )
-        res = efr32_flash.validate_gbl_image(gbl, board="zbt1")
+        res = efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
         self.assertEqual(res.min_addr, 0x00004000)
         self.assertEqual(res.max_addr, 0x00004005)
 
     def test_reject_corrupt_crc32(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, corrupt_crc=True)
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "CRC-32 mismatch"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_bad_magic(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, header_tag=0xDEADBEEF)
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "Invalid GBL3 magic"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_mg24_image_on_zbt1(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x08006000)
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "Board mismatch"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_mg21_image_on_zbt2_mg24(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000)
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "Board mismatch"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt2_mg24")
+            efr32_flash.validate_gbl_image(gbl, board="zbt2-mg24")
 
     def test_reject_zbt1_bootloader_region_overlap(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00003FC0, prog_data=b"\x00" * 128)
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Bootloader-region overlap"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_zbt2_bootloader_region_overlap(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x08005000, prog_data=b"\x00" * 128)
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Bootloader-region overlap"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt2_mg24")
+            efr32_flash.validate_gbl_image(gbl, board="zbt2-mg24")
 
     def test_reject_zbt1_nvm3_region_overlap(self) -> None:
         # Exact boundary 0x00076000 is allowed; crossing into NVM3 (>= 0x00076000) is blocked.
-        gbl_ok = build_synthetic_gbl(prog_addr=0x00075FC0, prog_data=b"\xFF" * 64)
-        res = efr32_flash.validate_gbl_image(gbl_ok, board="zbt1")
+        gbl_ok = build_synthetic_gbl(
+            prog_addr=0x00075FC0,
+            prog_data=b"\xFF" * 64,
+            product_id=ZBT1_PRODUCT_ID,
+        )
+        res = efr32_flash.validate_gbl_image(gbl_ok, board="zbt1-mg21")
         self.assertEqual(res.max_addr, 0x00076000)
 
-        gbl_bad = build_synthetic_gbl(prog_addr=0x00075FE0, prog_data=b"\xFF" * 64)
+        gbl_bad = build_synthetic_gbl(
+            prog_addr=0x00075FE0,
+            prog_data=b"\xFF" * 64,
+            product_id=ZBT1_PRODUCT_ID,
+        )
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "NVM3/flash-end overlap"
         ):
-            efr32_flash.validate_gbl_image(gbl_bad, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl_bad, board="zbt1-mg21")
 
     def test_reject_zbt2_nvm3_region_overlap(self) -> None:
         # Exact boundary 0x0816E000 is allowed; crossing into NVM3 (>= 0x0816E000) is blocked.
         gbl_ok = build_synthetic_gbl(prog_addr=0x0816DFC0, prog_data=b"\xFF" * 64)
-        res = efr32_flash.validate_gbl_image(gbl_ok, board="zbt2_mg24")
+        res = efr32_flash.validate_gbl_image(gbl_ok, board="zbt2-mg24")
         self.assertEqual(res.max_addr, 0x0816E000)
 
         gbl_bad = build_synthetic_gbl(prog_addr=0x0816DFE0, prog_data=b"\xFF" * 64)
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "NVM3/flash-end overlap"
         ):
-            efr32_flash.validate_gbl_image(gbl_bad, board="zbt2_mg24")
+            efr32_flash.validate_gbl_image(gbl_bad, board="zbt2-mg24")
 
     def test_reject_truncated_tlv_payload(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, prog_data=b"\x11" * 64)
         truncated = gbl[:-20]
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "Truncated TLV"):
-            efr32_flash.validate_gbl_image(truncated, board="zbt1")
+            efr32_flash.validate_gbl_image(truncated, board="zbt1-mg21")
 
     def test_reject_truncated_tlv_header(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, omit_end_tag=True)
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "Truncated TLV header"):
-            efr32_flash.validate_gbl_image(gbl + b"\xFC\x04\x04", board="zbt1")
+            efr32_flash.validate_gbl_image(gbl + b"\xFC\x04\x04", board="zbt1-mg21")
 
     def test_reject_missing_end_tag(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, omit_end_tag=True)
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "Missing trailing GBL_TAG_END"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_trailing_bytes_after_end_tag(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, trailing_bytes=b"\x00\x01")
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "trailing bytes"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_bootloader_upgrade_tag(self) -> None:
         gbl = build_synthetic_gbl(
@@ -200,7 +247,7 @@ class TestGblValidation(unittest.TestCase):
             extra_tags=[(efr32_flash.GBL_TAG_BOOTLOADER, b"\x00" * 16)],
         )
         with self.assertRaisesRegex(efr32_flash.GblValidationError, "GBL_TAG_BOOTLOADER"):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_product_id_mismatch(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, product_id=b"\x01" * 16)
@@ -208,7 +255,7 @@ class TestGblValidation(unittest.TestCase):
             efr32_flash.GblValidationError, "SL_APPLICATION_PRODUCT_ID mismatch"
         ):
             efr32_flash.validate_gbl_image(
-                gbl, board="zbt1", expected_product_id=b"\x02" * 16
+                gbl, board="zbt1-mg21", expected_product_id=b"\x02" * 16
             )
 
     def test_reject_bad_gbl_version(self) -> None:
@@ -216,14 +263,14 @@ class TestGblValidation(unittest.TestCase):
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Unsupported GBL3 version"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_encrypted_gbl3(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, gbl_type=0x00000001)
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Encrypted GBL3"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_lzma_program_tag(self) -> None:
         gbl = build_synthetic_gbl(
@@ -234,7 +281,7 @@ class TestGblValidation(unittest.TestCase):
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "GBL_TAG_PROG_LZMA"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_unverified_lz4_program_tag(self) -> None:
         # Invalid LZ4 stream: token claims 14 literals but only 2 bytes follow.
@@ -247,7 +294,7 @@ class TestGblValidation(unittest.TestCase):
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Unverified GBL_TAG_PROG_LZ4"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_unknown_tlv_tag(self) -> None:
         gbl = build_synthetic_gbl(
@@ -257,14 +304,14 @@ class TestGblValidation(unittest.TestCase):
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Unknown GBL3 TLV tag"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_zero_byte_program_tag(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, prog_data=b"")
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Empty \\(0-byte\\) program tag"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
     def test_reject_duplicate_application_tag(self) -> None:
         dup_app = struct.pack("<III", 0x00000001, 0x00020000, 0x00000000) + (b"\x02" * 16)
@@ -276,7 +323,7 @@ class TestGblValidation(unittest.TestCase):
         with self.assertRaisesRegex(
             efr32_flash.GblValidationError, "Duplicate GBL_TAG_APPLICATION tag"
         ):
-            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+            efr32_flash.validate_gbl_image(gbl, board="zbt1-mg21")
 
 
 class TestZnpAndXmodem(unittest.TestCase):
@@ -289,13 +336,14 @@ class TestZnpAndXmodem(unittest.TestCase):
         self.assertEqual(efr32_flash.crc16_xmodem(b"123456789"), 0x31C3)
 
     def test_xmodem_packet_padding_and_crc(self) -> None:
+        self.assertEqual(efr32_flash.XMODEM_PAD, 0xFF)
         pkt = efr32_flash.build_xmodem_packet(1, b"HELLO")
         self.assertEqual(len(pkt), 133)
         self.assertEqual(pkt[0], efr32_flash.XMODEM_SOH)
         self.assertEqual(pkt[1], 1)
         self.assertEqual(pkt[2], 254)
         self.assertEqual(pkt[3:8], b"HELLO")
-        self.assertEqual(pkt[8:131], bytes([efr32_flash.XMODEM_PAD]) * 123)
+        self.assertEqual(pkt[8:131], b"\xFF" * 123)
         expected_crc = efr32_flash.crc16_xmodem(pkt[3:131])
         self.assertEqual(struct.unpack(">H", pkt[131:133])[0], expected_crc)
 
@@ -338,7 +386,66 @@ class TestZnpAndXmodem(unittest.TestCase):
         found, banner = efr32_flash.probe_bootloader_prompt(stream, timeout_s=0.5)
         self.assertTrue(found)
         self.assertIn(b"BL >", banner)
-        self.assertEqual(bytes(stream.tx), b"\r\n")
+        self.assertEqual(bytes(stream.tx), b"\n")
+
+    def test_probe_bootloader_prompt_retries_single_lf_at_interval(self) -> None:
+        self.assertEqual(efr32_flash.BOOTLOADER_PROBE_INTERVAL_S, 0.4)
+
+        class SlowBootloaderStream:
+            def __init__(self) -> None:
+                self.writes: list[bytes] = []
+                self._buf = bytearray()
+
+            def write(self, data: bytes) -> int:
+                self.writes.append(bytes(data))
+                if len(self.writes) == 3:
+                    self._buf.extend(b"Gecko Bootloader\r\nBL > ")
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+            def read(self, size: int = 1) -> bytes:
+                if not self._buf:
+                    return b""
+                out = bytes(self._buf[:size])
+                del self._buf[:size]
+                return out
+
+        stream = SlowBootloaderStream()
+        found, banner = efr32_flash.probe_bootloader_prompt(
+            stream, timeout_s=0.5, probe_interval_s=0.05
+        )
+        self.assertTrue(found)
+        self.assertIn(b"BL >", banner)
+        self.assertEqual(stream.writes, [b"\n", b"\n", b"\n"])
+
+    def test_delegate_universal_silabs_flasher_passes_allow_cross_flashing(self) -> None:
+        fake_proc = types.SimpleNamespace(returncode=0)
+        with (
+            mock.patch.object(
+                efr32_flash.shutil, "which", return_value="/usr/bin/universal-silabs-flasher"
+            ),
+            mock.patch.object(
+                efr32_flash.subprocess, "run", return_value=fake_proc
+            ) as mock_run,
+        ):
+            rc = efr32_flash.delegate_universal_silabs_flasher(
+                "/dev/ttyUSB0", Path("/tmp/test.gbl"), enter_bootloader_only=False
+            )
+        self.assertEqual(rc, 0)
+        mock_run.assert_called_once_with(
+            [
+                "/usr/bin/universal-silabs-flasher",
+                "--device",
+                "/dev/ttyUSB0",
+                "flash",
+                "--allow-cross-flashing",
+                "--firmware",
+                str(Path("/tmp/test.gbl")),
+            ],
+            check=False,
+        )
 
     def test_read_until_token_uses_in_waiting_without_overreading(self) -> None:
         class WaitingStream:
@@ -378,27 +485,60 @@ class TestZnpAndXmodem(unittest.TestCase):
 
 class TestCliCheckOnly(unittest.TestCase):
     def test_cli_check_only_accepts_valid_and_blocks_wrong_board(self) -> None:
-        gbl = build_synthetic_gbl(prog_addr=0x00004000, prog_data=b"\x77" * 256)
+        gbl = build_synthetic_gbl(
+            prog_addr=0x00004000,
+            prog_data=b"\x77" * 256,
+            product_id=ZBT1_PRODUCT_ID,
+        )
         with tempfile.TemporaryDirectory() as tmpdir:
             gbl_path = Path(tmpdir) / "zbt1_test.gbl"
             gbl_path.write_bytes(gbl)
 
             rc_ok = efr32_flash.main(
-                ["--board", "zbt1", "--gbl", str(gbl_path), "--check-only"]
+                ["--board", "zbt1-mg21", "--gbl", str(gbl_path), "--check-only"]
             )
             self.assertEqual(rc_ok, 0)
 
             rc_bad = efr32_flash.main(
-                ["--board", "zbt2_mg24", "--gbl", str(gbl_path), "--check-only"]
+                ["--board", "zbt2-mg24", "--gbl", str(gbl_path), "--check-only"]
             )
             self.assertEqual(rc_bad, 1)
+
+    def test_cli_check_only_expected_product_id_override(self) -> None:
+        custom_pid = bytes.fromhex("11223344556677889900aabbccddeeff")
+        gbl = build_synthetic_gbl(
+            prog_addr=0x00004000,
+            prog_data=b"\x77" * 256,
+            product_id=custom_pid,
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gbl_path = Path(tmpdir) / "zbt1_custom_pid.gbl"
+            gbl_path.write_bytes(gbl)
+
+            rc_default_reject = efr32_flash.main(
+                ["--board", "zbt1-mg21", "--gbl", str(gbl_path), "--check-only"]
+            )
+            self.assertEqual(rc_default_reject, 1)
+
+            rc_override_ok = efr32_flash.main(
+                [
+                    "--board",
+                    "zbt1-mg21",
+                    "--gbl",
+                    str(gbl_path),
+                    "--check-only",
+                    "--expected-product-id",
+                    custom_pid.hex(),
+                ]
+            )
+            self.assertEqual(rc_override_ok, 0)
 
     def test_cli_rejects_enter_bootloader_only_with_silabs_flasher(self) -> None:
         with self.assertRaises(SystemExit) as cm:
             efr32_flash.main(
                 [
                     "--board",
-                    "zbt1",
+                    "zbt1-mg21",
                     "--port",
                     "COM99",
                     "--enter-bootloader-only",
@@ -415,7 +555,7 @@ class TestCliCheckOnly(unittest.TestCase):
                     efr32_flash.main(
                         [
                             "--board",
-                            "zbt1",
+                            "zbt1-mg21",
                             "--check-only",
                             "--expected-product-id",
                             bad_pid,
@@ -457,11 +597,13 @@ class VirtualZbt1Device:
         inject_nak_once_blocks: set[int] | None = None,
         always_nak_block: int | None = None,
         can_on_block: int | None = None,
+        return_to_bl_after_run: bool = False,
     ) -> None:
         self.mode = initial_mode
         self.inject_nak_once_blocks = set(inject_nak_once_blocks or ())
         self.always_nak_block = always_nak_block
         self.can_on_block = can_on_block
+        self.return_to_bl_after_run = return_to_bl_after_run
 
         self.opened_sessions: list[dict[str, object]] = []
         self.znp_reset_frames_seen: list[bytes] = []
@@ -493,21 +635,34 @@ class VirtualZbt1Device:
                 baudrate: int = 115200,
                 timeout: float | None = None,
                 rtscts: bool = False,
+                xonxoff: bool = False,
             ) -> None:
                 self.port = port
                 self.baudrate = baudrate
                 self.timeout = timeout
                 self.rtscts = rtscts
+                self.xonxoff = xonxoff
+                self._rts = False
                 self.is_open = True
-                device.opened_sessions.append(
-                    {
-                        "port": port,
-                        "baudrate": baudrate,
-                        "timeout": timeout,
-                        "rtscts": rtscts,
-                        "mode_at_open": device.mode,
-                    }
-                )
+                self._session: dict[str, object] = {
+                    "port": port,
+                    "baudrate": baudrate,
+                    "timeout": timeout,
+                    "rtscts": rtscts,
+                    "xonxoff": xonxoff,
+                    "rts": self._rts,
+                    "mode_at_open": device.mode,
+                }
+                device.opened_sessions.append(self._session)
+
+            @property
+            def rts(self) -> bool:
+                return self._rts
+
+            @rts.setter
+            def rts(self, value: bool) -> None:
+                self._rts = bool(value)
+                self._session["rts"] = self._rts
 
             def __enter__(self) -> "MockSerial":
                 return self
@@ -566,8 +721,12 @@ class VirtualZbt1Device:
                 self._tx_to_host.append(efr32_flash.XMODEM_CRC_REQ)
             elif b"2" in data:
                 self.menu_choices_seen.append(b"2")
-                self.booted_app = True
-                self.mode = "APP_RUNNING"
+                if self.return_to_bl_after_run:
+                    self.mode = "BOOTLOADER_MENU"
+                    self._tx_to_host.extend(self.BANNER)
+                else:
+                    self.booted_app = True
+                    self.mode = "APP_RUNNING"
             return
 
         if self.mode == "XMODEM_RX":
@@ -640,13 +799,25 @@ class VirtualZbt1Device:
 class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
     @staticmethod
     def _load_large_zbt1_gbl() -> tuple[bytes, bool]:
-        """Use the real dist MG21 GBL3 image if present, else synthesize a 20 KiB GBL3."""
+        """Use the real dist MG21 GBL3 image if present with matching ZBT-1 product_id, else synthesize a 20 KiB GBL3."""
         if REAL_ZBT1_GBL_PATH.is_file():
-            return REAL_ZBT1_GBL_PATH.read_bytes(), True
+            raw = REAL_ZBT1_GBL_PATH.read_bytes()
+            try:
+                efr32_flash.validate_gbl_image(raw, board="zbt1-mg21")
+                return raw, True
+            except efr32_flash.GblValidationError:
+                pass
         # Deterministic pseudo-random payload > 16 KiB (> 128 XMODEM blocks) so
-        # blocks #1, #17, and #100 are all exercised even without dist/.
+        # blocks #1, #17, and #100 are all exercised even without a matching dist/.
         prog = bytes(((i * 73 + 19) & 0xFF) for i in range(20 * 1024 + 37))
-        return build_synthetic_gbl(prog_addr=0x00004000, prog_data=prog), False
+        return (
+            build_synthetic_gbl(
+                prog_addr=0x00004000,
+                prog_data=prog,
+                product_id=ZBT1_PRODUCT_ID,
+            ),
+            False,
+        )
 
     def test_end_to_end_znp_entry_and_xmodem_with_nak_retries(self) -> None:
         gbl_bytes, is_real_gbl = self._load_large_zbt1_gbl()
@@ -666,11 +837,14 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
             gbl_path = Path(tmpdir) / "zigbee_ncp_zbt1_mg21.gbl"
             gbl_path.write_bytes(gbl_bytes)
 
-            with mock.patch.object(efr32_flash, "_import_pyserial", return_value=fake_serial):
+            with (
+                mock.patch.object(efr32_flash, "_import_pyserial", return_value=fake_serial),
+                mock.patch.object(efr32_flash, "RUN_APPLICATION_DELAY_S", 0.05),
+            ):
                 rc = efr32_flash.main(
                     [
                         "--board",
-                        "zbt1",
+                        "zbt1-mg21",
                         "--port",
                         "VIRTUAL_ZBT1_CP2102N",
                         "--gbl",
@@ -683,7 +857,8 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(device.protocol_errors, [])
 
-        # 1. Verified exact ZNP SYS_RESET_REQ Type=0x02 frame at app baud (115200, RTS/CTS).
+        # 1. Verified exact ZNP SYS_RESET_REQ Type=0x02 frame at app baud (115200, RTS/CTS),
+        # and verified every bootloader session sets rtscts=False, xonxoff=False, rts=True.
         self.assertEqual(
             device.znp_reset_frames_seen,
             [bytes([0xFE, 0x01, 0x41, 0x00, 0x02, 0x42])],
@@ -691,6 +866,12 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
         self.assertEqual(device.opened_sessions[0]["baudrate"], 115200)
         self.assertIs(device.opened_sessions[0]["rtscts"], True)
         self.assertEqual(device.opened_sessions[0]["mode_at_open"], "APP")
+        bl_sessions = device.opened_sessions[1:]
+        self.assertGreaterEqual(len(bl_sessions), 2)
+        for sess in bl_sessions:
+            self.assertIs(sess["rtscts"], False)
+            self.assertIs(sess["xonxoff"], False)
+            self.assertIs(sess["rts"], True)
 
         # 2. Verified Gecko Bootloader menu '1' (upload gbl) -> XMODEM -> EOT -> '2' (run).
         self.assertEqual(device.menu_choices_seen, [b"1", b"2"])
@@ -709,7 +890,7 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
                 f"Block #{blk} retransmission did not match original packet byte-for-byte",
             )
 
-        # 4. Verified 100% byte-for-byte parity of received GBL3 image + clean 0x1A padding.
+        # 4. Verified 100% byte-for-byte parity of received GBL3 image + clean 0xFF padding.
         received = bytes(device.received_payload)
         self.assertEqual(len(received), expected_blocks * efr32_flash.XMODEM_BLOCK_SIZE)
         self.assertEqual(received[: len(gbl_bytes)], gbl_bytes)
@@ -717,11 +898,61 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
         self.assertEqual(pad_tail, bytes([efr32_flash.XMODEM_PAD]) * len(pad_tail))
 
         # Re-validate the received GBL3 payload through the real validator.
-        res = efr32_flash.validate_gbl_image(received[: len(gbl_bytes)], board="zbt1")
+        res = efr32_flash.validate_gbl_image(received[: len(gbl_bytes)], board="zbt1-mg21")
         self.assertEqual(res.total_bytes, len(gbl_bytes))
         self.assertEqual(res.min_addr, 0x00004000)
         if is_real_gbl:
             self.assertLessEqual(res.max_addr, 0x00076000)
+
+    def test_post_run_boot_verification_raises_when_bl_prompt_reappears(self) -> None:
+        self.assertEqual(efr32_flash.RUN_APPLICATION_DELAY_S, 2.0)
+        gbl = build_synthetic_gbl(
+            prog_addr=0x00004000,
+            prog_data=b"\xAA" * 256,
+            product_id=ZBT1_PRODUCT_ID,
+        )
+        device = VirtualZbt1Device(
+            initial_mode="BOOTLOADER_MENU",
+            return_to_bl_after_run=True,
+        )
+        fake_serial = device.make_serial_module()
+        profile = efr32_flash.BOARD_PROFILES["zbt1-mg21"]
+
+        with mock.patch.object(efr32_flash, "_import_pyserial", return_value=fake_serial):
+            with self.assertRaisesRegex(
+                efr32_flash.FlashError,
+                "Bootloader returned to 'BL >' after 'run': image rejected or early crash",
+            ):
+                efr32_flash.flash_via_gecko_bootloader("VIRTUAL_ZBT1", gbl, profile)
+
+        self.assertEqual(device.menu_choices_seen, [b"1", b"2"])
+        self.assertFalse(device.booted_app)
+        self.assertIs(device.opened_sessions[0]["rtscts"], False)
+        self.assertIs(device.opened_sessions[0]["xonxoff"], False)
+        self.assertIs(device.opened_sessions[0]["rts"], True)
+
+    def test_main_bootloader_probe_sets_cp2102n_flow_control(self) -> None:
+        device = VirtualZbt1Device(initial_mode="BOOTLOADER_MENU")
+        fake_serial = device.make_serial_module()
+
+        with mock.patch.object(efr32_flash, "_import_pyserial", return_value=fake_serial):
+            rc = efr32_flash.main(
+                [
+                    "--board",
+                    "zbt1-mg21",
+                    "--port",
+                    "VIRTUAL_ZBT1",
+                    "--enter-bootloader-only",
+                    "--entry-mode",
+                    "bootloader",
+                ]
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(device.opened_sessions), 1)
+        self.assertIs(device.opened_sessions[0]["rtscts"], False)
+        self.assertIs(device.opened_sessions[0]["xonxoff"], False)
+        self.assertIs(device.opened_sessions[0]["rts"], True)
 
     def test_xmodem_aborts_on_10_consecutive_naks_without_hanging(self) -> None:
         gbl = build_synthetic_gbl(prog_addr=0x00004000, prog_data=b"\xCC" * 512)
@@ -750,7 +981,7 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
             can_on_block=3,
         )
         fake_serial = device.make_serial_module()
-        profile = efr32_flash.BOARD_PROFILES["zbt1"]
+        profile = efr32_flash.BOARD_PROFILES["zbt1-mg21"]
 
         t0 = time.monotonic()
         with mock.patch.object(efr32_flash, "_import_pyserial", return_value=fake_serial):

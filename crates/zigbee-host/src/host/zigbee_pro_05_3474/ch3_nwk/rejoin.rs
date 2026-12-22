@@ -12,9 +12,9 @@ use crate::aps_zcl::{
 use crate::host::{
     HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_SENT_EXT_NONCE,
     MAC_ASSOC_STATUS_PAN_ACCESS_DENIED, MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS,
-    MAC_BROADCAST_ADDR, MAC_TRANSACTION_PERSISTENCE_TIME_US, MAX_DENIED_ASSOC_INDIRECT_DEVICES,
-    MAX_DENIED_INDIRECT_TX_PER_DEVICE, MAX_INDIRECT_TX_DEVICES, MAX_INDIRECT_TX_PER_DEVICE,
-    MAX_PENDING_REJOIN_SLEEPY, MAX_PENDING_TC_REJOIN_FC_RESET, PENDING_REJOIN_SLEEPY_TTL_US,
+    MAC_BROADCAST_ADDR, MAX_DENIED_ASSOC_INDIRECT_DEVICES, MAX_DENIED_INDIRECT_TX_PER_DEVICE,
+    MAX_INDIRECT_TX_DEVICES, MAX_INDIRECT_TX_PER_DEVICE, MAX_PENDING_REJOIN_SLEEPY,
+    MAX_PENDING_TC_REJOIN_FC_RESET, PENDING_REJOIN_SLEEPY_TTL_US,
     PENDING_TC_REJOIN_FC_RESET_TTL_US, UNSECURED_REJOIN_CLOSED_GLOBAL_MAX_PER_SEC,
     UNSECURED_REJOIN_CLOSED_PER_IEEE_COOLDOWN_US, UNSECURED_REJOIN_COOLDOWN_CAP,
     UNSECURED_REJOIN_GLOBAL_MAX_PER_SEC, UNSECURED_REJOIN_GLOBAL_WINDOW_US,
@@ -336,10 +336,9 @@ impl ZigbeeHost {
                     // Transport-Key(NWK) pair is never silently dropped.
                     let drop_denied =
                         status == MAC_ASSOC_STATUS_SUCCESS && (!permit_open || is_known);
+                    let persistence_us = self.config.indirect_tx_persistence_us;
                     let pruned_empty = self.retain_indirect_tx_for_ieee(device_ieee, false, |e| {
-                        now_us.saturating_sub(e.enqueued_at_us)
-                            < MAC_TRANSACTION_PERSISTENCE_TIME_US
-                            && (!drop_denied || !e.is_denied)
+                        !e.is_expired(now_us, persistence_us) && (!drop_denied || !e.is_denied)
                     });
                     if pruned_empty {
                         self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
@@ -443,6 +442,7 @@ impl ZigbeeHost {
             self.push_src_match_remove_immediate(device_ieee);
         }
         if status == MAC_ASSOC_STATUS_SUCCESS {
+            self.recently_left_ieees.remove(&device_ieee);
             let aps_fc = self.alloc_aps_frame_counter()?;
             let cmd = TransportKeyCommand {
                 network_key: self.config.network_key,
@@ -656,6 +656,7 @@ impl ZigbeeHost {
         };
         let mut removed_indirect = false;
         if status == MAC_ASSOC_STATUS_SUCCESS {
+            self.recently_left_ieees.remove(&device_ieee);
             self.mark_sent_ext_nonce_ieee(device_ieee);
             removed_indirect = self.remove_indirect_tx_entry(device_ieee);
             self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
@@ -861,7 +862,7 @@ impl ZigbeeHost {
     }
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use super::*;
     use crate::aps_zcl::{
@@ -1146,15 +1147,17 @@ mod tests {
     }
 
     #[test]
-    fn zh1_direct_tc_rejoin_z30_tclk_reanchors_on_device_annce_and_ed_timeout_req() {
-        // Case (a): Z3.0 verified-TCLK device -> Device_annce (fc = 0) -> ZCL Data (fc = 1).
+    fn zh1_direct_tc_rejoin_ha12_reanchors_and_z30_tclk_rejects_unauth_rewind() {
+        // Case (a): HA 1.2 (no TCLK, allow_rejoins_with_well_known_key=true) -> Device_annce
+        // (fc = 0 <= 16) -> ZCL Data (fc = 1).
         {
-            let cfg =
+            let mut cfg =
                 ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+            cfg.allow_rejoins_with_well_known_key = true;
             let mut host = ZigbeeHost::new(cfg);
             let dev_short = 0x3B01u16;
             let dev_ieee = 0x0015_8D00_3B01_0001u64;
-            host.import_backup_device(dev_short, dev_ieee, Some([0x7Au8; 16]));
+            host.import_backup_device(dev_short, dev_ieee, None);
 
             let seed_rx = build_secured_nwk_spinel(
                 COORDINATOR_SHORT_ADDR,
@@ -1168,7 +1171,7 @@ mod tests {
             );
             host.handle_spinel_rx(&seed_rx, 1_000_000).unwrap();
 
-            // Permit-Join is CLOSED. Z3.0 device sends direct unsecured NWK Rejoin Request (0x06).
+            // Permit-Join is CLOSED. HA 1.2 device sends direct unsecured NWK Rejoin Request (0x06).
             let rejoin_rx = build_unsecured_rejoin_spinel(dev_short, dev_ieee, 0x8E, 2);
             assert_eq!(
                 host.handle_spinel_rx(&rejoin_rx, 2_000_000).unwrap(),
@@ -1197,7 +1200,7 @@ mod tests {
                 Err(HostError::Nwk(NwkError::ReplayDetected))
             );
 
-            // Device_annce at fc = 0 re-anchors incoming_nwk_fc = 0.
+            // Device_annce at fc = 0 (<= 16) re-anchors incoming_nwk_fc = 0 for HA 1.2.
             let annce = DeviceAnnce {
                 tsn: 1,
                 nwk_addr: dev_short,
@@ -1247,16 +1250,17 @@ mod tests {
             );
         }
 
-        // Case (b): Z3.0 verified-TCLK SED -> End_Device_Timeout_Req (fc = 0) -> Device_annce
+        // Case (b): HA 1.2 SED -> End_Device_Timeout_Req (fc = 0 <= 16) -> Device_annce
         // (fc = 1) -> ZCL Data (fc = 2).
         {
             let mut cfg =
                 ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
             cfg.max_end_device_children = 8;
+            cfg.allow_rejoins_with_well_known_key = true;
             let mut host = ZigbeeHost::new(cfg);
             let sed_short = 0x3B02u16;
             let sed_ieee = 0x0015_8D00_3B02_0002u64;
-            host.import_backup_device(sed_short, sed_ieee, Some([0x7Bu8; 16]));
+            host.import_backup_device(sed_short, sed_ieee, None);
 
             let seed_rx = build_secured_nwk_spinel(
                 COORDINATOR_SHORT_ADDR,
@@ -1345,6 +1349,81 @@ mod tests {
             // Replay at fc = 1 is rejected.
             assert_eq!(
                 host.handle_spinel_rx(&annce_rx, 2_400_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+        }
+
+        // Case (c): Z3.0 verified-TCLK device MUST reject unauthenticated direct Device_annce
+        // and End_Device_Timeout_Req low-FC rewinds (V1-TR-1 #1).
+        {
+            let mut cfg =
+                ZigbeeHostConfig::new(TEST_PAN_ID, TEST_COORD_IEEE, TEST_NWK_KEY, TEST_CHANNEL);
+            cfg.max_end_device_children = 8;
+            let mut host = ZigbeeHost::new(cfg);
+            let dev_short = 0x3B03u16;
+            let dev_ieee = 0x0015_8D00_3B03_0003u64;
+            host.import_backup_device(dev_short, dev_ieee, Some([0x7Cu8; 16]));
+
+            let seed_rx = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                dev_short,
+                COORDINATOR_SHORT_ADDR,
+                dev_ieee,
+                NwkFrameType::Data,
+                800,
+                1,
+                &build_zcl_report_aps(1, 1),
+            );
+            host.handle_spinel_rx(&seed_rx, 1_000_000).unwrap();
+
+            let rejoin_rx = build_unsecured_rejoin_spinel(dev_short, dev_ieee, 0x8E, 2);
+            assert_eq!(
+                host.handle_spinel_rx(&rejoin_rx, 2_000_000).unwrap(),
+                HostEvent::RejoinResponded {
+                    device_ieee: dev_ieee,
+                    assigned_short: dev_short,
+                    status: MAC_ASSOC_STATUS_SUCCESS,
+                    secured: false,
+                }
+            );
+            let _ = host.tick(2_000_000);
+
+            let annce = DeviceAnnce {
+                tsn: 1,
+                nwk_addr: dev_short,
+                ieee_addr: dev_ieee,
+                capability: 0x8E,
+            };
+            let annce_rx = build_secured_nwk_spinel(
+                MAC_BROADCAST_ADDR,
+                dev_short,
+                NWK_BROADCAST_RX_ON_IDLE,
+                dev_ieee,
+                NwkFrameType::Data,
+                0,
+                4,
+                &build_device_annce_aps(&annce, 1),
+            );
+            assert_eq!(
+                host.handle_spinel_rx(&annce_rx, 2_100_000),
+                Err(HostError::Nwk(NwkError::ReplayDetected))
+            );
+            let ed_req = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {
+                requested_timeout: 3,
+                end_device_config: 0,
+            });
+            let ed_rx = build_secured_nwk_spinel(
+                COORDINATOR_SHORT_ADDR,
+                dev_short,
+                COORDINATOR_SHORT_ADDR,
+                dev_ieee,
+                NwkFrameType::Command,
+                0,
+                5,
+                &ed_req,
+            );
+            assert_eq!(
+                host.handle_spinel_rx(&ed_rx, 2_200_000),
                 Err(HostError::Nwk(NwkError::ReplayDetected))
             );
         }

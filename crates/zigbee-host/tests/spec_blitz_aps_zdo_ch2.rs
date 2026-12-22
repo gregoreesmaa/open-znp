@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Spec Test Blitz — Zigbee PRO Chapter 2 (APS §2.2 & ZDO §2.4–§2.5) Conformance & Edge-Case Suite.
+//! Spec Test Blitz -- Zigbee PRO Chapter 2 (APS §2.2 & ZDO §2.4–§2.5) Conformance & Edge-Case Suite.
 //!
 //! Derived strictly from CSA `05-3474-23-csg-zigbee-specificationR23.1.pdf`:
 //! 1. APS Header Parsing & Building (§2.2.5.1, Tables 2-20..2-22, pp. 86–89)
@@ -10,12 +10,12 @@
 //! 5. ZDO Management (§2.4.3.3 & §2.4.4.3, pp. 143–151, 196–198)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -331,9 +331,37 @@ fn s1_aps_fcf_bit_positions_exact_per_figure_2_4() {
     assert_eq!(hdr.frame_control_byte(), 0x02 | 0x10 | 0x20 | 0x80);
     let wire = hdr.encode();
     assert_eq!(wire, [0xB2, 0x5A, 0x00]);
-    let (parsed, n) = ApsHeader::parse(&wire).expect("parse");
-    assert_eq!(n, 3);
-    assert_eq!(parsed, hdr);
+    // Per Zigbee PRO §2.2.5.1.1, APS command ACKs (ack_format=1) do not carry an extended header.
+    assert_eq!(
+        ApsHeader::parse(&wire),
+        Err(ApsZclError::UnsupportedExtendedHeader)
+    );
+
+    // Data ACK (ack_format=0) with security + extended_header round-trips cleanly.
+    let data_ack = ApsHeader {
+        frame_type: ApsFrameType::Ack,
+        delivery_mode: ApsDeliveryMode::Unicast,
+        ack_format: false,
+        security: true,
+        ack_request: false,
+        extended_header: true,
+        dst_endpoint: Some(0x01),
+        group_id: None,
+        cluster_id: Some(0x0006),
+        profile_id: Some(PROFILE_HA),
+        src_endpoint: Some(0x0B),
+        aps_counter: 0x5A,
+        ext_hdr: Some(ApsExtendedHeader {
+            fragmentation: 0,
+            block_number: None,
+            ack_bitfield: None,
+        }),
+    };
+    assert_eq!(data_ack.frame_control_byte(), 0x02 | 0x20 | 0x80);
+    let wire_data_ack = data_ack.encode();
+    let (parsed, n) = ApsHeader::parse(&wire_data_ack).expect("parse data ack");
+    assert_eq!(n, wire_data_ack.len());
+    assert_eq!(parsed, data_ack);
 }
 
 #[test]
@@ -1200,7 +1228,7 @@ fn s3_aps_frag_host_total_blocks_exceeds_max_rejected() {
     let src_short = 0x4104u16;
     let src_ieee = 0x0015_8D00_4104_0001u64;
 
-    for (fc, total) in [(1u32, 7u8), (2, 16), (3, 0xFF)] {
+    for (fc, total) in [(1u32, 9u8), (2, 16), (3, 0xFF)] {
         let aps = build_frag_aps(
             1,
             1,
@@ -2584,7 +2612,7 @@ fn s4_zdo_device_annce_short_addr_reassignment_preserves_other_tclk() {
     host.import_backup_device(0x6012, ieee_c, None);
 
     // S11-2 anti-spoofing: Device B cannot displace Device A's short address while A has a
-    // verified TCLK — Device_annce is ignored and both TCLKS & A's binding are preserved.
+    // verified TCLK -- Device_annce is ignored and both TCLKS & A's binding are preserved.
     let annce_spoof = DeviceAnnce {
         tsn: 1,
         nwk_addr: 0x6010,

@@ -89,8 +89,7 @@ Verified against [`zigbee_ncp_host.rs`](../crates/zigbee-ncp/src/bin/zigbee_ncp_
 | `--spinel <target>` | *(required)* | Spinel serial device path or `tcp://host:port` |
 | `--preset <name>` | *(none)* | Hardware/firmware preset (`zbt1-ot-rcp`, `zbt2-ot-rcp`, `zbt2-multipan`); explicit flags override preset defaults |
 | `--baud <rate>` | `460800` | Serial baud rate (Unix `stty`; ignored for `tcp://` and Windows) |
-| `--flow-control <none\|hw>` | `none` | Serial flow control (`hw` enables hardware RTS/CTS) |
-| `--rtscts` | `false` | Shorthand for `--flow-control hw` |
+| `--flow-control <none\|hardware>` | `none` | Serial flow control (`hardware` enables hardware RTS/CTS) |
 | `--spinel-wire-iid <0..3>` | `1` | Spinel wire IID on transport (`0..=3`; use `0` for ZBT-2 USB serial `if02`, `1` for raw MultiPAN RCP) |
 | `--listen <addr>` | `127.0.0.1:6638` | ZNP TCP listen address (defaults to loopback-only; avoid binding `0.0.0.0:6638` on untrusted networks since TCP ZNP is unauthenticated) |
 | `--ieee <hex>` | `0x00124b0000000001` | Coordinator 64-bit IEEE extended address in hex |
@@ -214,7 +213,7 @@ Link `libzigbee_ncp.a` directly into your own ESP-IDF or C/C++ firmware via the 
 
 Download `zigbee-ncp-esp32s3-v0.2.5.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest). The archive contains 3 files:
 
-- `libzigbee_ncp.a` – `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, `esp32s3-hw-aes`, fail-closed NV)
+- `libzigbee_ncp.a` – `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `crc-small-table`, `aes-hw-esp32s3`, fail-closed NV)
 - `include/zigbee_ncp_ffi.h` – C ABI header
 - `VERSION` – release tag and exact git commit SHA
 
@@ -238,7 +237,7 @@ zigbee_ncp_nv_vtable_t nv = {
 ZigbeeNcpHandle *ncp = zigbee_ncp_create(
     coordinator_ieee,
     tclk_seed_32,          /* REQUIRED in production: 32 hardware CSPRNG bytes (never NULL!) */
-    nv,                    /* Zeroed vtable fails closed unless compiled with `ffi-nv-fallback` */
+    nv,                    /* Zeroed vtable fails closed unless compiled with `nv-ffi-fallback` */
     on_znp_tx, znp_ctx,
     on_spinel_tx, rcp_ctx
 );
@@ -266,7 +265,7 @@ zigbee_ncp_destroy(ncp);
 
 > **Security warning (`tclk_seed_32`):** Always pass 32 bytes from a hardware CSPRNG (such as `esp_fill_random()`). Passing `NULL` falls back to a deterministic/weak seed and **must never be used in production**, as it makes derived Trust Center Link Keys predictable.
 >
-> **Fail-closed NV note:** A zero-initialized `zigbee_ncp_nv_vtable_t` falls back to in-memory storage **only** when `zigbee-ncp` is compiled with the `ffi-nv-fallback` feature. The prebuilt ESP32-S3 library disables `ffi-nv-fallback`, so a `NULL` vtable fails closed (`zigbee_ncp_create` returns `NULL`).
+> **Fail-closed NV note:** A zero-initialized `zigbee_ncp_nv_vtable_t` falls back to in-memory storage **only** when `zigbee-ncp` is compiled with the `nv-ffi-fallback` feature. The prebuilt ESP32-S3 library disables `nv-ffi-fallback`, so a `NULL` vtable fails closed (`zigbee_ncp_create` returns `NULL`).
 
 <details>
 <summary>ESP-IDF CMake setup & required hardware AES symbols</summary>
@@ -281,7 +280,7 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(${COMPONENT_LIB} PRIVATE zigbee_ncp)
 ```
 
-In addition to standard libc `malloc`, `free`, `realloc`, `memalign`, and `abort`, the prebuilt ESP32-S3 archive enables `ieee802154-core/esp32s3-hw-aes` for hardware AES-128-CCM\* acceleration and expects your firmware to provide three C symbols:
+In addition to standard libc `malloc`, `free`, `realloc`, `memalign`, and `abort`, the prebuilt ESP32-S3 archive enables `ieee802154-core/aes-hw-esp32s3` for hardware AES-128-CCM\* acceleration and expects your firmware to provide three C symbols:
 
 - `esp32s3_hw_aes128_ecb_encrypt`
 - `esp32s3_hw_aes128_ecb_encrypt_blocks`
@@ -294,10 +293,10 @@ Exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h
 <details>
 <summary>Pure-Rust software AES for non-ESP32-S3 chips</summary>
 
-To build `libzigbee_ncp.a` for other microcontrollers without external AES symbols, omit `esp32s3-hw-aes`:
+To build `libzigbee_ncp.a` for other microcontrollers without external AES symbols, omit `aes-hw-esp32s3`:
 
-- Depend on `zigbee-ncp` with `default-features = false, features = ["ffi", "small-crc"]`, **or**
-- Remove `"esp32s3-hw-aes"` from `ieee802154-core` features in [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml).
+- Depend on `zigbee-ncp` with `default-features = false, features = ["ffi", "crc-small-table"]`, **or**
+- Remove `"aes-hw-esp32s3"` from `ieee802154-core` features in [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml).
 
 No external AES linker symbols are required, and `ieee802154-core` compiles under `#![forbid(unsafe_code)]`.
 

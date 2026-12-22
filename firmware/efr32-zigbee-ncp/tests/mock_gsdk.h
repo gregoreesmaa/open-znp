@@ -200,6 +200,7 @@ typedef struct {
 } sl_se_command_context_t;
 
 sl_status_t sl_se_init_command_context(sl_se_command_context_t *cmd_ctx);
+sl_status_t sl_se_deinit_command_context(sl_se_command_context_t *cmd_ctx);
 sl_status_t sl_se_get_random(
     sl_se_command_context_t *cmd_ctx,
     void *data,
@@ -254,6 +255,7 @@ typedef uint32_t RAIL_RadioState_t;
 #define RAIL_EVENT_IEEE802154_DATA_REQUEST_COMMAND    ((RAIL_Events_t)(1ULL << 7))
 #define RAIL_EVENT_RSSI_AVERAGE_DONE                  ((RAIL_Events_t)(1ULL << 8))
 #define RAIL_EVENT_CAL_NEEDED                         ((RAIL_Events_t)(1ULL << 9))
+#define RAIL_EVENT_RX_FIFO_OVERFLOW                   ((RAIL_Events_t)(1ULL << 10))
 
 #define RAIL_TX_OPTIONS_DEFAULT          ((RAIL_TxOptions_t)0u)
 #define RAIL_TX_OPTION_WAIT_FOR_ACK      ((RAIL_TxOptions_t)(1u << 0))
@@ -482,6 +484,11 @@ typedef struct {
     uint32_t rail_stop_tx_calls;
     uint32_t rail_idle_calls;
     uint32_t rail_reset_tx_fifo_calls;
+    uint32_t rail_reset_rx_fifo_calls;
+    RAIL_Events_t rail_last_events_mask;
+    uint32_t rail_init_seq;
+    uint32_t rail_config_tx_power_order;
+    uint32_t rail_calibrate_order;
     RAIL_RadioState_t rail_radio_state;
     RAIL_CsmaConfig_t rail_last_csma_cfg;
     uint16_t rail_last_ack_timeout_us;
@@ -510,6 +517,7 @@ typedef struct {
     uint32_t sli_ccm_zigbee_calls;
     bool se_force_fail;
     uint32_t se_random_calls;
+    uint32_t se_deinit_calls;
     bool rail_entropy_force_zero;
     uint32_t rail_entropy_calls;
 } mock_gsdk_state_t;

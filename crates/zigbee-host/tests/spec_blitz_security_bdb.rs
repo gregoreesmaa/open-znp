@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Spec Test Blitz — Zigbee PRO Chapter 4 Security (`05-3474-23` R23.1) & BDB §10 TCLK (`13-0402-13`).
+//! Spec Test Blitz -- Zigbee PRO Chapter 4 Security (`05-3474-23` R23.1) & BDB §10 TCLK (`13-0402-13`).
 //!
 //! Pure spec-first conformance & edge-of-edge-case test suite covering:
 //! 1. AES-128-CCM*, AES-MMO, HMAC-AES-MMO (`05-3474-23` Annex A, B, C & §4.3.1):
@@ -25,12 +25,12 @@
 //!    resistance, non-zero/non-identical generated TCLK (§10.3.2), and snapshot persistence.
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -1355,7 +1355,7 @@ fn s2_nwk_key_rotation_previous_key_wrap_0xff_to_0x00_fallback() {
 /// `05-3474-23` §4.3.1.2 & §4.3.4: Anti-replay across key switch:
 /// - Device sends FC=50 on old key `seq=1`.
 /// - Coordinator rotates to `seq=2`.
-/// - Device switches to `seq=2` and sends FC=1 (MUST be accepted — new key resets FC).
+/// - Device switches to `seq=2` and sends FC=1 (MUST be accepted -- new key resets FC).
 /// - Replay of FC=1 on `seq=2` MUST be rejected.
 /// - Attacker replaying old-key FC=50 or FC=49 on `seq=1` MUST be rejected.
 #[test]

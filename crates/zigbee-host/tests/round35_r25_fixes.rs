@@ -4,12 +4,12 @@
 //! (`DD1-1`, `DD1-2`, `DD1-3`, `DD1-4`, `DD2-1`, `DD2-2`, `DD5-2`, `DD7-3`, `DD11-2`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

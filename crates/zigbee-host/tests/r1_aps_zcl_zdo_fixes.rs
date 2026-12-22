@@ -3,12 +3,12 @@
 //! Round 1 blind-audit regression tests for StormShaper, APS sublayer (§2.2), and ZDP/ZDO (§2.4–2.5).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -507,7 +507,7 @@ fn a1_3_4_5_6_aps_frag_dup_ack_encrypted_frag_and_strict_aps_ack_matching() {
     assert_eq!(ack1_dup.ext_hdr.unwrap().block_number, Some(1));
     assert_eq!(ack1_dup.ext_hdr.unwrap().ack_bitfield, Some(0x01));
 
-    // A1 #5: Strict APS ACK matching — Command ACK or mismatched cluster/endpoint MUST NOT clear in-flight.
+    // A1 #5: Strict APS ACK matching -- Command ACK or mismatched cluster/endpoint MUST NOT clear in-flight.
     let aps_cnt = host
         .enqueue_unicast_with_options(
             dev_short,

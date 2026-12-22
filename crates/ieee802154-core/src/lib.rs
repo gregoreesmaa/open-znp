@@ -45,11 +45,11 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(
-    not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")),
+    not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")),
     forbid(unsafe_code)
 )]
 #![cfg_attr(
-    any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi"),
+    any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"),
     deny(unsafe_op_in_unsafe_fn)
 )]
 

@@ -22,12 +22,12 @@
 //!    - `cancel_in_flight_unicast` indirect queue purge & `import_backup_device_with_rx_fc` monotonicity
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -44,7 +44,7 @@ use zigbee_host::aps::ApsExtendedHeader;
 use zigbee_host::aps_zcl::{
     build_zcl_on_off, derive_install_code_link_key, zigbee_install_code_crc16, ApsDeliveryMode,
     ApsFrameType, ApsHeader, ApsZclError, UpdateDeviceCommand, UpdateDeviceStatus,
-    ZIGBEE_ALLIANCE_09_KEY,
+    ZDO_NODE_DESC_REQ, ZIGBEE_ALLIANCE_09_KEY,
 };
 use zigbee_host::green_power::{
     decrypt_gp_frame_into, encrypt_gp_frame_into, parse_gp_frame, GpAppId, GpDirection, GpError,
@@ -1587,7 +1587,6 @@ fn closed_permit_join_rejects_unknown_well_known_key_aps_data_without_polluting_
 }
 
 #[test]
-#[cfg(feature = "zcl-attr-parse")]
 fn open_permit_join_invalid_payload_well_known_key_rolls_back_device_and_fc() {
     let mut host = new_host();
     let t0 = 1_000_000;
@@ -1600,9 +1599,10 @@ fn open_permit_join_invalid_payload_well_known_key_rolls_back_device_and_fc() {
 
     let unknown_short = 0x5510;
     let unknown_ieee = 0x0015_8D00_DEAD_5510;
-    // Truncated ZCL ReportAttributes (cmd 0x0A, 1 byte of attr_id) triggers Err(ApsZclError::TooShort).
-    let truncated_report = [0x00u8, 0x01, 0x0A, 0x00];
-    let aps_hdr = std_aps_data_hdr(1, PROFILE_HA, CLUSTER_ON_OFF, false);
+    // Truncated ZDO Node_Desc_req (1 byte instead of 3) triggers Err(ApsZclError::TooShort)
+    // inside dispatch_aps_data_payload, exercising well-known-key DeviceRecord + FC rollback.
+    let truncated_zdo = [0x01u8];
+    let aps_hdr = std_aps_data_hdr(1, PROFILE_ZDO, ZDO_NODE_DESC_REQ, false);
     let sp = build_aps_encrypted_data_via_router_spinel(
         router_short,
         router_ieee,
@@ -1611,13 +1611,13 @@ fn open_permit_join_invalid_payload_well_known_key_rolls_back_device_and_fc() {
         1,
         &aps_hdr,
         999_999,
-        &truncated_report,
+        &truncated_zdo,
         &ZIGBEE_ALLIANCE_09_KEY,
     );
     let res = host.handle_spinel_rx(&sp, t0 + 1_000);
     assert!(
-        res.is_err(),
-        "truncated ZCL ReportAttributes must return Err, got {res:?}"
+        matches!(res, Err(HostError::ApsZcl(ApsZclError::TooShort))),
+        "truncated ZDO Node_Desc_req must return Err(TooShort), got {res:?}"
     );
     assert_eq!(
         host.export_device_count(),
@@ -1649,7 +1649,6 @@ fn open_permit_join_invalid_payload_well_known_key_rolls_back_device_and_fc() {
 }
 
 #[test]
-#[cfg(feature = "zcl-attr-parse")]
 fn known_device_without_custom_link_key_malformed_aps_data_rolls_back_high_fc() {
     let mut host = new_host();
     let dev_short = 0x5520;
@@ -1660,20 +1659,23 @@ fn known_device_without_custom_link_key_malformed_aps_data_rolls_back_high_fc() 
     host.import_backup_device_with_rx_fc(dev_short, dev_ieee, None, Some(10));
     assert!(!host.has_verified_tclk(dev_ieee));
 
-    // Attacker sends malformed APS-encrypted Data frame (truncated ZCL ReportAttributes)
+    // Attacker sends malformed APS-encrypted Data frame (truncated ZDO Node_Desc_req)
     // signed with ZigBeeAlliance09 and huge FC.
-    let bad_aps_hdr = std_aps_data_hdr(1, PROFILE_HA, CLUSTER_ON_OFF, false);
+    let bad_aps_hdr = std_aps_data_hdr(1, PROFILE_ZDO, ZDO_NODE_DESC_REQ, false);
     let sp_bad = build_aps_encrypted_data_spinel(
         dev_short,
         dev_ieee,
         1,
         &bad_aps_hdr,
         0x7FFF_0000,
-        &[0x00, 0x01, 0x0A, 0x00],
+        &[0x01],
         &ZIGBEE_ALLIANCE_09_KEY,
     );
     let res = host.handle_spinel_rx(&sp_bad, t0 + 1_000);
-    assert!(res.is_err(), "malformed ReportAttributes payload must fail");
+    assert!(
+        matches!(res, Err(HostError::ApsZcl(ApsZclError::TooShort))),
+        "truncated ZDO Node_Desc_req payload must fail with TooShort, got {res:?}"
+    );
 
     // Legitimate frame with aps_fc = 11 MUST still succeed (FC was rolled back to 10!).
     let ok_aps_hdr = std_aps_data_hdr(2, PROFILE_HA, CLUSTER_ON_OFF, false);

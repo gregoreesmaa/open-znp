@@ -99,15 +99,15 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Run workspace test suite (host + mocked esp32s3-hw-aes/hw-aes-ffi features)
+      - name: Run workspace test suite (host + mocked aes-hw-esp32s3/aes-hw-ffi features)
         run: |
           cargo test --workspace
-          cargo test -p ieee802154-core --features std,small-crc
-          cargo test -p ieee802154-core --lib --features std,small-crc,esp32s3-hw-aes
-          cargo test -p ieee802154-core --lib --features std,small-crc,hw-aes-ffi
-          cargo test -p zigbee-host --features std,small-crc,zcl-attr-parse,storm-shaper,green-power,touchlink,spinel-rcp,direct-radio,full-tables
+          cargo test -p ieee802154-core --features std,crc-small-table
+          cargo test -p ieee802154-core --lib --features std,crc-small-table,aes-hw-esp32s3
+          cargo test -p ieee802154-core --lib --features std,crc-small-table,aes-hw-ffi
+          cargo test -p zigbee-host --features std,crc-small-table,zcl-attr-parse,multipan-shaper,green-power,touchlink,radio-spinel,radio-direct,tables-256
           cargo test -p zigbee-znp --all-features
-          cargo test -p zigbee-ncp --features std,ffi,ffi-nv-fallback,ffi-nv-cache,small-crc,storm-shaper,green-power,touchlink,spinel-rcp,direct-radio,full-tables
+          cargo test -p zigbee-ncp --features std,ffi,nv-ffi-fallback,nv-ram-cache,crc-small-table,multipan-shaper,green-power,touchlink,radio-spinel,radio-direct,tables-256
       - name: Run no_std core crate tests (--no-default-features)
         run: |
           cargo test --no-default-features -p ieee802154-core
@@ -115,6 +115,8 @@ jobs:
           cargo test --no-default-features -p zigbee-znp
           cargo test --lib --no-default-features -p zigbee-ncp
           cargo test --lib --no-default-features --features ffi -p zigbee-ncp
+      - name: Run EFR32 shim allocator unit tests
+        run: cargo test --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml
 
   no_std:
     name: no_std & ARMv8-M Cross-Check
@@ -131,12 +133,12 @@ jobs:
       - name: Check host no_std (no default features)
         run: |
           cargo check --no-default-features -p ieee802154-core
-          cargo check --no-default-features --features small-crc -p ieee802154-core
+          cargo check --no-default-features --features crc-small-table -p ieee802154-core
           cargo check --no-default-features -p zigbee-host
           cargo check --no-default-features -p zigbee-znp
           cargo check --no-default-features -p zigbee-ncp
           cargo check --no-default-features --features ffi -p zigbee-ncp
-          cargo check --no-default-features --features ffi,small-crc -p zigbee-ncp
+          cargo check --no-default-features --features ffi,crc-small-table -p zigbee-ncp
       - name: Check ESP32-S3 shim crate
         run: cargo check --release --manifest-path firmware/esp32s3-zigbee-ncp-shim/Cargo.toml
       - name: Check C FFI header syntax
@@ -164,28 +166,28 @@ jobs:
       - name: Test ieee802154-core feature matrix
         run: |
           cargo test -p ieee802154-core --no-default-features
-          cargo test -p ieee802154-core --no-default-features --features small-crc
+          cargo test -p ieee802154-core --no-default-features --features crc-small-table
           cargo test -p ieee802154-core
       - name: Test zigbee-znp feature matrix
         run: |
           cargo test -p zigbee-znp --no-default-features
-          cargo test -p zigbee-znp --no-default-features --features compact-nv
+          cargo test -p zigbee-znp --no-default-features --features nv-compact
           cargo test -p zigbee-znp
       - name: Test zigbee-host feature matrix
         run: |
-          cargo test -p zigbee-host --no-default-features --features compact-tables,direct-radio
+          cargo test -p zigbee-host --no-default-features --features tables-128,radio-direct
           cargo test -p zigbee-host
-      - name: Test zigbee-ncp direct-radio & profile matrix
+      - name: Test zigbee-ncp radio-direct & profile matrix
         run: |
-          cargo test -p zigbee-ncp --lib --no-default-features --features ffi,small-crc,direct-radio,compact-tables
-          cargo test -p zigbee-ncp --test direct_radio_ffi --no-default-features --features ffi,small-crc,direct-radio,compact-tables
-          cargo test -p zigbee-ncp --features direct-radio
+          cargo test -p zigbee-ncp --lib --no-default-features --features ffi,crc-small-table,radio-direct,tables-128
+          cargo test -p zigbee-ncp --test direct_radio_ffi --no-default-features --features ffi,crc-small-table,radio-direct,tables-128
+          cargo test -p zigbee-ncp --features radio-direct
       - name: Cross-check Cortex-M33 profiles & EFR32 shim (zbt1 & mg24)
         run: |
-          cargo check --target thumbv8m.main-none-eabihf -p zigbee-ncp --no-default-features --features profile-zbt1
-          cargo check --target thumbv8m.main-none-eabihf -p zigbee-ncp --no-default-features --features profile-mg24-ncp
+          cargo check --target thumbv8m.main-none-eabihf -p zigbee-ncp --no-default-features --features profile-zbt1-mg21
+          cargo check --target thumbv8m.main-none-eabihf -p zigbee-ncp --no-default-features --features profile-zbt2-mg24
           cargo check --release --target thumbv8m.main-none-eabihf --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml --no-default-features --features zbt1
-          cargo check --release --target thumbv8m.main-none-eabihf --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml --no-default-features --features mg24
+          cargo check --profile release-mg24 --target thumbv8m.main-none-eabihf --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml --no-default-features --features mg24
 
   efr32-gbl:
     name: EFR32 Standalone GBL (ZBT-1 & ZBT-2 MG24)
@@ -209,12 +211,12 @@ jobs:
             --no-default-features --features zbt1
           cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a \
             firmware/efr32-zigbee-ncp/dist/libzigbee_ncp_zbt1.a
-          cargo build --release --target thumbv8m.main-none-eabihf \
+          cargo build --profile release-mg24 --target thumbv8m.main-none-eabihf \
             --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml \
             --no-default-features --features mg24
-          cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a \
+          cp firmware/efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release-mg24/libzigbee_ncp.a \
             firmware/efr32-zigbee-ncp/dist/libzigbee_ncp_mg24.a
-      - name: Build EFR32MG21 (zbt1) & EFR32MG24 (zbt2_mg24) GBL images and enforce RAM/Flash gates
+      - name: Build EFR32MG21 (zbt1-mg21) & EFR32MG24 (zbt2-mg24) GBL images and enforce RAM/Flash gates
         run: |
           docker run --rm \
             --entrypoint bash \
@@ -224,13 +226,13 @@ jobs:
             -euo pipefail -c '
               # ZBT-1 (EFR32MG21): enforces <= 464 KiB Flash and <= 64 KiB RAM
               bash firmware/efr32-zigbee-ncp/build_gbl.sh \
-                --board zbt1 \
+                --board zbt1-mg21 \
                 --rust-lib firmware/efr32-zigbee-ncp/dist/libzigbee_ncp_zbt1.a
               test -s firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt1_mg21.gbl
 
               # ZBT-2 MG24 (EFR32MG24): enforces <= 1400 KiB Flash and <= 256 KiB RAM
               bash firmware/efr32-zigbee-ncp/build_gbl.sh \
-                --board zbt2_mg24 \
+                --board zbt2-mg24 \
                 --rust-lib firmware/efr32-zigbee-ncp/dist/libzigbee_ncp_mg24.a
               test -s firmware/efr32-zigbee-ncp/dist/zigbee_ncp_zbt2_mg24.gbl
             '
@@ -305,3 +307,20 @@ jobs:
             firmware/efr32-zigbee-ncp/src/radioaes_hw.c \
             -o /tmp/sim_zbt1
           /tmp/sim_zbt1
+
+  wireshark-dissector:
+    name: Wireshark (tshark) Independent Cross-Dissector
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install tshark
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+      - name: Run Wireshark cross-dissector corpus verification
+        run: python3 scripts/verify_pcap_tshark.py

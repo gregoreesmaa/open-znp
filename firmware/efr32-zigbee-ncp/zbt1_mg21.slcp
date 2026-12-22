@@ -3,7 +3,7 @@ label: zigbee-ncp ZBT-1 (EFR32MG21)
 description: >
   Standalone Zigbee 3.0 Network Co-Processor (NCP) firmware for Nabu Casa
   Home Assistant Connect ZBT-1 / SkyConnect (EFR32MG21A020F512IM32).
-  Links the pure-Rust no_std libzigbee_ncp.a staticlib (profile-zbt1)
+  Links the pure-Rust no_std libzigbee_ncp.a staticlib (profile-zbt1-mg21)
   with direct RAIL 802.15.4 radio, hardware AES-128, NVM3 persistence,
   and ZNP-over-USART0 (115200 bps, RTS/CTS).
 package: platform
@@ -69,7 +69,7 @@ configuration:
   - name: SL_CLOCK_MANAGER_WDOG0CLK_SOURCE
     value: CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO
   - name: SL_STACK_SIZE
-    value: "6144"
+    value: "7168"
   - name: SL_HEAP_SIZE
     value: "0"
   - name: NVM3_DEFAULT_NVM_SIZE
@@ -85,12 +85,10 @@ configuration:
   - name: SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE
     value: usartHwFlowControlCtsAndRts
   - name: SL_IOSTREAM_USART_VCOM_RX_BUFFER_SIZE
-    value: "2048"
+    value: "1024"
   - name: SL_IOSTREAM_USART_VCOM_CONVERT_BY_DEFAULT_LF_TO_CRLF
     value: "0"
   - name: SL_RAIL_UTIL_PA_SELECTION_2P4GHZ
     value: RAIL_TX_POWER_MODE_2P4GIG_HIGHEST
   - name: SL_RAIL_UTIL_PA_VOLTAGE_MV
     value: "3300"
-  - name: SL_RAIL_UTIL_PA_TABLE_HEADER
-    value: '"sl_rail_util_pa_dbm_powersetting_mapping_table_20dbm.h"'

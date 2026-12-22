@@ -19,12 +19,12 @@
 //!   to another device's IEEE or short address MUST be dropped).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -243,7 +243,7 @@ fn verify_key_app_link_key_returns_illegal_request_0xa3() {
 
 /// `05-3474-23` §4.4.7.2.3 step 3 (p. 448) & Table 4-9 (p. 431):
 /// `Verify-Key` with any `StandardKeyType` other than `0x04` (TC Link Key) and `0x03`
-/// (App Link Key) — including `0x00`, `0x01`, `0x02` (Reserved in Table 4-9), and `0xFF` —
+/// (App Link Key) -- including `0x00`, `0x01`, `0x02` (Reserved in Table 4-9), and `0xFF` --
 /// MUST return `Confirm-Key` with `Status = 0xAA (NOT_SUPPORTED)`, NOT `0xAD (SECURITY_FAIL)`.
 #[test]
 fn verify_key_unknown_or_reserved_key_type_returns_not_supported_0xaa() {

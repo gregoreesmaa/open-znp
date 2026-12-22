@@ -312,7 +312,7 @@ fn ll9_3_ll9_4_ll10_2_ll10_4_ll10_6_ll11_2_ncp_protocol_fidelity() {
 
     // LL10-4: MT_GP_DATA_REQ returns BufferFull (0x11).
     ncp.feed_znp_bytes(
-        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]).encode(),
+        &MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01; 23]).encode(),
         30_000,
     );
     let gp_rsp = decode_znp_frames(&ncp.drain_znp_tx());

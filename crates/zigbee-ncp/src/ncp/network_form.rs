@@ -52,6 +52,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
     ) {
         self.server.clear_assoc_devices();
         self.assoc_device_ieee.clear();
+        self.interpan_set_at_us = None;
+        self.server.clear_interpan_channel();
         self.pending_channel_switch = None;
         self.pending_pan_id_switch = None;
         self.last_pan_id_conflict_us = None;
@@ -304,7 +306,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         let init_host_runtime = |host: &mut ZigbeeHost| {
             // Disable StormShaper's cached On/Off state-dedup TTL in NCP mode so explicit Z2M
             // `On`/`Off` commands are never silently suppressed by stale cached state.
-            #[cfg(feature = "storm-shaper")]
+            #[cfg(feature = "multipan-shaper")]
             host.set_state_ttl_us(0);
             host.set_next_mtorr_due_us(now_us.saturating_add(120_000_000));
             host.set_periodic_link_status(true);
@@ -1137,7 +1139,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if host.export_device_count() == 0 {
             self.non_ep1_overflowed = false;
         }
-        #[cfg(feature = "storm-shaper")]
+        #[cfg(feature = "multipan-shaper")]
         for &(group_id, ref members) in self.group_members.iter() {
             if !members.is_empty() && !self.non_ep1_group_members.contains_key(&group_id) {
                 host.register_group(group_id, members.iter().copied());
@@ -1145,16 +1147,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
 
         // Emit Spinel radio setup in stock OT RCP & open-multipan compatible order:
-        // PhyEnabled(1) -> MacRawStreamEnabled(1) -> PanId/Saddr/Laddr/MaxChildren/SrcMatch*
-        // -> PhyChan -> PhyTxPower -> MacRxOnWhenIdle(1) -> RadioCaps get.
-        #[cfg(feature = "spinel-rcp")]
-        {
-            let init_frames = host.init_spinel_frames();
-            self.push_rcp_init_sequence(init_frames, alloc::vec::Vec::new());
-        }
-
+        // PhyEnabled(1) -> PanId/Saddr/Laddr/MaxChildren/SrcMatch* ->
+        // (PhyTxPower before PhyChan on Ch 26, otherwise PhyChan before PhyTxPower)
+        // -> MacRxOnWhenIdle(1) -> MacRawStreamEnabled(1) -> RadioCaps get.
         host.sync_clock(now_us);
+        #[cfg(feature = "radio-spinel")]
+        let init_frames = host.init_spinel_frames();
         self.host = Some(host);
+        #[cfg(feature = "radio-spinel")]
+        self.push_rcp_init_sequence(init_frames, alloc::vec::Vec::new());
         self.prune_stale_assoc_and_groups();
         self.boot_mtorr_due_us = NonZeroU64::new(now_us.saturating_add(BOOT_MTORR_DELAY_US));
         self.permit_join_was_open = false;
@@ -1367,7 +1368,7 @@ pub(crate) fn first_channel_from_mask(mask: u32) -> Option<u8> {
     (valid != 0).then(|| valid.trailing_zeros() as u8)
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use alloc::vec;
     use alloc::vec::Vec;

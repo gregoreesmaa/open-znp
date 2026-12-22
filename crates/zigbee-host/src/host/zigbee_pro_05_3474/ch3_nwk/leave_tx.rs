@@ -96,6 +96,9 @@ impl ZigbeeHost {
                 self.addr_table_dirty = true;
             }
         }
+        if !leave.rejoin {
+            self.mark_recently_left(device_ieee, now_us);
+        }
         self.last_device_left_flags = (leave.request, leave.remove_children);
         self.record_tclk_diag(
             DIAG_DEV_LEAVE,
@@ -496,6 +499,16 @@ impl ZigbeeHost {
             .is_some_and(|rec| rec.link_key.is_some())
     }
 
+    /// Return `true` if `dst_short` resolves to a known device with a custom link key
+    /// (verified TCLK or install-code derived key; rejects well-known `ZigBeeAlliance09` devices).
+    #[inline]
+    pub fn has_custom_link_key_short(&self, dst_short: u16) -> bool {
+        self.short_to_ieee
+            .get(&dst_short)
+            .copied()
+            .is_some_and(|ieee| self.device_custom_link_key_ref(ieee).is_some())
+    }
+
     /// Encrypt and enqueue an APS-secured unicast data frame (`AF_OPT_EN_SECURITY = 0x40`,
     /// Zigbee PRO `05-3474-23` §4.4.1) using the destination device's verified TCLK (`DataKey`)
     /// and the coordinator's monotonic `aps_frame_counter`.
@@ -530,9 +543,8 @@ impl ZigbeeHost {
             return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
         };
         let Some(tclk) = self
-            .devices
-            .get(&dst_ieee)
-            .and_then(|rec| rec.link_key)
+            .device_custom_link_key_ref(dst_ieee)
+            .copied()
             .map(Zeroizing::new)
         else {
             return Err(HostError::ApsZcl(ApsZclError::SecurityNotEnabled));
@@ -549,7 +561,11 @@ impl ZigbeeHost {
             return Err(HostError::ApsZcl(ApsZclError::BufferTooSmall));
         }
         let is_sleepy = self.is_sleepy_reply_target(dst_short, now_us);
-        if !is_sleepy && self.immediate_tx.len() >= MAX_IMMEDIATE_TX {
+        if is_sleepy {
+            if !self.can_enqueue_indirect_tx_unicast(dst_ieee, now_us) {
+                return Err(HostError::Frame(FrameError::BufferTooSmall));
+            }
+        } else if self.immediate_tx.len() >= MAX_IMMEDIATE_TX {
             return Err(HostError::Frame(FrameError::BufferTooSmall));
         }
 

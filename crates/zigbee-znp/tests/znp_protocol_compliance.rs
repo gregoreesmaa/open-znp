@@ -2795,11 +2795,15 @@ fn gp_subsystem_sreq_and_gp_data_ind_wire_encoding() {
     // GP_DATA_REQ (0x01) returns BufferFull (LL10-4, gpTxQueueFull = 1);
     // GP_SEC_RSP (0x02) returns Success SRSP (not RPC_ERROR) when green-power is enabled,
     // or RPC_ERROR(SUBSYSTEM_NOT_SUPPORTED) when disabled.
-    for (cmd1, expected) in [
-        (gp_cmd::DATA_REQ, ZnpStatus::BufferFull.as_u8()),
-        (gp_cmd::SEC_RSP, ZnpStatus::Success.as_u8()),
+    for (cmd1, payload, expected) in [
+        (
+            gp_cmd::DATA_REQ,
+            vec![0x01; 23],
+            ZnpStatus::BufferFull.as_u8(),
+        ),
+        (gp_cmd::SEC_RSP, vec![0x00; 34], ZnpStatus::Success.as_u8()),
     ] {
-        let req = MtFrame::sreq(MtSubsys::Gp, cmd1, vec![0x01, 0x02, 0x03]);
+        let req = MtFrame::sreq(MtSubsys::Gp, cmd1, payload);
         let out = wire_dispatch(&mut server, req.clone());
         assert_eq!(out.responses.len(), 1);
         assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);

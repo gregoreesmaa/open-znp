@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use zigbee_host::CLUSTER_ON_OFF;
 use zigbee_host::{
     ApsDeliveryMode, ApsFrameType, ApsHeader, RxApsMeta, ZigbeeHost, CLUSTER_GROUPS, PROFILE_HA,
@@ -45,7 +45,7 @@ use crate::ncp::{
     occupied_tid_mask, push_spinel_tx_with_channel_into, record_pending_spinel_tx_into,
     MAC_BROADCAST_ADDR,
 };
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use crate::ncp::{parse_coalesced_light_zcl, parse_zcl_on_off_state};
 #[cfg(feature = "green-power")]
 use crate::zstack_mt_swra198::mt_gp::{
@@ -390,10 +390,10 @@ pub(crate) fn handle_send_af_data(
                 // self-unicast OTA TX while still running the GP pairing/commissioning sniffer.
                 true
             } else {
-                // Fail closed on APS security if destination is coordinator or lacks verified TCLK.
+                // Fail closed on APS security if destination is coordinator or lacks a unique
+                // (verified or install-code preconfigured) TCLK.
                 if aps_security
-                    && (dst_short == COORD_SHORT_ADDR
-                        || !host.has_verified_link_key_short(dst_short))
+                    && (dst_short == COORD_SHORT_ADDR || !host.has_custom_link_key_short(dst_short))
                 {
                     return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
                 }
@@ -489,7 +489,7 @@ pub(crate) fn handle_send_af_data(
                 }
 
                 let mut non_ack_aps_cnt: Option<u8> = None;
-                #[cfg(feature = "storm-shaper")]
+                #[cfg(feature = "multipan-shaper")]
                 let coalesced = if !aps_security
                     && !ack_req
                     && !skip_routing
@@ -512,7 +512,7 @@ pub(crate) fn handle_send_af_data(
                 } else {
                     None
                 };
-                #[cfg(not(feature = "storm-shaper"))]
+                #[cfg(not(feature = "multipan-shaper"))]
                 let coalesced: Option<bool> = None;
                 let ok = if aps_security {
                     match host.send_aps_encrypted_unicast(
@@ -976,7 +976,7 @@ fn enqueue_af_broadcast_or_groupcast(
     Ok(ok)
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod tests {
     use alloc::boxed::Box;
     use alloc::vec;

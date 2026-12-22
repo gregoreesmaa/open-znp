@@ -4,12 +4,12 @@
 //! (`JJ1-1`, `JJ1-2`, `JJ5-1`, `JJ5-2`, `JJ5-3`, `JJ11-1`, `JJ11-2`, `JJ11-3`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -339,7 +339,7 @@ fn jj1_2_sleepy_secured_rejoin_rate_limit_ffd_check_and_no_fc_burn() {
     host.permit_join(60, t0);
 
     // 1. FFD (bit 1 = 1) with rx_on_when_idle = 0 (bit 3 = 0): capability = 0x82.
-    //    Must NOT be treated as sleepy indirect — reply goes to immediate_tx, not indirect_tx_queue.
+    //    Must NOT be treated as sleepy indirect -- reply goes to immediate_tx, not indirect_tx_queue.
     let ffd_short = 0x3120u16;
     let ffd_ieee = 0x0015_8D00_3120_0001u64;
     host.import_backup_device(ffd_short, ffd_ieee, Some([0xB1; 16]));

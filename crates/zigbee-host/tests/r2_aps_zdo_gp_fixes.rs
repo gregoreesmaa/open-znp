@@ -4,12 +4,12 @@
 //! and Green Power (`zigbee-host`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -524,7 +524,8 @@ fn b2_s11_aps_fragmentation_security_isolation_dup_and_block0_reject() {
     ));
     let _ = host.tick(9_002_000);
 
-    // Late dup of block 0 while next_expected_block == 2 -> MUST NOT overwrite or ACK!
+    // Late dup of block 0 while next_expected_block == 2 -> MUST NOT overwrite block 0,
+    // and emits a cumulative ACK bitfield so the sender can advance to block 2.
     let p0_corrupt = build_plain_frag(0x30, 0x01, 3, &[0xFF, 0xFF, 0xFF]);
     let rx_p0_late =
         build_device_nwk_data_spinel(dev_short, dev_ieee, COORD_SHORT, 13, &p0_corrupt);
@@ -535,9 +536,10 @@ fn b2_s11_aps_fragmentation_security_isolation_dup_and_block0_reject() {
             aps_counter: 0x30,
         }
     );
-    assert!(
-        host.tick(9_003_000).is_empty(),
-        "late block 0 must not be ACKed"
+    assert_eq!(
+        host.tick(9_003_000).len(),
+        1,
+        "late block 0 must emit cumulative ACK without overwriting"
     );
 
     // Block 2 completes reassembly with intact block 0 + block 1 + block 2!
@@ -756,7 +758,7 @@ fn b3_parent_annce_active_chunking_stale_eviction_and_invalid_device_annce() {
     // (import_snapshot populates neighbors for end_device children; evict stale_short via age/remove.)
     // Actually let's check via neighbor table: let's send Parent_annce with all 9 active + stale_ieee,
     // after aging out stale_short? Even simpler: import_snapshot only populates neighbors if rx_on_when_idle
-    // or end_device — let's check by sending a Parent_annce for the 9 active ones first!
+    // or end_device -- let's check by sending a Parent_annce for the 9 active ones first!
     let mut pa_list = active_children.clone();
     pa_list.push(0x0015_8D00_DEAD_BEEF); // unknown child
     let mut pa_aps = ApsHeader::zdo(ApsDeliveryMode::Unicast, ZDO_PARENT_ANNCE, 40, false).encode();

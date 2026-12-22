@@ -12,6 +12,7 @@
 //!   verification, and automatic zeroization on failure.
 //! - Fixed-capacity bounded replay protection table ([`GpReplayTable`], `GP_REPLAY_CAP = 32`).
 
+use crate::aps_zcl::aes_mmo_hash_slices;
 use ieee802154_core::aes_ccm::{ccm_star_decrypt, ccm_star_encrypt, CcmError, SecurityLevel};
 use zeroize::Zeroize;
 
@@ -685,6 +686,69 @@ pub fn decrypt_gp_frame_into(
     Ok(body_len)
 }
 
+/// Compute `HMAC-AES-MMO-128(key, msg)` per Zigbee PRO `05-3474-23` §B.1.4 and
+/// Zigbee Green Power `14-0563` §A.3.7.1.2, zeroizing temporary key-derived pads.
+pub fn hmac_aes_mmo(key: &[u8; 16], msg: &[u8]) -> [u8; 16] {
+    let mut ipad = [0u8; 16];
+    let mut opad = [0u8; 16];
+    for i in 0..16 {
+        ipad[i] = key[i] ^ 0x36;
+        opad[i] = key[i] ^ 0x5C;
+    }
+    let mut inner = aes_mmo_hash_slices(&[&ipad, msg]);
+    let outer = aes_mmo_hash_slices(&[&opad, &inner]);
+    ipad.zeroize();
+    opad.zeroize();
+    inner.zeroize();
+    outer
+}
+
+/// Derive the Zigbee NWK key derived GP group key (`SecurityKeyType = 3`,
+/// ZGP `14-0563` §A.3.7.1.2.1): `HMAC-AES-MMO-128(nwk_key, b"ZGP")`.
+pub fn derive_gp_nwk_group_key(nwk_key: &[u8; 16]) -> [u8; 16] {
+    hmac_aes_mmo(nwk_key, b"ZGP")
+}
+
+/// Derive an individual GPD key from a shared key (`SecurityKeyType = 7`,
+/// ZGP `14-0563` §A.3.7.1.2.2): `HMAC-AES-MMO-128(shared_key, gpd_src_id_le)`.
+pub fn derive_gp_individual_key(shared_key: &[u8; 16], gpd_src_id: u32) -> [u8; 16] {
+    hmac_aes_mmo(shared_key, &gpd_src_id.to_le_bytes())
+}
+
+/// Unwrap an encrypted GPD key carried in an OOB Commissioning GPDF (`0xE0`,
+/// ZGP `14-0563` §A.3.7.1.2.3) using the Trust Center Link Key (`tc_lk`).
+///
+/// Uses AES-128-CCM* (`EncMic32`) with:
+/// - Nonce: `SrcID_LE || SrcID_LE || SrcID_LE || 0x05`
+/// - AAD: `SrcID_LE` (4 bytes)
+pub fn unwrap_gp_commissioning_key(
+    tc_lk: &[u8; 16],
+    src_id: u32,
+    encrypted_key: &[u8; 16],
+    key_mic: &[u8; 4],
+) -> Result<[u8; 16], GpError> {
+    let aad = src_id.to_le_bytes();
+    let mut nonce = [0u8; 13];
+    nonce[0..4].copy_from_slice(&aad);
+    nonce[4..8].copy_from_slice(&aad);
+    nonce[8..12].copy_from_slice(&aad);
+    nonce[12] = GP_CCM_SECURITY_CONTROL;
+
+    let mut out = *encrypted_key;
+    if let Err(e) = ccm_star_decrypt(
+        tc_lk,
+        &nonce,
+        &aad,
+        &mut out,
+        key_mic,
+        SecurityLevel::EncMic32,
+    ) {
+        out.zeroize();
+        return Err(GpError::Crypto(e));
+    }
+    Ok(out)
+}
+
 const _: () = assert!(GP_REPLAY_CAP == 32);
 const _: () = assert!(GP_DUPLICATE_CAP == 32);
 
@@ -832,12 +896,12 @@ impl GpReplayTable {
                     }
                 }
                 if is_full {
-                    let s = self.lru_seq[i];
-                    if oldest_any.is_none_or(|(_, best)| s < best) {
-                        oldest_any = Some((i, s));
+                    let age = self.seq.wrapping_sub(self.lru_seq[i]);
+                    if oldest_any.is_none_or(|(_, best_age)| age > best_age) {
+                        oldest_any = Some((i, age));
                     }
-                    if !entry_is_ind && oldest_shared.is_none_or(|(_, best)| s < best) {
-                        oldest_shared = Some((i, s));
+                    if !entry_is_ind && oldest_shared.is_none_or(|(_, best_age)| age > best_age) {
+                        oldest_shared = Some((i, age));
                     }
                 }
             }
@@ -1095,12 +1159,12 @@ impl GpReplayTable {
                 return;
             }
             if is_full {
-                let s = self.lru_seq[i];
-                if oldest_any.is_none_or(|(_, best)| s < best) {
-                    oldest_any = Some((i, s));
+                let age = self.seq.wrapping_sub(self.lru_seq[i]);
+                if oldest_any.is_none_or(|(_, best_age)| age > best_age) {
+                    oldest_any = Some((i, age));
                 }
-                if !entry_is_ind && oldest_shared.is_none_or(|(_, best)| s < best) {
-                    oldest_shared = Some((i, s));
+                if !entry_is_ind && oldest_shared.is_none_or(|(_, best_age)| age > best_age) {
+                    oldest_shared = Some((i, age));
                 }
             }
         }
@@ -1246,8 +1310,7 @@ impl GpDuplicateTable {
         let target = if self.occupied == 0 {
             0
         } else {
-            let mut oldest_idx = 0usize;
-            let mut oldest_seq = u64::MAX;
+            let mut oldest: Option<(usize, u64)> = None;
             let mut matched = false;
             let mut mask = self.occupied;
 
@@ -1265,10 +1328,9 @@ impl GpDuplicateTable {
                 {
                     matched = true;
                 }
-                let s = self.lru_seq[i];
-                if s < oldest_seq {
-                    oldest_seq = s;
-                    oldest_idx = i;
+                let age = self.seq.wrapping_sub(self.lru_seq[i]);
+                if oldest.is_none_or(|(_, best_age)| age > best_age) {
+                    oldest = Some((i, age));
                 }
             }
 
@@ -1278,7 +1340,7 @@ impl GpDuplicateTable {
             if self.occupied != u32::MAX {
                 (!self.occupied).trailing_zeros() as usize
             } else {
-                oldest_idx
+                oldest.map_or(0, |(idx, _)| idx)
             }
         };
         self.occupied |= 1u32 << target;
@@ -1855,5 +1917,37 @@ mod tests {
         for i in 1..=32u64 {
             assert_eq!(table.get_last_fc(GpAppId::SrcId, i), Some(100));
         }
+    }
+
+    #[test]
+    fn gp_replay_table_lru_seq_wraparound_preserves_oldest_eviction() {
+        let mut table = GpReplayTable::new();
+        // Position `seq` right before u64::MAX so the first entries sit near u64::MAX
+        // and the later entries wrap through 0, 1, 2, ...
+        table.seq = u64::MAX - 5;
+
+        for i in 1..=(GP_REPLAY_CAP as u64) {
+            table
+                .check_and_update_ep_with_key_type(GpAppId::SrcId, i, 0, 10, false)
+                .unwrap();
+        }
+        assert_eq!(table.len(), GP_REPLAY_CAP);
+        // Entry 1 has lru_seq = u64::MAX - 4 (oldest by wrapping age),
+        // while entry 32 has lru_seq = 26 (newest).
+        // Inserting entry 33 MUST evict entry 1, NOT entry 6 (lru_seq = 0)!
+        table
+            .check_and_update_ep_with_key_type(GpAppId::SrcId, 33, 0, 10, false)
+            .unwrap();
+        assert_eq!(
+            table.get_last_fc(GpAppId::SrcId, 1),
+            None,
+            "entry 1 (pre-wrap oldest) must be evicted"
+        );
+        assert_eq!(
+            table.get_last_fc(GpAppId::SrcId, 6),
+            Some(10),
+            "entry 6 (post-wrap newer) must survive"
+        );
+        assert_eq!(table.get_last_fc(GpAppId::SrcId, 33), Some(10));
     }
 }

@@ -4,12 +4,12 @@
 //! (`M4-1`, `M4-2`, `M5-1`, `M8-1`, `M8-2`, `S11-1`, `S12-1`, `S12-3`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -788,9 +788,10 @@ fn s12_1_node_desc_req_allowed_after_pj_closes_within_pending_join_timeout() {
         "S12-1: read-only Node_Desc_req must succeed after PJ closes while pending_join_timeouts is active"
     );
 
-    // After `pending_join_timeouts` expires (without calling `tick()`), a replayed Node_Desc_req
-    // with FC = 2 (<= 500) must be rejected with `ReplayDetected`.
-    let after_deadline = t0 + 1_000 + BDB_TC_NODE_JOIN_TIMEOUT_US + 1;
+    // After both `pending_join_timeouts` and `pending_tc_rejoin_fc_reset` (60s TTL) expire
+    // (without calling `tick()`), a replayed Node_Desc_req with FC = 2 (<= 500) must be
+    // rejected with `ReplayDetected`.
+    let after_deadline = t0 + 1_000 + BDB_TC_NODE_JOIN_TIMEOUT_US.max(60_000_000) + 1;
     let rx_late = build_secured_nwk_rx(
         Addr::Short(dev_short),
         Addr::Short(COORD_SHORT),

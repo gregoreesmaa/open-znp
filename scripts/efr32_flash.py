@@ -63,11 +63,16 @@ XMODEM_ACK = 0x06
 XMODEM_NAK = 0x15
 XMODEM_CAN = 0x18
 XMODEM_CRC_REQ = 0x43  # ASCII 'C'
-XMODEM_PAD = 0x1A
+XMODEM_PAD = 0xFF
 XMODEM_BLOCK_SIZE = 128
 
 GECKO_BOOTLOADER_BAUD = 115200
 GECKO_BOOTLOADER_PROMPT = b"BL >"
+BOOTLOADER_PROBE_INTERVAL_S = 0.4
+RUN_APPLICATION_DELAY_S = 2.0
+
+# SkyConnect / Home Assistant Connect ZBT-1 SL_APPLICATION_PRODUCT_ID UUID.
+ZBT1_PRODUCT_ID = bytes.fromhex("e9926794bb2c4ec89f36d9c6794a81fb")
 
 
 @dataclass(frozen=True)
@@ -87,8 +92,8 @@ class BoardProfile:
 
 
 BOARD_PROFILES: dict[str, BoardProfile] = {
-    "zbt1": BoardProfile(
-        name="zbt1",
+    "zbt1-mg21": BoardProfile(
+        name="zbt1-mg21",
         chip="EFR32MG21A020F512IM32",
         usb_vid_pid="10c4:ea60",
         flash_base=0x00000000,
@@ -96,9 +101,10 @@ BOARD_PROFILES: dict[str, BoardProfile] = {
         app_end=0x00076000,
         app_baud=115200,
         app_rtscts=True,
+        product_id=ZBT1_PRODUCT_ID,
     ),
-    "zbt2_mg24": BoardProfile(
-        name="zbt2_mg24",
+    "zbt2-mg24": BoardProfile(
+        name="zbt2-mg24",
         chip="EFR32MG24A420F1536IM40",
         usb_vid_pid="303a:831a",
         flash_base=0x08000000,
@@ -270,9 +276,9 @@ def _estimate_lz4_uncompressed_len(compressed: bytes) -> int | None:
 def _identify_address_board(addr: int) -> str | None:
     """Return the board name whose flash base window contains addr, if any."""
     if 0x00000000 <= addr < 0x00080000:
-        return "zbt1"
+        return "zbt1-mg21"
     if 0x08000000 <= addr < 0x08180000:
-        return "zbt2_mg24"
+        return "zbt2-mg24"
     return None
 
 
@@ -540,12 +546,58 @@ def _read_until_token(
     return False, bytes(buf)
 
 
-def probe_bootloader_prompt(port: BinaryIO, timeout_s: float = 2.0) -> tuple[bool, bytes]:
-    """Send newline and verify Gecko Bootloader responds with 'BL >'."""
-    port.write(b"\r\n")
-    if hasattr(port, "flush"):
-        port.flush()
-    return _read_until_token(port, GECKO_BOOTLOADER_PROMPT, timeout_s)
+def _open_bootloader_serial(
+    serial_mod,
+    port_path: str,
+    profile: BoardProfile,
+    timeout: float,
+):
+    """Open the Gecko Bootloader port with CP2102N-safe flow-control settings.
+
+    Explicitly sets xonxoff=False and asserts RTS (ser.rts = True) whenever
+    opening with rtscts=False so CP2102N never stalls ZBT-1's
+    SL_SERIAL_UART_FLOW_CONTROL=1 bootloader.
+    """
+    ser = serial_mod.Serial(
+        port=port_path,
+        baudrate=profile.bootloader_baud,
+        timeout=timeout,
+        rtscts=False,
+        xonxoff=False,
+    )
+    try:
+        ser.rts = True
+    except Exception:
+        ser.close()
+        raise
+    return ser
+
+
+def probe_bootloader_prompt(
+    port: BinaryIO,
+    timeout_s: float = 2.0,
+    probe_interval_s: float = BOOTLOADER_PROBE_INTERVAL_S,
+) -> tuple[bool, bytes]:
+    """Send single-byte LF every probe_interval_s and verify 'BL >' prompt."""
+    deadline = time.monotonic() + timeout_s
+    buf = bytearray()
+    while True:
+        port.write(b"\n")
+        if hasattr(port, "flush"):
+            port.flush()
+
+        slice_end = min(deadline, time.monotonic() + probe_interval_s)
+        while time.monotonic() < slice_end:
+            chunk = port.read(min(64, max(1, getattr(port, "in_waiting", 0))))
+            if chunk:
+                buf.extend(chunk)
+                if GECKO_BOOTLOADER_PROMPT in buf:
+                    return True, bytes(buf)
+            else:
+                time.sleep(0.02)
+
+        if time.monotonic() >= deadline:
+            return False, bytes(buf)
 
 
 def enter_bootloader_via_znp(
@@ -573,14 +625,7 @@ def enter_bootloader_via_znp(
             ser.write(frame)
             ser.flush()
 
-        time.sleep(0.35)
-
-        with serial.Serial(
-            port=port_path,
-            baudrate=profile.bootloader_baud,
-            timeout=0.1,
-            rtscts=False,
-        ) as ser:
+        with _open_bootloader_serial(serial, port_path, profile, timeout=0.1) as ser:
             ser.reset_input_buffer()
             found, _ = probe_bootloader_prompt(ser, timeout_s=timeout_s)
             if found:
@@ -669,12 +714,7 @@ def flash_via_gecko_bootloader(
 ) -> int:
     """Upload validated GBL3 image via Gecko Bootloader menu ('1' -> XMODEM -> '2')."""
     serial = _import_pyserial()
-    with serial.Serial(
-        port=port_path,
-        baudrate=profile.bootloader_baud,
-        timeout=5.0,
-        rtscts=False,
-    ) as ser:
+    with _open_bootloader_serial(serial, port_path, profile, timeout=5.0) as ser:
         ser.reset_input_buffer()
         found, banner = probe_bootloader_prompt(ser, timeout_s=2.5)
         if not found:
@@ -704,6 +744,15 @@ def flash_via_gecko_bootloader(
                 )
             ser.write(b"2")
             ser.flush()
+            if hasattr(ser, "timeout"):
+                ser.timeout = 0.1
+            reappeared, _ = _read_until_token(
+                ser, GECKO_BOOTLOADER_PROMPT, timeout_s=RUN_APPLICATION_DELAY_S
+            )
+            if reappeared:
+                raise FlashError(
+                    "Bootloader returned to 'BL >' after 'run': image rejected or early crash"
+                )
 
         return blocks
 
@@ -729,7 +778,15 @@ def delegate_universal_silabs_flasher(
 
     if gbl_path is None:
         raise FlashError("Missing --gbl path for universal-silabs-flasher")
-    cmd = [exe, "--device", port_path, "flash", "--firmware", str(gbl_path)]
+    cmd = [
+        exe,
+        "--device",
+        port_path,
+        "flash",
+        "--allow-cross-flashing",
+        "--firmware",
+        str(gbl_path),
+    ]
 
     proc = subprocess.run(cmd, check=False)
     if proc.returncode != 0:
@@ -764,7 +821,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--board",
         required=True,
         choices=sorted(BOARD_PROFILES.keys()),
-        help="Target board profile (zbt1 or zbt2_mg24).",
+        help="Target board profile (zbt1-mg21 or zbt2-mg24).",
     )
     parser.add_argument(
         "--port",
@@ -859,12 +916,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.entry_mode in ("auto", "bootloader"):
             serial = _import_pyserial()
-            with serial.Serial(
-                port=args.port,
-                baudrate=profile.bootloader_baud,
-                timeout=0.1,
-                rtscts=False,
-            ) as ser:
+            with _open_bootloader_serial(serial, args.port, profile, timeout=0.1) as ser:
                 ser.reset_input_buffer()
                 in_bootloader, _ = probe_bootloader_prompt(ser, timeout_s=1.0)
 

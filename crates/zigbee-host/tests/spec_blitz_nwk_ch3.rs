@@ -23,12 +23,12 @@
 //!    15..=255, child aging & orphan Leave).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -1606,7 +1606,7 @@ fn link_status_emitted_frame_has_radius_1_and_dst_fffc() {
 }
 
 // ============================================================================
-// SECTION 4: ROUTING — RREQ, RREP, ROUTE RECORD, NETWORK STATUS
+// SECTION 4: ROUTING -- RREQ, RREP, ROUTE RECORD, NETWORK STATUS
 // (§3.4.1–§3.4.3, §3.4.5, §3.6.3–§3.6.4)
 // ============================================================================
 
@@ -1941,7 +1941,7 @@ fn rreq_incoming_multicast_flag_0x40_handled_cleanly() {
 #[test]
 fn rrep_residual_cost_comparison_prefers_lower_cost_path() {
     // §3.6.4.5: When coordinator initiates Route Discovery for dst=0x4001 and receives two RREPs
-    // for the same route_req_id — first via r_slow (path_cost=6), then via r_fast (path_cost=1) —
+    // for the same route_req_id -- first via r_slow (path_cost=6), then via r_fast (path_cost=1) --
     // the lower-cost path MUST supersede the higher-cost path; a subsequent worse RREP (path_cost=7)
     // MUST NOT overwrite the better path.
     let mut host = new_host(0);
@@ -2313,10 +2313,13 @@ fn network_status_legacy_0x00_and_0x01_treated_as_link_failure_0x02() {
         let target = 0x3001u16;
         host.import_backup_device(reporter, reporter_ieee, None);
 
-        // Seed primary [0x2002] and backup [0x2003] (most recent becomes primary in SourceRouteCache).
+        // Seed primary [reporter] and backup [0x2003] (most recent becomes primary in SourceRouteCache).
         host.seed_source_route(target, &[0x2003], 1_000);
-        host.seed_source_route(target, &[0x2002], 2_000);
-        assert_eq!(host.source_routes().get_relays(target), Some(&[0x2002][..]));
+        host.seed_source_route(target, &[reporter], 2_000);
+        assert_eq!(
+            host.source_routes().get_relays(target),
+            Some(&[reporter][..])
+        );
 
         let ns = build_network_status_cmd(&NetworkStatusCmd {
             status_code: code,
@@ -2356,7 +2359,7 @@ fn network_status_source_route_failure_0x0b_and_mtorr_failure_0x0c() {
     let target = 0x3010u16;
     host.import_backup_device(reporter, reporter_ieee, None);
 
-    host.seed_source_route(target, &[0x2002], 1_000);
+    host.seed_source_route(target, &[reporter], 1_000);
     let ns_sr = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_SOURCE_ROUTE_FAILURE,
         target_addr: Some(target),

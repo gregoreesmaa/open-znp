@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 use ieee802154_core::spinel::SpinelProp;
 use zigbee_host::{
     ApsDeliveryMode, ApsHeader, DeviceAnnce, DeviceType, RxApsMeta, ZigbeeHost, PROFILE_ZDO,
@@ -592,9 +592,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     .server
                     .interpan_channel()
                     .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
-                #[cfg(feature = "direct-radio")]
+                #[cfg(feature = "radio-direct")]
                 let direct_track = self.direct_radio_track_tx && !self.use_ot_stream_raw_meta;
-                #[cfg(not(feature = "direct-radio"))]
+                #[cfg(not(feature = "radio-direct"))]
                 let direct_track = false;
                 let mut evicted = Vec::new();
                 let outcome = handle_send_zdo(
@@ -819,13 +819,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
             .saturating_add(500)
             .saturating_mul(1_000);
 
-        #[cfg(feature = "spinel-rcp")]
+        #[cfg(feature = "radio-spinel")]
         {
             self.push_spinel_set(SpinelProp::MacScanMask, &channels[..ch_len]);
             self.push_spinel_set(SpinelProp::MacScanPeriod, &period_ms.to_le_bytes());
             self.push_spinel_set(SpinelProp::MacScanState, &[2]); // SPINEL_SCAN_STATE_ENERGY
         }
-        #[cfg(not(feature = "spinel-rcp"))]
+        #[cfg(not(feature = "radio-spinel"))]
         let _ = &channels;
 
         self.pending_ed_scan = Some(PendingEdScan {
@@ -999,6 +999,57 @@ pub(crate) fn emit_zdo_incoming_rsp_into<N: NvStore>(
                         buf[2..body_end].copy_from_slice(zdo_body);
                         if body_end < total {
                             buf[body_end..total].fill(0);
+                        }
+                        // Clamp declared list/length counts against actual remaining payload bytes
+                        // so truncated responses from non-compliant devices (Innr/Orvibo/Moes)
+                        // cannot cause ZHA/Z2M parsers to read past the frame end.
+                        match cmd1 {
+                            zdo_cmd::SIMPLE_DESC_RSP
+                            | zdo_cmd::ACTIVE_EP_RSP
+                            | zdo_cmd::MATCH_DESC_RSP
+                            | zdo_cmd::COMPLEX_DESC_RSP
+                            | zdo_cmd::USER_DESC_RSP
+                                if total >= 6 =>
+                            {
+                                let max_len = (total - 6).min(usize::from(u8::MAX)) as u8;
+                                buf[5] = buf[5].min(max_len);
+                            }
+                            zdo_cmd::MGMT_NWK_DISC_RSP if total >= 6 => {
+                                let max_entries =
+                                    ((total - 6) / 12).min(usize::from(u8::MAX)) as u8;
+                                buf[5] = buf[5].min(max_entries);
+                            }
+                            zdo_cmd::MGMT_LQI_RSP if total >= 6 => {
+                                let max_entries =
+                                    ((total - 6) / 22).min(usize::from(u8::MAX)) as u8;
+                                buf[5] = buf[5].min(max_entries);
+                            }
+                            zdo_cmd::MGMT_RTG_RSP if total >= 6 => {
+                                let max_entries = ((total - 6) / 5).min(usize::from(u8::MAX)) as u8;
+                                buf[5] = buf[5].min(max_entries);
+                            }
+                            zdo_cmd::MGMT_BIND_RSP if total >= 6 => {
+                                let mut off = 6usize;
+                                let mut valid: u8 = 0;
+                                while valid < buf[5] && off + 12 <= total {
+                                    let entry_len = match buf[off + 11] {
+                                        0x01 => 14,
+                                        0x03 => 21,
+                                        _ => break,
+                                    };
+                                    if off + entry_len > total {
+                                        break;
+                                    }
+                                    off += entry_len;
+                                    valid += 1;
+                                }
+                                buf[5] = valid;
+                            }
+                            zdo_cmd::MGMT_NWK_UPDATE_NOTIFY if total >= 12 => {
+                                let max_entries = (total - 12).min(usize::from(u8::MAX)) as u8;
+                                buf[11] = buf[11].min(max_entries);
+                            }
+                            _ => {}
                         }
                         Some(total)
                     },
@@ -1245,6 +1296,7 @@ pub(crate) fn handle_send_zdo(
                                             // state for local `Mgmt_Leave_req(!rejoin)` and keep
                                             // the indirect `NWK Leave` pollable via alias if sleepy.
                                             host.purge_device_state(child_short, device_ieee);
+                                            host.mark_recently_left(device_ieee, now_us);
                                             if was_sleepy {
                                                 host.enqueue_indirect_spinel_for_ieee(
                                                     device_ieee,

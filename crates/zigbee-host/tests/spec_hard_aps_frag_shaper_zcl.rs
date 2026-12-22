@@ -9,12 +9,12 @@
 //!    (`07-5123-08` §2.4–§2.6 Table 2-11)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -1208,9 +1208,9 @@ fn aps_frag_single_block_total_blocks_1_under_aps_security_and_invalid_headers()
         ch.send_frag(0, PROFILE_HA, 0xFC20, 1, 1, 0x62, true, None, 1, 0, &payload, now_us),
         Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader))
     );
-    // 2. total_blocks == 7 (> APS_FRAG_MAX_BLOCKS = 6)
+    // 2. total_blocks == 9 (> APS_FRAG_MAX_BLOCKS = 8)
     assert_eq!(
-        ch.send_frag(0, PROFILE_HA, 0xFC20, 1, 1, 0x63, true, None, 1, 7, &payload, now_us),
+        ch.send_frag(0, PROFILE_HA, 0xFC20, 1, 1, 0x63, true, None, 1, 9, &payload, now_us),
         Err(HostError::ApsZcl(ApsZclError::UnsupportedExtendedHeader))
     );
     // 3. subsequent fragment with block_idx == 0
@@ -2304,7 +2304,7 @@ fn storm_shaper_differential_non_coalesceable_zero_drops_and_exact_ordering() {
                 ref_bank.apply_unicast(b, 1, CLUSTER_ON_OFF, &zcl);
             }
             3 => {
-                // Groupcast Toggle (0x02) — acts as ordering barrier for that group!
+                // Groupcast Toggle (0x02) - acts as ordering barrier for that group!
                 let gid = if rng.next_bool() { G1 } else { G2 };
                 let zcl = build_zcl_cluster_cmd(true, tsn, 0x02, &[]);
                 let cnt = shaper.alloc_aps_counter();

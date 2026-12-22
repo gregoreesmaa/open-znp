@@ -44,7 +44,7 @@
 #![no_std]
 #![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]
 #![cfg_attr(
-    not(any(feature = "spinel-rcp", feature = "direct-radio")),
+    not(any(feature = "radio-spinel", feature = "radio-direct")),
     allow(dead_code, unused_imports)
 )]
 #![cfg_attr(feature = "ffi", deny(unsafe_code))]

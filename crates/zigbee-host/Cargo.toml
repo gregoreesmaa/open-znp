@@ -13,20 +13,24 @@ categories = ["embedded", "no-std", "network-programming", "hardware-support"]
 description = "Pure-Rust no_std+alloc Zigbee PRO Coordinator Host speaking OpenThread Multi-IID Spinel (IID 1) with NWK/APS CCM* security and Multi-PAN Storm Shaper"
 
 [features]
-default = ["zcl-attr-parse", "storm-shaper", "green-power", "touchlink", "spinel-rcp", "full-tables"]
-small-crc = ["ieee802154-core/small-crc"]
+default = ["zcl-attr-parse", "multipan-shaper", "green-power", "touchlink", "radio-spinel", "tables-256"]
+crc-small-table = ["ieee802154-core/crc-small-table"]
 std = ["ieee802154-core/std"]
 zcl-attr-parse = []
-storm-shaper = []
+multipan-shaper = []
 green-power = []
 touchlink = []
-spinel-rcp = ["ieee802154-core/spinel"]
-direct-radio = []
-compact-tables = []
-full-tables = []
-hw-aes-ffi = ["ieee802154-core/hw-aes-ffi"]
+radio-spinel = ["ieee802154-core/spinel"]
+radio-direct = []
+tables-128 = []
+tables-256 = []
+aes-hw-ffi = ["ieee802154-core/aes-hw-ffi"]
 
 [dependencies]
-ieee802154-core = { version = "0.2.5", path = "../ieee802154-core", default-features = false }
+ieee802154-core = { version = "1.0.0", path = "../ieee802154-core", default-features = false }
 subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1.9", default-features = false }
+
+[[example]]
+name = "gen_tshark_corpus"
+required-features = ["green-power", "touchlink", "radio-spinel"]

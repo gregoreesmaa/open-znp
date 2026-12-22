@@ -6,8 +6,8 @@ set -euo pipefail
 # ghcr.io/nabucasa/silabs-firmware-builder:latest.
 #
 # Supported boards:
-#   --board zbt1       : EFR32MG21A020F512IM32 (<= 456 KiB flash, <= 64 KiB RAM)
-#   --board zbt2_mg24  : EFR32MG24A420F1536IM40 (<= 1400 KiB flash, <= 256 KiB RAM)
+#   --board zbt1-mg21  : EFR32MG21A020F512IM32 (<= 456 KiB flash, <= 64 KiB RAM)
+#   --board zbt2-mg24  : EFR32MG24A420F1536IM40 (<= 1400 KiB flash, <= 256 KiB RAM)
 
 export PATH="/opt/silabs/bin:/opt/toolchains/gcc-arm-none-eabi/bin:${PATH}"
 export STUDIO_ADAPTER_PACK_PATH="/opt/silabs/python:/opt/silabs/zap"
@@ -26,10 +26,10 @@ DIST_DIR="${SCRIPT_DIR}/dist"
 
 usage() {
     cat <<'EOF'
-Usage: build_gbl.sh --board <zbt1|zbt2_mg24> [options]
+Usage: build_gbl.sh --board <zbt1-mg21|zbt2-mg24> [options]
 
 Options:
-  --board <name>        Target board: zbt1 or zbt2_mg24 (required)
+  --board <name>        Target board: zbt1-mg21 or zbt2-mg24 (required)
   --rust-lib <path>     Path to prebuilt libzigbee_ncp.a
   --ffi-header <path>   Path to zigbee_ncp_ffi.h
   --src-dir <path>      Path to C firmware source directory (default: ./src)
@@ -88,7 +88,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "${BOARD}" in
-    zbt1)
+    zbt1-mg21)
         SLCP_FILE="${SCRIPT_DIR}/zbt1_mg21.slcp"
         PROJECT_NAME="zigbee_ncp_zbt1_mg21"
         PART="EFR32MG21A020F512IM32"
@@ -99,7 +99,7 @@ case "${BOARD}" in
         DEFAULT_RUST_PROFILE="release"
         BOARD_C_OPT_FLAGS=""
         ;;
-    zbt2_mg24)
+    zbt2-mg24)
         SLCP_FILE="${SCRIPT_DIR}/zbt2_mg24.slcp"
         PROJECT_NAME="zigbee_ncp_zbt2_mg24"
         PART="EFR32MG24A420F1536IM40"
@@ -111,7 +111,7 @@ case "${BOARD}" in
         BOARD_C_OPT_FLAGS="-O2"
         ;;
     *)
-        echo "ERROR: --board must be 'zbt1' or 'zbt2_mg24' (got '${BOARD}')" >&2
+        echo "ERROR: --board must be 'zbt1-mg21' or 'zbt2-mg24' (got '${BOARD}')" >&2
         usage >&2
         exit 1
         ;;
@@ -249,7 +249,7 @@ for sym in sl_device_init_emu nvm3_open; do
     fi
 done
 
-if [[ "${BOARD}" == "zbt1" ]]; then
+if [[ "${BOARD}" == "zbt1-mg21" ]]; then
     if grep -qE "[[:space:]]sl_device_init_dcdc$" <<< "${NM_OUT}"; then
         echo "ERROR: Forbidden symbol sl_device_init_dcdc present on EFR32MG21 (no internal DCDC)" >&2
         exit 1

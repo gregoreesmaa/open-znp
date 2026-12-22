@@ -18,12 +18,12 @@
 //! - F7-1 / F7-2: `handle_direct_child_roamed` unicast-to-coord guard & `NWK_STATUS_ADDRESS_CONFLICT` cleanup
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, SecurityLevel};

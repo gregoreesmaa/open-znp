@@ -8,12 +8,12 @@
 //!   (§6 General/Link Keys/Persistent Data, §8 Commissioning/Permit-Join, §10 Install Codes & TCLK).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![allow(clippy::too_many_arguments)]
 
@@ -1381,6 +1381,8 @@ fn pro_4_4_11_2_update_device_secured_rejoin_known_vs_unknown_device() {
         HostEvent::IgnoredMacFrame(FrameType::Data)
     );
     assert_eq!(host.short_to_ieee(0x4000), Some(DEV_IEEE + 99));
+    // Drain the NWK_STATUS(ADDRESS_CONFLICT) emitted on short-address collision before testing ok_upd.
+    let _ = host.tick(3_000);
 
     // Known device updating to free short 0x3099 -> accepted, no Transport-Key queued, TCLK preserved.
     let ok_upd = UpdateDeviceCommand {

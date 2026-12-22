@@ -14,6 +14,7 @@ use core::num::NonZeroU64;
 
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+use zigbee_host::green_power::derive_gp_nwk_group_key;
 use zigbee_host::{
     decrypt_gp_frame_into, parse_gp_frame, GpAppId, GpDirection, GpFrameType, GpReplayTable,
     GpSecurityLevel, RxApsMeta, CLUSTER_GREEN_POWER, ENDPOINT_GREEN_POWER,
@@ -318,7 +319,24 @@ fn upsert_gp_key_and_seed_replay(
                     }
                 }
                 if gp_keys.len() >= MAX_GP_KEYS {
-                    gp_keys.remove(0);
+                    // Prefer evicting a non-individual (shared-key) entry before an individual-key
+                    // entry, and remove the evicted GPD from `gp_replay` so `gp_keys` and
+                    // `gp_replay` never desync at 32 entries.
+                    let evict_idx = gp_keys
+                        .iter()
+                        .position(|e| {
+                            !is_individual_gp_key_type(e.sec_key_type, &e.key, network_key)
+                        })
+                        .unwrap_or(0);
+                    let evicted_id = gp_keys.remove(evict_idx).id();
+                    if let Some(replay) = gp_replay.as_deref_mut() {
+                        let (ev_app_id, ev_dev_id, ev_ep) = evicted_id.to_app_device_and_ep();
+                        if ev_app_id == GpAppId::Ieee && matches!(ev_ep, 0x00 | 0xFF) {
+                            replay.remove_all_ep(ev_app_id, ev_dev_id);
+                        } else {
+                            replay.remove_ep(ev_app_id, ev_dev_id, ev_ep);
+                        }
+                    }
                 }
                 gp_keys.push(GpKeyEntry::new(key_id, key, sec_key_type));
                 if let Some(replay) = gp_replay.as_deref_mut() {
@@ -425,7 +443,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
             key.copy_from_slice(&payload[18..34]);
             let gpd_sec_fc = (payload.len() >= 38)
                 .then(|| u32::from_le_bytes([payload[34], payload[35], payload[36], payload[37]]));
-            let network_key_copy = self.host.as_ref().map(|h| h.config().network_key);
+            let network_key_copy = self
+                .host
+                .as_ref()
+                .map(|h| Zeroizing::new(h.config().network_key));
             let mutated = upsert_gp_key_and_seed_replay(
                 &mut self.gp_keys,
                 &mut self.gp_replay,
@@ -435,7 +456,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 sec_key_type,
                 Some(key),
                 gpd_sec_fc,
-                network_key_copy.as_ref(),
+                network_key_copy.as_deref(),
             );
             if mutated {
                 self.snapshot_dirty = true;
@@ -543,7 +564,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         && self.gp_keys.iter().any(
                             |k| matches!(k.id(), GpKeyId::Ieee { ieee, .. } if ieee == dev_id),
                         ));
-                if has_key_entry || has_replay_entry {
+                if (has_key_entry || has_replay_entry)
+                    && !(commissioning_active && matches!(gp.command_id, 0xE0 | 0xE3))
+                {
                     return;
                 }
                 (gp.command_id, gp.command_payload, false, None)
@@ -646,13 +669,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     verified_for_replay = Some(is_individual);
                     matched_sec_key_type = Some(kt);
                     (plain_buf[0], &plain_buf[1..plain_len], false, None)
-                } else if let Some(plain_len) = fallback_nwk_key.and_then(|key| {
-                    decrypt_gp_frame_into(gp_mpdu, &gp, &key, &mut plain_buf[..])
+                } else if let Some((plain_len, kt)) = fallback_nwk_key.and_then(|key| {
+                    if let Ok(len) = decrypt_gp_frame_into(gp_mpdu, &gp, &key, &mut plain_buf[..]) {
+                        if len > 0 {
+                            return Some((len, 1u8));
+                        }
+                    }
+                    let derived = Zeroizing::new(derive_gp_nwk_group_key(&key));
+                    decrypt_gp_frame_into(gp_mpdu, &gp, &derived, &mut plain_buf[..])
                         .ok()
                         .filter(|&len| len > 0)
+                        .map(|len| (len, 3u8))
                 }) {
                     verified_for_replay = Some(false);
-                    matched_sec_key_type = Some(1);
+                    matched_sec_key_type = Some(kt);
                     (plain_buf[0], &plain_buf[1..plain_len], false, None)
                 } else {
                     // Explicit key decryption failed or no matching provisioned/shared NWK key:
@@ -960,7 +990,14 @@ pub(crate) fn sniff_zcl_gp_pairing(
     let fc_present = (opts & (1 << 14)) != 0;
     let key_present = (opts & (1 << 15)) != 0;
     let is_shared_nwk_reconfig = is_secured && !key_present && sec_key_type == 1;
-    if !add_sink || (!key_present && !(fc_present && is_secured) && !is_shared_nwk_reconfig) {
+    let is_derived_nwk_group_key =
+        is_secured && !key_present && sec_key_type == 3 && network_key.is_some();
+    if !add_sink
+        || (!key_present
+            && !(fc_present && is_secured)
+            && !is_shared_nwk_reconfig
+            && !is_derived_nwk_group_key)
+    {
         return false;
     }
 
@@ -995,6 +1032,8 @@ pub(crate) fn sniff_zcl_gp_pairing(
         let mut key = Zeroizing::new([0u8; 16]);
         key.copy_from_slice(&p[off..off + 16]);
         Some(key)
+    } else if is_secured && sec_key_type == 3 {
+        network_key.map(|nk| Zeroizing::new(derive_gp_nwk_group_key(nk)))
     } else {
         None
     };

@@ -6,12 +6,12 @@
 //! 3. PAN ID Conflict `Network Report` (`0x09`) & `Network Update` (`0x0A`) (§3.4.9–§3.4.10 pp. 309–312)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::frame::{

@@ -4,12 +4,12 @@
 //! (`S11-1`, `S12-1`, `N4-1`, `S11-2`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -393,6 +393,7 @@ fn s12_1_aged_out_direct_sed_unsecured_tc_rejoin_closed_pj_readmits() {
         let sed_ieee = 0x0015_8D00_0002_3101u64;
         let sed_tclk = [0xC1u8; 16];
         host.import_backup_device(sed_short, sed_ieee, Some(sed_tclk));
+        host.set_neighbor_rx_on_when_idle(sed_short, false);
 
         // Admit SED initially with shortest timeout index (0 => 10s).
         let ed_req = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {

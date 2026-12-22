@@ -345,21 +345,23 @@ impl<N: NvStore> ZnpServer<N> {
         #[cfg(feature = "green-power")]
         match frame.cmd1 {
             gp_cmd::DATA_REQ => {
-                // Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`.
-                emit_status_srsp(
-                    MtSubsys::Gp,
-                    frame.cmd1,
-                    ZnpStatus::BufferFull.as_u8(),
-                    on_response,
-                );
+                // Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`,
+                // while rejecting truncated `GP_DATA_REQ` payloads (< 23 B fixed header).
+                let status = if frame.payload.len() < 23 {
+                    ZnpStatus::InvalidParam.as_u8()
+                } else {
+                    ZnpStatus::BufferFull.as_u8()
+                };
+                emit_status_srsp(MtSubsys::Gp, frame.cmd1, status, on_response);
             }
             gp_cmd::SEC_RSP => {
-                emit_status_srsp(
-                    MtSubsys::Gp,
-                    frame.cmd1,
-                    ZnpStatus::Success.as_u8(),
-                    on_response,
-                );
+                // Reject truncated `GP_SEC_RSP` payloads (< 34 B up through the 16-byte key).
+                let status = if frame.payload.len() < 34 {
+                    ZnpStatus::InvalidParam.as_u8()
+                } else {
+                    ZnpStatus::Success.as_u8()
+                };
+                emit_status_srsp(MtSubsys::Gp, frame.cmd1, status, on_response);
             }
             _ => emit_rpc_error(rpc_err::COMMAND_ID_NOT_SUPPORTED, frame, on_response),
         }

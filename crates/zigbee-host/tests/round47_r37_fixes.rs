@@ -4,12 +4,12 @@
 //! (`PP3-1`, `PP4-1`, `PP4-2`, `PP7-2`, `PP7-3`, `PP7-4`, `PP2-1`, `PP9-1`, `PP9-4`, `PP5-1`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -760,7 +760,7 @@ fn pp9_1_and_pp9_4_shaper_invariants_and_mac_disassoc_cleanup() {
     // Unregister group so 0x3333 takes the non-group-covered Off bypass path which prunes `pending_zcl`.
     shaper2.register_group(0x0020, []);
     shaper2.enqueue_light_on_off(0x3333, false, 1_001_000);
-    // Clear only queues (NOT pending_on_off/pending_zcl/coalesce_window — already empty if PP9-4 worked).
+    // Clear only queues (NOT pending_on_off/pending_zcl/coalesce_window -- already empty if PP9-4 worked).
     let _ = shaper2.tick(1_001_000);
     // Next wakeup should be the APS ACK retry timeout (~1.5 s), NOT the stale 100 ms coalesce window!
     let next_wu = shaper2.next_wakeup_us(1_001_000).unwrap();

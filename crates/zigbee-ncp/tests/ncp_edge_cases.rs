@@ -872,8 +872,8 @@ fn c_ffi_null_handles_null_buffers_and_null_callbacks_are_safe() {
         zigbee_ncp_on_host_disconnect(core::ptr::null_mut());
     }
 
-    // 2. All-NULL NV vtable: falls back to InMemoryNvStore when `ffi-nv-fallback` is enabled,
-    //    or fails closed (returns NULL) when `ffi-nv-fallback` is disabled (`W7-04`).
+    // 2. All-NULL NV vtable: falls back to InMemoryNvStore when `nv-ffi-fallback` is enabled,
+    //    or fails closed (returns NULL) when `nv-ffi-fallback` is disabled (`W7-04`).
     let null_nv = ZigbeeNcpNvVtable {
         ctx: core::ptr::null_mut(),
         get: None,
@@ -882,7 +882,7 @@ fn c_ffi_null_handles_null_buffers_and_null_callbacks_are_safe() {
         len: None,
     };
 
-    #[cfg(not(feature = "ffi-nv-fallback"))]
+    #[cfg(not(feature = "nv-ffi-fallback"))]
     let nv_for_null_cb_test = {
         unsafe extern "C" fn nop_get(
             _: *mut c_void,
@@ -920,7 +920,7 @@ fn c_ffi_null_handles_null_buffers_and_null_callbacks_are_safe() {
         };
         assert!(
             null_handle.is_null(),
-            "without ffi-nv-fallback, all-NULL NV vtable must fail closed (W7-04)"
+            "without nv-ffi-fallback, all-NULL NV vtable must fail closed (W7-04)"
         );
         ZigbeeNcpNvVtable {
             ctx: core::ptr::null_mut(),
@@ -930,7 +930,7 @@ fn c_ffi_null_handles_null_buffers_and_null_callbacks_are_safe() {
             len: None,
         }
     };
-    #[cfg(feature = "ffi-nv-fallback")]
+    #[cfg(feature = "nv-ffi-fallback")]
     let nv_for_null_cb_test = null_nv;
 
     unsafe {

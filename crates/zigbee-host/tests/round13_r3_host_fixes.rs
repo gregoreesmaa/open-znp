@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, Aes128, CcmError, SecurityLevel};
@@ -781,6 +781,7 @@ fn r3_18_19_20_timeout_rsp_header_source_route_owner_and_broadcast_jitter() {
     let sed_short = 0x3001u16;
     let sed_ieee = 0x0015_8D00_3318_0001u64;
     host.import_backup_device(sed_short, sed_ieee, None);
+    host.set_neighbor_rx_on_when_idle(sed_short, false);
     let ed_req = build_end_device_timeout_req_cmd(&EndDeviceTimeoutReqCmd {
         requested_timeout: 4,
         end_device_config: 0,

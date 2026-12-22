@@ -15,12 +15,12 @@
 //!    & Multi-Layer Wraparound / Clock Regression** (`05-3474-23` §4.3.1.1, §4.7.3)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -1934,7 +1934,7 @@ fn area4_short_address_conflict_rejoin_poll_alias_handoff_and_5_report_storm() {
         "conflict resolution must allocate a new short address"
     );
 
-    // 2. Stale indirect frames purged — ONLY the unsolicited Rejoin Response is queued!
+    // 2. Stale indirect frames purged -- ONLY the unsolicited Rejoin Response is queued!
     assert_eq!(
         mesh.host.indirect_tx_len(sed_ieee),
         1,

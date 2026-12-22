@@ -19,14 +19,16 @@ use crate::aps_zcl::{
     ApsFrameType, ApsHeader, DeviceAnnce, PROFILE_ZDO, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ,
 };
 use crate::host::{
-    HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC,
-    DEV_FLAG_SENT_EXT_NONCE, MAC_BROADCAST_ADDR, MAX_DEVICES, PENDING_REJOIN_SLEEPY_TTL_US,
+    HostError, HostEvent, RxApsMeta, ZigbeeHost, BATTERY_SWAP_FC_THRESHOLD,
+    BATTERY_SWAP_FC_WINDOW_US, BATTERY_SWAP_LEAVE_COOLDOWN_US, BATTERY_SWAP_LOW_FC_MAX,
+    BATTERY_SWAP_SILENCE_US, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC, DEV_FLAG_SENT_EXT_NONCE,
+    MAC_BROADCAST_ADDR, MAX_BATTERY_SWAP_FC_STREAK, MAX_DEVICES, PENDING_REJOIN_SLEEPY_TTL_US,
     PENDING_TC_REJOIN_FC_RESET_TTL_US,
 };
 use crate::nwk::{
-    decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into, parse_network_report_cmd,
-    DeviceType, NwkAuxSecHeader, NwkDiscoverRoute, NwkError, NwkFrameType, NwkHeader,
-    ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ,
+    build_leave_cmd, decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into,
+    parse_network_report_cmd, DeviceType, LeaveCmd, NwkAuxSecHeader, NwkDiscoverRoute, NwkError,
+    NwkFrameType, NwkHeader, ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ,
     NWK_CMD_END_DEVICE_TIMEOUT_RSP, NWK_CMD_LEAVE, NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_REPORT,
     NWK_CMD_NETWORK_STATUS, NWK_CMD_NETWORK_UPDATE, NWK_CMD_REJOIN_REQUEST,
     NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
@@ -218,6 +220,9 @@ impl ZigbeeHost {
             }
             self.prev_nwk_incoming_fc
                 .insert(auth_src_ieee, aux.frame_counter);
+            if self.end_device_children.contains(&auth_src_ieee) {
+                self.record_ed_valid_nwk_rx(auth_src_ieee, now_us);
+            }
         } else {
             let pending_reset_entry = if self.pending_tc_rejoin_fc_reset.is_empty() {
                 None
@@ -286,15 +291,23 @@ impl ZigbeeHost {
                 is_read_only_node_desc_req = ro_nd;
                 is_read_only_ed_timeout_req = ro_ed;
                 had_pending_tc_rejoin = reanchored_tc_rejoin;
-            } else if let Some(entry) = pending_reset_entry {
-                had_pending_tc_rejoin = self.handle_pending_tc_rejoin_cleanup(
-                    &nwk_header,
-                    nwk_payload,
-                    auth_src_ieee,
-                    is_direct_from_auth_src,
-                    entry,
-                    now_us,
-                );
+            } else {
+                if !self.battery_swap_fc_streak.is_empty() {
+                    self.battery_swap_fc_streak.remove(&auth_src_ieee);
+                }
+                if self.end_device_children.contains(&auth_src_ieee) {
+                    self.record_ed_valid_nwk_rx(auth_src_ieee, now_us);
+                }
+                if let Some(entry) = pending_reset_entry {
+                    had_pending_tc_rejoin = self.handle_pending_tc_rejoin_cleanup(
+                        &nwk_header,
+                        nwk_payload,
+                        auth_src_ieee,
+                        is_direct_from_auth_src,
+                        entry,
+                        now_us,
+                    );
+                }
             }
         }
         let nwk_src_was_known = nwk_header.src_ieee.is_some_and(|ieee| {
@@ -309,6 +322,80 @@ impl ZigbeeHost {
         let allow_nwk_side_effects = deferred_nwk_fc.is_none()
             && !is_read_only_node_desc_req
             && !is_read_only_ed_timeout_req;
+        let originator_ieee = if is_direct_from_auth_src {
+            Some(auth_src_ieee)
+        } else {
+            nwk_header.src_ieee.or(bound_nwk_src_ieee)
+        };
+        let is_recently_left_closed = !permit_join_open
+            && originator_ieee.is_some_and(|ieee| self.is_recently_left(ieee, now_us));
+        let relay_is_recently_left_closed = !permit_join_open
+            && !is_direct_from_auth_src
+            && self.is_recently_left(auth_src_ieee, now_us);
+
+        if allow_nwk_side_effects
+            && relay_is_recently_left_closed
+            && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
+        {
+            if let Addr::Short(mac_dst) = mac.prefix.src_addr {
+                if mac_dst != COORDINATOR_SHORT_ADDR
+                    && mac_dst < 0xFFF8
+                    && self.can_send_orphan_leave(auth_src_ieee, now_us)
+                {
+                    if let Ok(frame) = self.build_encrypted_nwk_leave_request_spinel(
+                        mac_dst,
+                        auth_src_ieee,
+                        false,
+                        false,
+                    ) {
+                        self.record_orphan_leave_sent(auth_src_ieee, now_us);
+                        self.push_immediate_tx(frame);
+                    }
+                }
+            }
+        }
+
+        if allow_nwk_side_effects
+            && is_recently_left_closed
+            && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
+        {
+            if let Some(orig_ieee) = originator_ieee {
+                let src_addr = nwk_header.src_addr;
+                if src_addr != COORDINATOR_SHORT_ADDR
+                    && src_addr < 0xFFF8
+                    && self.can_send_orphan_leave(orig_ieee, now_us)
+                {
+                    let frame_res = if is_direct_from_auth_src {
+                        self.build_encrypted_nwk_leave_request_spinel(
+                            src_addr, orig_ieee, false, false,
+                        )
+                    } else {
+                        let mac_dst = match mac.prefix.src_addr {
+                            Addr::Short(s) if s != COORDINATOR_SHORT_ADDR && s < 0xFFF8 => s,
+                            _ => src_addr,
+                        };
+                        let leave_bytes = build_leave_cmd(&LeaveCmd {
+                            remove_children: false,
+                            request: true,
+                            rejoin: false,
+                        });
+                        self.build_encrypted_nwk_command_spinel_with_options(
+                            src_addr,
+                            mac_dst,
+                            Some(orig_ieee),
+                            Some(self.config.ext_addr),
+                            30,
+                            &leave_bytes,
+                        )
+                    };
+                    if let Ok(frame) = frame_res {
+                        self.record_orphan_leave_sent(orig_ieee, now_us);
+                        self.push_immediate_tx(frame);
+                    }
+                }
+            }
+            return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
+        }
 
         if allow_nwk_side_effects && !self.pending_tunnel_retries.is_empty() {
             self.clear_pending_tunnel_retry(auth_src_ieee);
@@ -441,7 +528,10 @@ impl ZigbeeHost {
                 });
             let can_seed_direct_router = is_app_data_or_ack
                 && bound_nwk_src_ieee.is_some()
+                && !is_recently_left_closed
+                && !relay_is_recently_left_closed
                 && !self.end_device_children.contains(&auth_src_ieee)
+                && !self.is_aged_out_child(auth_src_ieee)
                 && !self.sleepy_neighbors.contains(&src_addr)
                 && !self.pending_join_timeouts.contains_key(&auth_src_ieee)
                 && !self.pending_rejoin_sleepy.contains_key(&auth_src_ieee)
@@ -534,7 +624,7 @@ impl ZigbeeHost {
                 }
             }
         }
-        if allow_nwk_side_effects {
+        if allow_nwk_side_effects && !is_recently_left_closed {
             // (`05-3474-23` §3.6.4.4.2 / §4.3.1.2): Allow passive `short_to_ieee` binding
             // from NWK-authenticated 1-hop `aux.source_ieee` or `nwk_header.src_ieee` when the
             // short address is unbound (never overwriting an existing binding or verified-TCLK
@@ -666,6 +756,7 @@ impl ZigbeeHost {
                 }
                 NWK_CMD_NETWORK_STATUS => {
                     self.handle_nwk_network_status_rx(
+                        src_addr,
                         mac.prefix.src_addr,
                         auth_src_ieee,
                         nwk_payload,
@@ -889,13 +980,14 @@ impl ZigbeeHost {
             aps.frame_type == ApsFrameType::Command
                 && (aps.security || self.has_active_pending_tclk(auth_src_ieee, now_us))
         });
-        let is_read_only_node_desc_req = (permit_join_open || is_pending_join_short)
-            && parsed_aps_to_coord.is_some_and(|aps| {
-                aps.frame_type == ApsFrameType::Data
-                    && aps.dst_endpoint == Some(0)
-                    && aps.profile_id == Some(PROFILE_ZDO)
-                    && aps.cluster_id == Some(ZDO_NODE_DESC_REQ)
-            });
+        let is_read_only_node_desc_req =
+            (permit_join_open || is_pending_join_short || is_direct_tc_rejoin)
+                && parsed_aps_to_coord.is_some_and(|aps| {
+                    aps.frame_type == ApsFrameType::Data
+                        && aps.dst_endpoint == Some(0)
+                        && aps.profile_id == Some(PROFILE_ZDO)
+                        && aps.cluster_id == Some(ZDO_NODE_DESC_REQ)
+                });
         let is_ed_timeout_req_to_coord = pending_reset_allows_fc
             && is_direct_from_auth_src
             && nwk_header.frame_ctrl.frame_type == NwkFrameType::Command
@@ -932,6 +1024,13 @@ impl ZigbeeHost {
             && !is_pending_join_short
             && !is_read_only_ed_timeout_req
             && is_ed_timeout_req_to_coord;
+        let has_verified_tclk = self
+            .devices
+            .get(&auth_src_ieee)
+            .is_some_and(|rec| rec.link_key.is_some());
+        let allow_ha12_direct_reanchor = !has_verified_tclk
+            && aux.frame_counter <= 16
+            && (self.config.allow_rejoins_with_well_known_key || permit_join_open);
         if is_candidate_aps_cmd {
             Ok((
                 Some((auth_src_ieee, aux.frame_counter)),
@@ -939,12 +1038,16 @@ impl ZigbeeHost {
                 is_read_only_ed_timeout_req,
                 false,
             ))
-        } else if is_direct_tc_rejoin_device_annce || is_direct_tc_rejoin_ed_timeout_req {
-            // Align direct TC Rejoin with router-mediated `Update-Device(TrustCenterRejoin)`:
-            // once `Transport-Key(NWK)` was legitimately issued for a known device, allow its first
-            // post-rejoin NWK-authenticated `Device_annce` or `End_Device_Timeout_Req` to re-anchor
-            // `incoming_nwk_fc` once, then immediately close `allow_fc_reset` so strict monotonic
-            // replay protection applies to all subsequent frames.
+        } else if (is_direct_tc_rejoin_device_annce || is_direct_tc_rejoin_ed_timeout_req)
+            && allow_ha12_direct_reanchor
+        {
+            // For HA 1.2 (non-TCLK) devices only, once `Transport-Key(NWK)` was legitimately
+            // issued under `allow_rejoins_with_well_known_key` or open Permit-Join, allow its
+            // first post-reboot NWK-authenticated `Device_annce` or `End_Device_Timeout_Req`
+            // (with small post-reboot FC <= 16) to re-anchor `incoming_nwk_fc` once, then
+            // immediately close `allow_fc_reset`. Verified-TCLK devices NEVER re-anchor here
+            // (they require cryptographic TCLK proof via `deferred_nwk_fc`), and unauthenticated
+            // direct triggers NEVER reset `incoming_aps_fc`.
             if let Some(rec) = self.devices.get_mut(&auth_src_ieee) {
                 rec.incoming_nwk_fc = aux.frame_counter;
                 rec.flags |= DEV_FLAG_HAS_NWK_FC;
@@ -1007,9 +1110,140 @@ impl ZigbeeHost {
                 false,
             ))
         } else {
+            if is_direct_from_auth_src && self.end_device_children.contains(&auth_src_ieee) {
+                self.record_battery_swap_low_fc(
+                    auth_src_ieee,
+                    nwk_header.src_addr,
+                    aux.frame_counter,
+                    now_us,
+                );
+            }
             // Zigbee PRO §4.3.1.2 & AES-CCM* nonce uniqueness: enforce strict
             // monotonicity under the same key sequence number (reject u32::MAX -> 0 wrap).
             Err(HostError::Nwk(NwkError::ReplayDetected))
+        }
+    }
+
+    fn record_ed_valid_nwk_rx(&mut self, device_ieee: u64, now_us: u64) {
+        if !self.ed_last_valid_nwk_rx_us.contains_key(&device_ieee)
+            && self.ed_last_valid_nwk_rx_us.len() >= MAX_DEVICES
+        {
+            if let Some(oldest) = self
+                .ed_last_valid_nwk_rx_us
+                .iter()
+                .min_by_key(|(_, &ts)| ts)
+                .map(|(&k, _)| k)
+            {
+                self.ed_last_valid_nwk_rx_us.remove(&oldest);
+            }
+        }
+        self.ed_last_valid_nwk_rx_us.insert(device_ieee, now_us);
+    }
+
+    fn can_send_battery_swap_leave(&mut self, device_ieee: u64, now_us: u64) -> bool {
+        if self
+            .battery_swap_leave_last_us
+            .get(&device_ieee)
+            .is_some_and(|&ts| now_us.saturating_sub(ts) < BATTERY_SWAP_LEAVE_COOLDOWN_US)
+        {
+            return false;
+        }
+        if now_us.saturating_sub(self.aged_out_leave_window_start_us) >= 1_000_000 {
+            self.aged_out_leave_window_start_us = now_us;
+            self.aged_out_leave_window_count = 0;
+        }
+        self.aged_out_leave_window_count < crate::host::AGED_OUT_LEAVE_MAX_PER_SEC
+    }
+
+    fn record_battery_swap_leave_sent(&mut self, device_ieee: u64, now_us: u64) {
+        if !self.battery_swap_leave_last_us.contains_key(&device_ieee)
+            && self.battery_swap_leave_last_us.len() >= MAX_BATTERY_SWAP_FC_STREAK
+        {
+            self.battery_swap_leave_last_us
+                .retain(|_, &mut ts| now_us.saturating_sub(ts) < BATTERY_SWAP_LEAVE_COOLDOWN_US);
+            if self.battery_swap_leave_last_us.len() >= MAX_BATTERY_SWAP_FC_STREAK {
+                if let Some(oldest) = self
+                    .battery_swap_leave_last_us
+                    .iter()
+                    .min_by_key(|(_, &ts)| ts)
+                    .map(|(&k, _)| k)
+                {
+                    self.battery_swap_leave_last_us.remove(&oldest);
+                }
+            }
+        }
+        self.battery_swap_leave_last_us.insert(device_ieee, now_us);
+        self.aged_out_leave_window_count = self.aged_out_leave_window_count.saturating_add(1);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_battery_swap_low_fc(
+        &mut self,
+        device_ieee: u64,
+        src_addr: u16,
+        frame_counter: u32,
+        now_us: u64,
+    ) {
+        if !(self.config.allow_rejoins_with_well_known_key || self.is_permit_join_open(now_us))
+            || src_addr == COORDINATOR_SHORT_ADDR
+            || src_addr >= 0xFFF8
+            || frame_counter >= BATTERY_SWAP_LOW_FC_MAX
+            || self
+                .devices
+                .get(&device_ieee)
+                .is_some_and(|r| r.link_key.is_some())
+        {
+            return;
+        }
+        let silence_anchor_us = self
+            .ed_last_valid_nwk_rx_us
+            .get(&device_ieee)
+            .copied()
+            .unwrap_or(self.host_start_or_restore_us);
+        if now_us.saturating_sub(silence_anchor_us) < BATTERY_SWAP_SILENCE_US {
+            return;
+        }
+        let streak = if let Some(entry) = self.battery_swap_fc_streak.get_mut(&device_ieee) {
+            if now_us.saturating_sub(entry.2) < BATTERY_SWAP_FC_WINDOW_US {
+                if frame_counter > entry.0 {
+                    entry.0 = frame_counter;
+                    entry.1 = entry.1.saturating_add(1);
+                }
+                entry.1
+            } else {
+                *entry = (frame_counter, 1, now_us);
+                1
+            }
+        } else {
+            if self.battery_swap_fc_streak.len() >= MAX_BATTERY_SWAP_FC_STREAK {
+                self.battery_swap_fc_streak
+                    .retain(|_, v| now_us.saturating_sub(v.2) < BATTERY_SWAP_FC_WINDOW_US);
+                if self.battery_swap_fc_streak.len() >= MAX_BATTERY_SWAP_FC_STREAK {
+                    if let Some(oldest) = self
+                        .battery_swap_fc_streak
+                        .iter()
+                        .min_by_key(|(_, v)| v.2)
+                        .map(|(&k, _)| k)
+                    {
+                        self.battery_swap_fc_streak.remove(&oldest);
+                    }
+                }
+            }
+            self.battery_swap_fc_streak
+                .insert(device_ieee, (frame_counter, 1, now_us));
+            1
+        };
+        if streak >= BATTERY_SWAP_FC_THRESHOLD
+            && self.can_send_battery_swap_leave(device_ieee, now_us)
+        {
+            if let Ok(frame) =
+                self.build_encrypted_nwk_leave_request_spinel(src_addr, device_ieee, false, true)
+            {
+                self.record_battery_swap_leave_sent(device_ieee, now_us);
+                self.enqueue_reply_spinel(src_addr, frame, now_us);
+                self.battery_swap_fc_streak.remove(&device_ieee);
+            }
         }
     }
 

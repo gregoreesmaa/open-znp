@@ -8,19 +8,19 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 use core::cell::RefCell;
 use core::ffi::c_void;
 use core::slice;
 
 use zeroize::{Zeroize, Zeroizing};
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 use zigbee_znp::nv::pack_key;
-#[cfg(feature = "ffi-nv-fallback")]
+#[cfg(feature = "nv-ffi-fallback")]
 use zigbee_znp::InMemoryNvStore;
 use zigbee_znp::NvStore;
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 use crate::ncp::DirectRadioConfig;
 use crate::ncp::ZigbeeNcp;
 
@@ -28,15 +28,15 @@ use crate::ncp::ZigbeeNcp;
 const DEFAULT_NV_READ_CAP: usize = 512;
 
 /// Maximum NV item byte length cached in RAM by [`FfiNvStore`].
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 const MAX_CACHED_ITEM_BYTES: usize = 256;
 
 /// Maximum number of NV keys cached in RAM by [`FfiNvStore`].
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 const MAX_CACHE_ENTRIES: usize = 128;
 
 /// Maximum total cached NV payload bytes in RAM by [`FfiNvStore`].
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 const MAX_CACHE_TOTAL_BYTES: usize = 8192;
 
 /// Sentinel return code from C `get`/`len` callbacks indicating `NOT_FOUND`
@@ -45,45 +45,45 @@ const MAX_CACHE_TOTAL_BYTES: usize = 8192;
 const NV_NOT_FOUND: i32 = -1;
 
 /// Default per-channel Energy Detection scan dwell time in milliseconds when
-/// starting a direct-radio ED scan.
-#[cfg(feature = "direct-radio")]
+/// starting a radio-direct ED scan.
+#[cfg(feature = "radio-direct")]
 const DEFAULT_ED_SCAN_PERIOD_MS: u16 = 138;
 
 /// Internal Spinel status code for `SPINEL_STATUS_DROPPED` (`14`) used when the
 /// 300 ms in-flight TX watchdog expires without `zigbee_ncp_on_radio_tx_done`.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const SPINEL_STATUS_DROPPED_U8: u8 = 14;
 
 /// Internal Spinel status code for `SPINEL_STATUS_CCA_FAILURE` (`18`) used when
 /// feeding synchronous `tx_psdu` errors back into [`ZigbeeNcp::on_radio_tx_done`].
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const SPINEL_STATUS_CCA_FAILURE_U8: u8 = 18;
 
 /// Safety watchdog timeout (300 ms, strictly greater than `rail_driver.c`'s 250 ms
 /// TX timeout) for `in_flight_tx_token` so a lost `zigbee_ncp_on_radio_tx_done`
 /// callback can never deadlock outbound TX.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const DIRECT_TX_IN_FLIGHT_WATCHDOG_US: u64 = 300_000;
 
 /// Maximum duration (500 ms) an outbound frame stays at the front of the queue when
 /// `radio.tx_psdu` repeatedly returns non-zero (`BUSY`) before being dropped as `CCA_FAIL`.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const DIRECT_TX_BUSY_TIMEOUT_US: u64 = 500_000;
 
 /// Maximum number of queued outbound MAC PSDUs in [`DirectTxQueue`].
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const MAX_DIRECT_TX_FRAMES: usize = 24;
 
 /// Maximum total queued outbound MAC PSDU bytes in [`DirectTxQueue`].
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const MAX_DIRECT_TX_BYTES: usize = 3072;
 
 /// Minimum consumed prefix bytes before [`DirectTxQueue`] compacts in-place.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const DIRECT_TX_COMPACT_MIN_BYTES: usize = 512;
 
 /// Minimum consumed prefix entries before [`DirectTxQueue`] compacts in-place.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 const DIRECT_TX_COMPACT_MIN_ENTRIES: usize = 8;
 
 /// Outbound frame transmission callback (`zigbee_ncp_tx_fn`).
@@ -123,13 +123,13 @@ pub struct ZigbeeNcpNvVtable {
     >,
 }
 
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 enum CacheEntry {
     Present(Box<[u8]>),
     Missing,
 }
 
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 impl Drop for CacheEntry {
     fn drop(&mut self) {
         if let Self::Present(ref mut v) = self {
@@ -138,7 +138,7 @@ impl Drop for CacheEntry {
     }
 }
 
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 struct FfiNvCache {
     /// Sorted by packed `u64` key; bounded by [`MAX_CACHE_ENTRIES`] (128) and
     /// [`MAX_CACHE_TOTAL_BYTES`] (8192).
@@ -148,7 +148,7 @@ struct FfiNvCache {
     total_payload_bytes: usize,
 }
 
-#[cfg(feature = "ffi-nv-cache")]
+#[cfg(feature = "nv-ram-cache")]
 impl FfiNvCache {
     const fn new() -> Self {
         Self {
@@ -315,14 +315,14 @@ impl FfiNvCache {
 }
 
 /// [`NvStore`] adapter backed by a C vtable, with an optional compact RAM
-/// read-through / write-through / negative cache (`ffi-nv-cache` feature) and
-/// optional fallback to [`InMemoryNvStore`] (when feature `ffi-nv-fallback` is
+/// read-through / write-through / negative cache (`nv-ram-cache` feature) and
+/// optional fallback to [`InMemoryNvStore`] (when feature `nv-ffi-fallback` is
 /// enabled) if both `get` and `set` function pointers are `NULL`.
 pub struct FfiNvStore {
     vtable: ZigbeeNcpNvVtable,
-    #[cfg(feature = "ffi-nv-cache")]
+    #[cfg(feature = "nv-ram-cache")]
     cache: RefCell<FfiNvCache>,
-    #[cfg(feature = "ffi-nv-fallback")]
+    #[cfg(feature = "nv-ffi-fallback")]
     fallback: Option<InMemoryNvStore>,
 }
 
@@ -333,7 +333,7 @@ impl FfiNvStore {
     /// Any non-null function pointers and `vtable.ctx` must remain valid for
     /// the lifetime of this [`FfiNvStore`], and `get` must respect `buf_cap`.
     pub unsafe fn new(vtable: ZigbeeNcpNvVtable) -> Self {
-        #[cfg(feature = "ffi-nv-fallback")]
+        #[cfg(feature = "nv-ffi-fallback")]
         let fallback = if vtable.get.is_none() && vtable.set.is_none() {
             Some(InMemoryNvStore::new())
         } else {
@@ -341,9 +341,9 @@ impl FfiNvStore {
         };
         Self {
             vtable,
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             cache: RefCell::new(FfiNvCache::new()),
-            #[cfg(feature = "ffi-nv-fallback")]
+            #[cfg(feature = "nv-ffi-fallback")]
             fallback,
         }
     }
@@ -351,13 +351,13 @@ impl FfiNvStore {
 
 impl NvStore for FfiNvStore {
     fn get(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Option<Vec<u8>> {
-        #[cfg(feature = "ffi-nv-fallback")]
+        #[cfg(feature = "nv-ffi-fallback")]
         if let Some(ref mem) = self.fallback {
             return mem.get(sys_id, item_id, sub_id);
         }
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let key = pack_key(sys_id, item_id, sub_id);
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         match self.cache.borrow().get(key) {
             Some(CacheEntry::Present(v)) => return Some(v.to_vec()),
             Some(CacheEntry::Missing) => return None,
@@ -365,13 +365,13 @@ impl NvStore for FfiNvStore {
         }
 
         let get_fn = self.vtable.get?;
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let has_len_fn = self.vtable.len.is_some();
         let cap = if let Some(len_fn) = self.vtable.len {
             // SAFETY: Caller guarantees `vtable.len` and `vtable.ctx` are valid.
             let n = unsafe { len_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
             if n == NV_NOT_FOUND {
-                #[cfg(feature = "ffi-nv-cache")]
+                #[cfg(feature = "nv-ram-cache")]
                 self.cache.borrow_mut().insert(key, CacheEntry::Missing);
                 return None;
             }
@@ -397,7 +397,7 @@ impl NvStore for FfiNvStore {
         };
         if n == NV_NOT_FOUND {
             buf.zeroize();
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             self.cache.borrow_mut().insert(key, CacheEntry::Missing);
             return None;
         }
@@ -406,10 +406,10 @@ impl NvStore for FfiNvStore {
             return None;
         }
         let written = (n as usize).min(buf.len());
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let complete = has_len_fn || (n as usize) < buf.len();
         buf.truncate(written);
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         if complete && written <= MAX_CACHED_ITEM_BYTES {
             self.cache.borrow_mut().insert_slice(key, &buf);
         }
@@ -417,13 +417,13 @@ impl NvStore for FfiNvStore {
     }
 
     fn get_into(&self, sys_id: u8, item_id: u16, sub_id: u16, out: &mut [u8]) -> Option<usize> {
-        #[cfg(feature = "ffi-nv-fallback")]
+        #[cfg(feature = "nv-ffi-fallback")]
         if let Some(ref mem) = self.fallback {
             return mem.get_into(sys_id, item_id, sub_id, out);
         }
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let key = pack_key(sys_id, item_id, sub_id);
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         match self.cache.borrow().get(key) {
             Some(CacheEntry::Present(v)) => {
                 let n = v.len().min(out.len());
@@ -452,13 +452,13 @@ impl NvStore for FfiNvStore {
             )
         };
         if n == NV_NOT_FOUND {
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             self.cache.borrow_mut().insert(key, CacheEntry::Missing);
             return None;
         }
         if n < 0 {
             return self.get_into_oversized_fallback(
-                #[cfg(feature = "ffi-nv-cache")]
+                #[cfg(feature = "nv-ram-cache")]
                 key,
                 sys_id,
                 item_id,
@@ -469,7 +469,7 @@ impl NvStore for FfiNvStore {
         }
         let n_usize = n as usize;
         if n_usize < out.len() {
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             if n_usize <= MAX_CACHED_ITEM_BYTES {
                 self.cache.borrow_mut().insert_slice(key, &out[..n_usize]);
             }
@@ -480,7 +480,7 @@ impl NvStore for FfiNvStore {
             let full = unsafe { len_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
             if full >= 0 {
                 let full_usize = full as usize;
-                #[cfg(feature = "ffi-nv-cache")]
+                #[cfg(feature = "nv-ram-cache")]
                 if full_usize == n_usize && n_usize <= out.len() && n_usize <= MAX_CACHED_ITEM_BYTES
                 {
                     self.cache.borrow_mut().insert_slice(key, &out[..n_usize]);
@@ -496,18 +496,18 @@ impl NvStore for FfiNvStore {
     }
 
     fn try_set(&mut self, sys_id: u8, item_id: u16, sub_id: u16, value: &[u8]) -> bool {
-        #[cfg(feature = "ffi-nv-fallback")]
+        #[cfg(feature = "nv-ffi-fallback")]
         if let Some(ref mut mem) = self.fallback {
             return mem.try_set(sys_id, item_id, sub_id, value);
         }
         let Some(set_fn) = self.vtable.set else {
             return false;
         };
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let key = pack_key(sys_id, item_id, sub_id);
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let cache = self.cache.get_mut();
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         if let Some(CacheEntry::Present(cached)) = cache.get(key) {
             if &**cached == value {
                 return true;
@@ -524,7 +524,7 @@ impl NvStore for FfiNvStore {
                 value.len(),
             )
         };
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         if rc == 0 {
             if value.len() <= MAX_CACHED_ITEM_BYTES {
                 cache.insert_slice(key, value);
@@ -538,22 +538,22 @@ impl NvStore for FfiNvStore {
     }
 
     fn delete(&mut self, sys_id: u8, item_id: u16, sub_id: u16) -> bool {
-        #[cfg(feature = "ffi-nv-fallback")]
+        #[cfg(feature = "nv-ffi-fallback")]
         if let Some(ref mut mem) = self.fallback {
             return mem.delete(sys_id, item_id, sub_id);
         }
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let key = pack_key(sys_id, item_id, sub_id);
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let cache = self.cache.get_mut();
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         if matches!(cache.get(key), Some(CacheEntry::Missing)) {
             return false;
         }
         if let Some(del_fn) = self.vtable.del {
             // SAFETY: Caller guarantees `vtable.del` and `vtable.ctx` are valid.
             let rc = unsafe { del_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             if rc >= 0 {
                 cache.insert(key, CacheEntry::Missing);
             } else {
@@ -570,13 +570,13 @@ impl NvStore for FfiNvStore {
     }
 
     fn try_len(&self, sys_id: u8, item_id: u16, sub_id: u16) -> Result<Option<usize>, ()> {
-        #[cfg(feature = "ffi-nv-fallback")]
+        #[cfg(feature = "nv-ffi-fallback")]
         if let Some(ref mem) = self.fallback {
             return mem.try_len(sys_id, item_id, sub_id);
         }
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         let key = pack_key(sys_id, item_id, sub_id);
-        #[cfg(feature = "ffi-nv-cache")]
+        #[cfg(feature = "nv-ram-cache")]
         match self.cache.borrow().get(key) {
             Some(CacheEntry::Present(v)) => return Ok(Some(v.len())),
             Some(CacheEntry::Missing) => return Ok(None),
@@ -587,7 +587,7 @@ impl NvStore for FfiNvStore {
             // SAFETY: Caller guarantees `vtable.len` and `vtable.ctx` are valid.
             let n = unsafe { len_fn(self.vtable.ctx, sys_id, item_id, sub_id) };
             if n == NV_NOT_FOUND {
-                #[cfg(feature = "ffi-nv-cache")]
+                #[cfg(feature = "nv-ram-cache")]
                 self.cache.borrow_mut().insert(key, CacheEntry::Missing);
                 Ok(None)
             } else if n >= 0 {
@@ -597,7 +597,7 @@ impl NvStore for FfiNvStore {
             }
         } else {
             self.try_len_via_get(
-                #[cfg(feature = "ffi-nv-cache")]
+                #[cfg(feature = "nv-ram-cache")]
                 key,
                 sys_id,
                 item_id,
@@ -612,7 +612,7 @@ impl FfiNvStore {
     #[inline(never)]
     fn get_into_oversized_fallback(
         &self,
-        #[cfg(feature = "ffi-nv-cache")] key: u64,
+        #[cfg(feature = "nv-ram-cache")] key: u64,
         sys_id: u8,
         item_id: u16,
         sub_id: u16,
@@ -643,7 +643,7 @@ impl FfiNvStore {
                 let written = (m as usize).min(data.len());
                 let copy_len = written.min(out.len());
                 out[..copy_len].copy_from_slice(&data[..copy_len]);
-                #[cfg(feature = "ffi-nv-cache")]
+                #[cfg(feature = "nv-ram-cache")]
                 {
                     if written <= MAX_CACHED_ITEM_BYTES {
                         if written == data.len() && written == data.capacity() {
@@ -658,7 +658,7 @@ impl FfiNvStore {
                         data.zeroize();
                     }
                 }
-                #[cfg(not(feature = "ffi-nv-cache"))]
+                #[cfg(not(feature = "nv-ram-cache"))]
                 {
                     data.zeroize();
                 }
@@ -679,7 +679,7 @@ impl FfiNvStore {
     #[inline(never)]
     fn try_len_via_get(
         &self,
-        #[cfg(feature = "ffi-nv-cache")] key: u64,
+        #[cfg(feature = "nv-ram-cache")] key: u64,
         sys_id: u8,
         item_id: u16,
         sub_id: u16,
@@ -703,13 +703,13 @@ impl FfiNvStore {
         };
         if n == NV_NOT_FOUND {
             buf.zeroize();
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             self.cache.borrow_mut().insert(key, CacheEntry::Missing);
             Ok(None)
         } else if n >= 0 {
             let n_usize = n as usize;
             let written = n_usize.min(buf.len());
-            #[cfg(feature = "ffi-nv-cache")]
+            #[cfg(feature = "nv-ram-cache")]
             if n_usize < buf.len() && written <= MAX_CACHED_ITEM_BYTES {
                 self.cache.borrow_mut().insert_slice(key, &buf[..written]);
             }
@@ -723,26 +723,26 @@ impl FfiNvStore {
 }
 
 /// Direct-radio MAC TX completion status (`zigbee_ncp_tx_status_t`).
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub type ZigbeeNcpTxStatus = u8;
 
 /// Direct-radio TX succeeded (and received ACK if requested).
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub const ZIGBEE_NCP_TX_OK: ZigbeeNcpTxStatus = 0;
 
 /// Direct-radio TX succeeded on air but did not receive the requested IEEE 802.15.4 ACK.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub const ZIGBEE_NCP_TX_NO_ACK: ZigbeeNcpTxStatus = 1;
 
 /// Direct-radio TX failed due to CCA / channel access failure.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub const ZIGBEE_NCP_TX_CCA_FAIL: ZigbeeNcpTxStatus = 2;
 
 /// Direct-radio TX was aborted / dropped by the radio driver.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 pub const ZIGBEE_NCP_TX_ABORTED: ZigbeeNcpTxStatus = 3;
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[inline]
 fn map_tx_status_to_spinel(status: ZigbeeNcpTxStatus) -> u8 {
     match status {
@@ -755,7 +755,7 @@ fn map_tx_status_to_spinel(status: ZigbeeNcpTxStatus) -> u8 {
 }
 
 /// Direct-RAIL / onboard IEEE 802.15.4 radio driver vtable (`zigbee_ncp_radio_vtable_t`).
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ZigbeeNcpRadioVtable {
@@ -786,9 +786,9 @@ pub struct ZigbeeNcpRadioVtable {
     pub reset: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
 }
 
-/// O(1) cursor-based queue for outbound raw MAC PSDU frames in direct-radio mode,
+/// O(1) cursor-based queue for outbound raw MAC PSDU frames in radio-direct mode,
 /// avoiding `O(N^2)` shifts when popping frames one-by-one during bursts.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 struct DirectTxQueue {
     buf: Vec<u8>,
     entries: Vec<(u16, u8, bool, u8)>,
@@ -796,7 +796,7 @@ struct DirectTxQueue {
     head_offset: usize,
 }
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 impl DirectTxQueue {
     const fn new() -> Self {
         Self {
@@ -901,7 +901,7 @@ impl DirectTxQueue {
     }
 }
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 impl Drop for DirectTxQueue {
     fn drop(&mut self) {
         if !self.buf.is_empty() {
@@ -910,7 +910,7 @@ impl Drop for DirectTxQueue {
     }
 }
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 struct DirectRadioState {
     vtable: ZigbeeNcpRadioVtable,
     last_config: Option<DirectRadioConfig>,
@@ -934,9 +934,9 @@ pub struct ZigbeeNcpHandle {
     spinel_tx_cb: ZigbeeNcpTxFn,
     spinel_tx_ctx: *mut c_void,
     znp_tx_batching: bool,
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     radio: Option<DirectRadioState>,
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     last_now_us: u64,
 }
 
@@ -960,7 +960,7 @@ impl ZigbeeNcpHandle {
         }
     }
 
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     fn sync_direct_radio_config(&mut self) {
         let Some(ref mut radio_state) = self.radio else {
             return;
@@ -1047,18 +1047,39 @@ impl ZigbeeNcpHandle {
                 unsafe { f(ctx, cfg.pan_id) };
             }
         }
-        if config_prev.is_none_or(|p| p.channel != cfg.channel) {
-            if let Some(f) = vtable.set_channel {
-                // SAFETY: Caller guarantees `radio.set_channel` and `ctx` are valid.
-                unsafe { f(ctx, cfg.channel) };
+        let need_channel = config_prev.is_none_or(|p| p.channel != cfg.channel);
+        let need_tx_power = config_prev.is_none_or(|p| p.tx_power_dbm != cfg.tx_power_dbm);
+        if cfg.channel == 26 {
+            // FCC 15.247: lower TX power to <= 0 dBm before tuning onto Channel 26.
+            if need_tx_power {
+                if let Some(f) = vtable.set_tx_power {
+                    // SAFETY: Caller guarantees `radio.set_tx_power` and `ctx` are valid.
+                    let actual = unsafe { f(ctx, cfg.tx_power_dbm) };
+                    cfg.tx_power_dbm = actual;
+                    self.ncp.apply_direct_radio_tx_power(actual);
+                }
             }
-        }
-        if config_prev.is_none_or(|p| p.tx_power_dbm != cfg.tx_power_dbm) {
-            if let Some(f) = vtable.set_tx_power {
-                // SAFETY: Caller guarantees `radio.set_tx_power` and `ctx` are valid.
-                let actual = unsafe { f(ctx, cfg.tx_power_dbm) };
-                cfg.tx_power_dbm = actual;
-                self.ncp.apply_direct_radio_tx_power(actual);
+            if need_channel {
+                if let Some(f) = vtable.set_channel {
+                    // SAFETY: Caller guarantees `radio.set_channel` and `ctx` are valid.
+                    unsafe { f(ctx, cfg.channel) };
+                }
+            }
+        } else {
+            // Leaving Channel 26 (or normal channel): tune channel before raising TX power.
+            if need_channel {
+                if let Some(f) = vtable.set_channel {
+                    // SAFETY: Caller guarantees `radio.set_channel` and `ctx` are valid.
+                    unsafe { f(ctx, cfg.channel) };
+                }
+            }
+            if need_tx_power {
+                if let Some(f) = vtable.set_tx_power {
+                    // SAFETY: Caller guarantees `radio.set_tx_power` and `ctx` are valid.
+                    let actual = unsafe { f(ctx, cfg.tx_power_dbm) };
+                    cfg.tx_power_dbm = actual;
+                    self.ncp.apply_direct_radio_tx_power(actual);
+                }
             }
         }
 
@@ -1195,7 +1216,7 @@ impl ZigbeeNcpHandle {
     fn flush_outputs(&mut self) {
         self.flush_znp_tx();
 
-        #[cfg(feature = "direct-radio")]
+        #[cfg(feature = "radio-direct")]
         if self.radio.is_some() {
             self.sync_direct_radio_config();
             let now_us = self.last_now_us;
@@ -1295,11 +1316,23 @@ impl ZigbeeNcpHandle {
                 if let Some(tok) = failed_token {
                     self.ncp
                         .on_radio_tx_done(tok, SPINEL_STATUS_CCA_FAILURE_U8, now_us);
+                    let mut dropped_retry_tokens: [u8; 16] = [0; 16];
+                    let mut dropped_retry_count: usize = 0;
                     if let Some(ref mut radio_state) = self.radio {
                         self.ncp
                             .drain_raw_mac_tx_with(|psdu, channel, ack_req, tx_token| {
-                                let _ = radio_state.tx_queue.push(psdu, channel, ack_req, tx_token);
+                                if !radio_state.tx_queue.push(psdu, channel, ack_req, tx_token)
+                                    && tx_token != 0
+                                    && dropped_retry_count < dropped_retry_tokens.len()
+                                {
+                                    dropped_retry_tokens[dropped_retry_count] = tx_token;
+                                    dropped_retry_count += 1;
+                                }
                             });
+                    }
+                    for &dropped_tok in &dropped_retry_tokens[..dropped_retry_count] {
+                        self.ncp
+                            .on_radio_tx_done(dropped_tok, SPINEL_STATUS_DROPPED_U8, now_us);
                     }
                     self.flush_znp_tx();
                 }
@@ -1344,7 +1377,7 @@ pub unsafe extern "C" fn zigbee_ncp_create(
     spinel_tx_cb: ZigbeeNcpTxFn,
     spinel_tx_ctx: *mut c_void,
 ) -> *mut ZigbeeNcpHandle {
-    #[cfg(not(feature = "ffi-nv-fallback"))]
+    #[cfg(not(feature = "nv-ffi-fallback"))]
     if nv.get.is_none() || nv.set.is_none() {
         return core::ptr::null_mut();
     }
@@ -1370,9 +1403,9 @@ pub unsafe extern "C" fn zigbee_ncp_create(
         spinel_tx_cb,
         spinel_tx_ctx,
         znp_tx_batching: false,
-        #[cfg(feature = "direct-radio")]
+        #[cfg(feature = "radio-direct")]
         radio: None,
-        #[cfg(feature = "direct-radio")]
+        #[cfg(feature = "radio-direct")]
         last_now_us: 0,
     });
     Box::into_raw(handle)
@@ -1388,7 +1421,7 @@ pub unsafe extern "C" fn zigbee_ncp_create(
 ///   and `radio` must remain valid until `zigbee_ncp_destroy` is called.
 /// - Callbacks invoked by the NCP (`nv.*`, `znp_tx_cb`, `radio.*`) must
 ///   **not** re-enter any `zigbee_ncp_*` function on the same handle.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[cold]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_create_direct_radio(
@@ -1399,7 +1432,7 @@ pub unsafe extern "C" fn zigbee_ncp_create_direct_radio(
     znp_tx_ctx: *mut c_void,
     radio: ZigbeeNcpRadioVtable,
 ) -> *mut ZigbeeNcpHandle {
-    #[cfg(not(feature = "ffi-nv-fallback"))]
+    #[cfg(not(feature = "nv-ffi-fallback"))]
     if nv.get.is_none() || nv.set.is_none() {
         return core::ptr::null_mut();
     }
@@ -1482,7 +1515,7 @@ pub unsafe extern "C" fn zigbee_ncp_feed_znp_bytes(
     }
     // SAFETY: Non-null handle with exclusive access guaranteed by caller.
     let h = unsafe { &mut *handle };
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     {
         h.last_now_us = h.last_now_us.max(now_us);
     }
@@ -1540,7 +1573,7 @@ pub unsafe extern "C" fn zigbee_ncp_tick(handle: *mut ZigbeeNcpHandle, now_us: u
     }
     // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &mut *handle };
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     {
         h.last_now_us = h.last_now_us.max(now_us);
     }
@@ -1564,9 +1597,9 @@ pub unsafe extern "C" fn zigbee_ncp_next_wakeup_us(
     }
     // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &*handle };
-    #[cfg_attr(not(feature = "direct-radio"), allow(unused_mut))]
+    #[cfg_attr(not(feature = "radio-direct"), allow(unused_mut))]
     let mut earliest = h.ncp.next_wakeup_us(now_us);
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     if let Some(ref radio) = h.radio {
         let mut consider = |ts: u64| {
             let clamped = ts.max(now_us);
@@ -1592,7 +1625,7 @@ pub unsafe extern "C" fn zigbee_ncp_next_wakeup_us(
 }
 
 /// Feed one raw IEEE 802.15.4 MAC PSDU received directly from an onboard radio
-/// driver (e.g. Silicon Labs RAIL) into a direct-radio NCP handle.
+/// driver (e.g. Silicon Labs RAIL) into a radio-direct NCP handle.
 ///
 /// # Safety
 /// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create_direct_radio`]
@@ -1600,7 +1633,7 @@ pub unsafe extern "C" fn zigbee_ncp_next_wakeup_us(
 /// - If `psdu_len > 0`, `psdu` must be non-null, point to `psdu_len` readable
 ///   initialized bytes within a single allocated object (`psdu_len <= isize::MAX`),
 ///   and not be mutated for the duration of this call.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_feed_raw_frame(
     handle: *mut ZigbeeNcpHandle,
@@ -1627,13 +1660,13 @@ pub unsafe extern "C" fn zigbee_ncp_feed_raw_frame(
     h.flush_outputs();
 }
 
-/// Notify a direct-radio NCP handle that an outbound MAC PSDU transmission
+/// Notify a radio-direct NCP handle that an outbound MAC PSDU transmission
 /// identified by `tx_token` completed with `status` (`zigbee_ncp_tx_status_t`).
 ///
 /// # Safety
 /// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create_direct_radio`]
 ///   with exclusive access (not accessed concurrently or re-entrantly from callbacks).
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_on_radio_tx_done(
     handle: *mut ZigbeeNcpHandle,
@@ -1667,12 +1700,12 @@ pub unsafe extern "C" fn zigbee_ncp_on_radio_tx_done(
 }
 
 /// Deliver one hardware Energy Detection scan channel sample (and optional scan
-/// completion) from an onboard radio driver into a direct-radio NCP handle.
+/// completion) from an onboard radio driver into a radio-direct NCP handle.
 ///
 /// # Safety
 /// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create_direct_radio`]
 ///   with exclusive access (not accessed concurrently or re-entrantly from callbacks).
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[no_mangle]
 pub unsafe extern "C" fn zigbee_ncp_on_energy_scan_result(
     handle: *mut ZigbeeNcpHandle,
@@ -1726,7 +1759,7 @@ pub unsafe extern "C" fn zigbee_ncp_set_ot_stream_raw_meta(
     }
     // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
     let h = unsafe { &mut *handle };
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     if h.radio.is_some() {
         return;
     }
@@ -2041,7 +2074,7 @@ mod tests {
         unsafe { zigbee_ncp_destroy(handle) };
     }
 
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     #[test]
     fn direct_tx_queue_compacts_bounded_under_continuous_churn_and_enforces_limits() {
         let mut q = DirectTxQueue::new();

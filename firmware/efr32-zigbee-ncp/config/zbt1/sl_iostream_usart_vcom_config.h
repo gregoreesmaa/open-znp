@@ -8,7 +8,7 @@
 #define SL_IOSTREAM_USART_VCOM_PARITY                                usartNoParity
 #define SL_IOSTREAM_USART_VCOM_STOP_BITS                             usartStopbits1
 #define SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE                     usartHwFlowControlCtsAndRts
-#define SL_IOSTREAM_USART_VCOM_RX_BUFFER_SIZE                        2048
+#define SL_IOSTREAM_USART_VCOM_RX_BUFFER_SIZE                        1024
 #define SL_IOSTREAM_USART_VCOM_CONVERT_BY_DEFAULT_LF_TO_CRLF         0
 #define SL_IOSTREAM_USART_VCOM_RESTRICT_ENERGY_MODE_TO_ALLOW_RECEPTION 1
 

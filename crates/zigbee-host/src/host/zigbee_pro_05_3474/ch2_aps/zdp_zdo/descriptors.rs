@@ -3,7 +3,7 @@
 //! ZDO Descriptor Queries (`05-3474-23` §2.4.3.1):
 //! `Node_Desc`, `Power_Desc`, `Simple_Desc`, `Active_EP`, and `Match_Desc`.
 
-use ieee802154_core::frame::{Addr, FrameType};
+use ieee802154_core::frame::Addr;
 
 use super::zdo_reply_result;
 use crate::aps_zcl::{
@@ -192,9 +192,10 @@ impl ZigbeeHost {
                 }
             }
             // Per Zigbee PRO §2.4.3.1.7, suppress Match_Desc_rsp on broadcast when
-            // no local endpoints match.
+            // no local endpoints match, while falling through to HostEvent::ZclFrame
+            // so upper-layer ZDO callbacks (e.g. Legrand/Netatmo) still observe it.
             if match_len == 0 && is_broadcast {
-                return Ok(Some((HostEvent::IgnoredMacFrame(FrameType::Data), None)));
+                return Ok(None);
             }
             let replied = self.build_zdo_reply_spinel(
                 rx_ctx,

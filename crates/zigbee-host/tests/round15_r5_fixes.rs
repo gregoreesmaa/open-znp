@@ -28,12 +28,12 @@
 //! - S12-4: `ZigbeeHost::build_encrypted_nwk_leave_request_spinel` is public and builds valid 1-hop Leave
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, CcmError, SecurityLevel};

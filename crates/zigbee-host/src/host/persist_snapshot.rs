@@ -481,7 +481,7 @@ impl ZigbeeHost {
             outgoing_aps_fc: snap.outgoing_aps_fc,
         };
         let ts_us = self.last_tick_us;
-        self.restore_snapshot_scalars(&scalars);
+        self.restore_snapshot_scalars(&scalars, ts_us);
         for dev in snap.devices.iter().take(MAX_DEVICES) {
             self.restore_snapshot_device(dev, ts_us);
         }
@@ -727,7 +727,7 @@ impl ZigbeeHost {
     {
         let scalars = validate_snapshot_bytes(bytes)?;
         let ts_us = now_us.max(self.last_tick_us);
-        self.restore_snapshot_scalars(&scalars);
+        self.restore_snapshot_scalars(&scalars, ts_us);
         stream_snapshot_tlvs(bytes, |tlv| match tlv {
             SnapshotTlv::Device(dev) => self.restore_snapshot_device(dev, ts_us),
             SnapshotTlv::GpKey(entry) => on_gp_key(entry),
@@ -753,7 +753,8 @@ impl ZigbeeHost {
         }
     }
 
-    fn restore_snapshot_scalars(&mut self, snap: &SnapshotScalars) {
+    fn restore_snapshot_scalars(&mut self, snap: &SnapshotScalars, ts_us: u64) {
+        self.host_start_or_restore_us = ts_us;
         let same_network = self.config.pan_id == snap.pan_id
             && self.config.extended_pan_id == snap.extended_pan_id
             && self.config.ext_addr == snap.ext_addr;
@@ -812,6 +813,19 @@ impl ZigbeeHost {
             self.end_device_timeouts.clear();
             self.aged_out_children.clear();
             self.aged_out_leave_last_us.clear();
+            self.recently_left_ieees.clear();
+            self.install_code_keys.clear();
+            self.battery_swap_fc_streak.clear();
+            self.battery_swap_leave_last_us.clear();
+            self.ed_last_valid_nwk_rx_us.clear();
+            self.route_status_failover_last_us.clear();
+            self.addr_conflict_last_us.clear();
+            self.unsecured_rejoin_last_us.clear();
+            self.router_tc_rejoin_last_us.clear();
+            self.req_key_last_us.clear();
+            self.verify_key_fail_last_us.clear();
+            self.update_device_join_last_us.clear();
+            self.orphan_realign_last_us.clear();
             self.restored_children_need_rebase = false;
             self.next_child_aging_due_us = 0;
             self.indirect_tx_queue.clear();
@@ -876,6 +890,7 @@ impl ZigbeeHost {
         if dev.is_end_device && has_valid_short {
             self.add_end_device_child(dev.ieee_addr);
             self.child_keepalive_received.remove(&dev.ieee_addr);
+            self.ed_last_valid_nwk_rx_us.remove(&dev.ieee_addr);
             self.source_routes.remove(dev.short_addr);
             self.set_neighbor_rx_on_when_idle(dev.short_addr, dev.rx_on_when_idle);
             if self

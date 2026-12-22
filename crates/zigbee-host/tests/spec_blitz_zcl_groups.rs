@@ -8,12 +8,12 @@
 //! - Zigbee PRO Specification `05-3474-23` Rev 23.1 (§3.6.5 Broadcast Communication / BTT)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 
 use std::collections::{BTreeMap, BTreeSet};

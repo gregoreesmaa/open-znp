@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! End-to-end C FFI integration tests for `direct-radio` (`zigbee_ncp_create_direct_radio`,
+//! End-to-end C FFI integration tests for `radio-direct` (`zigbee_ncp_create_direct_radio`,
 //! `zigbee_ncp_feed_raw_frame`, `zigbee_ncp_on_radio_tx_done`, `zigbee_ncp_on_energy_scan_result`).
 
-#![cfg(all(feature = "ffi", feature = "direct-radio"))]
+#![cfg(all(feature = "ffi", feature = "radio-direct"))]
 
 use core::ffi::c_void;
 use std::collections::BTreeMap;
@@ -281,7 +281,7 @@ fn build_beacon_request_psdu() -> Vec<u8> {
 
 #[test]
 fn direct_radio_ffi_form_network_rx_tx_and_confirm_e2e() {
-    // Null handle safety checks across all direct-radio FFI entry points.
+    // Null handle safety checks across all radio-direct FFI entry points.
     unsafe {
         zigbee_ncp_feed_raw_frame(core::ptr::null_mut(), core::ptr::null(), 0, -50, 200, 0);
         zigbee_ncp_on_radio_tx_done(core::ptr::null_mut(), 1, ZIGBEE_NCP_TX_OK, 0);
@@ -382,7 +382,7 @@ fn direct_radio_ffi_form_network_rx_tx_and_confirm_e2e() {
     assert_eq!(radio_ctx.pan_id_calls.len(), pan_before);
     assert_eq!(radio_ctx.tx_power_calls.len(), txp_before);
 
-    // 2. Feed a raw IEEE 802.15.4 Beacon Request PSDU -> verify direct-radio `tx_psdu` emits a Beacon.
+    // 2. Feed a raw IEEE 802.15.4 Beacon Request PSDU -> verify radio-direct `tx_psdu` emits a Beacon.
     if let Some(last) = radio_ctx.tx_frames.last() {
         let tok = last.tx_token;
         unsafe { zigbee_ncp_on_radio_tx_done(handle, tok, ZIGBEE_NCP_TX_OK, 70_000) };
@@ -974,7 +974,7 @@ fn direct_radio_ffi_zero_fcs_rx_and_tracked_unicast_tx_token() {
     }
     radio_ctx.tx_frames.clear();
 
-    // 2. Acknowledged unicast AF_DATA_REQUEST in direct-radio mode must transmit immediately
+    // 2. Acknowledged unicast AF_DATA_REQUEST in radio-direct mode must transmit immediately
     //    with a tracked non-zero `tx_token` (`1..=15`) and `ack_req == true`.
     let af_req = AfDataRequestExt {
         dst_addr_mode: 0x02,
@@ -1000,7 +1000,7 @@ fn direct_radio_ffi_zero_fcs_rx_and_tracked_unicast_tx_token() {
     let unicast_tok = radio_ctx.tx_frames[0].tx_token;
     assert!(
         (1..=15).contains(&unicast_tok),
-        "direct-radio acknowledged unicast must carry tracked tx_token in 1..=15, got {unicast_tok}"
+        "radio-direct acknowledged unicast must carry tracked tx_token in 1..=15, got {unicast_tok}"
     );
 
     // Completing TX with NO_ACK must cleanly release the in-flight gate and correlate the token.
@@ -1059,7 +1059,7 @@ fn direct_radio_ffi_in_flight_token_ignores_stale_wrong_token_and_syncs_clamped_
     };
     assert!(!handle.is_null());
 
-    // Guard check: `zigbee_ncp_set_ot_stream_raw_meta(true)` must be a no-op on direct-radio handles.
+    // Guard check: `zigbee_ncp_set_ot_stream_raw_meta(true)` must be a no-op on radio-direct handles.
     unsafe { zigbee_ncp_set_ot_stream_raw_meta(handle, true) };
 
     // Form network and request +20 dBm TX power -> mock clamps to +10 dBm.
@@ -1459,7 +1459,7 @@ fn direct_radio_sync_af_tracks_tx_tokens_and_enforces_300ms_watchdog() {
     let uni_tok = radio_ctx.tx_frames[0].tx_token;
     assert!(
         (1..=15).contains(&uni_tok),
-        "sync direct-radio non-ACK AF unicast must track tx_token (got {uni_tok})"
+        "sync radio-direct non-ACK AF unicast must track tx_token (got {uni_tok})"
     );
     assert!(
         !znp_cap
@@ -1520,7 +1520,7 @@ fn direct_radio_sync_af_tracks_tx_tokens_and_enforces_300ms_watchdog() {
     let bcast_tok = radio_ctx.tx_frames[0].tx_token;
     assert!(
         (1..=15).contains(&bcast_tok),
-        "sync direct-radio AF broadcast must track tx_token (got {bcast_tok})"
+        "sync radio-direct AF broadcast must track tx_token (got {bcast_tok})"
     );
     assert!(
         !znp_cap
@@ -1595,7 +1595,7 @@ fn tr_r2_direct_radio_ed_scan_forwards_period_ms_and_wakeup_folds_radio_timers()
     // Complete scan cleanly.
     unsafe { zigbee_ncp_on_energy_scan_result(handle, 15, -75, true, 5_100_000) };
 
-    // 2. Verify zigbee_ncp_next_wakeup_us folds direct-radio in-flight TX watchdog (+300 ms).
+    // 2. Verify zigbee_ncp_next_wakeup_us folds radio-direct in-flight TX watchdog (+300 ms).
     radio_ctx.single_in_flight = true;
     radio_ctx.tx_in_flight = false;
     let unicast = AfDataRequestExt {
@@ -1614,7 +1614,7 @@ fn tr_r2_direct_radio_ed_scan_forwards_period_ms_and_wakeup_folds_radio_timers()
     let wake = unsafe { zigbee_ncp_next_wakeup_us(handle, 6_000_000) };
     assert!(
         wake > 6_000_000 && wake <= 6_300_000,
-        "next_wakeup_us must fold direct-radio 300 ms in-flight TX watchdog (got {wake})"
+        "next_wakeup_us must fold radio-direct 300 ms in-flight TX watchdog (got {wake})"
     );
 
     unsafe { zigbee_ncp_destroy(handle) };

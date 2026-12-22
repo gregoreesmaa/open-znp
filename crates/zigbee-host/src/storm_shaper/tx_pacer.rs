@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lean, drop-in TX pacer used when the `storm-shaper` feature is disabled.
+//! Lean, drop-in TX pacer used when the `multipan-shaper` feature is disabled.
 //!
 //! Provides the minimal TX scheduling surface [`crate::host::ZigbeeHost`] needs on
 //! RAM/flash-constrained targets (e.g. Connect ZBT-1 / EFR32MG21 with 64 KB SRAM):
@@ -32,7 +32,7 @@ pub const TX_PACER_MAX_IN_FLIGHT: usize = 16;
 /// Maximum APS unicast retries in the lean [`TxPacer`] (`3`).
 pub const TX_PACER_MAX_APS_RETRIES: u8 = 3;
 
-/// Lean drop-in replacement for `StormShaper` when `feature = "storm-shaper"` is disabled.
+/// Lean drop-in replacement for `StormShaper` when `feature = "multipan-shaper"` is disabled.
 #[derive(Clone, Debug)]
 pub struct TxPacer {
     config: StormShaperConfig,
@@ -409,6 +409,35 @@ impl TxPacer {
         }
     }
 
+    fn in_flight_count_for_dest(&self, dst_addr: u16) -> usize {
+        self.in_flight
+            .keys()
+            .filter(|(addr, _)| *addr == dst_addr)
+            .count()
+    }
+
+    fn next_eligible_unicast_index(&self) -> Option<usize> {
+        let in_flight_full = self.in_flight.len() >= TX_PACER_MAX_IN_FLIGHT;
+        for (idx, u) in self.unicast_queue.iter().enumerate() {
+            if u.ack_request
+                && (in_flight_full
+                    || self.in_flight_count_for_dest(u.dst_addr) >= super::MAX_IN_FLIGHT_PER_DEST)
+            {
+                continue;
+            }
+            if self
+                .unicast_queue
+                .iter()
+                .take(idx)
+                .any(|prev| prev.dst_addr == u.dst_addr)
+            {
+                continue;
+            }
+            return Some(idx);
+        }
+        None
+    }
+
     pub fn next_wakeup_us(&self, now_us: u64) -> Option<u64> {
         let mut earliest: Option<u64> = None;
         let mut consider = |t: u64| {
@@ -422,11 +451,7 @@ impl TxPacer {
             consider(self.broadcast_eligible_at_us(front, now_us));
         }
 
-        if self
-            .unicast_queue
-            .front()
-            .is_some_and(|u| !u.ack_request || self.in_flight.len() < TX_PACER_MAX_IN_FLIGHT)
-        {
+        if self.next_eligible_unicast_index().is_some() {
             let due = if self.in_flight.is_empty() {
                 now_us
             } else {
@@ -548,30 +573,27 @@ impl TxPacer {
         }
 
         // 3. Paced unicast drain.
-        if can_send_unicast
-            && self
-                .unicast_queue
-                .front()
-                .is_some_and(|u| !u.ack_request || self.in_flight.len() < TX_PACER_MAX_IN_FLIGHT)
-        {
-            if let Some(mut tx) = self.unicast_queue.pop_front() {
-                tx.last_tx_us = now_us;
-                self.prev_last_unicast_tx_us = self.last_unicast_tx_us;
-                self.last_unicast_tx_us = Some(now_us);
-                self.stats.unicasts_sent += 1;
-                if tx.ack_request {
-                    let dst_addr = tx.dst_addr;
-                    let aps_counter = tx.aps_counter;
-                    self.next_in_flight_timeout_us = self
-                        .next_in_flight_timeout_us
-                        .min(now_us.saturating_add(self.config.aps_ack_timeout_us));
-                    self.in_flight.insert((dst_addr, aps_counter), tx);
-                    out.push(HostScheduledTx::InFlightUnicast {
-                        dst_addr,
-                        aps_counter,
-                    });
-                } else {
-                    out.push(HostScheduledTx::UnicastNoAck(tx));
+        if can_send_unicast {
+            if let Some(idx) = self.next_eligible_unicast_index() {
+                if let Some(mut tx) = self.unicast_queue.remove(idx) {
+                    tx.last_tx_us = now_us;
+                    self.prev_last_unicast_tx_us = self.last_unicast_tx_us;
+                    self.last_unicast_tx_us = Some(now_us);
+                    self.stats.unicasts_sent += 1;
+                    if tx.ack_request {
+                        let dst_addr = tx.dst_addr;
+                        let aps_counter = tx.aps_counter;
+                        self.next_in_flight_timeout_us = self
+                            .next_in_flight_timeout_us
+                            .min(now_us.saturating_add(self.config.aps_ack_timeout_us));
+                        self.in_flight.insert((dst_addr, aps_counter), tx);
+                        out.push(HostScheduledTx::InFlightUnicast {
+                            dst_addr,
+                            aps_counter,
+                        });
+                    } else {
+                        out.push(HostScheduledTx::UnicastNoAck(tx));
+                    }
                 }
             }
         }

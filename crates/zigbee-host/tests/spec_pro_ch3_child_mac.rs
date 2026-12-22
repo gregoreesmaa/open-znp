@@ -23,12 +23,12 @@
 //!    address; `Disassociation Notification` (`0x03`) removes the direct child.
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 #![allow(clippy::doc_lazy_continuation)]
@@ -654,8 +654,9 @@ fn end_device_timeout_req_readmits_untracked_sed_as_sleepy_and_rejects_with_0x02
     let router_short = 0x3403u16;
     let router_ieee = 0x0015_8D00_CC04_0003u64;
 
-    // Import untracked SED1 (not in end_device_children / neighbors / sleepy_neighbors).
+    // Import untracked SED1 (not in end_device_children / neighbors yet, marked sleepy).
     host.import_backup_device(sed1_short, sed1_ieee, None);
+    host.set_neighbor_rx_on_when_idle(sed1_short, false);
     assert!(!host.is_sleepy_direct_neighbor(sed1_short));
 
     // A. Valid 0x0B from untracked direct SED1 -> admitted into end_device_children & sleepy_neighbors,

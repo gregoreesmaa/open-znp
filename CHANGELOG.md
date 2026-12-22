@@ -15,7 +15,7 @@ Hardens NV persistence, Trust Center security defaults, ZNP wire isolation, and 
 - **Network key rotation across reboot:** Added `NV_ITEM_ALT_KEY_IS_STAGED` under `NV_SYS_ID_INTERNAL` (`0xFE`) so rebooting between `ZDO_EXT_UPDATE_NWK_KEY` and `ZDO_EXT_SWITCH_NWK_KEY` succeeds cleanly; NV key persistence now completes before mutating host RAM or enqueuing OTA key frames.
 - **ZNP security & wire isolation:** `ZnpServer` now defaults `tc_require_key_exchange = true` (disabling unencrypted well-known-key rejoins by default); `SYS_NV_*` rejects `NV_SYS_ID_INTERNAL` (`0xFE`) on the wire; `zigbee-ncp-host` defaults to `127.0.0.1:6638`.
 - **Dependencies & CI:** Updated `zeroize 1.9`, `ctrlc 3.5`, `libc 0.2.192`, and `cryptography >= 46.0.7`; pinned all CI actions by commit SHA and `espressif/idf-rust` by OCI digest with SLSA build provenance.
-- **Build, Clippy, and feature-matrix fixes:** Resolved Rust 1.100 Clippy lints, fixed the `esp32s3-hw-aes` link error in host test builds, and fixed `--no-default-features` test compilation.
+- **Build, Clippy, and feature-matrix fixes:** Resolved Rust 1.100 Clippy lints, fixed the `aes-hw-esp32s3` link error in host test builds, and fixed `--no-default-features` test compilation.
 
 ## [0.2.4] - 2026-12-20
 
@@ -61,7 +61,7 @@ Adds end-to-end verified Home Assistant ZHA compatibility alongside Zigbee2MQTT,
 ### Added
 - **Verified dual-client Z-Stack 3.30 ZNP compatibility:** Both **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** and **Zigbee2MQTT (`adapter: zstack`)** are verified end-to-end over the same ZNP wire protocol.
 - **Zero-hardware dual-client E2E test suite and CI job:** Added `tests/zigpy_znp_compat/` (`zigpy-znp-e2e` CI job) exercising real `zigpy` + `zigpy-znp` (ZHA) and `zigbee-herdsman` (Z2M) wire clients over TCP against `zigbee-ncp-host` and `MockSpinelRcpServer`–covering probe/reset, `auto_form` + restart persistence, `open-coordinator-backup` v1 JSON restore, live Z2M-to-ZHA `reuse_settings` NVRAM migration, multi-manufacturer Aqara/IKEA/Hue interviews, permit-join/ZDO, and wire/behavioral regressions, alongside Rust `zigpy_znp_compat`, `spec_behavioral_regression`, `spec_aps_frag_tx`, and `parser_fuzz_regression` suites.
-- **ESP32-S3 hardware AES-128-CCM\* and ZNP TX batching:** Added the `esp32s3-hw-aes` one-shot hardware AES-128-CCM\* hook in `ieee802154-core` / `esp32s3-zigbee-ncp-shim` and ZNP TX batching FFI.
+- **ESP32-S3 hardware AES-128-CCM\* and ZNP TX batching:** Added the `aes-hw-esp32s3` one-shot hardware AES-128-CCM\* hook in `ieee802154-core` / `esp32s3-zigbee-ncp-shim` and ZNP TX batching FFI.
 - **Outbound APS fragmentation TX:** Implemented Zigbee PRO `05-3474-23` §2.2.8.4.5 outbound APS fragmentation (`apscWindowSize=1` stop-and-wait, up to 230 B) supporting 7-hop OTA and 200 B ZCL multi-attribute payloads, with retry/abort, mid-session route-shrinkage safety, and sleepy-child indirect TX retry deferral.
 - **Real Spinel Energy Detection (ED) scan:** Wired `Mgmt_NWK_Update_req` (`scanDuration 0..=5`) to Spinel `MacScanMask`/`MacScanPeriod`/`MacScanState=2` + `EnergyScanResult` -> `ZDO_MSG_CB_INCOMING`, with automatic `PropValueGet(RadioCaps)` on `FormNetwork` and RCP reset recovery.
 - **NWK key rotation, APS-encrypted `Remove-Device`, and remaining Z-Stack MT commands.**
@@ -75,7 +75,7 @@ Adds end-to-end verified Home Assistant ZHA compatibility alongside Zigbee2MQTT,
 - **Audit and specification hardening:**
   - Multi-frame Link Status for >20 routers, 60 ms FFD `Transport-Key` delay and retry, APS fragmentation 6-slot RX/TX cap with TTL isolation, and APS-encrypted ACK matching (`on_aps_enc_ack`).
   - `ExtRouteCheck` broadcast/asymmetric/dead/healthy routing, NWK status `0x00..=0x0D` target-address and failover handling, Spinel init `MacSrcMatch` table clears, and `StormShaper` group barrier and coalescer fixes.
-  - ESP32-S3 hardware AES-CCM\* length and null-empty pointer validation, NV write I/O error mapping, and fail-closed FFI NV vtable when `ffi-nv-fallback` is disabled.
+  - ESP32-S3 hardware AES-CCM\* length and null-empty pointer validation, NV write I/O error mapping, and fail-closed FFI NV vtable when `nv-ffi-fallback` is disabled.
 
 ## [0.1.1] - 2026-12-13
 
@@ -96,7 +96,7 @@ Initial public release of the clean-room `#![no_std]` Rust Zigbee 3.0 coordinato
 ### Added
 - **Four `#![no_std]` workspace crates** (`ieee802154-core`, `zigbee-host`, `zigbee-znp`, `zigbee-ncp`) with `#![forbid(unsafe_code)]` across all protocol logic (`unsafe` confined strictly to `zigbee-ncp::ffi` and the ESP32-S3 allocator shim).
 - **Full Zigbee 3.0 Coordinator Protocol Stack** organized along official specifications (`docs/SPEC_INDEX.md`):
-  - **IEEE 802.15.4-2015** MAC framing, beacons, association, indirect TX, constant-time AES-128-CCM\* (`aes` + `subtle` + `zeroize`), CRC-16 (`small-crc` option), and OpenThread Multi-IID Spinel / HDLC-Lite (`IID 1`).
+  - **IEEE 802.15.4-2015** MAC framing, beacons, association, indirect TX, constant-time AES-128-CCM\* (`aes` + `subtle` + `zeroize`), CRC-16 (`crc-small-table` option), and OpenThread Multi-IID Spinel / HDLC-Lite (`IID 1`).
   - **Zigbee PRO (`05-3474-23`)** NWK framing, source routing, cold-boot (`+2 s`) & rate-limited failover MTORR, 15 s Link Status, neighbor tables, End Device Child Aging, APS framing/dedup/fragmentation/tunneling, ZDP/ZDO discovery & management, and NWK/APS CCM\* security.
   - **Base Device Behavior (`13-0402-13`)** per-device Trust Center Link Key exchange (`Request-Key` -> `Transport-Key` -> `Verify-Key` -> `Confirm-Key`), BDB Install Codes (CRC-16 + AES-MMO-128), and Inter-PAN / Touchlink commissioning with per-frame `PROP_STREAM_RAW` channel metadata.
   - **Zigbee Green Power (`14-0563-19`)** Stub NWK (`AppId::SrcId` & `AppId::Ieee`), CCM\* `MIC-32`/`ENC-MIC-32` security, persisted `GpReplayTable` + `gp_keys`, and EP 242 GP Proxy Basic (`0x0021`).
@@ -110,7 +110,7 @@ Initial public release of the clean-room `#![no_std]` Rust Zigbee 3.0 coordinato
   - Works out of the box with stock **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`)**, including full `coordinator_backup.json` restore and symmetric export.
 - **Security & Persistence Hardening (R10–R37):**
   - Fail-closed `NV_ITEM_HOST_FC` frame-counter persistence (step=512, TX hard-block at unpersisted delta 960 < +1024 restore jump).
-  - Fail-closed `tclk_seed` persistence and fail-closed NULL NV vtable when `ffi-nv-fallback` is disabled.
+  - Fail-closed `tclk_seed` persistence and fail-closed NULL NV vtable when `nv-ffi-fallback` is disabled.
   - `VERIFIED_KEY` NWK-only `Verify-Key` compliance and broadcast `Verify-Key` rejection.
   - 30-minute coalesced `rx_fc_dirty` flush cadence for ~30x embedded NOR flash wear reduction.
 - **Dual Deployment Targets:**

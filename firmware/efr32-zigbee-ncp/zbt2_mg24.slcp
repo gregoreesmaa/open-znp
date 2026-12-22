@@ -3,7 +3,7 @@ label: zigbee-ncp ZBT-2 (EFR32MG24)
 description: >
   Standalone Zigbee 3.0 Network Co-Processor (NCP) firmware for Nabu Casa
   Home Assistant Connect ZBT-2 radio SoC (EFR32MG24A420F1536IM40).
-  Links the pure-Rust no_std libzigbee_ncp.a staticlib (profile-mg24-ncp)
+  Links the pure-Rust no_std libzigbee_ncp.a staticlib (profile-zbt2-mg24)
   with direct RAIL 802.15.4 radio, hardware AES-128, NVM3 persistence,
   and ZNP-over-EUSART0 (460800 bps, no HW flow control for ESP32-S3 bridge).
 package: platform

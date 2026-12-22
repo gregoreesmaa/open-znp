@@ -7,31 +7,31 @@
 //! - State-aware command deduplication (skips lights already known to be in the target state)
 //! - Paced unicast TX queue with APS ACK tracking, bounded retries (max 3 retries, 1,500 ms timeout), and dedup
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 mod btt_governor;
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 mod groupcast_coalescer;
-#[cfg(not(feature = "storm-shaper"))]
+#[cfg(not(feature = "multipan-shaper"))]
 mod tx_pacer;
 mod types;
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 mod unicast_queue;
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use alloc::collections::VecDeque;
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use alloc::vec::Vec;
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use crate::aps_zcl::{
     ZclHeader, CLUSTER_LEVEL_CONTROL, CLUSTER_ON_OFF, PROFILE_HA, ZCL_ATTR_ON_OFF,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF, ZCL_CMD_READ_ATTRIBUTES,
 };
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use crate::host::SmallSortedMap;
 
 pub(crate) use types::HostScheduledTx;
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 use types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
     CoalescedGroupcastPayload, GroupcastKind, PendingVerification, QueuedBroadcast,
@@ -47,19 +47,30 @@ pub use types::{
     MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_FAST_SPACING_US, PRIORITY_BCAST_SPACING_US,
     STORM_SHAPER_MAX_IN_FLIGHT,
 };
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 pub(crate) use types::{PendingOnOffMap, SmallGroupList};
 
-#[cfg(not(feature = "storm-shaper"))]
+#[cfg(not(feature = "multipan-shaper"))]
 pub use tx_pacer::{TxPacer, TX_PACER_MAX_APS_RETRIES, TX_PACER_MAX_UNICAST_QUEUE};
 
-#[cfg(feature = "storm-shaper")]
+/// Maximum concurrent in-flight ACK-tracked unicasts per destination address
+/// (`4` in `tables-128`, `8` in `tables-256`) so a single non-ACKing peer cannot
+/// saturate the global in-flight table and head-of-line block healthy peers.
+#[cfg(all(feature = "tables-128", not(feature = "tables-256")))]
+pub const MAX_IN_FLIGHT_PER_DEST: usize = 4;
+/// Maximum concurrent in-flight ACK-tracked unicasts per destination address
+/// (`4` in `tables-128`, `8` in `tables-256`) so a single non-ACKing peer cannot
+/// saturate the global in-flight table and head-of-line block healthy peers.
+#[cfg(not(all(feature = "tables-128", not(feature = "tables-256"))))]
+pub const MAX_IN_FLIGHT_PER_DEST: usize = 8;
+
+#[cfg(feature = "multipan-shaper")]
 pub(crate) type HostShaper = StormShaper;
-#[cfg(not(feature = "storm-shaper"))]
+#[cfg(not(feature = "multipan-shaper"))]
 pub(crate) type HostShaper = TxPacer;
 
 /// Zigbee Burst & Storm Shaper.
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 #[derive(Clone, Debug)]
 pub struct StormShaper {
     config: StormShaperConfig,
@@ -120,7 +131,7 @@ pub struct StormShaper {
     canceled_tx_confirms: Vec<CanceledTxConfirm>,
 }
 
-#[cfg(feature = "storm-shaper")]
+#[cfg(feature = "multipan-shaper")]
 impl StormShaper {
     pub fn new(config: StormShaperConfig) -> Self {
         Self {
@@ -282,13 +293,23 @@ impl StormShaper {
             })
     }
 
-    /// Return the index of the first unicast in `unicast_queue` that is not blocked by either
-    /// an older pending APS groupcast for one of its groups or an earlier queued unicast to the
-    /// same destination address.
+    fn in_flight_count_for_dest(&self, dst_addr: u16) -> usize {
+        self.in_flight
+            .keys()
+            .filter(|(addr, _)| *addr == dst_addr)
+            .count()
+    }
+
+    /// Return the index of the first unicast in `unicast_queue` that is not blocked by
+    /// the global/per-destination in-flight cap, an older pending APS groupcast for one of its
+    /// groups, or an earlier queued unicast to the same destination address.
     fn next_eligible_unicast_index(&self) -> Option<usize> {
         let in_flight_full = self.in_flight.len() >= STORM_SHAPER_MAX_IN_FLIGHT;
         for (idx, u) in self.unicast_queue.iter().enumerate() {
-            if in_flight_full && u.ack_request {
+            if u.ack_request
+                && (in_flight_full
+                    || self.in_flight_count_for_dest(u.dst_addr) >= MAX_IN_FLIGHT_PER_DEST)
+            {
                 continue;
             }
             if self
@@ -744,6 +765,7 @@ impl StormShaper {
                     }
                 }
                 tx.last_tx_us = now_us;
+                self.prev_last_unicast_tx_us = self.last_unicast_tx_us;
                 self.last_unicast_tx_us = Some(now_us);
                 self.stats.unicasts_sent += 1;
                 if tx.ack_request {
@@ -804,6 +826,7 @@ impl StormShaper {
                         cca_retries: 0,
                         pending_cca_retry: false,
                     };
+                    self.prev_last_unicast_tx_us = self.last_unicast_tx_us;
                     self.last_unicast_tx_us = Some(now_us);
                     self.stats.unicasts_sent += 1;
                     self.stats.verification_probes_sent += 1;
@@ -869,7 +892,7 @@ impl StormShaper {
     }
 }
 
-#[cfg(all(test, feature = "storm-shaper"))]
+#[cfg(all(test, feature = "multipan-shaper"))]
 mod tests {
     use super::*;
     use crate::aps_zcl::{build_zcl_read_attributes, OnOffCmd};

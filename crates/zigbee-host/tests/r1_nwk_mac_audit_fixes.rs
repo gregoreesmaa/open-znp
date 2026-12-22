@@ -4,12 +4,12 @@
 //! blind-audit fixes (A3 #1-#7, A4 #1-#9, A5 #1-#5, S9 #1-#2, S10 #2-#4/#6).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

@@ -5,11 +5,11 @@
 
 use alloc::vec::Vec;
 
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 use zeroize::Zeroize;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 use ieee802154_core::spinel::{
     decode_spinel_frame, decode_stream_raw_rx, decode_uint21, encode_spinel_frame, Iid, SpinelCmd,
     SpinelFrame, SpinelHeader, SpinelProp, RADIO_CAPS_ENERGY_SCAN, SPINEL_MD_FLAG_BAD_FCS,
@@ -18,17 +18,17 @@ use ieee802154_core::spinel::{
 use zigbee_host::{HostError, HostEvent, SpinelTxMeta, ZigbeeHost};
 use zigbee_znp::{NvStore, ZnpStatus};
 
-#[cfg(any(feature = "spinel-rcp", feature = "direct-radio"))]
+#[cfg(any(feature = "radio-spinel", feature = "radio-direct"))]
 use super::effective_tx_power_for_channel;
-#[cfg(feature = "spinel-rcp")]
+#[cfg(any(feature = "radio-spinel", feature = "radio-direct"))]
 use super::CH26_MAX_TX_POWER_DBM;
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 use super::COORD_SHORT_ADDR;
 use super::{FrameQueue, ZigbeeNcp};
 
-/// Snapshot of the active IEEE 802.15.4 direct-radio hardware configuration for driving
+/// Snapshot of the active IEEE 802.15.4 radio-direct hardware configuration for driving
 /// an onboard RAIL/EFR32 radio vtable without Spinel framing.
-#[cfg(feature = "direct-radio")]
+#[cfg(feature = "radio-direct")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectRadioConfig {
     /// Whether the Zigbee network is active and the radio should be enabled in RX.
@@ -54,21 +54,21 @@ pub struct DirectRadioConfig {
 /// OpenThread `SPINEL_STATUS_*` values matching `specs/openthread-spinel.h` and `open-multipan`.
 const SPINEL_STATUS_OK: u32 = 0;
 const SPINEL_STATUS_BUSY: u32 = 12;
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 const SPINEL_STATUS_PROP_NOT_FOUND: u32 = 13;
 const SPINEL_STATUS_DROPPED: u32 = 14;
 const SPINEL_STATUS_NO_ACK: u32 = 17;
 const SPINEL_STATUS_CCA_FAILURE: u32 = 18;
 /// OpenThread `SPINEL_STATUS_RESET__*` range (`112..=120`).
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 const SPINEL_STATUS_RESET_MIN: u32 = 112;
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 const SPINEL_STATUS_RESET_MAX: u32 = 120;
 /// `SPINEL_PROP_MAC_ENERGY_SCAN_RESULT` (`57` / `0x39`): `[channel: u8, rssi_dbm: i8]`.
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 const SPINEL_PROP_MAC_ENERGY_SCAN_RESULT: u32 = 57;
 /// `SPINEL_SCAN_STATE_IDLE` (`0`).
-#[cfg(feature = "spinel-rcp")]
+#[cfg(feature = "radio-spinel")]
 pub(super) const SPINEL_SCAN_STATE_IDLE: u8 = 0;
 
 /// Default LQI reported on `AF_INCOMING_MSG` when bare-PSDU Spinel RX has no metadata.
@@ -136,7 +136,7 @@ pub(super) struct PendingAfConfirm {
 
 impl<N: NvStore> ZigbeeNcp<N> {
     /// Shared raw IEEE 802.15.4 MAC PSDU RX ingress pipeline used by both
-    /// `feed_spinel_frame` (`spinel-rcp`) and `feed_raw_mac_frame` (`direct-radio`).
+    /// `feed_spinel_frame` (`radio-spinel`) and `feed_raw_mac_frame` (`radio-direct`).
     ///
     /// Pass `verify_fcs = false` when the radio/RCP already validated CRC-16 in hardware
     /// (Silicon Labs RAIL `RAIL_RX_PACKET_READY_SUCCESS`, or OpenThread Spinel `StreamRaw`
@@ -225,7 +225,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Feed one raw IEEE 802.15.4 MAC PSDU received directly from an onboard radio driver
     /// (e.g. Silicon Labs RAIL on MG21/MG24) without Spinel framing.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn feed_raw_mac_frame(
         &mut self,
         psdu: &[u8],
@@ -247,9 +247,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// `(psdu, channel, ack_req, tx_token)` without removing it from the queue.
     ///
     /// Any leading non-`StreamRaw` control frames (e.g. Spinel property updates in
-    /// dual-feature `spinel-rcp` + `direct-radio` builds) are discarded first so the
+    /// dual-feature `radio-spinel` + `radio-direct` builds) are discarded first so the
     /// caller always sees the next raw PSDU ready for transmission.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn peek_next_raw_mac_tx(&mut self) -> Option<(&[u8], u8, bool, u8)> {
         let mut skip_count = 0usize;
         let mut skip_bytes = 0usize;
@@ -286,7 +286,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Remove the front queued frame from the outbound raw MAC TX queue without
     /// disturbing subsequent queued frames.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn pop_front_raw_mac_tx(&mut self) -> bool {
         if self.spinel_tx.lens.is_empty() {
             return false;
@@ -304,7 +304,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Return the sorted, deduplicated `(short_addrs, ext_addrs)` sets that currently have
     /// pending indirect TX frames for sleepy children or newly associating devices.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn indirect_tx_src_match_addrs(&self) -> (Vec<u16>, Vec<u64>) {
         match self.host.as_ref() {
             Some(host) => host.indirect_tx_src_match_addrs(),
@@ -314,7 +314,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
     /// Populate caller-owned scratch buffers with the sorted, deduplicated
     /// `(short_addrs, ext_addrs)` sets that currently have pending indirect TX frames.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn fill_indirect_tx_src_match_addrs(
         &self,
         short_out: &mut Vec<u16>,
@@ -331,7 +331,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// Drain all queued outbound raw IEEE 802.15.4 MAC PSDU frames through `f(psdu, channel, ack_req, tx_token)`.
     ///
     /// Strips the internal 3-byte `[hdr, 0x03, 113]` StreamRaw tag without heap allocation.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn drain_raw_mac_tx_with(&mut self, mut f: impl FnMut(&[u8], u8, bool, u8)) {
         let channel = self
             .server
@@ -349,7 +349,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     /// Drain all queued outbound raw IEEE 802.15.4 MAC PSDU frames as owned [`zigbee_host::RawMacTx`] records.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn drain_raw_mac_tx(&mut self) -> Vec<zigbee_host::RawMacTx> {
         let mut out = Vec::new();
         self.drain_raw_mac_tx_with(|psdu, channel, ack_req, _tx_token| {
@@ -363,16 +363,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
         out
     }
 
-    /// Notify the NCP that a direct-radio MAC TX completed with `status`
+    /// Notify the NCP that a radio-direct MAC TX completed with `status`
     /// (`0` = OK, `17` = NO_ACK, `14`/`18` = DROPPED/CCA_FAILURE).
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn on_radio_tx_done(&mut self, tx_token: u8, status: u8, now_us: u64) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         self.handle_spinel_tx_status(tx_token, u32::from(status), now_us);
     }
 
-    /// Deliver one direct-radio Energy Detection scan channel sample (and optional completion).
-    #[cfg(feature = "direct-radio")]
+    /// Deliver one radio-direct Energy Detection scan channel sample (and optional completion).
+    #[cfg(feature = "radio-direct")]
     pub fn on_energy_scan_result(
         &mut self,
         channel: u8,
@@ -393,31 +393,37 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
     }
 
-    /// Advertise whether the direct-radio driver supports hardware Energy Detection scans.
-    #[cfg(feature = "direct-radio")]
+    /// Advertise whether the radio-direct driver supports hardware Energy Detection scans.
+    #[cfg(feature = "radio-direct")]
     pub fn set_radio_supports_energy_scan(&mut self, supported: bool) {
         self.rcp_supports_energy_scan = supported;
     }
 
-    /// Enable per-unicast TX token (`1..=15`) tracking for direct-radio mode so
+    /// Enable per-unicast TX token (`1..=15`) tracking for radio-direct mode so
     /// [`Self::on_radio_tx_done`] correlates `ZIGBEE_NCP_TX_NO_ACK` back to
     /// `ZigbeeHost::handle_mac_no_ack_for_dst` and single-in-flight pacing stays exact.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn set_direct_radio_tx_tracking(&mut self, enabled: bool) {
         self.direct_radio_track_tx = enabled;
     }
 
     /// Synchronize the hardware-clamped TX power returned by `radio.set_tx_power` back into
     /// `ZigbeeNcp` and `ZnpServer`.
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub(crate) fn apply_direct_radio_tx_power(&mut self, actual_dbm: i8) {
-        self.tx_power_dbm = Some(actual_dbm);
+        if self.active_channel() != 26
+            || self
+                .tx_power_dbm
+                .is_none_or(|req| req <= CH26_MAX_TX_POWER_DBM)
+        {
+            self.tx_power_dbm = Some(actual_dbm);
+        }
         self.server.set_tx_power(actual_dbm);
     }
 
-    /// Snapshot the current direct-radio hardware configuration (`channel`, `pan_id`,
+    /// Snapshot the current radio-direct hardware configuration (`channel`, `pan_id`,
     /// `short_addr`, `ext_addr`, `tx_power_dbm`, `enabled`, `energy_scan_mask`).
-    #[cfg(feature = "direct-radio")]
+    #[cfg(feature = "radio-direct")]
     pub fn radio_config_snapshot(&self) -> DirectRadioConfig {
         let enabled = self.host.is_some();
         let channel = self
@@ -463,7 +469,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// automatically re-emitting radio init frames, dispatches in a single decryption
     /// pass into [`ZigbeeHost::handle_mac_psdu_rx_raw`], flushes immediate Spinel
     /// replies into `spinel_tx`, and translates [`HostEvent`]s into ZNP `AREQ` indications.
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub fn feed_spinel_frame(
         &mut self,
         frame: &[u8],
@@ -522,8 +528,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.process_rx_psdu(psdu, rx_lqi_opt, rx_rssi, verify_fcs, now_us)
     }
 
-    /// No-op stub when `spinel-rcp` is disabled (direct-radio builds).
-    #[cfg(not(feature = "spinel-rcp"))]
+    /// No-op stub when `radio-spinel` is disabled (radio-direct builds).
+    #[cfg(not(feature = "radio-spinel"))]
     pub fn feed_spinel_frame(
         &mut self,
         _frame: &[u8],
@@ -533,7 +539,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         Ok(None)
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     #[inline(never)]
     fn handle_spinel_control_frame(&mut self, sp: &SpinelFrame<'_>, now_us: u64) -> HostEvent {
         if sp.cmd == SpinelCmd::PropValueIs {
@@ -612,7 +618,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// `PhyEnabled(1)` -> `PanId` / `Saddr` / `Laddr` / `MaxChildren` / `SrcMatch*` ->
     /// `PhyChan` -> `PhyTxPower` -> `MacRxOnWhenIdle(1)` -> `MacRawStreamEnabled(1)` ->
     /// `RadioCaps` get.
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     #[cold]
     #[inline(never)]
     pub(super) fn push_rcp_init_sequence(
@@ -632,23 +638,29 @@ impl<N: NvStore> ZigbeeNcp<N> {
         for f in src_match_frames {
             self.push_spinel_tx(&f);
         }
-        for f in phy_chan_frames {
-            self.push_spinel_tx(&f);
-        }
         let active_ch = self.active_channel();
         if active_ch == 26 {
+            // FCC 15.247: lower TX power to <= 0 dBm before tuning onto Channel 26.
             let effective = effective_tx_power_for_channel(26, self.tx_power_dbm.unwrap_or(0));
             self.server.set_tx_power(effective);
             self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
-        } else if let Some(dbm) = self.tx_power_dbm {
-            self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
+            for f in phy_chan_frames {
+                self.push_spinel_tx(&f);
+            }
+        } else {
+            for f in phy_chan_frames {
+                self.push_spinel_tx(&f);
+            }
+            if let Some(dbm) = self.tx_power_dbm {
+                self.push_spinel_set(SpinelProp::PhyTxPower, &[dbm as u8]);
+            }
         }
         self.push_spinel_set(SpinelProp::MacRxOnWhenIdle, &[1]);
         self.push_spinel_set(SpinelProp::MacRawStreamEnabled, &[1]);
         self.push_spinel_get(SpinelProp::RadioCaps);
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     #[cold]
     #[inline(never)]
     fn emit_radio_recovery_frames(&mut self) {
@@ -701,9 +713,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if interpan_off_channel {
             return false;
         }
-        #[cfg(feature = "direct-radio")]
+        #[cfg(feature = "radio-direct")]
         let direct_track = self.direct_radio_track_tx && !self.use_ot_stream_raw_meta;
-        #[cfg(not(feature = "direct-radio"))]
+        #[cfg(not(feature = "radio-direct"))]
         let direct_track = false;
         let mut evicted_confirms = Vec::new();
         flush_host_spinel_into(
@@ -922,7 +934,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.drain_aps_tx_failures_only();
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(crate) fn push_spinel_set(&mut self, prop: SpinelProp, payload: &[u8]) {
         // Use TID = 0 for control property sets so they never collide with in-flight
         // StreamRaw TX-done TIDs (1..=15).
@@ -937,7 +949,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         });
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(crate) fn push_spinel_get(&mut self, prop: SpinelProp) {
         // Use TID = 0 so control property gets never collide with in-flight StreamRaw TX TIDs.
         let frame = SpinelFrame {
@@ -950,7 +962,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             .push_with(6, |out| encode_spinel_frame(&frame, out).ok());
     }
 
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     pub(super) fn push_spinel_soft_reset_iid(&mut self) {
         let frame = SpinelFrame {
             header: SpinelHeader::new(Iid::Zigbee, 0),
@@ -1070,9 +1082,9 @@ pub(crate) fn push_spinel_tx_with_channel_into(
     track_tid: bool,
     frame: &[u8],
 ) -> Option<u8> {
-    #[cfg(not(feature = "spinel-rcp"))]
+    #[cfg(not(feature = "radio-spinel"))]
     let _ = (use_ot_stream_raw_meta, channel);
-    #[cfg(feature = "spinel-rcp")]
+    #[cfg(feature = "radio-spinel")]
     if use_ot_stream_raw_meta {
         const CMD_SET: u8 = SpinelCmd::PropValueSet as u8;
         const PROP_RAW: u8 = SpinelProp::StreamRaw.to_u32() as u8;
@@ -1270,7 +1282,7 @@ pub(crate) fn flush_host_spinel_into(
     });
 }
 
-#[cfg(all(test, feature = "spinel-rcp"))]
+#[cfg(all(test, feature = "radio-spinel"))]
 mod ed_scan_tests {
     use alloc::vec;
     use alloc::vec::Vec;
@@ -1768,11 +1780,11 @@ mod ed_scan_tests {
         );
 
         // 3. Direct-radio RX (`feed_raw_mac_frame`) with 0x0000 FCS must also decode cleanly.
-        #[cfg(feature = "direct-radio")]
+        #[cfg(feature = "radio-direct")]
         {
             let ev_direct = ncp
                 .feed_raw_mac_frame(zero_fcs, -52, 240, 600_000)
-                .expect("direct-radio RX with 0x0000 FCS must decode cleanly");
+                .expect("radio-direct RX with 0x0000 FCS must decode cleanly");
             assert!(
                 matches!(ev_direct, Some(HostEvent::BeaconRequestReplied { .. })),
                 "expected BeaconRequestReplied from feed_raw_mac_frame, got {ev_direct:?}"

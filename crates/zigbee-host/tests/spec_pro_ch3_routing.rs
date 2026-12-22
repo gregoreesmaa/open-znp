@@ -3,34 +3,34 @@
 //! Zigbee PRO `05-3474-23` (Rev 23.1) Chapter 3 Routing Compliance Suite.
 //!
 //! Exact specification citations (PDF: `05-3474-23-csg-zigbee-specificationR23.1.pdf`):
-//! 1. §3.4.3 `Network Status` (`0x03`) — Table 3-56 (PDF pp. 299–302), §3.6.1.10.5 (PDF pp. 362–363),
+//! 1. §3.4.3 `Network Status` (`0x03`) -- Table 3-56 (PDF pp. 299–302), §3.6.1.10.5 (PDF pp. 362–363),
 //!    §3.6.4.8.1 (PDF pp. 390–391):
 //!    - Handles `LINK_FAILURE (0x02)`, `LEGACY_LINK_FAILURE (0x01)`, and `ADDRESS_CONFLICT (0x0D)`.
 //!    - Parses valid 2-byte `Network Status` frames without `target_addr` (e.g., `0x13 UNKNOWN_COMMAND`,
 //!      `0x0F PAN_ID_UPDATE`) without returning `TooShort`.
 //!    - Emits `SOURCE_ROUTE_FAILURE (0x0B)` when forwarding a source-routed frame fails, and
 //!      `LINK_FAILURE (0x02)` otherwise.
-//! 2. §3.4.1–3.4.2 & §3.6.4.5 (R22 §3.6.3.5) `Route Request` (`0x01`) & `Route Reply` (`0x02`) —
+//! 2. §3.4.1–3.4.2 & §3.6.4.5 (R22 §3.6.3.5) `Route Request` (`0x01`) & `Route Reply` (`0x02`) --
 //!    PDF pp. 294–298, 385–388:
 //!    - Coordinator answers incoming unicast `Route Request` targeting a direct End-Device child
 //!      (`end_device_children`) with `Route Reply`.
 //!    - Incoming `Route Reply` (`0x02`) is parsed and handled (not silently dropped).
-//! 3. §3.4.8 & §3.6.4.4 (R22 §3.6.3.4) `Link Status` (`0x08`) neighbor aging —
+//! 3. §3.4.8 & §3.6.4.4 (R22 §3.6.3.4) `Link Status` (`0x08`) neighbor aging --
 //!    PDF pp. 307–309, 381–383:
 //!    - Neighbor `age` resets ONLY on `Link Status` (`0x08`), not arbitrary data frames.
 //!    - After `> 3` missed Link Status intervals (`nwkRouterAgeLimit = 3`), zeroes `outgoing_cost`
 //!      before eviction rather than premature hard-eviction.
-//! 4. §3.6.4.5.1 & Annex K.5 Periodic Concentrator `MTORR` (`nwkConcentratorDiscoveryTime`) —
+//! 4. §3.6.4.5.1 & Annex K.5 Periodic Concentrator `MTORR` (`nwkConcentratorDiscoveryTime`) --
 //!    PDF pp. 384, 647:
 //!    - Configurable periodic `MTORR` via `ZigbeeHostConfig::mtorr_period_us` (default `None`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -149,7 +149,7 @@ fn decode_outgoing_spinel_nwk(spinel_bytes: &[u8]) -> (Addr, NwkHeader, Vec<u8>)
 }
 
 // ============================================================================
-// 1. Network Status (`0x03`) — 05-3474-23 §3.4.3 (PDF pp. 299–302),
+// 1. Network Status (`0x03`) -- 05-3474-23 §3.4.3 (PDF pp. 299–302),
 //    §3.6.1.10.5 (PDF pp. 362–363), §3.6.4.8.1 (PDF pp. 390–391)
 // ============================================================================
 
@@ -204,7 +204,7 @@ fn network_status_handles_link_failure_legacy_link_failure_and_address_conflict(
     );
 
     // 1b. LEGACY_LINK_FAILURE (0x01) per §3.4.3 Table 3-56 (PDF p. 300): treated identically to 0x02.
-    host.seed_source_route(target_b, &[0x2003], 3_000);
+    host.seed_source_route(target_b, &[0x2003, reporter_short], 3_000);
     let legacy_lf = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_LEGACY_LINK_FAILURE,
         target_addr: Some(target_b),
@@ -432,7 +432,7 @@ fn forwarding_failure_emits_source_route_failure_or_link_failure() {
 }
 
 // ============================================================================
-// 2. Route Request (`0x01`) & Route Reply (`0x02`) —
+// 2. Route Request (`0x01`) & Route Reply (`0x02`) --
 //    05-3474-23 §3.4.1–3.4.2 (PDF pp. 294–298) & §3.6.4.5 (PDF pp. 385–388)
 // ============================================================================
 
@@ -605,7 +605,7 @@ fn incoming_route_reply_is_parsed_and_handled() {
 }
 
 // ============================================================================
-// 3. Link Status (`0x08`) Neighbor Aging —
+// 3. Link Status (`0x08`) Neighbor Aging --
 //    05-3474-23 §3.4.8 (PDF pp. 307–309) & §3.6.4.4.2 / §3.6.4.4.4 (PDF pp. 381–383)
 // ============================================================================
 
@@ -727,7 +727,7 @@ fn link_status_neighbor_age_resets_only_on_link_status_and_zeros_outgoing_cost_a
 }
 
 // ============================================================================
-// 4. Periodic Concentrator MTORR —
+// 4. Periodic Concentrator MTORR --
 //    05-3474-23 §3.6.4.5.1 (PDF p. 384) & Annex K.5 (PDF p. 647)
 // ============================================================================
 

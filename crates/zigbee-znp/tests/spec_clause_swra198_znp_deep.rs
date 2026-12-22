@@ -5108,7 +5108,7 @@ fn swra198_3_14_1_1_gp_data_req_and_3_14_1_2_gp_sec_rsp_sreq_vs_areq_and_unknown
     let mut server = new_server();
 
     // GP_DATA_REQ (0x01) SREQ -> BufferFull (0x11) when green-power enabled, or RpcError(SUBSYSTEM_NOT_SUPPORTED); AREQ -> no SRSP.
-    let req_data = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]);
+    let req_data = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01; 23]);
     let sreq_data = wire_dispatch(&mut server, req_data.clone());
     #[cfg(feature = "green-power")]
     assert_eq!(
@@ -5135,7 +5135,7 @@ fn swra198_3_14_1_1_gp_data_req_and_3_14_1_2_gp_sec_rsp_sreq_vs_areq_and_unknown
     .is_empty());
 
     // GP_SEC_RSP (0x02) SREQ -> Success (0x00) when green-power enabled, or RpcError(SUBSYSTEM_NOT_SUPPORTED); AREQ -> no SRSP.
-    let req_sec = MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 24]);
+    let req_sec = MtFrame::sreq(MtSubsys::Gp, gp_cmd::SEC_RSP, vec![0x00; 34]);
     let sreq_sec = wire_dispatch(&mut server, req_sec.clone());
     #[cfg(feature = "green-power")]
     assert_eq!(

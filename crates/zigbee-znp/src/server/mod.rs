@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
 use crate::commands::*;
-#[cfg(not(feature = "compact-nv"))]
+#[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
 use crate::frame::MAX_PAYLOAD_LEN;
 use crate::frame::{MtCmdType, MtFrame, MtFrameRef, MtSubsys};
 use crate::nv::*;
@@ -34,29 +34,29 @@ pub const DEFAULT_SECURITY_LEVEL: u8 = 0x05;
 /// Maximum permitted NV item length in bytes (prevents OOM from malformed host requests).
 const MAX_NV_ITEM_LEN: usize = 4096;
 /// Maximum number of ZDO group entries stored in RAM.
-#[cfg(not(feature = "compact-nv"))]
+#[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
 pub const MAX_GROUPS: usize = 64;
-/// Maximum number of ZDO group entries stored in RAM (`compact-nv` profile).
-#[cfg(feature = "compact-nv")]
+/// Maximum number of ZDO group entries stored in RAM (`nv-compact` profile).
+#[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
 pub const MAX_GROUPS: usize = 16;
 /// Maximum number of ZDO callback cluster registrations stored in RAM.
-#[cfg(not(feature = "compact-nv"))]
+#[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
 pub const MAX_ZDO_CALLBACKS: usize = 64;
-/// Maximum number of ZDO callback cluster registrations stored in RAM (`compact-nv` profile).
-#[cfg(feature = "compact-nv")]
+/// Maximum number of ZDO callback cluster registrations stored in RAM (`nv-compact` profile).
+#[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
 pub const MAX_ZDO_CALLBACKS: usize = 32;
 /// Maximum number of locally registered AF endpoints (matches `ZigbeeHost::MAX_LOCAL_ENDPOINTS`).
-#[cfg(not(feature = "compact-nv"))]
+#[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
 pub const MAX_AF_ENDPOINTS: usize = 32;
-/// Maximum number of locally registered AF endpoints (`compact-nv` profile).
-#[cfg(feature = "compact-nv")]
+/// Maximum number of locally registered AF endpoints (`nv-compact` profile).
+#[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
 pub const MAX_AF_ENDPOINTS: usize = 16;
 /// Maximum number of associated short addresses tracked in RAM (matches the
 /// maximum capacity of `UTIL_GET_DEVICE_INFO` payload: `(250 - 14) / 2 = 118`).
-#[cfg(not(feature = "compact-nv"))]
+#[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
 pub const MAX_ASSOC_DEVICES: usize = (MAX_PAYLOAD_LEN - 14) / 2;
-/// Maximum number of associated short addresses tracked in RAM (`compact-nv` profile).
-#[cfg(feature = "compact-nv")]
+/// Maximum number of associated short addresses tracked in RAM (`nv-compact` profile).
+#[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
 pub const MAX_ASSOC_DEVICES: usize = 64;
 
 /// Registered Application Framework (AF) endpoint descriptor.
@@ -157,7 +157,7 @@ pub enum InterPanCtlAction {
 }
 
 /// Borrowed high-level action emitted by [`ZnpServer`] for the Zigbee host runtime to execute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ZnpActionRef<'a> {
     /// Host requested a soft or hard coordinator reset.
     SoftReset {
@@ -317,8 +317,117 @@ impl<'a> ZnpActionRef<'a> {
     }
 }
 
+impl core::fmt::Debug for ZnpActionRef<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::SoftReset {
+                reset_type,
+                clear_config,
+                clear_state,
+            } => f
+                .debug_struct("SoftReset")
+                .field("reset_type", reset_type)
+                .field("clear_config", clear_config)
+                .field("clear_state", clear_state)
+                .finish(),
+            Self::FormNetwork {
+                channel_mask,
+                pan_id,
+                extended_pan_id,
+                network_key,
+            } => f
+                .debug_struct("FormNetwork")
+                .field("channel_mask", channel_mask)
+                .field("pan_id", pan_id)
+                .field("extended_pan_id", extended_pan_id)
+                .field("network_key", &network_key.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::StartNetworkSteering => f.write_str("StartNetworkSteering"),
+            Self::PermitJoin {
+                addr_mode,
+                dst_addr,
+                duration,
+                tc_significance,
+            } => f
+                .debug_struct("PermitJoin")
+                .field("addr_mode", addr_mode)
+                .field("dst_addr", dst_addr)
+                .field("duration", duration)
+                .field("tc_significance", tc_significance)
+                .finish(),
+            Self::SendAfData(req) => f.debug_tuple("SendAfData").field(req).finish(),
+            Self::SendZdo {
+                cluster_id,
+                payload,
+            } => f
+                .debug_struct("SendZdo")
+                .field("cluster_id", cluster_id)
+                .field("payload", payload)
+                .finish(),
+            Self::AddInstallCode {
+                format,
+                ieee_addr,
+                code: _,
+            } => f
+                .debug_struct("AddInstallCode")
+                .field("format", format)
+                .field("ieee_addr", ieee_addr)
+                .field("code", &"[REDACTED]")
+                .finish(),
+            Self::SetTxPower { dbm } => f.debug_struct("SetTxPower").field("dbm", dbm).finish(),
+            Self::InterPanCtl(action) => f.debug_tuple("InterPanCtl").field(action).finish(),
+            Self::SetJoinUsesInstallCodeKey(enabled) => f
+                .debug_tuple("SetJoinUsesInstallCodeKey")
+                .field(enabled)
+                .finish(),
+            Self::SetTcRequireKeyExchange(require) => f
+                .debug_tuple("SetTcRequireKeyExchange")
+                .field(require)
+                .finish(),
+            Self::SetAllowRejoinTcPolicy(allow) => f
+                .debug_tuple("SetAllowRejoinTcPolicy")
+                .field(allow)
+                .finish(),
+            Self::ExtRouteDisc {
+                dst_addr,
+                options,
+                radius,
+            } => f
+                .debug_struct("ExtRouteDisc")
+                .field("dst_addr", dst_addr)
+                .field("options", options)
+                .field("radius", radius)
+                .finish(),
+            Self::ExtRouteCheck {
+                dst_addr,
+                rt_status,
+                options,
+            } => f
+                .debug_struct("ExtRouteCheck")
+                .field("dst_addr", dst_addr)
+                .field("rt_status", rt_status)
+                .field("options", options)
+                .finish(),
+            Self::AssocRemove { ext_addr } => f
+                .debug_struct("AssocRemove")
+                .field("ext_addr", ext_addr)
+                .finish(),
+            Self::AssocAdd {
+                short_addr,
+                ext_addr,
+                node_relation,
+            } => f
+                .debug_struct("AssocAdd")
+                .field("short_addr", short_addr)
+                .field("ext_addr", ext_addr)
+                .field("node_relation", node_relation)
+                .finish(),
+        }
+    }
+}
+
 /// High-level action emitted by [`ZnpServer`] for the Zigbee host runtime to execute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ZnpAction {
     /// Host requested a soft or hard coordinator reset.
     SoftReset {
@@ -382,6 +491,123 @@ pub enum ZnpAction {
         ext_addr: [u8; 8],
         node_relation: u8,
     },
+}
+
+impl core::fmt::Debug for ZnpAction {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::SoftReset {
+                reset_type,
+                clear_config,
+                clear_state,
+            } => f
+                .debug_struct("SoftReset")
+                .field("reset_type", reset_type)
+                .field("clear_config", clear_config)
+                .field("clear_state", clear_state)
+                .finish(),
+            Self::FormNetwork {
+                channel_mask,
+                pan_id,
+                extended_pan_id,
+                network_key,
+            } => f
+                .debug_struct("FormNetwork")
+                .field("channel_mask", channel_mask)
+                .field("pan_id", pan_id)
+                .field("extended_pan_id", extended_pan_id)
+                .field("network_key", &network_key.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::StartNetworkSteering => f.write_str("StartNetworkSteering"),
+            Self::PermitJoin {
+                addr_mode,
+                dst_addr,
+                duration,
+                tc_significance,
+            } => f
+                .debug_struct("PermitJoin")
+                .field("addr_mode", addr_mode)
+                .field("dst_addr", dst_addr)
+                .field("duration", duration)
+                .field("tc_significance", tc_significance)
+                .finish(),
+            Self::SendAfData(req) => f.debug_tuple("SendAfData").field(req).finish(),
+            Self::SendZdo {
+                cluster_id,
+                payload,
+            } => f
+                .debug_struct("SendZdo")
+                .field("cluster_id", cluster_id)
+                .field("payload", payload)
+                .finish(),
+            Self::AddInstallCode {
+                format,
+                ieee_addr,
+                code: _,
+            } => f
+                .debug_struct("AddInstallCode")
+                .field("format", format)
+                .field("ieee_addr", ieee_addr)
+                .field("code", &"[REDACTED]")
+                .finish(),
+            Self::SetTxPower { dbm } => f.debug_struct("SetTxPower").field("dbm", dbm).finish(),
+            Self::InterPanCtl(action) => f.debug_tuple("InterPanCtl").field(action).finish(),
+            Self::SetJoinUsesInstallCodeKey(enabled) => f
+                .debug_tuple("SetJoinUsesInstallCodeKey")
+                .field(enabled)
+                .finish(),
+            Self::SetTcRequireKeyExchange(require) => f
+                .debug_tuple("SetTcRequireKeyExchange")
+                .field(require)
+                .finish(),
+            Self::SetAllowRejoinTcPolicy(allow) => f
+                .debug_tuple("SetAllowRejoinTcPolicy")
+                .field(allow)
+                .finish(),
+            Self::ExtRouteDisc {
+                dst_addr,
+                options,
+                radius,
+            } => f
+                .debug_struct("ExtRouteDisc")
+                .field("dst_addr", dst_addr)
+                .field("options", options)
+                .field("radius", radius)
+                .finish(),
+            Self::ExtRouteCheck {
+                dst_addr,
+                rt_status,
+                options,
+            } => f
+                .debug_struct("ExtRouteCheck")
+                .field("dst_addr", dst_addr)
+                .field("rt_status", rt_status)
+                .field("options", options)
+                .finish(),
+            Self::AssocRemove { ext_addr } => f
+                .debug_struct("AssocRemove")
+                .field("ext_addr", ext_addr)
+                .finish(),
+            Self::AssocAdd {
+                short_addr,
+                ext_addr,
+                node_relation,
+            } => f
+                .debug_struct("AssocAdd")
+                .field("short_addr", short_addr)
+                .field("ext_addr", ext_addr)
+                .field("node_relation", node_relation)
+                .finish(),
+        }
+    }
+}
+
+impl Drop for ZnpAction {
+    fn drop(&mut self) {
+        if let Self::AddInstallCode { code, .. } = self {
+            zeroize::Zeroize::zeroize(code.as_mut_slice());
+        }
+    }
 }
 
 /// Result of handling one incoming [`MtFrame`].
@@ -1563,9 +1789,9 @@ mod tests {
     #[test]
     fn assoc_devices_smart_eviction_prefers_other_and_unknown_over_one_hop() {
         let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x11; 8]);
-        #[cfg(not(feature = "compact-nv"))]
+        #[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
         assert_eq!(MAX_ASSOC_DEVICES, 118);
-        #[cfg(feature = "compact-nv")]
+        #[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
         assert_eq!(MAX_ASSOC_DEVICES, 64);
 
         for i in 1..=(MAX_ASSOC_DEVICES as u16) {
@@ -1634,9 +1860,9 @@ mod tests {
     #[test]
     fn af_register_enforces_max_af_endpoints_cap() {
         let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x22; 8]);
-        #[cfg(not(feature = "compact-nv"))]
+        #[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
         assert_eq!(MAX_AF_ENDPOINTS, 32);
-        #[cfg(feature = "compact-nv")]
+        #[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
         assert_eq!(MAX_AF_ENDPOINTS, 16);
 
         for ep in 1..=(MAX_AF_ENDPOINTS as u8) {
@@ -1698,14 +1924,14 @@ mod tests {
 
     #[test]
     fn feature_caps_and_gp_gating_match_profile() {
-        #[cfg(feature = "compact-nv")]
+        #[cfg(all(feature = "nv-compact", not(feature = "nv-full")))]
         {
             assert_eq!(MAX_AF_ENDPOINTS, 16);
             assert_eq!(MAX_ZDO_CALLBACKS, 32);
             assert_eq!(MAX_GROUPS, 16);
             assert_eq!(MAX_ASSOC_DEVICES, 64);
         }
-        #[cfg(not(feature = "compact-nv"))]
+        #[cfg(not(all(feature = "nv-compact", not(feature = "nv-full"))))]
         {
             assert_eq!(MAX_AF_ENDPOINTS, 32);
             assert_eq!(MAX_ZDO_CALLBACKS, 64);
@@ -1714,7 +1940,7 @@ mod tests {
         }
 
         let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x33; 8]);
-        let gp_req = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01, 0x02]);
+        let gp_req = MtFrame::sreq(MtSubsys::Gp, gp_cmd::DATA_REQ, vec![0x01; 23]);
         let out = server.handle_frame(&gp_req);
         assert_eq!(out.responses.len(), 1);
         assert_eq!(out.responses[0].cmd_type, MtCmdType::Srsp);

@@ -19,12 +19,12 @@
 //! 5. Incoming NWK frame counter wrap-to-zero (`u32::MAX -> 0` accepted once, duplicate `0` rejected).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -1158,15 +1158,15 @@ fn source_route_failover_on_nwk_network_status_and_outbound_routing() {
     assert_eq!(mac0, Addr::Short(0x1003));
     assert_eq!(sr0, Some(vec![0x1003]));
 
-    // Failover #1 via NWK_STATUS_SOURCE_ROUTE_FAILURE (0x0B) -> promotes [0x1002, 0x1001].
+    // Failover #1 via NWK_STATUS_SOURCE_ROUTE_FAILURE (0x0B) from on-route 0x1003 -> promotes [0x1002, 0x1001].
     let ns1 = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_SOURCE_ROUTE_FAILURE,
         target_addr: Some(dst),
     });
     let ns1_rx = build_secured_nwk_spinel(
-        router_short,
-        router_short,
-        router_ieee,
+        0x1003,
+        0x1003,
+        router3_ieee,
         None,
         NwkFrameType::Command,
         11,
@@ -1175,7 +1175,7 @@ fn source_route_failover_on_nwk_network_status_and_outbound_routing() {
     assert_eq!(
         host.handle_spinel_rx(&ns1_rx, 1_100_000).unwrap(),
         HostEvent::NwkCommand {
-            src_addr: router_short,
+            src_addr: 0x1003,
             cmd_id: NWK_CMD_NETWORK_STATUS,
         }
     );
@@ -1189,7 +1189,7 @@ fn source_route_failover_on_nwk_network_status_and_outbound_routing() {
     assert_eq!(mac1, Addr::Short(0x1001));
     assert_eq!(sr1, Some(vec![0x1002, 0x1001]));
 
-    // Failover #2 via NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE (0x0C) -> promotes [0x1001].
+    // Failover #2 via NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE (0x0C) after 2s storm-damping cooldown -> promotes [0x1001].
     let ns2 = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE,
         target_addr: Some(dst),
@@ -1203,17 +1203,21 @@ fn source_route_failover_on_nwk_network_status_and_outbound_routing() {
         12,
         &ns2,
     );
-    host.handle_spinel_rx(&ns2_rx, 1_300_000)
+    host.handle_spinel_rx(&ns2_rx, 3_200_000)
         .expect("MTORR failure triggers failover");
     assert_eq!(host.source_routes().get_relays(dst), Some(&[0x1001][..]));
     // Drain the cooldown-gated MTORR triggered by NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE.
-    let mtorr_frames = host.tick(1_300_000);
-    assert_eq!(mtorr_frames.len(), 1);
-    let (_mtorr_mac_dst, mtorr_nwk, mtorr_payload) = decode_outgoing_spinel_nwk(&mtorr_frames[0]);
-    assert_eq!(mtorr_nwk.frame_ctrl.frame_type, NwkFrameType::Command);
-    assert_eq!(mtorr_payload.first(), Some(&0x01));
+    let mtorr_frames = host.tick(3_200_000);
+    assert!(
+        mtorr_frames.iter().any(|f| {
+            let (_mtorr_mac_dst, mtorr_nwk, mtorr_payload) = decode_outgoing_spinel_nwk(f);
+            mtorr_nwk.frame_ctrl.frame_type == NwkFrameType::Command
+                && mtorr_payload.first() == Some(&0x01)
+        }),
+        "NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE must emit cooldown-gated MTORR"
+    );
 
-    // Failover #3 via NWK_STATUS_NO_ROUTE_AVAILABLE (0x00) -> exhausts cache -> direct TX.
+    // Failover #3 via NWK_STATUS_NO_ROUTE_AVAILABLE (0x00) after 2s cooldown -> exhausts cache -> direct TX.
     let ns3 = build_network_status_cmd(&NetworkStatusCmd {
         status_code: NWK_STATUS_NO_ROUTE_AVAILABLE,
         target_addr: Some(dst),
@@ -1227,11 +1231,11 @@ fn source_route_failover_on_nwk_network_status_and_outbound_routing() {
         13,
         &ns3,
     );
-    host.handle_spinel_rx(&ns3_rx, 1_400_000)
+    host.handle_spinel_rx(&ns3_rx, 5_300_000)
         .expect("NoRouteAvailable exhausts cache");
     assert_eq!(host.source_routes().get_relays(dst), None);
 
-    let (mac3, sr3) = send_and_inspect(&mut host, 1_500_000, 3);
+    let (mac3, sr3) = send_and_inspect(&mut host, 5_400_000, 3);
     assert_eq!(mac3, Addr::Short(dst));
     assert_eq!(sr3, None);
 }

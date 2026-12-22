@@ -169,14 +169,14 @@ fn spinel_rx_error_category(err: &HostError) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlowControl {
     None,
-    Hw,
+    Hardware,
 }
 
 impl FlowControl {
     const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::Hw => "hw",
+            Self::Hardware => "hardware",
         }
     }
 }
@@ -213,12 +213,12 @@ fn usage_text() -> String {
             "  --spinel <target>        Spinel RCP serial device (e.g. /dev/ttyACM0, /dev/cu.usbmodem*, COM3)\n",
             "                           or tcp://host:port (required)\n",
             "  --preset <name>          Hardware/firmware preset (explicit flags override preset defaults):\n",
-            "                             zbt1-ot-rcp    (wire-iid 0, baud 460800, flow-control hw)\n",
+            "                             zbt1-ot-rcp    (wire-iid 0, baud 460800, flow-control hardware)\n",
             "                             zbt2-ot-rcp    (wire-iid 0, baud 460800, flow-control none)\n",
             "                             zbt2-multipan  (wire-iid 1, baud 460800, flow-control none)\n",
             "  --baud <rate>            Serial baud rate (default: {baud}; ignored for tcp:// and Windows)\n",
-            "  --flow-control <none|hw> Serial flow control (default: none; hw enables RTS/CTS)\n",
-            "  --rtscts                 Enable hardware RTS/CTS flow control (shorthand for --flow-control hw)\n",
+            "  --flow-control <none|hardware>\n",
+            "                           Serial flow control (default: none; hardware enables RTS/CTS)\n",
             "  --listen <addr>          ZNP TCP listen address (default: {listen};\n",
             "                           use 127.0.0.1:6638 for local-only access)\n",
             "  --nv-file <path>         Atomic NV persistence file (default: {nv_file};\n",
@@ -314,16 +314,13 @@ where
                 let raw = args.next().ok_or("--flow-control requires a value")?;
                 flow_control = Some(match raw.as_str() {
                     "none" => FlowControl::None,
-                    "hw" => FlowControl::Hw,
+                    "hardware" => FlowControl::Hardware,
                     _ => {
                         return Err(format!(
-                            "invalid --flow-control value '{raw}': expected 'none' or 'hw'"
+                            "invalid --flow-control value '{raw}': expected 'none' or 'hardware'"
                         ));
                     }
                 });
-            }
-            "--rtscts" => {
-                flow_control = Some(FlowControl::Hw);
             }
             "--listen" => {
                 listen = args.next().ok_or("--listen requires a value")?;
@@ -377,7 +374,7 @@ where
         "missing required --spinel <serial-path|tcp://host:port> (e.g. /dev/ttyACM0 or tcp://127.0.0.1:9999)",
     )?;
     let (preset_wire_iid, preset_baud, preset_flow_control) = match preset {
-        Some(DevicePreset::Zbt1OtRcp) => (0u8, 460_800u32, FlowControl::Hw),
+        Some(DevicePreset::Zbt1OtRcp) => (0u8, 460_800u32, FlowControl::Hardware),
         Some(DevicePreset::Zbt2OtRcp) => (0u8, 460_800u32, FlowControl::None),
         Some(DevicePreset::Zbt2Multipan) => (1u8, 460_800u32, FlowControl::None),
         None => (1u8, DEFAULT_BAUD, FlowControl::None),
@@ -878,7 +875,7 @@ fn configure_serial_port(path: &Path, baud: u32, flow_control: FlowControl) -> i
         const STTY_FILE_FLAG: &str = "-F";
 
         let rtscts_flag = match flow_control {
-            FlowControl::Hw => "crtscts",
+            FlowControl::Hardware => "crtscts",
             FlowControl::None => "-crtscts",
         };
 
@@ -2402,8 +2399,7 @@ mod tests {
         assert!(help.contains("socket://<host>:6638"));
         assert!(help.contains("tcp://<host>:6638"));
         assert!(help.contains("--nv-file"));
-        assert!(help.contains("--rtscts"));
-        assert!(help.contains("--flow-control"));
+        assert!(help.contains("--flow-control <none|hardware>"));
         assert!(help.contains("--preset"));
     }
 
@@ -2498,7 +2494,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parse_args_handles_rtscts_flow_control_and_presets_with_overrides() {
+    fn cli_parse_args_handles_flow_control_and_presets_with_overrides() {
         // Default flow control is None.
         let ParseOutcome::Run(default_cfg) =
             parse_args_from(["--spinel", "/dev/ttyACM0"]).expect("default args")
@@ -2509,15 +2505,16 @@ mod tests {
         assert_eq!(default_cfg.spinel_wire_iid, 1);
         assert_eq!(default_cfg.baud, DEFAULT_BAUD);
 
-        // --rtscts enables hardware flow control.
-        let ParseOutcome::Run(rtscts_cfg) =
-            parse_args_from(["--spinel", "/dev/ttyUSB0", "--rtscts"]).expect("--rtscts")
+        // --flow-control hardware enables hardware flow control.
+        let ParseOutcome::Run(hw_cfg) =
+            parse_args_from(["--spinel", "/dev/ttyUSB0", "--flow-control", "hardware"])
+                .expect("--flow-control hardware")
         else {
             panic!("expected Run");
         };
-        assert_eq!(rtscts_cfg.flow_control, FlowControl::Hw);
+        assert_eq!(hw_cfg.flow_control, FlowControl::Hardware);
 
-        // --preset zbt1-ot-rcp sets wire_iid=0, baud=460800, flow_control=Hw.
+        // --preset zbt1-ot-rcp sets wire_iid=0, baud=460800, flow_control=Hardware.
         let ParseOutcome::Run(zbt1_cfg) =
             parse_args_from(["--spinel", "/dev/ttyUSB0", "--preset", "zbt1-ot-rcp"])
                 .expect("zbt1-ot-rcp preset")
@@ -2526,7 +2523,7 @@ mod tests {
         };
         assert_eq!(zbt1_cfg.spinel_wire_iid, 0);
         assert_eq!(zbt1_cfg.baud, 460_800);
-        assert_eq!(zbt1_cfg.flow_control, FlowControl::Hw);
+        assert_eq!(zbt1_cfg.flow_control, FlowControl::Hardware);
 
         // --preset zbt2-ot-rcp sets wire_iid=0, baud=460800, flow_control=None.
         let ParseOutcome::Run(zbt2_ot_cfg) =

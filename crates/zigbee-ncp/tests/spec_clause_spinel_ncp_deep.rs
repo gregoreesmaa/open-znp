@@ -3709,7 +3709,7 @@ mod ffi_section {
         );
     }
 
-    #[cfg(feature = "ffi-nv-fallback")]
+    #[cfg(feature = "nv-ffi-fallback")]
     #[test]
     fn ffi_nv_fallback_to_in_memory_when_both_get_and_set_null() {
         let mut store = unsafe {
@@ -3824,7 +3824,7 @@ mod ffi_section {
         assert_eq!(frames[0].cmd1, sys_cmd::PING);
     }
 
-    #[cfg(not(feature = "ffi-nv-fallback"))]
+    #[cfg(not(feature = "nv-ffi-fallback"))]
     #[test]
     fn ffi_create_rejects_null_vtable_without_fallback() {
         let nv = ZigbeeNcpNvVtable {
@@ -3847,7 +3847,7 @@ mod ffi_section {
         };
         assert!(
             handle.is_null(),
-            "zigbee_ncp_create must fail closed with NULL when ffi-nv-fallback is disabled"
+            "zigbee_ncp_create must fail closed with NULL when nv-ffi-fallback is disabled"
         );
     }
 } // mod ffi_section

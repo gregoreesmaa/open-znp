@@ -5,8 +5,8 @@
 //! Spec references (verified against local CSA PDFs):
 //! - `05-3474-23-csg-zigbee-specificationR23.1.pdf`:
 //!   - §2.2.5 Frame Formats & §2.2.5.1.1 Frame Control Field (PDF pp. 85–88)
-//!   - §2.2.8.4.2 Reception and Rejection — APS duplicate rejection table (PDF pp. 101–102)
-//!   - §2.2.8.4.3.1 No Acknowledgement — `ack_request == 0` MUST NOT be acknowledged (PDF p. 102)
+//!   - §2.2.8.4.2 Reception and Rejection -- APS duplicate rejection table (PDF pp. 101–102)
+//!   - §2.2.8.4.3.1 No Acknowledgement -- `ack_request == 0` MUST NOT be acknowledged (PDF p. 102)
 //! - `07-5123-08-Zigbee-Cluster-Library.pdf`:
 //!   - §2.4.1 General Frame Format / §2.4.1.1 Frame Control Field (Figure 2-3) & §2.4.1.1.4
 //!     Disable Default Response (PDF pp. 60–61, Pages 2-8..2-9)
@@ -16,12 +16,12 @@
 //!     §5.2.2.3.7 `Move to Saturation` (`0x03`, PDF p. 390)
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 

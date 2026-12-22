@@ -4,12 +4,12 @@
 //! (`HH1-1`, `HH1-2`, `HH2-1`, `HH2-2`, `HH2-3`, `HH5-1`, `HH7-2`, `HH11-1`, `HH11-2`).
 
 #![cfg(all(
-    feature = "spinel-rcp",
-    feature = "storm-shaper",
+    feature = "radio-spinel",
+    feature = "multipan-shaper",
     feature = "green-power",
     feature = "touchlink",
     feature = "zcl-attr-parse",
-    feature = "full-tables"
+    feature = "tables-256"
 ))]
 #![forbid(unsafe_code)]
 
@@ -525,7 +525,7 @@ fn hh1_2_read_only_end_device_timeout_rsp_uses_indirect_tx_for_factory_reset_mul
 
 /// HH2-1: Displaced multi-hop `Request-Key` (where `src_addr` is currently held by a sleepy direct
 /// child) must emit its APS ACK, `Transport-Key` response, and `PendingTclkCmdRetry` retries via
-/// `immediate_tx` using `relay_override` — never into the displaced sleepy holder's indirect queue.
+/// `immediate_tx` using `relay_override` -- never into the displaced sleepy holder's indirect queue.
 #[test]
 fn hh2_1_displaced_multihop_request_key_preserves_relay_override_on_tx_ack_and_retry() {
     let mut host = make_host();
@@ -659,7 +659,7 @@ fn hh2_1_displaced_multihop_request_key_preserves_relay_override_on_tx_ack_and_r
 }
 
 /// HH2-2: TCLK-authenticated `Update-Device(TrustCenterRejoin)` uses a dedicated rate-limiter
-/// bucket — direct RF unsecured rejoins cannot starve it (preserving GG11-1), yet flooding
+/// bucket -- direct RF unsecured rejoins cannot starve it (preserving GG11-1), yet flooding
 /// router-mediated TC rejoins is still bounded by the per-second global cap and per-IEEE cooldown.
 #[test]
 fn hh2_2_router_tc_rejoin_has_dedicated_rate_limit_bucket() {
@@ -900,7 +900,7 @@ fn hh5_1_color_control_cluster_specific_is_barrier_for_level_control() {
             vec![0x01, 2, 0x0A, 0xFA, 0x00, 0x0A, 0x00],
         )
         .unwrap();
-    // 3. MoveToLevel(200) on LevelControl — must NOT coalesce into #1 across #2!
+    // 3. MoveToLevel(200) on LevelControl -- must NOT coalesce into #1 across #2!
     shaper
         .enqueue_unicast_with_options(
             dst,

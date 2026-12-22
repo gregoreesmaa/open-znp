@@ -8,7 +8,7 @@ At its core, `open-znp` is the translator that lets **Home Assistant ZHA** and *
 
 `open-znp` is a clean-room, `#![no_std]` + `alloc` Zigbee 3.0 coordinator and Network Co-Processor (NCP) stack written in Rust. It bridges standard **Z-Stack 3.30 ZNP (Monitor & Test)** serial hosts -- with verified dual-client compatibility for both **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** -- to an **OpenThread Multi-IID Spinel (`IID 1`)** 802.15.4 radio co-processor (RCP), enabling concurrent Thread (`IID 0`) and Zigbee (`IID 1`) operation on a single radio. The exact same `zigbee-ncp` crate builds both deployment targets: a Linux/host daemon (`zigbee-ncp-host`) and an onboard ESP32-S3 static library (`libzigbee_ncp.a`) linked into `open-multipan`.
 
-All protocol crates enforce `#![forbid(unsafe_code)]` by default (`ieee802154-core` uses `#![cfg_attr(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")), forbid(unsafe_code))]`, permitting `unsafe` only for its optional hardware AES FFI hooks with `#![deny(unsafe_op_in_unsafe_fn)]`; `zigbee-ncp` uses `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "ffi", deny(unsafe_code))]`, restricting `unsafe` strictly to `zigbee-ncp::ffi`); the only other `unsafe` lives in the embedded allocator shims (`firmware/esp32s3-zigbee-ncp-shim`, `firmware/efr32-zigbee-ncp-shim`).
+All protocol crates enforce `#![forbid(unsafe_code)]` by default (`ieee802154-core` uses `#![cfg_attr(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")), forbid(unsafe_code))]`, permitting `unsafe` only for its optional hardware AES FFI hooks with `#![deny(unsafe_op_in_unsafe_fn)]`; `zigbee-ncp` uses `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "ffi", deny(unsafe_code))]`, restricting `unsafe` strictly to `zigbee-ncp::ffi`); the only other `unsafe` lives in the embedded allocator shims (`firmware/esp32s3-zigbee-ncp-shim`, `firmware/efr32-zigbee-ncp-shim`).
 
 ---
 
@@ -79,7 +79,7 @@ tests/      # Python zigpy-znp dual-client ZHA/Z2M end-to-end compatibility suit
 
 | Crate / Package | `#![no_std]` | `unsafe` Policy | Responsibility |
 | :--- | :---: | :---: | :--- |
-| `crates/ieee802154-core` | Yes (no `alloc`) | `#![forbid(unsafe_code)]` (`esp32s3-hw-aes` / `hw-aes-ffi` FFI opt-in) | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16/CCITT, Spinel & HDLC-Lite codec |
+| `crates/ieee802154-core` | Yes (no `alloc`) | `#![forbid(unsafe_code)]` (`aes-hw-esp32s3` / `aes-hw-ffi` FFI opt-in) | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16/CCITT, Spinel & HDLC-Lite codec |
 | `crates/zigbee-host` | Yes (`+ alloc`) | `#![forbid(unsafe_code)]` | Zigbee PRO NWK/APS/ZCL/ZDO stack, Trust Center security, persistence snapshots, MultiPAN `StormShaper` |
 | `crates/zigbee-znp` | Yes (`+ alloc`) | `#![forbid(unsafe_code)]` | Z-Stack 3.x.0 Monitor & Test (MT) framing, SREQ/SRSP/AREQ state machine, OSAL & extended NV store |
 | `crates/zigbee-ncp` | Yes (`+ alloc`) | `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` / `deny(unsafe_code)` (`ffi` only) | Wires `ZnpServer` to `ZigbeeHost`, exposes C ABI (`zigbee_ncp_ffi.h`) and optional `zigbee-ncp-host` `std` binary |
@@ -141,15 +141,15 @@ The C ABI in [`crates/zigbee-ncp/include/zigbee_ncp_ffi.h`](crates/zigbee-ncp/in
 | `zigbee_ncp_set_ot_stream_raw_meta(handle, enabled)` | Optional toggle for OpenThread `StreamRaw` TX metadata framing (`u16 LE psdu_len \|\| psdu \|\| StreamRawTxMeta`) on outbound Spinel `IID 1` frames. |
 | `zigbee_ncp_set_znp_tx_batching(handle, enabled)` | Optional toggle for contiguous ZNP TX batching in `znp_tx_cb`: `false` (default) invokes `znp_tx_cb` once per queued ZNP MT frame; `true` delivers all ZNP MT frames queued during a single `zigbee_ncp_*` call as one contiguous byte slice. |
 
-### External C Linker Symbols (`esp32s3-hw-aes`)
+### External C Linker Symbols (`aes-hw-esp32s3`)
 
-When linking a prebuilt `libzigbee_ncp.a` compiled with `ieee802154-core/esp32s3-hw-aes` enabled (the default in `firmware/esp32s3-zigbee-ncp-shim`), the host firmware must provide three ESP32-S3 hardware AES-128 C symbols (full contract in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)):
+When linking a prebuilt `libzigbee_ncp.a` compiled with `ieee802154-core/aes-hw-esp32s3` enabled (the default in `firmware/esp32s3-zigbee-ncp-shim`), the host firmware must provide three ESP32-S3 hardware AES-128 C symbols (full contract in [`zigbee_ncp_ffi.h`](crates/zigbee-ncp/include/zigbee_ncp_ffi.h)):
 
 - `esp32s3_hw_aes128_ecb_encrypt(key, input, output)` – single-block AES-128-ECB encryption.
 - `esp32s3_hw_aes128_ecb_encrypt_blocks(key, in_blocks, out_blocks, num_blocks)` – multi-block AES-128-ECB encryption.
 - `esp32s3_hw_aes128_ccm_star_crypt(key, nonce, aad, aad_len, buf, buf_len, mic_len, encrypt, mic_out)` – one-shot RFC 3610 / IEEE 802.15.4 AES-128-CCM\* (`L = 2`, `mic_len` in `{0, 4, 8, 16}`) under a single hardware AES lock acquisition (Rust performs constant-time MIC verification and zeroizes `buf` on failure).
 
-Builds without `esp32s3-hw-aes` use pure-Rust software AES-128, keep `#![forbid(unsafe_code)]` on `ieee802154-core`, and require none of these external symbols.
+Builds without `aes-hw-esp32s3` use pure-Rust software AES-128, keep `#![forbid(unsafe_code)]` on `ieee802154-core`, and require none of these external symbols.
 
 ---
 
@@ -159,7 +159,7 @@ When compiled for embedded targets via `firmware/esp32s3-zigbee-ncp-shim` (`libz
 
 - **Allocator & Runtime:** Zero Rust `std` dependency; `EspIdfAllocator` forwards `alloc`/`dealloc`/`realloc` (and over-aligned allocations) directly to ESP-IDF's thread-safe FreeRTOS `malloc`/`free`/`realloc`/`memalign`, and panics map directly to ESP-IDF `abort()`.
 - **FreeRTOS Task Stack Budget:** Allocate `>= 8–12 KB` of stack for the FreeRTOS task calling `zigbee_ncp_create`, `zigbee_ncp_feed_*`, and `zigbee_ncp_tick` (`ZigbeeNcp::new_boxed` keeps large coordinator tables on the heap, while frame parsing, crypto scratch buffers, and NVS callbacks use task stack).
-- **Flash Footprint:** ~150–220 KB `.text`/`.rodata` in `libzigbee_ncp.a` (size-optimized with LTO, single-table AES, optional `small-crc` feature on `ieee802154-core`).
+- **Flash Footprint:** ~150–220 KB `.text`/`.rodata` in `libzigbee_ncp.a` (size-optimized with LTO, single-table AES, optional `crc-small-table` feature on `ieee802154-core`).
 - **RAM Footprint & Table Bounds:** ~24–48 KB steady-state heap for a typical 30–60 device Zigbee 3.0 network (scaling cleanly into **~150–200** aggregate Thread + Zigbee MultiPAN deployments; firmware tables are sized to `MAX_DEVICES = 256`, `MAX_NEIGHBORS = 256`, and `MAX_SOURCE_ROUTE_DESTS = 256` alongside the APS duplicate table, `StormShaper` queues, and NV cache, while MG24 `SourceMatchTable<256>` holds 256 direct sleepy children), leaving ample headroom on ESP32-S3 SRAM alongside the USB/UART bridge and Spinel muxer.
 - **Single-PHY MultiPAN Airtime Envelope:** On a shared-channel MultiPAN radio, **shared 250 kbps RF airtime, packet rate & broadcast chatter** (not raw node count or 256-entry firmware table capacity) governs practical capacity – quiet sleepy sensors and bulbs add negligible airtime compared to chatty power-metering plugs or offline-node broadcast storms. Live Connect ZBT-2 production telemetry (OTBR + onboard `zigbee-ncp` on Ch 15 at `6 dBm`, verified in production with both **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** and **Zigbee2MQTT (`adapter: zstack`)** over the same Z-Stack 3.30 ZNP NV layout) demonstrates **76+ aggregate devices** (42 Thread + 34–35 Zigbee) at **`0.16%` CCA fail**, **`99.92%` Thread unicast MAC ACK**, **`0` Zigbee `APS_NO_ACK` (`0xB7`)**, and **`0` RCP resets** even under `~15 MAC pkt/s` Thread traffic (~75% broadcast from offline-node retries + 2 chatty power plugs), supporting **~150–200 aggregate devices** on a clean channel (`~200` estimated ceiling for typical smart-home fleets) when steady-state traffic stays `< 10–15 pkt/s` combined and `< 5%` CCA fail (`0.16%` CCA fail at 76 live devices leaves substantial headroom). Single-PHY half-duplex RX deafness during local TX, autonomous router CSMA-CA contention, and Wi-Fi Ch 1/6/11 overlap remain physical bounds – split onto dual orthogonal radios when sustained CCA failures reach `>= 5%` or heavy broadcast storms / dense high-rate telemetry persist.
 - **NOR Flash Wear Reduction:** Inbound-only RX frame counter updates (`rx_fc_dirty`) flush on a 30-minute cadence (`RX_FC_SNAPSHOT_FLUSH_INTERVAL_US = 1_800_000_000` µs, ~30× NOR flash wear reduction vs. 1-minute writes), and `addr_table_dirty` triggers persistence only on actual table transitions; outbound frame-counter jumps, key mutations, and GP key updates still persist immediately.

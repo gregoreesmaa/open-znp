@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ieee802154-core"
-version = "0.2.5"
+version = "1.0.0"
 dependencies = [
  "aes",
  "subtle",
@@ -195,7 +195,7 @@ checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zigbee-host"
-version = "0.2.5"
+version = "1.0.0"
 dependencies = [
  "ieee802154-core",
  "subtle",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "zigbee-ncp"
-version = "0.2.5"
+version = "1.0.0"
 dependencies = [
  "ctrlc",
  "ieee802154-core",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "zigbee-znp"
-version = "0.2.5"
+version = "1.0.0"
 dependencies = [
  "zeroize",
 ]
