@@ -871,7 +871,7 @@ pub const APS_DUP_CAP: usize = 32;
 #[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
 pub const APS_DUP_CAP: usize = 64;
 
-/// Maximum number of active [`ApsDupTable`] slots a single `src_addr` may occupy (LL7-3).
+/// Maximum number of active [`ApsDupTable`] slots a single `src_addr` may occupy.
 pub const MAX_APS_DUP_PER_SRC: usize = 8;
 
 const APS_DUP_FULL_MASK: u64 = if APS_DUP_CAP == 64 {
@@ -4950,7 +4950,7 @@ mod tests {
         buf.extend_from_slice(&R23_TLV);
         assert_eq!(NodeDescRsp::parse(&buf).unwrap(), nd_rsp);
 
-        // 4. NWK_addr_rsp / IEEE_addr_rsp (ZDO 0x8000 / 0x8001) — extended list capped at
+        // 4. NWK_addr_rsp / IEEE_addr_rsp (ZDO 0x8000 / 0x8001) -- extended list capped at
         //    num_assoc (count of entries in this response per Table 2-88/2-89) so trailing
         //    R23 TLVs are NOT parsed as bogus shorts.
         let addr_rsp = AddrRsp {

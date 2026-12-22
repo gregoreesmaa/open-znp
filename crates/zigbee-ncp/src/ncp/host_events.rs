@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use zigbee_host::security::ZIGBEE_ALLIANCE_09_KEY;
 use zigbee_host::{
     HostEvent, RxApsMeta, UpdateDeviceStatus, ZigbeeHost, MAC_ASSOC_STATUS_SUCCESS,
-    NWK_CMD_ROUTE_RECORD,
+    NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY,
 };
 use zigbee_znp::{NvStore, ZnpStatus};
 
@@ -188,7 +188,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         ZnpStatus::Success.as_u8(),
                     );
                 } else {
-                    // ZH-11: Intermediate APS fragment block ACKs emit `matched_in_flight = false`
+ // Intermediate APS fragment block ACKs emit `matched_in_flight = false`
                     // while the multi-block transfer is still progressing; refresh `enqueued_at_us`
                     // so healthy multi-block transfers do not hit the 15 s wall-clock timeout.
                     self.refresh_pending_af_confirms(*src_addr, *aps_counter, now_us);
@@ -250,12 +250,17 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
             }
             HostEvent::NwkCommand { src_addr, cmd_id } => {
-                if *cmd_id == NWK_CMD_ROUTE_RECORD
+                let emit_src_rtg = (*cmd_id == NWK_CMD_ROUTE_RECORD
                     && self
                         .host
                         .as_deref()
-                        .is_some_and(ZigbeeHost::last_route_record_accepted)
-                {
+                        .is_some_and(ZigbeeHost::last_route_record_accepted))
+                    || (*cmd_id == NWK_CMD_ROUTE_REPLY
+                        && self
+                            .host
+                            .as_deref()
+                            .is_some_and(|h| h.source_routes().get(*src_addr).is_some()));
+                if emit_src_rtg {
                     self.emit_zdo_src_rtg_ind(*src_addr);
                 }
             }
@@ -579,11 +584,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.server.remove_assoc_short_addr(short_addr);
             self.assoc_device_ieee.remove(&short_addr);
         }
-        let before_first = self.server.assoc_devices().first().copied();
-        self.server.register_device_addr(ext_addr, short_addr);
+        let evicted = self
+            .server
+            .register_device_addr_evicted(ext_addr, short_addr);
         self.assoc_device_ieee.insert(short_addr, ieee);
-        if let Some(evicted) = before_first {
-            if evicted != short_addr && !self.server.assoc_devices().contains(&evicted) {
+        if let Some(evicted) = evicted {
+            if evicted != short_addr {
                 self.assoc_device_ieee.remove(&evicted);
                 if self
                     .host

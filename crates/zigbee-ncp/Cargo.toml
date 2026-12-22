@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 readme = "../../README.md"
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Clean-room no_std+alloc Zigbee 3.0 Network Co-Processor wiring Z-Stack 3.x.0 ZNP (zigbee-znp) to OpenThread Multi-IID Spinel IID 1 (zigbee-host) with C FFI"
@@ -33,8 +34,8 @@ esp32s3-hw-aes = ["ieee802154-core/esp32s3-hw-aes"]
 
 # Preset hardware / deployment profiles
 profile-zbt1 = ["ffi", "small-crc", "direct-radio", "compact-tables", "green-power", "touchlink", "hw-aes-ffi"]
-profile-mg24-ncp = ["ffi", "small-crc", "direct-radio", "full-tables", "green-power", "touchlink", "hw-aes-ffi"]
-profile-zbt2 = ["ffi", "small-crc", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables", "ffi-nv-cache", "esp32s3-hw-aes"]
+profile-mg24-ncp = ["ffi", "small-crc", "direct-radio", "full-tables", "green-power", "touchlink", "ffi-nv-cache", "hw-aes-ffi"]
+profile-zbt2 = ["ffi", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables", "ffi-nv-cache", "esp32s3-hw-aes"]
 profile-host = ["std", "spinel-rcp", "storm-shaper", "green-power", "touchlink", "full-tables"]
 
 [[bin]]
@@ -44,8 +45,8 @@ required-features = ["std", "spinel-rcp"]
 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"], optional = true }
-ieee802154-core = { version = "0.2.4", path = "../ieee802154-core", default-features = false }
+ieee802154-core = { version = "0.2.5", path = "../ieee802154-core", default-features = false }
 subtle = { version = "2.6", default-features = false }
-zigbee-host = { version = "0.2.4", path = "../zigbee-host", default-features = false }
-zigbee-znp = { version = "0.2.4", path = "../zigbee-znp", default-features = false }
+zigbee-host = { version = "0.2.5", path = "../zigbee-host", default-features = false }
+zigbee-znp = { version = "0.2.5", path = "../zigbee-znp", default-features = false }
 zeroize = { version = "1.9", default-features = false }

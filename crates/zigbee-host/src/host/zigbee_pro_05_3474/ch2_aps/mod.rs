@@ -501,7 +501,7 @@ impl ZigbeeHost {
     }
 
     /// Enqueue an APS unicast frame with explicit `ack_request`, `skip_routing`
-    /// (`AF_SKIP_ROUTING = 0x80`), and NWK `radius` options (`LL9-2` / `LL10-1`).
+ /// (`AF_SKIP_ROUTING = 0x80`), and NWK `radius` options.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_unicast_with_skip_routing(
         &mut self,
@@ -721,7 +721,7 @@ impl ZigbeeHost {
             true,
             now_us,
         );
-        // LL2-1: For APS-secured frames authenticated under a unique link key with strictly
+ // For APS-secured frames authenticated under a unique link key with strictly
         // increasing `aps_fc > prev_incoming_aps_fc`, do NOT suppress via `aps_dup_table`
         // (APS retries preserve identical `aps_fc` per 05-3474-23 §2.2.8.4.2).
         if !strictly_increased_aps_fc && is_aps_dup {
@@ -1296,6 +1296,8 @@ impl ZigbeeHost {
                     raw_zcl_only,
                 );
             }
+            // Prune stale TX fragmentation slots before allocating an RX reassembly slot.
+            self.prune_stale_tx_frag_slots();
             // Lazily allocate reassembly slots on first multi-block fragmented APS frame.
             let slots = self
                 .aps_frag_slots
@@ -1671,9 +1673,25 @@ impl ZigbeeHost {
         self.max_fragmented_unicast_payload_len_for_relays(dst_addr, sr_relays)
     }
 
+    /// Clear any outbound TX fragmentation slot matching `(dst_addr, aps_counter)`.
+    pub(in crate::host) fn clear_tx_frag_slot(&mut self, dst_addr: u16, aps_counter: u8) {
+        let Some(slots) = self.aps_frag_slots.as_deref_mut() else {
+            return;
+        };
+        for slot in slots.iter_mut() {
+            if slot.in_use
+                && slot.originator_ieee == APS_FRAG_TX_MARKER
+                && slot.src_addr == dst_addr
+                && slot.aps_counter == aps_counter
+            {
+                slot.clear();
+            }
+        }
+    }
+
     /// Prune any outbound TX fragmentation slots whose underlying `StormShaper` in-flight
     /// transaction has already completed, failed, or been superseded.
-    fn prune_stale_tx_frag_slots(&mut self) {
+    pub(in crate::host) fn prune_stale_tx_frag_slots(&mut self) {
         let Some(slots) = self.aps_frag_slots.as_deref_mut() else {
             return;
         };
@@ -1781,14 +1799,8 @@ impl ZigbeeHost {
             s.next_expected_block = next_block;
             s.last_rx_us = now_us;
         }
-        let retries = self
-            .shaper
-            .get_in_flight(src_addr, aps.aps_counter)
-            .map_or(0, |tx| tx.retries);
-        for _ in 0..retries.max(1) {
-            self.shaper
-                .defer_in_flight_retry(src_addr, aps.aps_counter, now_us);
-        }
+        self.shaper
+            .reset_in_flight_block_timer(src_addr, aps.aps_counter, now_us);
         let mut spinel_buf = [0u8; 3 + MAX_PSDU_LEN];
         match self.build_in_flight_unicast_spinel_into(src_addr, aps.aps_counter, &mut spinel_buf) {
             Ok(len) => {
@@ -1863,6 +1875,9 @@ impl ZigbeeHost {
                         && s.originator_ieee == APS_FRAG_TX_MARKER
                         && s.src_addr == dst_addr
                         && s.aps_counter == aps_counter
+                        && s.cluster_id == Some(cluster_id)
+                        && s.dst_endpoint == Some(dst_ep)
+                        && s.src_endpoint == Some(src_ep)
                 })
                 .map(|s| {
                     s.last_rx_us = now_us;
@@ -1870,7 +1885,10 @@ impl ZigbeeHost {
                 })
         });
 
-        if existing_session.is_none() && payload_len <= max_single {
+        if payload_len <= max_single
+            && existing_session.is_none_or(|(_, _, block_size)| payload_len <= block_size)
+        {
+            self.clear_tx_frag_slot(dst_addr, aps_counter);
             if payload_len > MAX_PSDU_LEN {
                 return Err(HostError::Frame(FrameError::BufferTooSmall));
             }

@@ -129,7 +129,7 @@ pub mod aps {
 /// (Zigbee PRO `05-3474-23` Chapter 4 & BDB `13-0402` §10).
 pub mod security {
     pub use crate::aps_zcl::{
-        aes_mmo_hash, build_remove_device_aps, build_switch_key_aps, build_transport_link_key_aps,
+        aes_mmo_hash, aes_mmo_hash_slices, build_remove_device_aps, build_switch_key_aps, build_transport_link_key_aps,
         decrypt_aps_command_payload_into, derive_domain_key, derive_install_code_link_key,
         derive_key_load_key, derive_key_verify_hash, parse_remove_device_aps,
         parse_transport_link_key_aps, zigbee_alliance_09_key_load_key,
@@ -171,7 +171,7 @@ pub mod zdo {
 }
 
 pub use aps_zcl::{
-    aes_mmo_hash, build_aps_ack_into, build_aps_tunnel_data, build_confirm_key_aps,
+    aes_mmo_hash, aes_mmo_hash_slices, build_aps_ack_into, build_aps_tunnel_data, build_confirm_key_aps,
     build_mgmt_lqi_req, build_mgmt_rtg_req, build_node_desc_req, build_power_desc_req,
     build_transport_link_key_aps, build_zcl_read_attributes, build_zcl_read_attributes_response,
     build_zdo_mgmt_permit_joining_req, decrypt_aps_command_payload,
@@ -715,20 +715,20 @@ mod tests {
         host.update_light_state(0x2002, false);
         host.update_light_state(0x2003, false);
 
-        // Siri fires "turn off all 20 lights" within 40 ms (inside 100 ms coalescing window).
+        // Siri fires "turn off all 20 lights" within 20 ms (inside 25 ms coalescing window).
         let mut accepted = 0;
         for (i, &bulb) in bulbs.iter().enumerate() {
-            if host.command_light_on_off(bulb, false, (i as u64) * 2_000) {
+            if host.command_light_on_off(bulb, false, (i as u64) * 1_000) {
                 accepted += 1;
             }
         }
         assert_eq!(accepted, 17); // 3 already-off bulbs deduplicated immediately!
 
-        // Before coalescing window expires (at 50 ms), nothing transmitted yet.
-        assert!(host.tick(50_000).is_empty());
+        // Before coalescing window expires (at 20 ms), nothing transmitted yet.
+        assert!(host.tick(20_000).is_empty());
 
-        // At 110 ms (> 100 ms window), all 20 bulbs collapse into ONE single APS Groupcast!
-        let frames = host.tick(110_000);
+        // At 30 ms (> 25 ms window), all 20 bulbs collapse into ONE single APS Groupcast!
+        let frames = host.tick(30_000);
         assert_eq!(frames.len(), 1);
         assert_eq!(host.shaper_stats().coalesced_groupcasts, 1);
         assert_eq!(host.shaper_stats().deduped_commands, 3);
@@ -1228,11 +1228,11 @@ mod tests {
         let (aps, _) = ApsHeader::parse(&nwk.payload).unwrap();
         assert!(aps.ack_request);
 
-        // Before 1,500 ms timeout -> no retry.
-        assert!(host.tick(1_500_000).is_empty());
+        // Before 750 ms timeout -> no retry.
+        assert!(host.tick(800_000).is_empty());
 
-        // At 1,600 ms (1,500 ms after initial TX at 100 ms) -> retry #1 emitted.
-        let retry1 = host.tick(1_600_000);
+        // At 900 ms (> 750 ms after initial TX at 100 ms) -> retry #1 emitted.
+        let retry1 = host.tick(900_000);
         assert_eq!(retry1.len(), 1);
         assert_eq!(host.shaper_stats().aps_retries_sent, 1);
 
@@ -1258,7 +1258,8 @@ mod tests {
         );
         assert_eq!(host.in_flight_count(), 0);
 
-        // No further retries after ACK.
+        // Drain any failover MTORR enqueued by retry #1, then confirm no further retries after ACK.
+        let _ = host.tick(2_000_000);
         assert!(host.tick(5_000_000).is_empty());
         assert_eq!(host.shaper_stats().aps_acks_received, 1);
         assert_eq!(host.shaper_stats().aps_tx_failures, 0);
@@ -1291,7 +1292,7 @@ mod tests {
         let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15);
         let mut host = ZigbeeHost::new(cfg);
 
-        // 1. Init Spinel IID 1 frames (`W5-09`: includes MacSrcMatchShort/Ext table clears)
+ // 1. Init Spinel IID 1 frames (`includes MacSrcMatchShort/Ext table clears)
         let init = host.init_spinel_frames();
         assert_eq!(init.len(), 8);
         let props: Vec<Option<SpinelProp>> = init
@@ -5508,12 +5509,12 @@ mod tests {
         }
         assert_eq!(shaper.in_flight_count(), 1);
 
-        // At 1,500 ms (when old 10% would have retried), NOTHING is emitted!
-        assert!(shaper.tick(1_500_000).is_empty());
+        // At 1,000 ms (when old 10% at t=0 would have retried at 750 ms), NOTHING is emitted!
+        assert!(shaper.tick(1_000_000).is_empty());
         assert_eq!(shaper.stats().aps_retries_sent, 0);
 
-        // At 2,000 ms (500 ms + 1,500 ms), only the 90% command retries.
-        let retry_90 = shaper.tick(2_000_000);
+        // At 1,250 ms (500 ms + 750 ms), only the 90% command retries.
+        let retry_90 = shaper.tick(1_250_000);
         assert_eq!(retry_90.len(), 1);
         match &retry_90[0] {
             ScheduledTx::Unicast(u) => assert_eq!(u.payload, lvl_90),
@@ -5542,8 +5543,8 @@ mod tests {
             }
             other => panic!("expected Off unicast, got {other:?}"),
         }
-        // At 1,600 ms (100 ms + 1,500 ms), old On must NOT retransmit!
-        assert!(shaper2.tick(1_600_000).is_empty());
+        // At 850 ms (100 ms + 750 ms), old On must NOT retransmit (Off is not due until 1,050 ms)!
+        assert!(shaper2.tick(850_000).is_empty());
 
         // 3. GroupcastOnOff cancels stale in-flight and queued CLUSTER_ON_OFF unicasts for
         //    group members (even members not directly passed to enqueue_light_on_off because
@@ -5590,10 +5591,10 @@ mod tests {
         // 0x6001's stale CLUSTER_ON_OFF in-flight was cancelled by the Groupcast, while its
         // CLUSTER_LEVEL_CONTROL transaction remains intact!
         assert_eq!(shaper3.in_flight_count(), 1);
-        // At 1,500 ms (when 0x6001's OnOff would have retried), nothing retries.
-        assert!(shaper3.tick(1_500_000).is_empty());
-        // At 1,520 ms (20 ms + 1,500 ms), only LevelControl retries.
-        let lvl_retry = shaper3.tick(1_520_000);
+        // At 750 ms (when 0x6001's OnOff would have retried), nothing retries.
+        assert!(shaper3.tick(750_000).is_empty());
+        // At 770 ms (20 ms + 750 ms), only LevelControl retries.
+        let lvl_retry = shaper3.tick(770_000);
         assert_eq!(lvl_retry.len(), 1);
         match &lvl_retry[0] {
             ScheduledTx::Unicast(u) => assert_eq!(u.cluster_id, CLUSTER_LEVEL_CONTROL),
@@ -6036,7 +6037,7 @@ mod tests {
             NwkFrameType::Data,
             &plain_left_aps,
         );
-        // 1. PP7-3 (`05-3474-23` Table 4-7): NWK-only Update-Device(DeviceLeft) from a Global
+ // 1. (`05-3474-23` Table 4-7): NWK-only Update-Device(DeviceLeft) from a Global
         //    Link Key (HA 1.2) router is dispatched to `update_device.rs`, which protects the
         //    victim (returns IgnoredMacFrame) and preserves its TCLK and incoming frame counters!
         assert_eq!(
@@ -7276,7 +7277,7 @@ mod tests {
             NwkFrameType::Data,
             &plain_left_aps,
         );
-        // 1. PP7-3 (`05-3474-23` Table 4-7): Global Link Key (HA 1.2) router's NWK-only
+ // 1. (`05-3474-23` Table 4-7): Global Link Key (HA 1.2) router's NWK-only
         //    Update-Device(DeviceLeft) is accepted while preserving victim's TCLK and FCs.
         assert_eq!(
             host.handle_spinel_rx(&left_rx, 1_000).unwrap(),
@@ -7291,7 +7292,7 @@ mod tests {
             .export_incoming_frame_counters()
             .contains(&(victim_ieee, 42)));
 
-        // 2. PP7-3: Global Link Key (HA 1.2) router's NWK-only Update-Device(TrustCenterRejoin)
+ // 2. Global Link Key (HA 1.2) router's NWK-only Update-Device(TrustCenterRejoin)
         //    for a Z3.0 child is accepted per Table 4-7 while preserving victim's TCLK and FCs
         //    (deferring FC reset until the child proves TCLK possession).
         let fake_tcr = UpdateDeviceCommand {
@@ -8357,7 +8358,7 @@ mod tests {
         // Outgoing APS frame counter must NOT advance (no Transport-Key generated).
         assert_eq!(host.aps_frame_counter(), aps_fc_before);
 
-        // Any emitted Spinel frames must only be src-match remove control frames — zero raw MAC frames.
+        // Any emitted Spinel frames must only be src-match remove control frames -- zero raw MAC frames.
         let emitted = host.tick(2_000);
         let mut saw_src_match_remove = false;
         for frame in &emitted {
@@ -9048,7 +9049,7 @@ mod tests {
         );
         let event = host.handle_spinel_rx(&rx, 1_000).unwrap();
         assert_eq!(event, HostEvent::IgnoredMacFrame(FrameType::Data));
-        // NN3-1 (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM*
+ // (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM*
         // succeeds, `incoming_aps_fc` MUST remain advanced even when dispatch returns IgnoredMacFrame.
         assert!(host
             .export_incoming_aps_frame_counters()
@@ -9924,7 +9925,7 @@ mod tests {
         let _ = host.tick(100);
         assert_eq!(host.neighbors().len(), 30);
 
-        // Enable periodic 15s Link Status and tick at t = 1_000 -> multi-frame FFD routers ascending (`ZH-01`)!
+ // Enable periodic 15s Link Status and tick at t = 1_000 -> multi-frame FFD routers ascending!
         host.set_periodic_link_status(true);
         let frames = host.tick(1_000);
         assert_eq!(frames.len(), 1);
@@ -11206,13 +11207,13 @@ mod tests {
             build_zcl_on_off(2, OnOffCmd::On),
         );
         assert_eq!(shaper.tick(0).len(), 1);
-        assert_eq!(shaper.tick(20_000).len(), 1);
+        assert_eq!(shaper.tick(6_000).len(), 1);
         // Both are due at t = 2_000_000, but pacing emits at most 1 retry per tick
         assert_eq!(shaper.tick(2_000_000).len(), 1);
-        assert!(shaper.tick(2_010_000).is_empty());
-        assert_eq!(shaper.tick(2_020_000).len(), 1);
+        assert!(shaper.tick(2_005_000).is_empty());
+        assert_eq!(shaper.tick(2_006_000).len(), 1);
 
-        // 2. APS retry >= 2 triggers source_routes.failover(dst_addr) in ZigbeeHost
+        // 2. APS retry >= 1 triggers source_routes.failover(dst_addr) in ZigbeeHost
         let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15);
         let mut host = ZigbeeHost::new(cfg);
         host.seed_source_route(0x5100, &[0x2001], 0); // backup route
@@ -11221,12 +11222,10 @@ mod tests {
 
         host.command_unicast_zcl(0x5100, 1, CLUSTER_ON_OFF, build_zcl_on_off(1, OnOffCmd::On));
         assert_eq!(host.tick(0).len(), 1); // initial TX (primary 0x2002)
-        assert_eq!(host.tick(1_500_000).len(), 1); // retry #1 (still primary 0x2002)
-        assert_eq!(host.source_routes().get_relays(0x5100), Some(&[0x2002][..]));
-        assert_eq!(host.tick(3_000_000).len(), 1); // retry #2 -> fails over to backup 0x2001!
+        assert_eq!(host.tick(750_000).len(), 1); // retry #1 -> fails over to backup 0x2001!
         assert_eq!(host.source_routes().get_relays(0x5100), Some(&[0x2001][..]));
 
-        // 3. Bounded 64-entry ApsDupTable caps memory on overflow (with LL7-3 per-src cap = 8)
+ // 3. Bounded 64-entry ApsDupTable caps memory on overflow (with per-src cap = 8)
         let mut dup = ApsDupTable::new(APS_DUP_TTL_US);
         for i in 0..80u8 {
             let src = 0x6000 + u16::from(i / 8);
@@ -13454,7 +13453,7 @@ mod tests {
             }
         );
 
-        // S11-1 & S11-3: Preserve source_routes, verified TCLK, and incoming NWK/APS FCs
+ // Preserve source_routes, verified TCLK, and incoming NWK/APS FCs
         // against unauthenticated MAC Association Request spoofing during permit_join.
         assert!(host.source_routes().get_relays(dev_short).is_some());
         assert!(!host.export_incoming_frame_counters().is_empty());
@@ -14197,7 +14196,7 @@ mod tests {
         assert_eq!(host.indirect_tx_len(ffd_ieee), 2);
 
         // Single Data Request from FFD router pops Association Response (FPB=0) immediately and
-        // schedules Transport-Key (Data) follow-up after the 60 ms ZH-03 delay (`05-3474-23`
+ // schedules Transport-Key (Data) follow-up after the 60 ms delay (`05-3474-23`
         // §4.6.3.1), clearing src-match immediately so routers do not stall waiting for a 2nd poll.
         let poll = build_mac_cmd(
             0x1A62,
@@ -14225,7 +14224,7 @@ mod tests {
         assert!(!mac1.prefix.fcf.frame_pending);
         assert_eq!(mac1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
 
-        // After 60 ms ZH-03 direct follow-up delay, Transport-Key (Data) is emitted directly.
+ // After 60 ms direct follow-up delay, Transport-Key (Data) is emitted directly.
         let tx2 = host.tick(2_300 + 60_000);
         let raw_frames2: Vec<&[u8]> = tx2
             .iter()
@@ -16451,9 +16450,15 @@ mod tests {
             assert_eq!(txs.len(), 1);
             emitted_times.push(t);
         }
-        // Check spacing >= PRIORITY_BCAST_SPACING_US (250 ms) between consecutive groupcasts.
-        for w in emitted_times.windows(2) {
-            assert!(w[1] - w[0] >= PRIORITY_BCAST_SPACING_US);
+        // Check adaptive priority spacing: >= PRIORITY_BCAST_FAST_SPACING_US (40 ms) when
+        // active < 3, and >= PRIORITY_BCAST_SPACING_US (250 ms) once active >= 3.
+        for (i, w) in emitted_times.windows(2).enumerate() {
+            let expected = if i < 2 {
+                crate::storm_shaper::PRIORITY_BCAST_FAST_SPACING_US
+            } else {
+                PRIORITY_BCAST_SPACING_US
+            };
+            assert!(w[1] - w[0] >= expected);
         }
         // 8th groupcast MUST wait until the 1st expires from the 9 s BTT window!
         assert!(emitted_times[7] - emitted_times[0] >= BTT_WINDOW_US);
@@ -17407,8 +17412,8 @@ mod tests {
         shaper.enqueue_light_zcl(0x2001, 1, level_cmd, 112_000);
         shaper.enqueue_light_zcl(0x2002, 1, level_cmd, 113_000);
 
-        let t = 210_000u64;
-        // Within 250 ms spacing of the t=100 ms groupcast -> both stay in pending_groupcasts.
+        let t = 135_000u64;
+        // Within 40 ms fast-path spacing of the t=100 ms groupcast -> both stay in pending_groupcasts.
         assert!(shaper.tick(t).is_empty());
 
         // Light 0x1001 reports known state = ON (fresh), while groupcast OFF is still pending.
@@ -17573,7 +17578,7 @@ mod tests {
     fn round9_neighbor_table_cap_evicts_stalest_router_never_end_device() {
         use crate::nwk_layer::MAX_NEIGHBORS;
         let mut table = NeighborTable::new();
-        // Insert an EndDevice child with worst possible age/cost/timestamp — must NEVER be evicted.
+        // Insert an EndDevice child with worst possible age/cost/timestamp -- must NEVER be evicted.
         assert_eq!(
             table.upsert(NeighborEntry {
                 short_addr: 0x0001,
@@ -19225,7 +19230,7 @@ mod tests {
                 && nwk.payload.first() == Some(&NWK_CMD_ROUTE_REQUEST)
         };
 
-        // 1. Enqueue unicast to destination with no cached source route, then trigger 2 APS retry timeouts.
+        // 1. Enqueue unicast to destination with no cached source route, then trigger APS retry #1.
         assert!(host.enqueue_unicast(
             dst,
             1,
@@ -19235,17 +19240,16 @@ mod tests {
             vec![0x01, 0x01, 0x01]
         ));
         let _ = host.tick(100_000);
-        // Retry 1 (no RouteFailover yet)
+        // Retry 1 -> RouteFailover fires and enqueues MTORR
         let _ = host.tick(2_000_000);
-        // Retry 2 -> RouteFailover fires and enqueues MTORR
-        let _ = host.tick(4_000_000);
-        let tx1 = host.tick(4_100_000);
+        let tx1 = host.tick(2_100_000);
         let mtorr_count_1 = tx1.iter().filter(|f| is_mtorr(f)).count();
         assert_eq!(
             mtorr_count_1, 1,
             "RouteFailover with empty source routes must trigger MTORR"
         );
-        // Drain final retry/failure of 0x5555 inside the 30 s cooldown.
+        // Drain remaining retries/failure of 0x5555 inside the 30 s cooldown.
+        let _ = host.tick(4_000_000);
         let _ = host.tick(6_000_000);
         let _ = host.tick(8_000_000);
 
@@ -19271,7 +19275,7 @@ mod tests {
         let _ = host.tick(16_000_000);
         let _ = host.tick(18_000_000);
 
-        // 3. After 30 s cooldown elapses (>= 34_000_000), another failover DOES trigger MTORR again.
+        // 3. After 30 s cooldown elapses (>= 32_000_000), another failover DOES trigger MTORR again.
         assert!(host.enqueue_unicast(
             0x5557,
             1,
@@ -19282,8 +19286,7 @@ mod tests {
         ));
         let _ = host.tick(35_000_000);
         let _ = host.tick(37_000_000);
-        let _ = host.tick(39_000_000);
-        let tx3 = host.tick(39_100_000);
+        let tx3 = host.tick(37_100_000);
         assert_eq!(
             tx3.iter().filter(|f| is_mtorr(f)).count(),
             1,

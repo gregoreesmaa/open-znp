@@ -277,3 +277,30 @@ jobs:
       - name: Run T1-T26 dual-client ZHA/Z2M E2E suite
         working-directory: tests/zigpy_znp_compat
         run: pytest -v --tb=short
+
+  efr32-sim-and-flasher:
+    name: EFR32 Host C Simulator & Flasher Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run EFR32 GBL flasher unit tests
+        run: python3 -m unittest discover -s tests -p "test_efr32_flash.py" -v
+      - name: Build and run ZBT-1 C firmware simulator
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror \
+            -DEFR32_GSDK_PRESENT \
+            -DSL_CATALOG_IOSTREAM_USART_PRESENT \
+            -Ifirmware/efr32-zigbee-ncp/tests \
+            -Ifirmware/efr32-zigbee-ncp/tests/mock_inc \
+            -Ifirmware/efr32-zigbee-ncp/src \
+            -Icrates/zigbee-ncp/include \
+            firmware/efr32-zigbee-ncp/tests/sim_zbt1.c \
+            firmware/efr32-zigbee-ncp/src/main.c \
+            firmware/efr32-zigbee-ncp/src/rail_driver.c \
+            firmware/efr32-zigbee-ncp/src/nvm3_store.c \
+            firmware/efr32-zigbee-ncp/src/radioaes_hw.c \
+            -o /tmp/sim_zbt1
+          /tmp/sim_zbt1

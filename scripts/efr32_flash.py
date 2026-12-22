@@ -415,6 +415,8 @@ def validate_gbl_image(
                 "GBL_TAG_SE_UPGRADE (0x5EA617EB) is blocked for application flashing"
             )
         if tag.tag_id == GBL_TAG_APPLICATION:
+            if app_info is not None:
+                raise GblValidationError("Duplicate GBL_TAG_APPLICATION tag")
             if tag.length < 28:
                 raise GblValidationError(
                     f"Truncated GBL_TAG_APPLICATION: expected >= 28 bytes, got {tag.length}"
@@ -654,6 +656,8 @@ def xmodem_send(
         resp = port.read(1)
         if resp == bytes([XMODEM_ACK]):
             return total_blocks
+        if resp == bytes([XMODEM_CAN]):
+            raise FlashError("Bootloader cancelled XMODEM transfer at EOT")
     raise FlashError("Bootloader did not ACK XMODEM EOT")
 
 

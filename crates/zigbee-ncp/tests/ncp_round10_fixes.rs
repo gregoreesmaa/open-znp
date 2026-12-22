@@ -255,23 +255,23 @@ fn cold_boot_mtorr_fires_once_after_coordinator_startup() {
             .count()
     };
 
-    // Before 2 s delay: no MTORR yet.
-    ncp.tick(1_500_000);
+    // Before 300 ms delay: no MTORR yet.
+    ncp.tick(250_000);
     assert_eq!(count_mtorr(&ncp.drain_spinel_tx()), 0);
 
-    // At >= 2 s after startup (4_000 + 2_000_000): one-shot boot MTORR fires.
-    ncp.tick(2_004_000);
+    // At >= 300 ms after startup (4_000 + 300_000): one-shot boot MTORR fires.
+    ncp.tick(304_000);
     assert_eq!(
         count_mtorr(&ncp.drain_spinel_tx()),
         1,
-        "cold-boot MTORR must fire ~2 s after coordinator startup"
+        "cold-boot MTORR must fire ~300 ms after coordinator startup"
     );
 
-    // Passive-ACK retries (nwkMaxBroadcastRetries = 2 at 500 ms intervals) fire when no router
+    // Passive-ACK retry (passive_ack_retries = 1 at 500 ms interval) fires when no router
     // echoes the boot MTORR, then no further MTORR fires until the 120 s periodic interval.
-    ncp.tick(2_504_000);
+    ncp.tick(804_000);
     let _ = ncp.drain_spinel_tx();
-    ncp.tick(3_004_000);
+    ncp.tick(1_304_000);
     let _ = ncp.drain_spinel_tx();
     ncp.tick(5_000_000);
     assert_eq!(count_mtorr(&ncp.drain_spinel_tx()), 0);

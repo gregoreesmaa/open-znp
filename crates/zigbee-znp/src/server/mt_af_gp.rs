@@ -37,7 +37,7 @@ impl<N: NvStore> ZnpServer<N> {
         }
         let is_interpan = dst_endpoint == 0xFE || (dst_pan_id != 0 && dst_pan_id != self.pan_id);
         if (options & AF_OPT_EN_SECURITY) != 0 {
-            // ZH-9: APS security (`AF_OPT_EN_SECURITY = 0x40`) is unicast-only and intra-PAN only.
+ // APS security (`AF_OPT_EN_SECURITY = 0x40`) is unicast-only and intra-PAN only.
             // Fail closed synchronously for non-unicast / Inter-PAN / coordinator-self destinations;
             // unicast targets proceed to `ZigbeeHost` to verify per-device TCLK availability.
             let is_unicast = !is_interpan
@@ -345,7 +345,7 @@ impl<N: NvStore> ZnpServer<N> {
         #[cfg(feature = "green-power")]
         match frame.cmd1 {
             gp_cmd::DATA_REQ => {
-                // LL10-4: Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`.
+ // Match TI Z-Stack `gpTxQueueFull = 1` with `BufferFull` rather than fake `Success`.
                 emit_status_srsp(
                     MtSubsys::Gp,
                     frame.cmd1,

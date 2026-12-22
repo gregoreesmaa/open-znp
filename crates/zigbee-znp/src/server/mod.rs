@@ -394,7 +394,7 @@ pub struct ZnpOutput {
 }
 
 /// Live per-device telemetry populated by `ZigbeeHost` for `UTIL_ASSOC_FIND_DEVICE` /
-/// `UTIL_ASSOC_GET_WITH_ADDRESS` (`LL9-3` / `LL10-7`).
+/// `UTIL_ASSOC_GET_WITH_ADDRESS`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AssocDeviceTelemetry {
     pub rx_lqi: u8,
@@ -562,7 +562,7 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     /// Re-attempt reading `NV_PANID`, `NV_EXTENDED_PAN_ID`, `NV_CHANLIST`, and `NV_NIB` when
-    /// boot-time initialization failed closed on a transient NV I/O error (`KK8-1`).
+ /// boot-time initialization failed closed on a transient NV I/O error.
     /// Returns `true` when all four items are reconciled with NV (or no reconcile was needed),
     /// and `false` if any item is still returning an I/O error.
     #[must_use]
@@ -687,6 +687,17 @@ impl<N: NvStore> ZnpServer<N> {
     #[inline]
     pub const fn primary_channel_mask(&self) -> u32 {
         self.primary_channel_mask
+    }
+
+    /// Update the active primary channel mask (valid 2.4 GHz channels `11..=26`) and
+    /// persist `NV_CHANLIST`.
+    pub fn set_primary_channel_mask(&mut self, mask: u32) {
+        const VALID_24GHZ_MASK: u32 = 0x07FF_F800;
+        if (mask & VALID_24GHZ_MASK) == 0 || (mask & !VALID_24GHZ_MASK) != 0 {
+            return;
+        }
+        self.primary_channel_mask = mask;
+        self.set_osal_if_changed(NV_CHANLIST, &mask.to_le_bytes());
     }
 
     /// Active Inter-PAN channel if configured via `AF_INTER_PAN_CTL(Set)`.
@@ -838,8 +849,18 @@ impl<N: NvStore> ZnpServer<N> {
 
     /// Record or update an IEEE <-> short address mapping for `UTIL_ADDRMGR_EXT_ADDR_LOOKUP`.
     pub fn register_device_addr(&mut self, ieee_addr: [u8; 8], short_addr: u16) {
+        let _ = self.register_device_addr_evicted(ieee_addr, short_addr);
+    }
+
+    /// Record or update an IEEE <-> short address mapping for `UTIL_ADDRMGR_EXT_ADDR_LOOKUP`,
+    /// returning the short address evicted from `assoc_devices` if capacity was exceeded.
+    pub fn register_device_addr_evicted(
+        &mut self,
+        ieee_addr: [u8; 8],
+        short_addr: u16,
+    ) -> Option<u16> {
         if short_addr == 0x0000 || short_addr >= 0xFFF8 {
-            return;
+            return None;
         }
         if !self.use_external_addr_mgr {
             let ieee_u64 = u64::from_le_bytes(ieee_addr);
@@ -862,6 +883,7 @@ impl<N: NvStore> ZnpServer<N> {
                 }
             }
         }
+        let mut evicted_short = None;
         if !self.assoc_devices.contains(&short_addr) {
             if self.assoc_devices.len() >= MAX_ASSOC_DEVICES {
                 let evict_idx = self
@@ -874,9 +896,11 @@ impl<N: NvStore> ZnpServer<N> {
                 if !self.use_external_addr_mgr {
                     self.addr_mgr.retain(|&(_, s)| s != evicted);
                 }
+                evicted_short = Some(evicted);
             }
             self.assoc_devices.push(short_addr);
         }
+        evicted_short
     }
 
     /// Record the Z-Stack `nodeRelation` (`0x00`=parent, `0x01`=child_rfd, `0x02`=child_rfd_rx_idle,
@@ -922,11 +946,8 @@ impl<N: NvStore> ZnpServer<N> {
         let had_unreconciled_extaddr = self.extaddr_needs_reconcile;
         let had_unreconciled_nwk_cfg = self.nwk_cfg_needs_reconcile;
         let _ = self.reconcile_extaddr();
-        if !had_unreconciled_nwk_cfg {
-            let _ = self.reconcile_nwk_cfg();
-        }
         let allow_extaddr_write = !had_unreconciled_extaddr && !self.extaddr_needs_reconcile;
-        let allow_nwk_cfg_write = !had_unreconciled_nwk_cfg && !self.nwk_cfg_needs_reconcile;
+        let allow_nwk_cfg_write = !had_unreconciled_nwk_cfg;
         let pan_id = if pan_id == 0x0000 || pan_id == 0xFFFF {
             let mixed = u16::from_le_bytes([
                 self.ieee_addr[0] ^ extended_pan_id[0],
@@ -1311,7 +1332,7 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     /// Update the cached radio TX power in dBm (e.g., from MG24 `SpinelProp::PhyTxPower`
-    /// `PropValueIs` after hardware clamping, `LL9-4`).
+ /// `PropValueIs` after hardware clamping).
     pub fn set_tx_power(&mut self, dbm: i8) {
         self.tx_power = dbm;
     }
@@ -1563,7 +1584,10 @@ mod tests {
         assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
 
         // 1st overflow: must evict oldest 0x06/None entry (0x000B), preserving 0x0001.
-        server.register_device_addr(ieee_for(0x1001), 0x1001);
+        assert_eq!(
+            server.register_device_addr_evicted(ieee_for(0x1001), 0x1001),
+            Some(0x000B)
+        );
         server.set_assoc_node_relation(0x1001, 0x05);
         assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
         assert!(server.assoc_devices().contains(&0x0001));
@@ -1577,7 +1601,10 @@ mod tests {
         );
 
         // 2nd overflow: must evict the remaining None entry (0x000C), still preserving 0x0001.
-        server.register_device_addr(ieee_for(0x1002), 0x1002);
+        assert_eq!(
+            server.register_device_addr_evicted(ieee_for(0x1002), 0x1002),
+            Some(0x000C)
+        );
         server.set_assoc_node_relation(0x1002, 0x05);
         assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
         assert!(server.assoc_devices().contains(&0x0001));
@@ -1589,7 +1616,10 @@ mod tests {
         );
 
         // 3rd overflow: all 118 entries are now 1-hop; fallback must evict oldest (0x0001).
-        server.register_device_addr(ieee_for(0x1003), 0x1003);
+        assert_eq!(
+            server.register_device_addr_evicted(ieee_for(0x1003), 0x1003),
+            Some(0x0001)
+        );
         assert_eq!(server.assoc_devices().len(), MAX_ASSOC_DEVICES);
         assert!(!server.assoc_devices().contains(&0x0001));
         assert!(server.assoc_devices().contains(&0x0002));
@@ -1642,6 +1672,28 @@ mod tests {
         );
         assert_eq!(server.endpoints().len(), MAX_AF_ENDPOINTS);
         assert!(server.endpoints().contains_key(&overflow_ep));
+    }
+
+    #[test]
+    fn set_primary_channel_mask_updates_mask_and_nv_chanlist() {
+        let mut server = ZnpServer::new(InMemoryNvStore::new(), [0x44; 8]);
+        let new_mask: u32 = (1 << 15) | (1 << 20);
+        server.set_primary_channel_mask(new_mask);
+        assert_eq!(server.primary_channel_mask(), new_mask);
+        let mut buf = [0u8; 4];
+        assert_eq!(
+            server
+                .nv()
+                .get_into(NV_SYS_ID_OSAL, NV_CHANLIST, NV_OSAL_SUB_ID, &mut buf),
+            Some(4)
+        );
+        assert_eq!(u32::from_le_bytes(buf), new_mask);
+
+        // Invalid masks (zero or out-of-band bits) must be ignored.
+        server.set_primary_channel_mask(0);
+        assert_eq!(server.primary_channel_mask(), new_mask);
+        server.set_primary_channel_mask(1 << 30);
+        assert_eq!(server.primary_channel_mask(), new_mask);
     }
 
     #[test]

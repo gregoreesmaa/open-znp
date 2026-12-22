@@ -18,6 +18,21 @@
 #include "sli_protocol_crypto.h"
 #endif
 
+/* Diagnostic counter latched whenever hardware RADIOAES returns an error. */
+volatile uint32_t g_radioaes_hw_faults = 0u;
+
+#if defined(EFR32_GSDK_PRESENT) && !defined(ZIGBEE_SIM_ALLOW_CRYPTO_FAULT)
+extern __attribute__((noreturn)) void zigbee_efr32_panic_trap(void);
+#endif
+
+static void radioaes_on_hw_fault(void)
+{
+    g_radioaes_hw_faults++;
+#if defined(EFR32_GSDK_PRESENT) && !defined(ZIGBEE_SIM_ALLOW_CRYPTO_FAULT)
+    zigbee_efr32_panic_trap();
+#endif
+}
+
 void zigbee_hw_secure_zero(void *ptr, size_t len)
 {
     if (ptr == NULL || len == 0u) {
@@ -38,7 +53,7 @@ bool zigbee_hw_ct_memeq(const uint8_t *a, const uint8_t *b, size_t len)
     if (a == NULL || b == NULL) {
         return false;
     }
-    uint8_t diff = 0u;
+    volatile uint8_t diff = 0u;
     for (size_t i = 0u; i < len; i++) {
         diff |= (uint8_t)(a[i] ^ b[i]);
     }
@@ -75,6 +90,7 @@ void zigbee_hw_aes128_ecb_encrypt(
     }
     if (!radioaes_ecb_block(key, input, output)) {
         zigbee_hw_secure_zero(output, 16u);
+        radioaes_on_hw_fault();
     }
 }
 
@@ -90,6 +106,7 @@ void zigbee_hw_aes128_ecb_encrypt_blocks(
     for (size_t i = 0u; i < num_blocks; i++) {
         if (!radioaes_ecb_block(key, &in_blocks[i * 16u], &out_blocks[i * 16u])) {
             zigbee_hw_secure_zero(out_blocks, num_blocks * 16u);
+            radioaes_on_hw_fault();
             return;
         }
     }
@@ -150,24 +167,49 @@ static bool ccm_star_crypt_checked(
     bool encrypt,
     uint8_t *mic_out)
 {
-    if (key == NULL || nonce == NULL) {
+    if (key == NULL || nonce == NULL
+        || (mic_len != 0u && mic_len != 4u && mic_len != 8u && mic_len != 16u)
+        || aad_len >= 0xFF00u || buf_len > 0xFFFFu
+        || (aad_len > 0u && aad == NULL)
+        || (buf_len > 0u && buf == NULL)
+        || (mic_len > 0u && mic_out == NULL)) {
+        if (buf != NULL && buf_len > 0u && buf_len <= 0xFFFFu) {
+            zigbee_hw_secure_zero(buf, buf_len);
+        }
+        if (mic_out != NULL && mic_len > 0u && mic_len <= 16u) {
+            zigbee_hw_secure_zero(mic_out, (size_t)mic_len);
+        }
         return false;
     }
-    if (mic_len != 0u && mic_len != 4u && mic_len != 8u && mic_len != 16u) {
+
+#ifdef EFR32_GSDK_PRESENT
+    /* Single-shot BA411E DMA CCM* fast-path for authenticated non-empty encrypt.
+     * Guard mic_len > 0 && buf_len > 0 (let mic_len == 0 and buf_len == 0 use
+     * the ECB loop) and buf_len <= 255 && aad_len <= 255 against SiSDK's
+     * `(uint8_t)length >> 8` bug. */
+    if (encrypt && mic_len > 0u && buf_len > 0u && buf_len <= 255u && aad_len <= 255u) {
+        uint8_t dummy_aad = 0u;
+        const uint8_t *aad_ptr = (aad != NULL) ? aad : &dummy_aad;
+        sl_status_t st = sli_ccm_zigbee(
+            true,
+            buf,
+            buf,
+            buf_len,
+            key,
+            nonce,
+            aad_ptr,
+            aad_len,
+            mic_out,
+            (size_t)mic_len);
+        if (st == SL_STATUS_OK) {
+            return true;
+        }
+        zigbee_hw_secure_zero(buf, buf_len);
+        zigbee_hw_secure_zero(mic_out, (size_t)mic_len);
+        radioaes_on_hw_fault();
         return false;
     }
-    if (aad_len >= 0xFF00u || buf_len > 0xFFFFu) {
-        return false;
-    }
-    if (aad_len > 0u && aad == NULL) {
-        return false;
-    }
-    if (buf_len > 0u && buf == NULL) {
-        return false;
-    }
-    if (mic_len > 0u && mic_out == NULL) {
-        return false;
-    }
+#endif
 
     /* A_0 = [L'=1, nonce[0..13], ctr=0x0000]. */
     uint8_t a_blk[16];
@@ -271,10 +313,13 @@ static bool ccm_star_crypt_checked(
         }
     }
 
-    /* Zeroize all stack intermediates before returning. */
+    /* Zeroize all stack intermediates before returning or trapping on HW fault. */
     zigbee_hw_secure_zero(a_blk, sizeof(a_blk));
     zigbee_hw_secure_zero(s_blk, sizeof(s_blk));
     zigbee_hw_secure_zero(cbc, sizeof(cbc));
+    if (!ok) {
+        radioaes_on_hw_fault();
+    }
     return ok;
 }
 
@@ -320,6 +365,38 @@ bool zigbee_hw_aes128_ccm_star_decrypt_verify(
         }
         return false;
     }
+
+#ifdef EFR32_GSDK_PRESENT
+    /* Single-shot BA411E DMA CCM* decrypt + hardware tag verify.
+     * Guard mic_len > 0 && buf_len > 0 (let buf_len == 0 use ECB loop) and
+     * buf_len <= 255 && aad_len <= 255 against SiSDK's `(uint8_t)length >> 8` bug. */
+    if (mic_len > 0u && buf_len > 0u && buf_len <= 255u && aad_len <= 255u) {
+        uint8_t dummy_aad = 0u;
+        const uint8_t *aad_ptr = (aad != NULL) ? aad : &dummy_aad;
+        uint8_t tag_copy[16];
+        memcpy(tag_copy, expected_mic, (size_t)mic_len);
+        sl_status_t st = sli_ccm_zigbee(
+            false,
+            buf,
+            buf,
+            buf_len,
+            key,
+            nonce,
+            aad_ptr,
+            aad_len,
+            tag_copy,
+            (size_t)mic_len);
+        zigbee_hw_secure_zero(tag_copy, sizeof(tag_copy));
+        if (st == SL_STATUS_OK) {
+            return true;
+        }
+        zigbee_hw_secure_zero(buf, buf_len);
+        if (st != SL_STATUS_INVALID_SIGNATURE) {
+            radioaes_on_hw_fault();
+        }
+        return false;
+    }
+#endif
 
     uint8_t computed_mic[16];
     memset(computed_mic, 0, sizeof(computed_mic));

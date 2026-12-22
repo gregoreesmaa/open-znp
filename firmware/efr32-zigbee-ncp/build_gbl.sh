@@ -18,7 +18,7 @@ export NINJA_EXE_PATH="/usr/bin/ninja"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SDK_DIR="${SDK_DIR:-/opt/silabs/sdks/simplicity_sdk_2026.6.1}"
 BOARD=""
-RUST_LIB="${SCRIPT_DIR}/../efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/release/libzigbee_ncp.a"
+RUST_LIB=""
 FFI_HEADER="${SCRIPT_DIR}/../../crates/zigbee-ncp/include/zigbee_ncp_ffi.h"
 SRC_DIR="${SCRIPT_DIR}/src"
 BUILD_ROOT="${SCRIPT_DIR}/build"
@@ -96,6 +96,8 @@ case "${BOARD}" in
         MAX_FLASH_BYTES=$((456 * 1024))
         MAX_RAM_BYTES=$((64 * 1024))
         EXPECTED_NVM3_SIZE=32768
+        DEFAULT_RUST_PROFILE="release"
+        BOARD_C_OPT_FLAGS=""
         ;;
     zbt2_mg24)
         SLCP_FILE="${SCRIPT_DIR}/zbt2_mg24.slcp"
@@ -105,6 +107,8 @@ case "${BOARD}" in
         MAX_FLASH_BYTES=$((1400 * 1024))
         MAX_RAM_BYTES=$((256 * 1024))
         EXPECTED_NVM3_SIZE=65536
+        DEFAULT_RUST_PROFILE="release-mg24"
+        BOARD_C_OPT_FLAGS="-O2"
         ;;
     *)
         echo "ERROR: --board must be 'zbt1' or 'zbt2_mg24' (got '${BOARD}')" >&2
@@ -112,6 +116,10 @@ case "${BOARD}" in
         exit 1
         ;;
 esac
+
+if [[ -z "${RUST_LIB}" ]]; then
+    RUST_LIB="${SCRIPT_DIR}/../efr32-zigbee-ncp-shim/target/thumbv8m.main-none-eabihf/${DEFAULT_RUST_PROFILE}/libzigbee_ncp.a"
+fi
 
 if [[ ! -f "${SLCP_FILE}" ]]; then
     echo "ERROR: Missing .slcp file: ${SLCP_FILE}" >&2
@@ -202,6 +210,13 @@ target_link_options(${PROJECT_NAME} PRIVATE
     -Wl,--gc-sections
 )
 EOF
+if [[ -n "${BOARD_C_OPT_FLAGS}" ]]; then
+    cat >> "${BUILD_DIR}/cmake_gcc/${PROJECT_NAME}_project.cmake" <<EOF
+target_compile_options(${PROJECT_NAME} PRIVATE
+    ${BOARD_C_OPT_FLAGS}
+)
+EOF
+fi
 
 cmake \
     -S "${BUILD_DIR}/cmake_gcc" \

@@ -266,6 +266,18 @@ class TestGblValidation(unittest.TestCase):
         ):
             efr32_flash.validate_gbl_image(gbl, board="zbt1")
 
+    def test_reject_duplicate_application_tag(self) -> None:
+        dup_app = struct.pack("<III", 0x00000001, 0x00020000, 0x00000000) + (b"\x02" * 16)
+        gbl = build_synthetic_gbl(
+            prog_addr=0x00004000,
+            product_id=b"\x01" * 16,
+            extra_tags=[(efr32_flash.GBL_TAG_APPLICATION, dup_app)],
+        )
+        with self.assertRaisesRegex(
+            efr32_flash.GblValidationError, "Duplicate GBL_TAG_APPLICATION tag"
+        ):
+            efr32_flash.validate_gbl_image(gbl, board="zbt1")
+
 
 class TestZnpAndXmodem(unittest.TestCase):
     def test_znp_sys_reset_bootloader_frame_and_fcs(self) -> None:
@@ -752,6 +764,23 @@ class TestVirtualZbt1GeckoBootloader(unittest.TestCase):
         self.assertEqual(device.blocks_acked, 2)
         self.assertFalse(device.booted_app)
         self.assertLess(elapsed, 2.0)
+
+    def test_xmodem_aborts_immediately_on_can_at_eot(self) -> None:
+        payload = b"\xEE" * 128  # 1 XMODEM block
+        # Initial 'C', ACK for block 1, then CAN on EOT.
+        rx = bytes([
+            efr32_flash.XMODEM_CRC_REQ,
+            efr32_flash.XMODEM_ACK,
+            efr32_flash.XMODEM_CAN,
+        ])
+        stream = FakeSerialStream(rx)
+        with self.assertRaisesRegex(
+            efr32_flash.FlashError, "Bootloader cancelled XMODEM transfer at EOT"
+        ):
+            efr32_flash.xmodem_send(stream, payload, timeout_s=1.0, max_retries=10)
+        # Exactly 1 data packet (133 bytes) + 1 EOT byte (no retries after CAN).
+        self.assertEqual(len(stream.tx), 133 + 1)
+        self.assertEqual(stream.tx[-1], efr32_flash.XMODEM_EOT)
 
 
 if __name__ == "__main__":

@@ -148,6 +148,11 @@ impl ZigbeeHost {
         Ok(link_key)
     }
 
+    /// Number of currently registered install-code Trust Center Link Keys.
+    pub fn install_code_key_count(&self) -> usize {
+        self.install_code_keys.len()
+    }
+
     /// Register a pre-derived 16-byte install-code Trust Center Link Key directly for `device_ieee`
     /// (e.g. ZNP `APP_CNF_BDB_ADD_INSTALLCODE` with `format == 0x02`).
     pub fn register_install_code_key(&mut self, device_ieee: u64, mut key: [u8; 16]) {

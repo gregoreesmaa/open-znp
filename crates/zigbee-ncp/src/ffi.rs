@@ -50,7 +50,7 @@ const NV_NOT_FOUND: i32 = -1;
 const DEFAULT_ED_SCAN_PERIOD_MS: u16 = 138;
 
 /// Internal Spinel status code for `SPINEL_STATUS_DROPPED` (`14`) used when the
-/// 250 ms in-flight TX watchdog expires without `zigbee_ncp_on_radio_tx_done`.
+/// 300 ms in-flight TX watchdog expires without `zigbee_ncp_on_radio_tx_done`.
 #[cfg(feature = "direct-radio")]
 const SPINEL_STATUS_DROPPED_U8: u8 = 14;
 
@@ -59,10 +59,11 @@ const SPINEL_STATUS_DROPPED_U8: u8 = 14;
 #[cfg(feature = "direct-radio")]
 const SPINEL_STATUS_CCA_FAILURE_U8: u8 = 18;
 
-/// Safety watchdog timeout (250 ms) for `in_flight_tx_token` so a lost
-/// `zigbee_ncp_on_radio_tx_done` callback can never deadlock outbound TX.
+/// Safety watchdog timeout (300 ms, strictly greater than `rail_driver.c`'s 250 ms
+/// TX timeout) for `in_flight_tx_token` so a lost `zigbee_ncp_on_radio_tx_done`
+/// callback can never deadlock outbound TX.
 #[cfg(feature = "direct-radio")]
-const DIRECT_TX_IN_FLIGHT_WATCHDOG_US: u64 = 250_000;
+const DIRECT_TX_IN_FLIGHT_WATCHDOG_US: u64 = 300_000;
 
 /// Maximum duration (500 ms) an outbound frame stays at the front of the queue when
 /// `radio.tx_psdu` repeatedly returns non-zero (`BUSY`) before being dropped as `CCA_FAIL`.
@@ -918,6 +919,8 @@ struct DirectRadioState {
     src_match_enabled: bool,
     last_src_match_short: Vec<u16>,
     last_src_match_ext: Vec<u64>,
+    scratch_src_match_short: Vec<u16>,
+    scratch_src_match_ext: Vec<u64>,
     in_flight_tx_token: Option<u8>,
     direct_tx_started_us: u64,
     direct_tx_busy_since_us: Option<u64>,
@@ -1084,78 +1087,90 @@ impl ZigbeeNcpHandle {
                 radio_state.last_src_match_ext.clear();
             }
             if vtable.src_match_short.is_some() || vtable.src_match_ext.is_some() {
-                let (cur_short, cur_ext) = self.ncp.indirect_tx_src_match_addrs();
-                if cur_short != radio_state.last_src_match_short {
+                self.ncp.fill_indirect_tx_src_match_addrs(
+                    &mut radio_state.scratch_src_match_short,
+                    &mut radio_state.scratch_src_match_ext,
+                );
+                if radio_state.scratch_src_match_short != radio_state.last_src_match_short {
                     if let Some(f) = vtable.src_match_short {
                         for &old in &radio_state.last_src_match_short {
-                            if cur_short.binary_search(&old).is_err() {
+                            if radio_state
+                                .scratch_src_match_short
+                                .binary_search(&old)
+                                .is_err()
+                            {
                                 // SAFETY: Caller guarantees `radio.src_match_short` and `ctx` are valid.
                                 unsafe { f(ctx, old, false) };
                             }
                         }
-                        for &new in &cur_short {
+                        for &new in &radio_state.scratch_src_match_short {
                             if radio_state.last_src_match_short.binary_search(&new).is_err() {
                                 // SAFETY: Caller guarantees `radio.src_match_short` and `ctx` are valid.
                                 unsafe { f(ctx, new, true) };
                             }
                         }
                     }
-                    if cur_short.is_empty() {
-                        radio_state.last_src_match_short.clear();
-                    } else if radio_state.last_src_match_short.capacity() >= cur_short.len() {
-                        radio_state.last_src_match_short.clear();
-                        radio_state
-                            .last_src_match_short
-                            .extend_from_slice(&cur_short);
-                    } else {
-                        radio_state.last_src_match_short = cur_short;
-                    }
+                    core::mem::swap(
+                        &mut radio_state.last_src_match_short,
+                        &mut radio_state.scratch_src_match_short,
+                    );
                 }
-                if cur_ext != radio_state.last_src_match_ext {
+                if radio_state.scratch_src_match_ext != radio_state.last_src_match_ext {
                     if let Some(f) = vtable.src_match_ext {
                         for &old in &radio_state.last_src_match_ext {
-                            if cur_ext.binary_search(&old).is_err() {
+                            if radio_state
+                                .scratch_src_match_ext
+                                .binary_search(&old)
+                                .is_err()
+                            {
                                 // SAFETY: Caller guarantees `radio.src_match_ext` and `ctx` are valid.
                                 unsafe { f(ctx, old, false) };
                             }
                         }
-                        for &new in &cur_ext {
+                        for &new in &radio_state.scratch_src_match_ext {
                             if radio_state.last_src_match_ext.binary_search(&new).is_err() {
                                 // SAFETY: Caller guarantees `radio.src_match_ext` and `ctx` are valid.
                                 unsafe { f(ctx, new, true) };
                             }
                         }
                     }
-                    if cur_ext.is_empty() {
-                        radio_state.last_src_match_ext.clear();
-                    } else if radio_state.last_src_match_ext.capacity() >= cur_ext.len() {
-                        radio_state.last_src_match_ext.clear();
-                        radio_state.last_src_match_ext.extend_from_slice(&cur_ext);
-                    } else {
-                        radio_state.last_src_match_ext = cur_ext;
-                    }
+                    core::mem::swap(
+                        &mut radio_state.last_src_match_ext,
+                        &mut radio_state.scratch_src_match_ext,
+                    );
                 }
             }
         }
 
         // Sync Energy Detection scan start/stop transitions.
-        let prev_scan = prev.and_then(|p| p.energy_scan_mask);
-        if prev_scan != cfg.energy_scan_mask {
-            match (prev_scan, cfg.energy_scan_mask) {
-                (None, Some(mask)) => {
+        let prev_scan = prev.and_then(|p| p.energy_scan_mask.map(|m| (m, p.energy_scan_period_ms)));
+        let next_scan = cfg.energy_scan_mask.map(|m| (m, cfg.energy_scan_period_ms));
+        if prev_scan != next_scan {
+            match (prev_scan, next_scan) {
+                (None, Some((mask, period_ms))) => {
                     if let Some(f) = vtable.start_energy_scan {
+                        let eff_period = if period_ms != 0 {
+                            period_ms
+                        } else {
+                            DEFAULT_ED_SCAN_PERIOD_MS
+                        };
                         // SAFETY: Caller guarantees `radio.start_energy_scan` and `ctx` are valid.
-                        unsafe { f(ctx, mask, DEFAULT_ED_SCAN_PERIOD_MS) };
+                        unsafe { f(ctx, mask, eff_period) };
                     }
                 }
-                (Some(_), Some(mask)) => {
+                (Some(_), Some((mask, period_ms))) => {
                     if let Some(f) = vtable.stop_energy_scan {
                         // SAFETY: Caller guarantees `radio.stop_energy_scan` and `ctx` are valid.
                         unsafe { f(ctx) };
                     }
                     if let Some(f) = vtable.start_energy_scan {
+                        let eff_period = if period_ms != 0 {
+                            period_ms
+                        } else {
+                            DEFAULT_ED_SCAN_PERIOD_MS
+                        };
                         // SAFETY: Caller guarantees `radio.start_energy_scan` and `ctx` are valid.
-                        unsafe { f(ctx, mask, DEFAULT_ED_SCAN_PERIOD_MS) };
+                        unsafe { f(ctx, mask, eff_period) };
                     }
                 }
                 (Some(_), None) => {
@@ -1181,7 +1196,9 @@ impl ZigbeeNcpHandle {
         if self.radio.is_some() {
             self.sync_direct_radio_config();
             let now_us = self.last_now_us;
-            let vtable = self.radio.as_ref().unwrap().vtable;
+            let Some(vtable) = self.radio.as_ref().map(|r| r.vtable) else {
+                return;
+            };
             if let Some(tx_fn) = vtable.tx_psdu {
                 let ctx = vtable.ctx;
                 // Drain newly queued raw MAC frames into our bounded O(1) cursor queue.
@@ -1229,56 +1246,58 @@ impl ZigbeeNcpHandle {
                 }
 
                 let mut failed_token: Option<u8> = None;
-                loop {
-                    let radio_state = self.radio.as_mut().unwrap();
-                    if radio_state.in_flight_tx_token.is_some() {
-                        break;
-                    }
-                    let attempt = if let Some((psdu, channel, ack_req, tx_token)) =
-                        radio_state.tx_queue.peek()
-                    {
-                        // SAFETY: `psdu` is valid for `psdu.len()` bytes during callback;
-                        // caller guarantees `tx_psdu` and `ctx` are valid.
-                        let rc = unsafe {
-                            tx_fn(ctx, psdu.as_ptr(), psdu.len(), channel, ack_req, tx_token)
+                if let Some(radio_state) = self.radio.as_mut() {
+                    if radio_state.in_flight_tx_token.is_none() {
+                        let attempt = if let Some((psdu, channel, ack_req, tx_token)) =
+                            radio_state.tx_queue.peek()
+                        {
+                            // SAFETY: `psdu` is valid for `psdu.len()` bytes during callback;
+                            // caller guarantees `tx_psdu` and `ctx` are valid.
+                            let rc = unsafe {
+                                tx_fn(ctx, psdu.as_ptr(), psdu.len(), channel, ack_req, tx_token)
+                            };
+                            Some((rc, tx_token))
+                        } else {
+                            None
                         };
-                        Some((rc, tx_token))
-                    } else {
-                        None
-                    };
 
-                    let Some((rc, tx_token)) = attempt else {
-                        radio_state.direct_tx_busy_since_us = None;
-                        break;
-                    };
-
-                    if rc == 0 {
-                        radio_state.tx_queue.pop_front();
-                        radio_state.direct_tx_busy_since_us = None;
-                        if tx_token != 0 {
-                            radio_state.in_flight_tx_token = Some(tx_token);
-                            radio_state.direct_tx_started_us = now_us;
-                            break;
-                        }
-                    } else {
-                        // Single-in-flight radio driver returned BUSY: keep frame at front of
-                        // queue and retry on next `on_radio_tx_done` or `zigbee_ncp_tick`,
-                        // dropping as CCA_FAIL only if busy persists past 500 ms.
-                        let since = *radio_state.direct_tx_busy_since_us.get_or_insert(now_us);
-                        if now_us.saturating_sub(since) >= DIRECT_TX_BUSY_TIMEOUT_US {
-                            radio_state.tx_queue.pop_front();
-                            radio_state.direct_tx_busy_since_us = None;
-                            if tx_token != 0 {
-                                failed_token = Some(tx_token);
+                        match attempt {
+                            None => {
+                                radio_state.direct_tx_busy_since_us = None;
+                            }
+                            Some((0, tx_token)) => {
+                                radio_state.tx_queue.pop_front();
+                                radio_state.direct_tx_busy_since_us = None;
+                                radio_state.in_flight_tx_token = Some(tx_token);
+                                radio_state.direct_tx_started_us = now_us;
+                            }
+                            Some((_, tx_token)) => {
+                                // Single-in-flight radio driver returned BUSY: keep frame at front of
+                                // queue and retry on next `on_radio_tx_done` or `zigbee_ncp_tick`,
+                                // dropping as CCA_FAIL only if busy persists past 500 ms.
+                                let since =
+                                    *radio_state.direct_tx_busy_since_us.get_or_insert(now_us);
+                                if now_us.saturating_sub(since) >= DIRECT_TX_BUSY_TIMEOUT_US {
+                                    radio_state.tx_queue.pop_front();
+                                    radio_state.direct_tx_busy_since_us = None;
+                                    if tx_token != 0 {
+                                        failed_token = Some(tx_token);
+                                    }
+                                }
                             }
                         }
-                        break;
                     }
                 }
 
                 if let Some(tok) = failed_token {
                     self.ncp
                         .on_radio_tx_done(tok, SPINEL_STATUS_CCA_FAILURE_U8, now_us);
+                    if let Some(ref mut radio_state) = self.radio {
+                        self.ncp
+                            .drain_raw_mac_tx_with(|psdu, channel, ack_req, tx_token| {
+                                let _ = radio_state.tx_queue.push(psdu, channel, ack_req, tx_token);
+                            });
+                    }
                     self.flush_znp_tx();
                 }
             } else {
@@ -1412,6 +1431,8 @@ pub unsafe extern "C" fn zigbee_ncp_create_direct_radio(
             src_match_enabled: false,
             last_src_match_short: Vec::new(),
             last_src_match_ext: Vec::new(),
+            scratch_src_match_short: Vec::new(),
+            scratch_src_match_ext: Vec::new(),
             in_flight_tx_token: None,
             direct_tx_started_us: 0,
             direct_tx_busy_since_us: None,
@@ -1524,6 +1545,49 @@ pub unsafe extern "C" fn zigbee_ncp_tick(handle: *mut ZigbeeNcpHandle, now_us: u
     h.flush_outputs();
 }
 
+/// Return the earliest timestamp (in microseconds, `>= 1`) when [`zigbee_ncp_tick`]
+/// has scheduled work to emit or expire, or `0` if `handle` is `NULL` or idle.
+///
+/// # Safety
+/// - `handle` must be `NULL` or a valid pointer from [`zigbee_ncp_create`] with
+///   exclusive access (not accessed concurrently or re-entrantly from callbacks).
+#[no_mangle]
+pub unsafe extern "C" fn zigbee_ncp_next_wakeup_us(
+    handle: *mut ZigbeeNcpHandle,
+    now_us: u64,
+) -> u64 {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: Non-null handle from `zigbee_ncp_create` with exclusive access.
+    let h = unsafe { &*handle };
+    #[cfg_attr(not(feature = "direct-radio"), allow(unused_mut))]
+    let mut earliest = h.ncp.next_wakeup_us(now_us);
+    #[cfg(feature = "direct-radio")]
+    if let Some(ref radio) = h.radio {
+        let mut consider = |ts: u64| {
+            let clamped = ts.max(now_us);
+            earliest = Some(earliest.map_or(clamped, |e| e.min(clamped)));
+        };
+        if radio.in_flight_tx_token.is_some() {
+            consider(
+                radio
+                    .direct_tx_started_us
+                    .saturating_add(DIRECT_TX_IN_FLIGHT_WATCHDOG_US),
+            );
+        }
+        if radio.in_flight_tx_token.is_none() && radio.tx_queue.peek().is_some() {
+            if let Some(since) = radio.direct_tx_busy_since_us {
+                let cap = since.saturating_add(DIRECT_TX_BUSY_TIMEOUT_US);
+                consider(now_us.saturating_add(1_000).min(cap));
+            } else {
+                consider(now_us);
+            }
+        }
+    }
+    earliest.map_or(0, |ts| ts.max(1))
+}
+
 /// Feed one raw IEEE 802.15.4 MAC PSDU received directly from an onboard radio
 /// driver (e.g. Silicon Labs RAIL) into a direct-radio NCP handle.
 ///
@@ -1580,13 +1644,22 @@ pub unsafe extern "C" fn zigbee_ncp_on_radio_tx_done(
     // SAFETY: Non-null handle with exclusive access guaranteed by caller.
     let h = unsafe { &mut *handle };
     h.last_now_us = h.last_now_us.max(now_us);
-    if let Some(ref mut radio_state) = h.radio {
-        if radio_state.in_flight_tx_token == Some(tx_token) {
-            radio_state.in_flight_tx_token = None;
+    let matched_in_flight = if let Some(ref mut radio_state) = h.radio {
+        match radio_state.in_flight_tx_token {
+            Some(active) if active == tx_token => {
+                radio_state.in_flight_tx_token = None;
+                true
+            }
+            Some(_) => return,
+            None => false,
         }
+    } else {
+        true
+    };
+    if matched_in_flight {
+        h.ncp
+            .on_radio_tx_done(tx_token, map_tx_status_to_spinel(status), now_us);
     }
-    h.ncp
-        .on_radio_tx_done(tx_token, map_tx_status_to_spinel(status), now_us);
     h.flush_outputs();
 }
 
@@ -1842,7 +1915,7 @@ mod tests {
         };
         assert_eq!(store_get.try_len(0x00, 0x0090, 0), Err(()));
 
-        // EE8-4: Both `len` and `get` absent (with non-fallback vtable) must fail closed with `Err(())`, not `Ok(None)`.
+ // Both `len` and `get` absent (with non-fallback vtable) must fail closed with `Err()`, not `Ok(None)`.
         unsafe extern "C" fn noop_set(
             _ctx: *mut c_void,
             _sys_id: u8,
@@ -1902,6 +1975,10 @@ mod tests {
 
         // Null handle is a safe no-op.
         unsafe { zigbee_ncp_set_znp_tx_batching(core::ptr::null_mut(), true) };
+        assert_eq!(
+            unsafe { zigbee_ncp_next_wakeup_us(core::ptr::null_mut(), 1_000) },
+            0
+        );
 
         let mut cap = TxCapture { calls: Vec::new() };
         let nv = ZigbeeNcpNvVtable {

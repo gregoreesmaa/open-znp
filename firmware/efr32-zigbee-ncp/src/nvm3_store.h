@@ -23,8 +23,8 @@ extern "C" {
 #endif
 
 /**
- * Initialize `nvm3_defaultHandle` and load the persisted key-index table
- * (`0x40000..0x40003`) into RAM.
+ * Initialize `nvm3_defaultHandle`, migrate any legacy `0x40000..` index pages
+ * to inline-keyed `0x41000..` objects, and rebuild the RAM key-index table.
  *
  * @return 0 on success, negative error code on failure.
  */
@@ -34,6 +34,11 @@ int32_t nvm3_store_init(void);
  * Populate a `zigbee_ncp_nv_vtable_t` wired to this NVM3 backend.
  */
 zigbee_ncp_nv_vtable_t nvm3_store_vtable(void);
+
+/**
+ * Returns true if the NVM3 backend is ready and `nvm3_repackNeeded()` is set.
+ */
+bool nvm3_store_repack_needed(void);
 
 /**
  * Perform NVM3 flash repack if `nvm3_repackNeeded(nvm3_defaultHandle)` is true.

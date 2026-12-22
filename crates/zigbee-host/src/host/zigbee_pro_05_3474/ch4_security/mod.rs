@@ -44,7 +44,7 @@ pub(crate) enum ApsFcPostAction {
     Rollback,
 }
 
-/// Pure decision function encoding `05-3474-23` §4.4.1.2 Steps 4 & 9 (`NN3-1`):
+/// Pure decision function encoding `05-3474-23` §4.4.1.2 Steps 4 & 9:
 /// - Never roll back `incoming_aps_fc` after CCM* succeeded under a custom/unique link key.
 /// - On `IgnoredMacFrame` under a custom link key, also record in `aps_dup_table`.
 /// - On `IgnoredMacFrame` or `Err` under a well-known/global key, roll back `incoming_aps_fc`.
@@ -329,7 +329,7 @@ impl ZigbeeHost {
                             .is_some();
                         (fc, len, ApsKeySource::PendingTclk, has_custom)
                     } else {
-                        // S11-2: Allow a factory-reset Zigbee 3.0 device whose verified TCLK is
+ // Allow a factory-reset Zigbee 3.0 device whose verified TCLK is
                         // preserved in `self.devices` to re-pair ONLY on explicit unsecured join
                         // paths (`pending_join_timeouts`, armed by MAC Association and
                         // `UpdateDeviceStatus::StandardUnsecuredJoin`, NOT Trust Center Rejoin)
@@ -481,7 +481,7 @@ impl ZigbeeHost {
             // Per Zigbee PRO `05-3474-23` §2.2.8.4.2 (PDF pp. 101-102), reject duplicate
             // APS commands unconditionally (including `ack_request == false`), except TCLK
             // `Request-Key`/`Verify-Key` retries which must re-dispatch and unique-key frames
-            // with strictly increasing `aps_fc` (LL2-1).
+ // with strictly increasing `aps_fc`.
             if !is_tclk_cmd
                 && !unique_key_strictly_fresh
                 && self.aps_dup_table.contains_with_security(
@@ -603,7 +603,7 @@ impl ZigbeeHost {
                     return Err(err);
                 }
             };
-            // S11-2: Re-anchor deferred NWK FC only after proving key possession via an
+ // Re-anchor deferred NWK FC only after proving key possession via an
             // APS-secured command with strictly increasing incoming_aps_fc (`aps_fc_rollback.is_some()`).
             if aps_fc_rollback.is_some() {
                 if let Some((fc_ieee, nwk_fc)) =
@@ -1038,7 +1038,7 @@ impl ZigbeeHost {
             30,
             false,
             &aps_buf[..aps_len],
-            0,
+            self.last_tick_us,
             false,
             &mut out,
         )?;
@@ -1322,5 +1322,24 @@ mod tests {
         assert_eq!(ucmd.key_seq_num, 3);
         assert_eq!(ucmd.dst_ieee, dev_ieee);
         assert_eq!(ucmd.src_ieee, coord_ieee);
+    }
+
+    #[test]
+    fn tr_r4_rotate_network_key_updates_last_coord_bcast_us_from_last_tick() {
+        let cfg = ZigbeeHostConfig::new(0x1A62, 0x0012_4B00_0000_0001, [0x11; 16], 15);
+        let mut host = ZigbeeHost::new(cfg);
+
+        let now_us = 5_000_000u64;
+        let _ = host.tick(now_us);
+        assert_eq!(host.last_tick_us, now_us);
+
+        let _switch_frame = host
+            .rotate_network_key([0x22; 16], 1)
+            .expect("rotate_network_key must succeed");
+        assert_eq!(
+            host.last_coord_bcast_us,
+            Some(now_us),
+            "rotate_network_key must record last_tick_us, not 0, in last_coord_bcast_us"
+        );
     }
 }

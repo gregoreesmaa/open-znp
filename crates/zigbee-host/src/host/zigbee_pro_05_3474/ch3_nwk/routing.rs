@@ -27,7 +27,7 @@ pub(in crate::host) const SOURCE_ROUTE_MAX_AGE_US: u64 = 1_800_000_000;
 
 /// Bounded 16-entry NWK Route Discovery Table capacity & 10 s TTL (Zigbee PRO §3.6.3.5).
 pub(in crate::host) const ROUTE_DISCOVERY_CAP: usize = 16;
-/// Maximum number of active [`RouteDiscoveryTable`] slots a single `src_addr` may occupy (LL7-4).
+/// Maximum number of active [`RouteDiscoveryTable`] slots a single `src_addr` may occupy.
 pub(in crate::host) const MAX_ROUTE_DISCOVERY_PER_SRC: usize = 4;
 pub(in crate::host) const ROUTE_DISCOVERY_TTL_US: u64 = 10_000_000;
 
@@ -129,7 +129,7 @@ impl RouteDiscoveryTable {
     }
 
     /// Record a coordinator-originated unicast Route Request (`05-3474-23` §3.6.4.5.1 /
-    /// §3.4.1.3.1.2) with `best_residual_cost = u16::MAX` and 10 s TTL (`NN4-3`).
+ /// §3.4.1.3.1.2) with `best_residual_cost = u16::MAX` and 10 s TTL.
     pub(in crate::host) fn record_originated(
         &mut self,
         route_req_id: u8,
@@ -190,7 +190,7 @@ impl RouteDiscoveryTable {
     }
 
     /// Check whether a non-expired coordinator-originated discovery entry exists for
-    /// `(route_req_id, responder_addr)` without lowering `best_path_cost` (`PP4-1`).
+ /// `(route_req_id, responder_addr)` without lowering `best_path_cost`.
     pub(in crate::host) fn has_active_originated(
         &mut self,
         route_req_id: u8,
@@ -215,7 +215,7 @@ impl RouteDiscoveryTable {
     }
 
     /// Match an incoming Route Reply against a non-expired coordinator-originated discovery
-    /// entry and accept only strictly lower `total_return_cost` (`05-3474-23` §3.6.4.5.2, `NN4-3`).
+ /// entry and accept only strictly lower `total_return_cost` (`05-3474-23` §3.6.4.5.2).
     pub(in crate::host) fn accept_reply(
         &mut self,
         route_req_id: u8,
@@ -301,12 +301,53 @@ impl ZigbeeHost {
     // EDGE-CASE: Filter RFDs, evict stale routers after 3 misses, cap to Top-20 sorted ascending by short addr per PRO §3.4.8.
     #[inline(never)]
     pub fn tick_link_status(&mut self, now_us: u64) -> bool {
+        const LINK_STATUS_WARMUP_1_US: u64 = 2_500_000;
+        const LINK_STATUS_WARMUP_2_US: u64 = 6_000_000;
+        if self.boot_time_us.is_none() {
+            self.boot_time_us = Some(now_us);
+        }
         self.rebase_restored_children(now_us);
         self.rebase_restored_routes(now_us);
-        if let Some(due_us) = self.next_link_status_due_us {
-            if now_us < due_us {
-                return false;
+        let periodic_due = self
+            .next_link_status_due_us
+            .is_none_or(|due_us| now_us >= due_us);
+        if !periodic_due {
+            if let Some(warmup_due_us) = self.link_status_warmup_due_us {
+                if now_us >= warmup_due_us {
+                    let router_count = self
+                        .neighbors
+                        .iter()
+                        .filter(|n| n.device_type == DeviceType::Router)
+                        .count()
+                        .min(u16::MAX as usize) as u16;
+                    let stage = self.link_status_warmup_stage;
+                    if stage == 1 {
+                        self.link_status_warmup_stage = 2;
+                        let boot = self.boot_time_us.unwrap_or(now_us);
+                        self.link_status_warmup_due_us =
+                            Some(boot.saturating_add(LINK_STATUS_WARMUP_2_US));
+                        let prev_count = self.link_status_warmup_router_count;
+                        self.link_status_warmup_router_count = router_count;
+                        if prev_count == 0 || router_count > prev_count {
+                            self.last_link_status_tx_us = Some(now_us);
+                            return self.enqueue_link_status();
+                        }
+                        return false;
+                    } else if stage == 2 {
+                        self.link_status_warmup_stage = 3;
+                        self.link_status_warmup_due_us = None;
+                        let prev_count = self.link_status_warmup_router_count;
+                        self.link_status_warmup_router_count = router_count;
+                        if router_count > prev_count {
+                            self.last_link_status_tx_us = Some(now_us);
+                            return self.enqueue_link_status();
+                        }
+                        return false;
+                    }
+                    self.link_status_warmup_due_us = None;
+                }
             }
+            return false;
         }
         self.last_link_status_tx_us = Some(now_us);
         self.next_link_status_due_us = Some(self.compute_next_link_status_due(now_us));
@@ -317,11 +358,14 @@ impl ZigbeeHost {
             .age_and_evict_stale_routers(LINK_STATUS_MAX_MISSED);
         for short_addr in evicted {
             self.neighbor_link_costs.remove(&short_addr);
+            self.passively_seeded_neighbors.remove(&short_addr);
             self.source_routes.invalidate_addr(short_addr);
             if !self.pending_passive_acks.is_empty() {
                 self.pending_passive_acks.retain_mut(|pending| {
                     pending.expected_relayers.retain(|&a| a != short_addr);
-                    !pending.expected_relayers.is_empty()
+                    let cap = pending.expected_relayers.len().min(u8::MAX as usize) as u8;
+                    pending.quorum_remaining = pending.quorum_remaining.min(cap);
+                    pending.quorum_remaining > 0 && !pending.expected_relayers.is_empty()
                 });
             }
             for relay in &mut self.delayed_broadcast_relays {
@@ -344,6 +388,19 @@ impl ZigbeeHost {
         // Age out direct end-device children whose last_seen_us exceeded their negotiated
         // End Device Timeout (Zigbee PRO §3.6.11).
         self.tick_child_aging(now_us);
+        if self.link_status_warmup_stage == 0 {
+            self.link_status_warmup_stage = 1;
+            self.link_status_warmup_router_count = self
+                .neighbors
+                .iter()
+                .filter(|n| n.device_type == DeviceType::Router)
+                .count()
+                .min(u16::MAX as usize) as u16;
+            self.link_status_warmup_due_us = Some(now_us.saturating_add(LINK_STATUS_WARMUP_1_US));
+        } else {
+            self.link_status_warmup_stage = 3;
+            self.link_status_warmup_due_us = None;
+        }
         self.enqueue_link_status()
     }
 
@@ -389,18 +446,20 @@ impl ZigbeeHost {
             self.next_mtorr_due_us = Some(now_us.saturating_add(period_us));
             true
         } else {
+            self.next_mtorr_due_us =
+                Some(now_us.saturating_add(crate::storm_shaper::GENERAL_BCAST_SPACING_US));
             false
         }
     }
 
     /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
-    /// §3.4.1, `ZDO_EXT_ROUTE_DISC` LL10-2) stamped with `last_tick_us`.
+ /// §3.4.1, `ZDO_EXT_ROUTE_DISC`) stamped with `last_tick_us`.
     pub fn enqueue_route_request(&mut self, dst_addr: u16, options: u8, radius: u8) -> bool {
         self.enqueue_route_request_at(dst_addr, options, radius, self.last_tick_us)
     }
 
     /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
-    /// §3.4.1, `ZDO_EXT_ROUTE_DISC` LL10-2) stamped with `now_us`.
+ /// §3.4.1, `ZDO_EXT_ROUTE_DISC`) stamped with `now_us`.
     pub fn enqueue_route_request_at(
         &mut self,
         dst_addr: u16,
@@ -489,8 +548,15 @@ impl ZigbeeHost {
     }
 
     /// Immediately trigger source-route failover when the RCP reports `SPINEL_STATUS_NO_ACK`
-    /// for a unicast frame to `dst_addr` (`LL11-5`).
+ /// for a unicast frame to `dst_addr`.
+    ///
+    /// To prevent transient collisions (especially within 250 ms of a coordinator broadcast) from
+    /// dropping a healthy sole route or triggering a network-wide `MTORR` storm, a sole route
+    /// whose first hop is not known asymmetric is retained on the 1st `NO_ACK` and only dropped /
+    /// `MTORR`-recovered on `>= 2` consecutive `NO_ACK`s.
     pub fn handle_mac_no_ack_for_dst(&mut self, dst_addr: u16, now_us: u64) {
+        const NO_ACK_STREAK_RESET_US: u64 = 10_000_000;
+        const COORD_BCAST_NO_ACK_GUARD_US: u64 = 250_000;
         self.prune_asymmetric_backups_for(dst_addr);
         let primary_first_hop_asymmetric = self
             .source_routes
@@ -501,15 +567,71 @@ impl ZigbeeHost {
                     .get(first_hop)
                     .is_some_and(|n| n.outgoing_cost == 0)
             });
-        let has_backup = if self
+        let consecutive = match self.no_ack_streak.get_mut(&dst_addr) {
+            Some(entry) if now_us.saturating_sub(entry.1) < NO_ACK_STREAK_RESET_US => {
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = now_us;
+                entry.0
+            }
+            Some(entry) => {
+                entry.0 = 1;
+                entry.1 = now_us;
+                1
+            }
+            None => {
+                if self.no_ack_streak.len() >= 64 {
+                    self.no_ack_streak
+                        .retain(|_, v| now_us.saturating_sub(v.1) < NO_ACK_STREAK_RESET_US);
+                    if self.no_ack_streak.len() >= 64 {
+                        if let Some(&oldest_dst) = self
+                            .no_ack_streak
+                            .iter()
+                            .min_by_key(|(_, &(_, ts))| ts)
+                            .map(|(k, _)| k)
+                        {
+                            self.no_ack_streak.remove(&oldest_dst);
+                        }
+                    }
+                }
+                self.no_ack_streak.insert(dst_addr, (1, now_us));
+                1
+            }
+        };
+        let near_coord_bcast = self
+            .last_coord_bcast_us
+            .is_some_and(|t| now_us.saturating_sub(t) < COORD_BCAST_NO_ACK_GUARD_US);
+        let is_sym_neighbor = self
             .neighbors
             .get(dst_addr)
-            .is_some_and(|n| n.outgoing_cost > 0)
-        {
+            .is_some_and(|n| n.outgoing_cost > 0);
+        if primary_first_hop_asymmetric {
+            let has_backup = if is_sym_neighbor {
+                self.source_routes.failover(dst_addr)
+            } else {
+                self.source_routes.failover_or_drop_dead_sole(dst_addr, true)
+            };
+            if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
+                self.maybe_enqueue_failover_mtorr(now_us);
+            }
+            return;
+        }
+        if consecutive < 2 || near_coord_bcast {
+            // 1st transient NO_ACK (or within 250 ms of a coordinator broadcast):
+            // failover primary -> healthy backup if one exists, but NEVER drop a sole route
+            // or fire a network-wide MTORR broadcast.
+            if is_sym_neighbor {
+                let _ = self.source_routes.failover_if_backup(dst_addr);
+            } else {
+                let _ = self
+                    .source_routes
+                    .failover_or_drop_dead_sole(dst_addr, false);
+            }
+            return;
+        }
+        let has_backup = if is_sym_neighbor {
             self.source_routes.failover(dst_addr)
         } else {
-            self.source_routes
-                .failover_or_drop_dead_sole(dst_addr, primary_first_hop_asymmetric)
+            self.source_routes.failover_or_drop_dead_sole(dst_addr, true)
         };
         if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
             self.maybe_enqueue_failover_mtorr(now_us);
@@ -546,7 +668,7 @@ impl ZigbeeHost {
     }
 
     /// Enqueue one or more Zigbee PRO `Link Status` (`0x08`) broadcasts covering all active FFD
-    /// router neighbors sorted ascending by short address (`05-3474-23` §3.4.8, `ZH-01`).
+ /// router neighbors sorted ascending by short address (`05-3474-23` §3.4.8).
     ///
     /// When more than [`LINK_STATUS_MAX_ENTRIES`] (20) routers are present, the sorted table is
     /// split across multiple frames with `first_frame = (chunk_idx == 0)` and
@@ -588,7 +710,7 @@ impl ZigbeeHost {
         if enqueued {
             // Stage remaining chunks (>20 routers) so StormShaper's single-slot Link Status
             // coalescer does not overwrite chunk 0 before it transmits; each subsequent chunk is
-            // fed into the broadcast governor as soon as the prior chunk drains (`ZH-01`).
+ // fed into the broadcast governor as soon as the prior chunk drains.
             for (chunk_idx, chunk) in chunks {
                 let last_frame = chunk_idx + 1 == num_chunks;
                 self.pending_link_status_chunks
@@ -709,7 +831,7 @@ impl ZigbeeHost {
                 .all(|&r| r != COORDINATOR_SHORT_ADDR && r < 0xFFF8 && r != src_addr)
             && (0..count).all(|i| !relays[i + 1..count].contains(&relays[i]))
         {
-            // LL11-2: Do not let a Route Record arriving via an asymmetric/dying 1-hop router
+ // Do not let a Route Record arriving via an asymmetric/dying 1-hop router
             // (`outgoing_cost == 0`) overwrite a working primary source route.
             let first_hop_asymmetric = self
                 .neighbors
@@ -757,7 +879,7 @@ impl ZigbeeHost {
             return Ok(());
         }
         let req = parse_route_request_cmd(nwk_payload)?;
-        // LL3-1: Reject Many-to-One (bits 3..4 = 0x18) AND Multicast (bit 6 = 0x40) Route Requests.
+ // Reject Many-to-One (bits 3..4 = 0x18) AND Multicast (bit 6 = 0x40) Route Requests.
         if (req.options & 0x58) != 0 {
             return Ok(());
         }
@@ -767,6 +889,11 @@ impl ZigbeeHost {
         let Addr::Short(nb_short) = mac_src else {
             return Ok(());
         };
+        const COLD_START_RREQ_GRACE_US: u64 = 30_000_000;
+        let explicit_asymmetric = self
+            .neighbor_link_costs
+            .get(&nb_short)
+            .is_some_and(|&(c, _)| c == 0);
         let outgoing_cost = if let Some(&(c, _)) = self.neighbor_link_costs.get(&nb_short) {
             c
         } else if let Some(nb) = self.neighbors.get(nb_short) {
@@ -774,10 +901,26 @@ impl ZigbeeHost {
         } else {
             return Ok(());
         };
-        if outgoing_cost == 0 {
-            return Ok(());
-        }
-        let link_cost = incoming_cost.max(outgoing_cost).max(1);
+        let link_cost = if outgoing_cost == 0 {
+            let within_boot_grace = self
+                .boot_time_us
+                .is_none_or(|boot| now_us.saturating_sub(boot) < COLD_START_RREQ_GRACE_US);
+            let is_known_bound_router = self
+                .short_to_ieee
+                .get(&nb_short)
+                .is_some_and(|ieee| !self.end_device_children.contains(ieee));
+            if !explicit_asymmetric
+                && within_boot_grace
+                && is_known_bound_router
+                && incoming_cost <= 3
+            {
+                incoming_cost.max(1)
+            } else {
+                return Ok(());
+            }
+        } else {
+            incoming_cost.max(outgoing_cost).max(1)
+        };
         let responder = if req.dst_addr == COORDINATOR_SHORT_ADDR {
             Some((COORDINATOR_SHORT_ADDR, self.config.ext_addr))
         } else if req.dst_addr < 0xFFF8 {
@@ -842,7 +985,7 @@ impl ZigbeeHost {
                 let originator_ieee = nwk_header
                     .src_ieee
                     .or_else(|| self.short_to_ieee.get(&src_addr).copied());
-                // NN4-2 (`05-3474-23` §3.6.4.5.1.5): Enter the link cost of the hop back to the
+ // (`05-3474-23` §3.6.4.5.1.5): Enter the link cost of the hop back to the
                 // RREQ sender in `RouteReplyCmd.path_cost`.
                 let reply = RouteReplyCmd {
                     options: 0,
@@ -900,7 +1043,7 @@ impl ZigbeeHost {
             && reply.responder_addr != COORDINATOR_SHORT_ADDR
             && reply.responder_addr < 0xFFF8
         {
-            // PP4-1 (`05-3474-23` §3.6.4.5.2): Validate source-route hops and asymmetry
+ // (`05-3474-23` §3.6.4.5.2): Validate source-route hops and asymmetry
             // BEFORE mutating `route_discovery.best_path_cost`, so a malformed or asymmetric
             // Route Reply cannot poison discovery cost and block a subsequent valid reply.
             let first_hop_asymmetric = self
@@ -948,7 +1091,7 @@ impl ZigbeeHost {
                 relays[0] = mac_hop;
                 count = 1;
             } else if mac_hop == reply.responder_addr && !first_hop_asymmetric {
-                // PP4-2: Direct 0-hop Route Reply from responder promotes `&[]` direct route.
+ // Direct 0-hop Route Reply from responder promotes `&[]` direct route.
                 direct_zero_hop = true;
             } else {
                 return Ok(());
@@ -968,7 +1111,7 @@ impl ZigbeeHost {
                     now_us,
                 );
             } else {
-                // NN4-3 / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
+ // / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
                 // coordinator-originated Route Discovery entry and strictly lower cumulative
                 // return path cost (`reply.path_cost` already includes the final hop cost).
                 if !self.route_discovery.accept_reply(
@@ -1170,6 +1313,7 @@ impl ZigbeeHost {
                 .ieee_to_short(auth_src_ieee)
                 .is_none_or(|s| s == src_addr)
         {
+            self.passively_seeded_neighbors.remove(&src_addr);
             let mut outgoing_cost_zero = false;
             if let Some(nb) = self.neighbors.get_mut(src_addr) {
                 nb.age = 0;
@@ -1216,6 +1360,13 @@ impl ZigbeeHost {
             }
             if outgoing_cost_zero {
                 self.demote_routes_with_asymmetric_first_hop(src_addr, now_us);
+            } else if let Some(nb) = self.neighbors.get(src_addr) {
+                if (1..=3).contains(&nb.incoming_cost)
+                    && (1..=3).contains(&nb.outgoing_cost)
+                    && self.source_routes.get_relays(src_addr).is_some()
+                {
+                    self.source_routes.insert_slice(src_addr, &[], now_us);
+                }
             }
         }
 
@@ -1280,10 +1431,8 @@ mod tests {
 
         assert!(host.enqueue_unicast(dst_a, 1, 1, 0x0006, 0x0104, vec![0x01, 0x01, 0x01]));
         let _ = host.tick(100_000);
-        // Retry 1 (no RouteFailover yet)
+        // Retry 1 -> HostScheduledTx::RouteFailover(dst_a) fires
         let _ = host.tick(2_000_000);
-        // Retry 2 -> HostScheduledTx::RouteFailover(dst_a) fires
-        let _ = host.tick(4_000_000);
 
         assert_ne!(
             host.source_routes.get_relays(dst_a),
@@ -1297,11 +1446,12 @@ mod tests {
         );
         assert_eq!(
             host.last_failover_mtorr_us,
-            Some(4_000_000),
+            Some(2_000_000),
             "RouteFailover with only asymmetric backup must trigger MTORR"
         );
 
         // Drain remaining in-flight retries for dst_a.
+        let _ = host.tick(4_000_000);
         let _ = host.tick(6_000_000);
         let _ = host.tick(8_000_000);
 
@@ -1317,7 +1467,6 @@ mod tests {
         assert!(host.enqueue_unicast(dst_b, 1, 1, 0x0006, 0x0104, vec![0x01, 0x02, 0x01]));
         let _ = host.tick(40_100_000);
         let _ = host.tick(42_000_000);
-        let _ = host.tick(44_000_000);
 
         assert_eq!(
             host.source_routes.get_relays(dst_b),
@@ -1326,7 +1475,7 @@ mod tests {
         );
         assert_eq!(
             host.last_failover_mtorr_us,
-            Some(4_000_000),
+            Some(2_000_000),
             "RouteFailover promoting a healthy backup must not trigger MTORR"
         );
     }
@@ -1555,6 +1704,25 @@ mod tests {
             host.last_failover_mtorr_us,
             Some(3_000_000),
             "demotion clearing sole primary must trigger MTORR"
+        );
+    }
+
+    #[test]
+    fn tick_mtorr_full_queue_backs_off_next_wakeup() {
+        let mut host = make_host();
+        host.set_periodic_mtorr_us(Some(60_000_000));
+        host.set_next_mtorr_due_us(1_000_000);
+
+        // Fill broadcast queue to capacity so enqueue_mtorr returns false.
+        let cap = host.config().shaper.max_broadcast_queue;
+        for i in 0..cap {
+            assert!(host.enqueue_aps_broadcast(0xFFFC, 30, alloc::vec![0x01, i as u8]));
+        }
+        assert!(!host.tick_mtorr(1_000_000));
+        assert_eq!(
+            host.next_mtorr_due_us,
+            Some(1_000_000 + crate::storm_shaper::GENERAL_BCAST_SPACING_US),
+            "full broadcast queue must back off next_mtorr_due_us to prevent busy-spin"
         );
     }
 }

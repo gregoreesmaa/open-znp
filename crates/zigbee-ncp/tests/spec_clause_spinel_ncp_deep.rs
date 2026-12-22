@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Wave 3 Clause-by-Clause Deep Conformance Suite (Author 8):
+//! Clause-by-Clause Deep Conformance Suite:
 //! OpenThread Spinel (`specs/openthread-spinel.h`, `specs/draft-rquattle-spinel-unified-00.txt`),
 //! Z-Stack Monitor & Test (`SWRA198`), Zigbee Green Power (`14-0563-19`),
 //! and `zigbee-ncp` E2E + `FfiNvStore` C ABI vtable conformance.
@@ -1453,7 +1453,7 @@ fn ncp_feed_spinel_malformed_frames_return_err() {
 }
 
 // ===========================================================================
-// SECTION 3: ZigbeeNcp E2E — AF_DATA_REQUEST* -> Spinel TX -> LastStatus -> AF_DATA_CONFIRM
+// SECTION 3: ZigbeeNcp E2E -- AF_DATA_REQUEST* -> Spinel TX -> LastStatus -> AF_DATA_CONFIRM
 //            (SWRA198 §3.2)
 // ===========================================================================
 
@@ -1516,7 +1516,7 @@ fn e2e_af_data_request_unicast_no_ack_all_128_spinel_statuses_mapping() {
         let expected = match status {
             SPINEL_STATUS_OK => ZnpStatus::Success.as_u8(),
             SPINEL_STATUS_NO_ACK => ZnpStatus::MacNoAck.as_u8(),
-            SPINEL_STATUS_DROPPED | SPINEL_STATUS_CCA_FAILURE => {
+            12 | SPINEL_STATUS_DROPPED | SPINEL_STATUS_CCA_FAILURE => {
                 ZnpStatus::MacChannelAccessFailure.as_u8()
             }
             _ => ZnpStatus::Failure.as_u8(),
@@ -1706,7 +1706,7 @@ fn e2e_af_data_request_ext_groupcast_and_broadcast_deliver_confirm_on_last_statu
     assert_eq!(cg[0].status, ZnpStatus::Success.as_u8());
     assert_eq!(cg[0].trans_id, 0x21);
 
-    // Broadcast (dst_addr_mode = 0x0F) — advance past StormShaper broadcast pacing window.
+    // Broadcast (dst_addr_mode = 0x0F) -- advance past StormShaper broadcast pacing window.
     let mut bc_addr = [0u8; 8];
     bc_addr[0..2].copy_from_slice(&0xFFFDu16.to_le_bytes());
     let bc = AfDataRequestExt {
@@ -2030,7 +2030,7 @@ fn e2e_af_interpan_incoming_emits_af_incoming_msg_ext() {
 }
 
 // ===========================================================================
-// SECTION 4: ZigbeeNcp E2E — ZDO_* Local & Remote Bridge,
+// SECTION 4: ZigbeeNcp E2E -- ZDO_* Local & Remote Bridge,
 //            ZDO_EXT_ROUTE_DISC / CHECK, UTIL_ASSOC_* Live Telemetry
 //            (SWRA198 §3.12, §3.11)
 // ===========================================================================
@@ -2755,7 +2755,7 @@ fn e2e_zdo_mgmt_nwk_update_req_channel_switch_0xfe_fires_after_9s_tick() {
 }
 
 // ===========================================================================
-// SECTION 5: ZigbeeNcp E2E — MT_GP (GP_SEC_RSP, GP Notification /
+// SECTION 5: ZigbeeNcp E2E -- MT_GP (GP_SEC_RSP, GP Notification /
 //            GP Commissioning Notification RSSI/LQI Option<i8>), FormNetwork,
 //            SoftReset, on_host_disconnect, MG24 Reset Recovery
 // ===========================================================================
@@ -3220,15 +3220,15 @@ fn e2e_form_network_emits_full_spinel_init_sequence_and_boot_mtorr_at_2s() {
             nwk.payload.first() == Some(&0x01)
         })
     };
-    ncp.tick(1_030 + 1_999_999);
+    ncp.tick(1_030 + 299_999);
     assert!(
         !has_mtorr(&ncp.drain_spinel_tx()),
-        "MTORR must not fire before 2 s"
+        "MTORR must not fire before 300 ms"
     );
-    ncp.tick(1_030 + 2_000_000);
+    ncp.tick(1_030 + 300_000);
     assert!(
         has_mtorr(&ncp.drain_spinel_tx()),
-        "boot MTORR must fire at 2 s"
+        "boot MTORR must fire at 300 ms"
     );
 }
 

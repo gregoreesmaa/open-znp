@@ -81,7 +81,7 @@ impl ZigbeeHost {
     /// Enforce the per-IEEE cooldown (5 s open, 15 s closed) and global rate limit
     /// (4/s open, 2/s closed) on unsecured NWK Rejoin Requests and unauthenticated/closed-join
     /// `Update-Device(TrustCenterRejoin)` frames BEFORE allocating `aps_frame_counter` or
-    /// transmitting responses (`S11-1`/`S11-3`). Returns `true` if allowed, `false` if throttled.
+ /// transmitting responses. Returns `true` if allowed, `false` if throttled.
     pub(in crate::host) fn check_and_record_unsecured_rejoin_rate_limit(
         &mut self,
         device_ieee: u64,
@@ -99,7 +99,7 @@ impl ZigbeeHost {
     }
 
     /// Dedicated rate-limiter bucket for TCLK-authenticated router-mediated
-    /// `Update-Device(TrustCenterRejoin)` frames (`HH2-2`) so zero-key direct RF rejoins
+ /// `Update-Device(TrustCenterRejoin)` frames so zero-key direct RF rejoins
     /// cannot starve TCLK-authenticated routers while still preventing unbounded floods.
     pub(in crate::host) fn check_and_record_router_tc_rejoin_rate_limit(
         &mut self,
@@ -151,7 +151,7 @@ impl ZigbeeHost {
         }
         // Per-IEEE cooldown (5 s open, 15 s closed) and global rate limit (4/s open, 2/s closed)
         // on unsecured NWK Rejoin Requests BEFORE allocating aps_frame_counter or transmitting
-        // responses (S11-3: throttles NVS FC wear when Permit-Join is closed).
+ // responses (throttles NVS FC wear when Permit-Join is closed).
         let permit_open = self.is_permit_join_open(now_us);
         let has_unique_key = self.device_custom_link_key_ref(device_ieee).is_some();
         let is_known = has_unique_key
@@ -347,7 +347,7 @@ impl ZigbeeHost {
                     // 05-3474-23 R23.1 §3.6.1.6.1.2 (p. 347; R21/R22 §3.6.1.4.2):
                     // Both accepted and denied Rejoin Responses for SEDs MUST be queued in
                     // indirect_tx_queue so the polling SED receives them on Data Request.
-                    // S11-4: When `permit_join` is closed, tag unauthenticated TC-rejoin
+ // When `permit_join` is closed, tag unauthenticated TC-rejoin
                     // indirect responses with `is_denied = true` so they share the bounded
                     // evictable cap and cannot exhaust `MAX_INDIRECT_TX_DEVICES`.
                     let is_denied = status != MAC_ASSOC_STATUS_SUCCESS;
@@ -468,7 +468,7 @@ impl ZigbeeHost {
                         .get(assigned_short)
                         .is_some_and(|_| !self.sleepy_neighbors.contains(&assigned_short));
                     let effective_sleepy_rejoin = sleepy_rejoin && !is_awake_direct_neighbor;
-                    // ZH-1: Whenever `Transport-Key(NWK)` is legitimately issued to an already-known
+ // Whenever `Transport-Key(NWK)` is legitimately issued to an already-known
                     // device (verified TCLK or HA 1.2 permitted by `allow_rejoins_with_well_known_key`),
                     // arm `allow_fc_reset = true` so its first post-TC-rejoin NWK-authenticated
                     // `Device_annce` or `End_Device_Timeout_Req` can re-anchor `incoming_nwk_fc` once.
@@ -576,7 +576,7 @@ impl ZigbeeHost {
                     })
             });
         let already_end_device_child = self.end_device_children.contains(&device_ieee);
-        // NN10-2 (`05-3474-23` §3.6.1.6.1.3 & `13-0402-13` §10.1): NWK-secured Rejoin Request
+ // (`05-3474-23` §3.6.1.6.1.3 & `13-0402-13` §10.1): NWK-secured Rejoin Request
         // already proved possession of the active network key; do NOT deny on Permit-Join closed
         // or install-code mode (retain router-downgrade check, capacity check, and rate limit).
         let (assigned_short, status) = if !is_ffd && is_known_router {

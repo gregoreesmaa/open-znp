@@ -209,6 +209,7 @@ fn ll9_1_ll10_3_ll11_5_spinel_tid_and_real_mac_confirm_af_data_confirm() {
         data: build_zcl_on_off(13, OnOffCmd::Toggle),
     };
     ncp.feed_znp_bytes(&req3.to_frame().encode(), 200_000);
+    ncp.tick(230_000);
     let _ = ncp.drain_znp_tx();
     let _ = ncp.drain_spinel_tx();
     ncp.tick(2_300_000);

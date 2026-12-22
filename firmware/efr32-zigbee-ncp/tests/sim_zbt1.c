@@ -169,6 +169,134 @@ sl_status_t sli_aes_crypt_ecb_radio(
     return SL_STATUS_OK;
 }
 
+sl_status_t sli_ccm_zigbee(
+    bool encrypt,
+    const unsigned char *data_in,
+    unsigned char *data_out,
+    size_t length,
+    const unsigned char *key,
+    const unsigned char *iv,
+    const unsigned char *aad,
+    size_t aad_len,
+    unsigned char *tag,
+    size_t tag_len)
+{
+    g_mock.sli_ccm_zigbee_calls++;
+    if (g_mock.radioaes_force_fail) {
+        return SL_STATUS_FAIL;
+    }
+    if (g_mock.radioaes_fail_countdown > 0u) {
+        g_mock.radioaes_fail_countdown--;
+        if (g_mock.radioaes_fail_countdown == 0u) {
+            return SL_STATUS_FAIL;
+        }
+    }
+    if (key == NULL || iv == NULL) {
+        return SL_STATUS_FAIL;
+    }
+    if (tag_len != 0u && tag_len != 4u && tag_len != 8u && tag_len != 16u) {
+        return SL_STATUS_FAIL;
+    }
+    if (tag_len > 0u && tag == NULL) {
+        return SL_STATUS_FAIL;
+    }
+    /* Reproduce SiSDK `(uint8_t) length >> 8` bug if caller forgets the <= 255 guard. */
+    uint8_t b0_len_hi = (uint8_t)((uint8_t)length >> 8u);
+    uint8_t b0_len_lo = (uint8_t)length;
+    uint8_t aad_len_hi = (uint8_t)((uint8_t)aad_len >> 8u);
+    uint8_t aad_len_lo = (uint8_t)aad_len;
+
+    uint8_t a_blk[16], s_blk[16], cbc[16];
+    memset(a_blk, 0, sizeof(a_blk));
+    memset(s_blk, 0, sizeof(s_blk));
+    memset(cbc, 0, sizeof(cbc));
+    a_blk[0] = 0x01u;
+    memcpy(&a_blk[1], iv, 13u);
+
+    if (tag_len > 0u) {
+        uint8_t b0[16];
+        uint8_t m_prime = (uint8_t)(((tag_len - 2u) >> 1u) << 3u);
+        b0[0] = (uint8_t)((aad_len > 0u ? 0x40u : 0x00u) | m_prime | 0x01u);
+        memcpy(&b0[1], iv, 13u);
+        b0[14] = b0_len_hi;
+        b0[15] = b0_len_lo;
+        ref_aes128_encrypt_block(key, b0, cbc);
+        if (aad_len > 0u) {
+            uint8_t blk[16];
+            memset(blk, 0, sizeof(blk));
+            blk[0] = aad_len_hi;
+            blk[1] = aad_len_lo;
+            size_t first = (aad_len <= 14u) ? aad_len : 14u;
+            memcpy(&blk[2], aad, first);
+            for (size_t i = 0u; i < 16u; i++) {
+                cbc[i] ^= blk[i];
+            }
+            ref_aes128_encrypt_block(key, cbc, cbc);
+            size_t off = first;
+            while (off < aad_len) {
+                size_t chunk = ((aad_len - off) > 16u) ? 16u : (aad_len - off);
+                for (size_t i = 0u; i < chunk; i++) {
+                    cbc[i] ^= aad[off + i];
+                }
+                ref_aes128_encrypt_block(key, cbc, cbc);
+                off += chunk;
+            }
+        }
+    }
+
+    uint16_t ctr = 1u;
+    size_t off = 0u;
+    while (off < length) {
+        size_t chunk = ((length - off) > 16u) ? 16u : (length - off);
+        a_blk[14] = (uint8_t)((ctr >> 8u) & 0xFFu);
+        a_blk[15] = (uint8_t)(ctr & 0xFFu);
+        ref_aes128_encrypt_block(key, a_blk, s_blk);
+        if (encrypt) {
+            if (tag_len > 0u) {
+                for (size_t i = 0u; i < chunk; i++) {
+                    cbc[i] ^= data_in[off + i];
+                }
+                ref_aes128_encrypt_block(key, cbc, cbc);
+            }
+            for (size_t i = 0u; i < chunk; i++) {
+                data_out[off + i] = (uint8_t)(data_in[off + i] ^ s_blk[i]);
+            }
+        } else {
+            for (size_t i = 0u; i < chunk; i++) {
+                data_out[off + i] = (uint8_t)(data_in[off + i] ^ s_blk[i]);
+            }
+            if (tag_len > 0u) {
+                for (size_t i = 0u; i < chunk; i++) {
+                    cbc[i] ^= data_out[off + i];
+                }
+                ref_aes128_encrypt_block(key, cbc, cbc);
+            }
+        }
+        ctr++;
+        off += chunk;
+    }
+
+    if (tag_len > 0u) {
+        a_blk[14] = 0x00u;
+        a_blk[15] = 0x00u;
+        ref_aes128_encrypt_block(key, a_blk, s_blk);
+        if (encrypt) {
+            for (size_t i = 0u; i < tag_len; i++) {
+                tag[i] = (uint8_t)(cbc[i] ^ s_blk[i]);
+            }
+        } else {
+            uint8_t diff = 0u;
+            for (size_t i = 0u; i < tag_len; i++) {
+                diff |= (uint8_t)((cbc[i] ^ s_blk[i]) ^ tag[i]);
+            }
+            if (diff != 0u) {
+                return SL_STATUS_INVALID_SIGNATURE;
+            }
+        }
+    }
+    return SL_STATUS_OK;
+}
+
 /* =========================================================================
  * 3. Virtual Flash-Backed NVM3 Mock
  * ========================================================================= */
@@ -204,6 +332,31 @@ Ecode_t nvm3_initDefault(void)
 {
     g_mock.nvm3_init_calls++;
     return ECODE_NVM3_OK;
+}
+
+size_t nvm3_enumObjects(
+    nvm3_Handle_t *h,
+    nvm3_ObjectKey_t *keyListPtr,
+    size_t keyListSize,
+    nvm3_ObjectKey_t keyMin,
+    nvm3_ObjectKey_t keyMax)
+{
+    (void)h;
+    size_t found = 0u;
+    for (uint32_t i = 0u; i < MOCK_NVM3_MAX_OBJECTS; i++) {
+        if (g_nvm3_flash[i].in_use
+            && g_nvm3_flash[i].key >= keyMin
+            && g_nvm3_flash[i].key <= keyMax) {
+            if (keyListPtr != NULL) {
+                if (found >= keyListSize) {
+                    break;
+                }
+                keyListPtr[found] = g_nvm3_flash[i].key;
+            }
+            found++;
+        }
+    }
+    return found;
 }
 
 static void mock_nvm3_log_op(uint8_t op_type, uint32_t key)
@@ -263,6 +416,31 @@ Ecode_t nvm3_readData(
     return ECODE_NVM3_OK;
 }
 
+Ecode_t nvm3_readPartialData(
+    nvm3_Handle_t *h,
+    uint32_t key,
+    void *value,
+    size_t ofs,
+    size_t len)
+{
+    (void)h;
+    if (g_mock.nvm3_fail_next_read) {
+        g_mock.nvm3_fail_next_read = false;
+        return ECODE_NVM3_ERR_IO;
+    }
+    int idx = mock_nvm3_find(key);
+    if (idx < 0) {
+        return ECODE_NVM3_ERR_KEY_NOT_FOUND;
+    }
+    if (ofs > g_nvm3_flash[idx].len || len > (g_nvm3_flash[idx].len - ofs)) {
+        return ECODE_NVM3_ERR_IO;
+    }
+    if (len > 0u) {
+        memcpy(value, &g_nvm3_flash[idx].data[ofs], len);
+    }
+    return ECODE_NVM3_OK;
+}
+
 Ecode_t nvm3_writeData(
     nvm3_Handle_t *h,
     uint32_t key,
@@ -273,6 +451,10 @@ Ecode_t nvm3_writeData(
     if (g_mock.nvm3_fail_next_write) {
         g_mock.nvm3_fail_next_write = false;
         return ECODE_NVM3_ERR_IO;
+    }
+    if (g_mock.nvm3_storage_full_next_write) {
+        g_mock.nvm3_storage_full_next_write = false;
+        return ECODE_NVM3_ERR_STORAGE_FULL;
     }
     if (len > MOCK_NVM3_MAX_OBJ_LEN) {
         return ECODE_NVM3_ERR_IO;
@@ -295,6 +477,7 @@ Ecode_t nvm3_writeData(
     if (len > 0u && value != NULL) {
         memcpy(g_nvm3_flash[idx].data, value, len);
     }
+    g_mock.nvm3_write_calls++;
     mock_nvm3_log_op(MOCK_NVM3_OP_WRITE, key);
     return ECODE_NVM3_OK;
 }
@@ -302,6 +485,10 @@ Ecode_t nvm3_writeData(
 Ecode_t nvm3_deleteObject(nvm3_Handle_t *h, uint32_t key)
 {
     (void)h;
+    if (g_mock.nvm3_fail_next_delete) {
+        g_mock.nvm3_fail_next_delete = false;
+        return ECODE_NVM3_ERR_IO;
+    }
     mock_nvm3_log_op(MOCK_NVM3_OP_DELETE, key);
     int idx = mock_nvm3_find(key);
     if (idx < 0) {
@@ -385,7 +572,9 @@ RAIL_Status_t RAIL_IEEE802154_Init(
     const RAIL_IEEE802154_Config_t *config)
 {
     (void)handle;
-    (void)config;
+    if (config != NULL) {
+        g_mock.rail_last_ack_timeout_us = config->ackConfig.ackTimeout;
+    }
     return RAIL_STATUS_NO_ERROR;
 }
 
@@ -495,15 +684,18 @@ RAIL_Status_t RAIL_StartCcaCsmaTx(
     void *schedulerInfo)
 {
     (void)handle;
-    (void)csmaConfig;
     (void)schedulerInfo;
     g_mock.rail_tx_calls++;
     g_mock.rail_last_tx_channel = channel;
     g_mock.rail_last_tx_options = options;
+    if (csmaConfig != NULL) {
+        g_mock.rail_last_csma_cfg = *csmaConfig;
+    }
     if (g_mock_rail_tx_fail_count > 0u) {
         g_mock_rail_tx_fail_count--;
         return RAIL_STATUS_INVALID_STATE;
     }
+    g_mock.rail_radio_state = RAIL_RF_STATE_TX;
     return RAIL_STATUS_NO_ERROR;
 }
 
@@ -524,6 +716,7 @@ RAIL_Status_t RAIL_StartRx(
     (void)schedulerInfo;
     g_mock.rail_start_rx_calls++;
     g_mock.rail_last_rx_channel = channel;
+    g_mock.rail_radio_state = RAIL_RF_STATE_RX;
     return RAIL_STATUS_NO_ERROR;
 }
 
@@ -533,17 +726,25 @@ void RAIL_Idle(RAIL_Handle_t handle, uint8_t mode, bool wait)
     (void)mode;
     (void)wait;
     g_mock.rail_idle_calls++;
+    g_mock.rail_radio_state = RAIL_RF_STATE_IDLE;
 }
 
 void RAIL_ResetFifo(RAIL_Handle_t handle, bool txFifo, bool rxFifo)
 {
     (void)handle;
-    (void)txFifo;
-    (void)rxFifo;
+    if (txFifo) {
+        g_mock.rail_reset_tx_fifo_calls++;
+    }
     if (rxFifo) {
         g_rail_rxq_head = 0u;
         g_rail_rxq_tail = 0u;
     }
+}
+
+RAIL_RadioState_t RAIL_GetRadioState(RAIL_Handle_t handle)
+{
+    (void)handle;
+    return g_mock.rail_radio_state;
 }
 
 RAIL_Status_t RAIL_IEEE802154_SetPanId(RAIL_Handle_t h, uint16_t panId, uint8_t idx)
@@ -729,6 +930,8 @@ uint16_t RAIL_GetRadioEntropy(RAIL_Handle_t handle, uint8_t *buffer, uint16_t by
 
 uint32_t mock_core_enter_atomic(void) { return 0u; }
 void mock_core_exit_atomic(uint32_t prev) { (void)prev; }
+uint32_t mock_core_enter_critical(void) { return 0u; }
+void mock_core_exit_critical(uint32_t prev) { (void)prev; }
 
 void __disable_irq(void)
 {
@@ -846,6 +1049,7 @@ static uint8_t g_ffi_last_tx_done_token = 0u;
 static zigbee_ncp_tx_status_t g_ffi_last_tx_done_status = 0u;
 
 static uint32_t g_ffi_raw_rx_calls = 0u;
+static bool g_ffi_reset_radio_on_raw_rx = false;
 static uint8_t g_ffi_last_raw_rx[128];
 static size_t g_ffi_last_raw_rx_len = 0u;
 static int8_t g_ffi_last_raw_rssi = 0;
@@ -865,6 +1069,7 @@ static void reset_ffi_counters(void)
     g_ffi_last_tx_done_token = 0u;
     g_ffi_last_tx_done_status = 0u;
     g_ffi_raw_rx_calls = 0u;
+    g_ffi_reset_radio_on_raw_rx = false;
     g_ffi_last_raw_rx_len = 0u;
     g_ffi_ed_result_calls = 0u;
     g_ffi_last_ed_channel = 0u;
@@ -957,6 +1162,10 @@ void zigbee_ncp_feed_raw_frame(
     g_ffi_last_raw_rx_len = copy;
     g_ffi_last_raw_rssi = rssi_dbm;
     g_ffi_last_raw_lqi = lqi;
+    if (g_ffi_reset_radio_on_raw_rx && handle != NULL && handle->radio.reset != NULL) {
+        g_ffi_reset_radio_on_raw_rx = false;
+        handle->radio.reset(handle->radio.ctx);
+    }
 }
 
 void zigbee_ncp_on_energy_scan_result(
@@ -1357,14 +1566,14 @@ static void test_5_cts_deasserted_bounded_wait(void)
     CHECK(USART0->TXDATA == 0xDEADu, "No TXDATA written while USART_STATUS_TXBL == 0");
     CHECK(feeds_during >= 19u, "WDOG0 fed continuously (~every 250 ms) despite stalled UART");
 
-    /* Re-assert TXBL: verify bounded drain sends at most 256 bytes per tick */
+    /* Re-assert TXBL: verify bounded drain sends at most 512 bytes per tick */
     USART0->STATUS = USART_STATUS_TXBL;
     g_mock.rail_time_us += 1000u;
     CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "Post-CTS-recovery tick 1 returns cleanly");
-    CHECK(USART0->TXDATA == 0xFFu, "First 256-byte bounded tick ends on byte 255 (0xFF)");
+    CHECK(USART0->TXDATA == 0xFFu, "First 512-byte bounded tick ends on byte 511 (0xFF)");
 
-    /* Drain remaining 7 ticks (2047 bytes total in 2048-byte ring -> 8 ticks) */
-    for (uint32_t t = 0u; t < 8u; t++) {
+    /* Drain remaining 3 ticks (2047 bytes total in 2048-byte ring -> 4 ticks) */
+    for (uint32_t t = 0u; t < 4u; t++) {
         g_mock.rail_time_us += 1000u;
         (void)run_app_process_trapped();
     }
@@ -1595,48 +1804,147 @@ static void test_6_radioaes_kats(void)
               && memcmp(buf, zeros, sizeof(buf)) == 0,
               "6f: NULL expected_mic with mic_len=8 returns false and zeroizes buf");
 
-        /* Hardware sli_aes_crypt_ecb_radio failure with all-zero expected_mic (mic_len = 4, 8, 16) */
+        /* Invalid mic_len on void-returning ccm_star_crypt fails closed (zeroizes buf and mic_out) */
+        uint8_t mic_out[16];
+        memset(buf, 0xA5, sizeof(buf));
+        memset(mic_out, 0x5A, sizeof(mic_out));
+        zigbee_hw_aes128_ccm_star_crypt(key, nonce, aad, sizeof(aad), buf, sizeof(buf), 12u, true, mic_out);
+        CHECK(memcmp(buf, zeros, sizeof(buf)) == 0
+              && memcmp(mic_out, zero_mic, 12u) == 0
+              && mic_out[12] == 0x5Au,
+              "6f: invalid mic_len=12 on ccm_star_crypt zeroizes buf and mic_out");
+
+        /* Hardware RADIOAES failure with all-zero expected_mic (mic_len = 4, 8, 16)
+         * MUST zeroize buf and fail closed into zigbee_efr32_panic_trap()! */
+        mock_gsdk_reset_peripherals();
+        mock_gsdk_simulate_mcu_reset();
+        EMU->RSTCAUSE = EMU_RSTCAUSE_POR;
+        CHECK(run_app_init_trapped() == MOCK_TRAP_NONE, "6f: clean boot before HW fault trap checks");
+
         static const uint8_t hw_mic_lens[3] = { 4u, 8u, 16u };
         for (size_t i = 0u; i < 3u; i++) {
             memset(buf, 0x5A, sizeof(buf));
             g_mock.radioaes_force_fail = true;
-            bool ok = zigbee_hw_aes128_ccm_star_decrypt_verify(
-                key, nonce, aad, sizeof(aad), buf, sizeof(buf), zero_mic, hw_mic_lens[i]);
+            g_mock.last_trap = MOCK_TRAP_NONE;
+            g_mock.trap_armed = true;
+            int jumped = setjmp(g_mock.trap_env);
+            if (jumped == 0) {
+                (void)zigbee_hw_aes128_ccm_star_decrypt_verify(
+                    key, nonce, aad, sizeof(aad), buf, sizeof(buf), zero_mic, hw_mic_lens[i]);
+            }
+            g_mock.trap_armed = false;
             g_mock.radioaes_force_fail = false;
-            CHECK(!ok && memcmp(buf, zeros, sizeof(buf)) == 0,
-                  "6f: RADIOAES immediate failure with all-zero expected_mic returns false and zeroizes buf");
+            CHECK((mock_trap_kind_t)jumped == MOCK_TRAP_NVIC_RESET
+                  && memcmp(buf, zeros, sizeof(buf)) == 0,
+                  "6f: RADIOAES immediate failure traps fail-closed and zeroizes buf");
 
-            /* Mid-operation failure (on 3rd ECB block, during payload/S0) with all-zero expected_mic */
+            /* Mid-operation failure on ECB fallback (>255 B payload or mic_len == 0) */
             memset(buf, 0x5A, sizeof(buf));
-            g_mock.radioaes_fail_countdown = 3u;
-            bool ok_mid = zigbee_hw_aes128_ccm_star_decrypt_verify(
-                key, nonce, aad, sizeof(aad), buf, sizeof(buf), zero_mic, hw_mic_lens[i]);
+            g_mock.radioaes_fail_countdown = 1u;
+            g_mock.last_trap = MOCK_TRAP_NONE;
+            g_mock.trap_armed = true;
+            jumped = setjmp(g_mock.trap_env);
+            if (jumped == 0) {
+                (void)zigbee_hw_aes128_ccm_star_decrypt_verify(
+                    key, nonce, aad, sizeof(aad), buf, sizeof(buf), zero_mic, hw_mic_lens[i]);
+            }
+            g_mock.trap_armed = false;
             g_mock.radioaes_fail_countdown = 0u;
-            CHECK(!ok_mid && memcmp(buf, zeros, sizeof(buf)) == 0,
-                  "6f: RADIOAES mid-op failure with all-zero expected_mic returns false and zeroizes buf");
+            CHECK((mock_trap_kind_t)jumped == MOCK_TRAP_NVIC_RESET
+                  && memcmp(buf, zeros, sizeof(buf)) == 0,
+                  "6f: RADIOAES countdown failure traps fail-closed and zeroizes buf");
         }
 
         /* Hardware sli_aes_crypt_ecb_radio failure with mic_len == 0 */
         memset(buf, 0x7E, sizeof(buf));
         g_mock.radioaes_force_fail = true;
-        bool ok_m0 = zigbee_hw_aes128_ccm_star_decrypt_verify(
-            key, nonce, aad, sizeof(aad), buf, sizeof(buf), NULL, 0u);
+        g_mock.last_trap = MOCK_TRAP_NONE;
+        g_mock.trap_armed = true;
+        int jumped_m0 = setjmp(g_mock.trap_env);
+        if (jumped_m0 == 0) {
+            (void)zigbee_hw_aes128_ccm_star_decrypt_verify(
+                key, nonce, aad, sizeof(aad), buf, sizeof(buf), NULL, 0u);
+        }
+        g_mock.trap_armed = false;
         g_mock.radioaes_force_fail = false;
-        CHECK(!ok_m0 && memcmp(buf, zeros, sizeof(buf)) == 0,
-              "6f: RADIOAES failure with mic_len==0 returns false and zeroizes buf");
+        CHECK((mock_trap_kind_t)jumped_m0 == MOCK_TRAP_NVIC_RESET
+              && memcmp(buf, zeros, sizeof(buf)) == 0,
+              "6f: RADIOAES failure with mic_len==0 traps fail-closed and zeroizes buf");
 
-        /* ECB single-block & multi-block zeroize output on hardware failure */
+        /* ECB single-block & multi-block zeroize output and trap fail-closed on hardware failure */
         uint8_t ecb_out[32];
         memset(ecb_out, 0xCC, sizeof(ecb_out));
         g_mock.radioaes_force_fail = true;
-        zigbee_hw_aes128_ecb_encrypt(key, key, ecb_out);
-        CHECK(memcmp(ecb_out, zeros, 16u) == 0,
-              "6f: zigbee_hw_aes128_ecb_encrypt zeroizes output on RADIOAES failure");
+        g_mock.last_trap = MOCK_TRAP_NONE;
+        g_mock.trap_armed = true;
+        int jumped_ecb1 = setjmp(g_mock.trap_env);
+        if (jumped_ecb1 == 0) {
+            zigbee_hw_aes128_ecb_encrypt(key, key, ecb_out);
+        }
+        g_mock.trap_armed = false;
+        CHECK((mock_trap_kind_t)jumped_ecb1 == MOCK_TRAP_NVIC_RESET
+              && memcmp(ecb_out, zeros, 16u) == 0,
+              "6f: zigbee_hw_aes128_ecb_encrypt zeroizes output and traps on RADIOAES failure");
+
         memset(ecb_out, 0xCC, sizeof(ecb_out));
-        zigbee_hw_aes128_ecb_encrypt_blocks(key, ecb_out, ecb_out, 2u);
+        g_mock.last_trap = MOCK_TRAP_NONE;
+        g_mock.trap_armed = true;
+        int jumped_ecb2 = setjmp(g_mock.trap_env);
+        if (jumped_ecb2 == 0) {
+            zigbee_hw_aes128_ecb_encrypt_blocks(key, ecb_out, ecb_out, 2u);
+        }
+        g_mock.trap_armed = false;
         g_mock.radioaes_force_fail = false;
-        CHECK(memcmp(ecb_out, zeros, 16u) == 0 && memcmp(ecb_out + 16, zeros, 16u) == 0,
-              "6f: zigbee_hw_aes128_ecb_encrypt_blocks zeroizes all output blocks on RADIOAES failure");
+        CHECK((mock_trap_kind_t)jumped_ecb2 == MOCK_TRAP_NVIC_RESET
+              && memcmp(ecb_out, zeros, 16u) == 0 && memcmp(ecb_out + 16, zeros, 16u) == 0,
+              "6f: zigbee_hw_aes128_ecb_encrypt_blocks zeroizes all blocks and traps on failure");
+    }
+
+    /* 6g: mic_len == 0 and buf_len == 0 CCM* bypass sli_ccm_zigbee() and succeed via ECB loop;
+     *     non-empty mic_len > 0 && buf_len > 0 with NULL aad uses sli_ccm_zigbee() cleanly. */
+    {
+        static const uint8_t key[16] = {
+            0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c
+        };
+        static const uint8_t nonce[13] = {
+            0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D
+        };
+        static const uint8_t aad[8] = { 0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88 };
+        static const uint8_t pt[16] = {
+            0x43,0x54,0x52,0x2D,0x6F,0x6E,0x6C,0x79,0x20,0x74,0x65,0x73,0x74,0x20,0x30,0x31
+        };
+        uint8_t buf[16];
+        uint8_t mic[8];
+
+        /* mic_len == 0 must bypass sli_ccm_zigbee() */
+        g_mock.sli_ccm_zigbee_calls = 0u;
+        memcpy(buf, pt, sizeof(pt));
+        zigbee_hw_aes128_ccm_star_crypt(key, nonce, aad, sizeof(aad), buf, sizeof(buf), 0u, true, NULL);
+        CHECK(memcmp(buf, pt, sizeof(pt)) != 0, "6g: mic_len==0 encrypt modifies payload");
+        CHECK(zigbee_hw_aes128_ccm_star_decrypt_verify(key, nonce, aad, sizeof(aad), buf, sizeof(buf), NULL, 0u),
+              "6g: mic_len==0 decrypt_verify succeeds");
+        CHECK(memcmp(buf, pt, sizeof(pt)) == 0, "6g: mic_len==0 round-trip matches plaintext");
+        CHECK(g_mock.sli_ccm_zigbee_calls == 0u,
+              "6g: mic_len==0 bypasses sli_ccm_zigbee() and uses ECB loop");
+
+        /* buf_len == 0 must bypass sli_ccm_zigbee() */
+        g_mock.sli_ccm_zigbee_calls = 0u;
+        memset(mic, 0, sizeof(mic));
+        zigbee_hw_aes128_ccm_star_crypt(key, nonce, aad, sizeof(aad), NULL, 0u, 8u, true, mic);
+        CHECK(zigbee_hw_aes128_ccm_star_decrypt_verify(key, nonce, aad, sizeof(aad), NULL, 0u, mic, 8u),
+              "6g: buf_len==0 decrypt_verify succeeds");
+        CHECK(g_mock.sli_ccm_zigbee_calls == 0u,
+              "6g: buf_len==0 bypasses sli_ccm_zigbee() and uses ECB loop");
+
+        /* mic_len > 0 && buf_len > 0 with NULL aad (aad_len == 0) uses sli_ccm_zigbee() cleanly */
+        g_mock.sli_ccm_zigbee_calls = 0u;
+        memcpy(buf, pt, sizeof(pt));
+        zigbee_hw_aes128_ccm_star_crypt(key, nonce, NULL, 0u, buf, sizeof(buf), 8u, true, mic);
+        CHECK(zigbee_hw_aes128_ccm_star_decrypt_verify(key, nonce, NULL, 0u, buf, sizeof(buf), mic, 8u)
+              && memcmp(buf, pt, sizeof(pt)) == 0,
+              "6g: mic_len>0 && buf_len>0 with NULL aad round-trips cleanly");
+        CHECK(g_mock.sli_ccm_zigbee_calls == 2u,
+              "6g: mic_len>0 && buf_len>0 uses sli_ccm_zigbee() fast-path for encrypt and decrypt");
     }
 }
 
@@ -1748,34 +2056,30 @@ static void test_7_nvm3_384_slot_persistence(void)
     nvm3_store_service_repack(true);
     CHECK(g_mock.nvm3_repack_calls == 1u, "nvm3_store_service_repack(true) runs repack when radio idle");
 
-    /* 7b: Atomic delete ordering — nvm3_cb_del persists index page BEFORE deleting data object */
+    /* 7b: Inline-keyed delete performs 1 NVM3 delete op (no 512 B index page write) */
     g_mock.nvm3_op_log_len = 0u;
     CHECK(nv.del(nv.ctx, 0x02u, 0x0200u, 999u) == 1, "7b: nv.del() succeeds");
-    CHECK(g_mock.nvm3_op_log_len == 2u, "7b: nv.del() performs exactly 2 NVM3 ops (index write + data delete)");
-    CHECK(g_mock.nvm3_op_log_types[0] == MOCK_NVM3_OP_WRITE
-          && g_mock.nvm3_op_log_keys[0] >= 0x40000u
-          && g_mock.nvm3_op_log_keys[0] < 0x40006u,
-          "7b: op[0] writes index page (0x40000..0x40005) FIRST");
-    CHECK(g_mock.nvm3_op_log_types[1] == MOCK_NVM3_OP_DELETE
-          && g_mock.nvm3_op_log_keys[1] >= 0x40100u,
-          "7b: op[1] deletes data object (0x40100+slot) AFTER index persist");
+    CHECK(g_mock.nvm3_op_log_len == 1u, "7b: nv.del() performs exactly 1 NVM3 op (data delete only)");
+    CHECK(g_mock.nvm3_op_log_types[0] == MOCK_NVM3_OP_DELETE
+          && g_mock.nvm3_op_log_keys[0] >= 0x41000u,
+          "7b: op[0] deletes inline-keyed data object (0x41000+slot) directly");
 
-    /* 7c: If index persist fails during nv.del(), data object is NOT deleted and index rolls back */
+    /* 7c: If nvm3_deleteObject() fails during nv.del(), in-memory index remains intact */
     uint8_t keep_val[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
     uint8_t keep_rd[4] = { 0 };
     CHECK(nv.set(nv.ctx, 0x02u, 0x0200u, 998u, keep_val, sizeof(keep_val)) == 0,
           "7c: write item for failed-delete rollback test");
     g_mock.nvm3_op_log_len = 0u;
-    g_mock.nvm3_fail_next_write = true;
+    g_mock.nvm3_fail_next_delete = true;
     CHECK(nv.del(nv.ctx, 0x02u, 0x0200u, 998u) == -1,
-          "7c: nv.del() returns -1 when index page persist fails");
+          "7c: nv.del() returns -1 when nvm3_deleteObject() fails");
     CHECK(g_mock.nvm3_op_log_len == 0u,
-          "7c: nvm3_deleteObject() NOT called when index persist fails");
+          "7c: no flash mutations logged on failed delete");
     CHECK(nv.get(nv.ctx, 0x02u, 0x0200u, 998u, keep_rd, sizeof(keep_rd)) == 4
           && memcmp(keep_rd, keep_val, sizeof(keep_val)) == 0,
-          "7c: item remains readable after failed delete (in-memory index rolled back)");
+          "7c: item remains readable after failed delete (in-memory index preserved)");
 
-    /* 7d: nvm3_store_init() index read / info error fails closed (< 0) and disables store */
+    /* 7d: nvm3_store_init() info / partial-read error fails closed (< 0) and disables store */
     g_mock.nvm3_fail_next_info = true;
     CHECK(nvm3_store_init() < 0, "7d: nvm3_store_init() fails closed on nvm3_getObjectInfo() error");
     CHECK(nv.len(nv.ctx, 0x02u, 0x0200u, 998u) == -2, "7d: nv.len() fails closed (-2) when store not ready");
@@ -1787,15 +2091,153 @@ static void test_7_nvm3_384_slot_persistence(void)
           "7d: nv.del() fails closed (-1) when store not ready");
 
     g_mock.nvm3_fail_next_read = true;
-    CHECK(nvm3_store_init() < 0, "7d: nvm3_store_init() fails closed on nvm3_readData() error");
+    CHECK(nvm3_store_init() < 0, "7d: nvm3_store_init() fails closed on nvm3_readPartialData() error");
     CHECK(nv.len(nv.ctx, 0x02u, 0x0200u, 998u) == -2,
-          "7d: store remains closed after nvm3_readData() error");
+          "7d: store remains closed after nvm3_readPartialData() error");
 
     /* Clean recovery on subsequent healthy init */
     CHECK(nvm3_store_init() == 0, "7d: subsequent healthy nvm3_store_init() recovers cleanly");
     CHECK(nv.get(nv.ctx, 0x02u, 0x0200u, 998u, keep_rd, sizeof(keep_rd)) == 4
           && memcmp(keep_rd, keep_val, sizeof(keep_val)) == 0,
           "7d: previously persisted item still intact after recovery");
+
+    /* 7e: Legacy 0x40000 index-page migration to inline-keyed objects */
+    mock_gsdk_nvm3_wipe_flash();
+    uint64_t legacy_page[64];
+    for (uint32_t i = 0u; i < 64u; i++) {
+        legacy_page[i] = 0xFFFFFFFFFFFFFFFFULL;
+    }
+    legacy_page[0] = ((uint64_t)0x01u << 32u) | ((uint64_t)0x0042u << 16u) | 0x0003u;
+    uint8_t legacy_payload[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, legacy_page, sizeof(legacy_page)) == ECODE_NVM3_OK,
+          "7e: seed legacy 0x40000 index page");
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40100u, legacy_payload, sizeof(legacy_payload)) == ECODE_NVM3_OK,
+          "7e: seed legacy unprefixed data object at 0x40100");
+    CHECK(nvm3_store_init() == 0, "7e: nvm3_store_init() migrates legacy index page cleanly");
+    uint8_t mig_rd[6] = { 0 };
+    CHECK(nv.get(nv.ctx, 0x01u, 0x0042u, 0x0003u, mig_rd, sizeof(mig_rd)) == 6
+          && memcmp(mig_rd, legacy_payload, sizeof(legacy_payload)) == 0,
+          "7e: migrated legacy item reads back identically");
+    uint32_t legacy_type = 0u;
+    size_t legacy_len = 0u;
+    CHECK(nvm3_getObjectInfo(nvm3_defaultHandle, 0x40000u, &legacy_type, &legacy_len)
+              == ECODE_NVM3_ERR_KEY_NOT_FOUND,
+          "7e: legacy 0x40000 index page deleted after migration");
+    CHECK(nvm3_getObjectInfo(nvm3_defaultHandle, 0x40100u, &legacy_type, &legacy_len)
+              == ECODE_NVM3_ERR_KEY_NOT_FOUND,
+          "7e: legacy 0x40100 data object deleted after migration");
+
+    /* 7f: Power-loss mid-migration idempotency (partial migration must NOT double-prepend 8 B header!) */
+    mock_gsdk_nvm3_wipe_flash();
+    for (uint32_t i = 0u; i < 64u; i++) {
+        legacy_page[i] = 0xFFFFFFFFFFFFFFFFULL;
+    }
+    legacy_page[0] = ((uint64_t)0x01u << 32u) | ((uint64_t)0x0043u << 16u) | 0x0001u;
+    legacy_page[1] = ((uint64_t)0x01u << 32u) | ((uint64_t)0x0043u << 16u) | 0x0002u;
+    uint8_t p0[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
+    uint8_t p1[8] = { 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18 };
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, legacy_page, sizeof(legacy_page)) == ECODE_NVM3_OK,
+          "7f: seed legacy index page with 2 slots");
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40100u, p0, sizeof(p0)) == ECODE_NVM3_OK,
+          "7f: seed legacy slot 0 at 0x40100");
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40101u, p1, sizeof(p1)) == ECODE_NVM3_OK,
+          "7f: seed legacy slot 1 at 0x40101");
+
+    /* Simulate power cut right after writing 0x41000 (slot 0) before deleting 0x40100 */
+    g_mock.nvm3_fail_next_delete = true;
+    CHECK(nvm3_store_init() < 0,
+          "7f: interrupted migration fails cleanly when legacy delete fails");
+    CHECK(nvm3_getObjectInfo(nvm3_defaultHandle, 0x41000u, &legacy_type, &legacy_len) == ECODE_NVM3_OK
+          && legacy_len == (8u + sizeof(p0)),
+          "7f: slot 0 already migrated to 0x41000 before power cut");
+    CHECK(nvm3_getObjectInfo(nvm3_defaultHandle, 0x40000u, &legacy_type, &legacy_len) == ECODE_NVM3_OK,
+          "7f: legacy index page 0x40000 preserved on interrupted migration");
+
+    /* Re-run nvm3_store_init() on next boot -> must resume cleanly without double-prepending 8 B! */
+    CHECK(nvm3_store_init() == 0, "7f: resumed nvm3_store_init() succeeds idempotently");
+    uint8_t p0_rd[6] = { 0 };
+    uint8_t p1_rd[8] = { 0 };
+    CHECK(nv.get(nv.ctx, 0x01u, 0x0043u, 0x0001u, p0_rd, sizeof(p0_rd)) == (int32_t)sizeof(p0)
+          && memcmp(p0_rd, p0, sizeof(p0)) == 0,
+          "7f: slot 0 payload intact (no double 8 B header)");
+    CHECK(nv.get(nv.ctx, 0x01u, 0x0043u, 0x0002u, p1_rd, sizeof(p1_rd)) == (int32_t)sizeof(p1)
+          && memcmp(p1_rd, p1, sizeof(p1)) == 0,
+          "7f: slot 1 payload migrated cleanly on resume");
+    CHECK(nvm3_getObjectInfo(nvm3_defaultHandle, 0x40000u, &legacy_type, &legacy_len)
+              == ECODE_NVM3_ERR_KEY_NOT_FOUND
+          && nvm3_getObjectInfo(nvm3_defaultHandle, 0x40100u, &legacy_type, &legacy_len)
+              == ECODE_NVM3_ERR_KEY_NOT_FOUND
+          && nvm3_getObjectInfo(nvm3_defaultHandle, 0x40101u, &legacy_type, &legacy_len)
+              == ECODE_NVM3_ERR_KEY_NOT_FOUND,
+          "7f: all legacy keys cleaned up after resumed migration");
+
+    /* 7g: ECODE_NVM3_ERR_STORAGE_FULL in nvm3_cb_set() triggers nvm3_repack() + retry and succeeds */
+    g_mock.nvm3_repack_calls = 0u;
+    g_mock.nvm3_storage_full_next_write = true;
+    uint8_t full_val[5] = { 0x51, 0x52, 0x53, 0x54, 0x55 };
+    uint8_t full_rd[5] = { 0 };
+    CHECK(nv.set(nv.ctx, 0x01u, 0x0044u, 0x0001u, full_val, sizeof(full_val)) == 0,
+          "7g: nv.set() recovers from ECODE_NVM3_ERR_STORAGE_FULL via repack + retry");
+    CHECK(g_mock.nvm3_repack_calls == 1u,
+          "7g: nvm3_repack() called once on STORAGE_FULL");
+    CHECK(nv.get(nv.ctx, 0x01u, 0x0044u, 0x0001u, full_rd, sizeof(full_rd)) == (int32_t)sizeof(full_val)
+          && memcmp(full_rd, full_val, sizeof(full_val)) == 0,
+          "7g: retried write payload reads back identically");
+
+    /* 7h: WDOG0 is fed during nvm3_store_init() (clean + legacy migration + repack),
+     *     nvm3_cb_set() repack, and nvm3_store_service_repack() */
+    {
+        /* Clean init feeds WDOG0 once before migration + once per page (6 pages on ZBT-1) */
+        mock_gsdk_nvm3_wipe_flash();
+        g_mock.wdog_feed_count = 0u;
+        CHECK(nvm3_store_init() == 0, "7h: clean nvm3_store_init() succeeds");
+        CHECK(g_mock.wdog_feed_count == 7u,
+              "7h: clean nvm3_store_init() feeds WDOG0 (1 pre-migrate + 6 enum pages)");
+
+        /* Legacy migration with 2 slots + repack feeds WDOG0 per slot and around repack */
+        mock_gsdk_nvm3_wipe_flash();
+        for (uint32_t i = 0u; i < 64u; i++) {
+            legacy_page[i] = 0xFFFFFFFFFFFFFFFFULL;
+        }
+        legacy_page[0] = ((uint64_t)0x01u << 32u) | ((uint64_t)0x0045u << 16u) | 0x0001u;
+        legacy_page[1] = ((uint64_t)0x01u << 32u) | ((uint64_t)0x0045u << 16u) | 0x0002u;
+        uint8_t w0[4] = { 0x01, 0x02, 0x03, 0x04 };
+        uint8_t w1[4] = { 0x05, 0x06, 0x07, 0x08 };
+        CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, legacy_page, sizeof(legacy_page)) == ECODE_NVM3_OK,
+              "7h: seed legacy index page");
+        CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40100u, w0, sizeof(w0)) == ECODE_NVM3_OK,
+              "7h: seed legacy slot 0");
+        CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40101u, w1, sizeof(w1)) == ECODE_NVM3_OK,
+              "7h: seed legacy slot 1");
+
+        g_mock.wdog_feed_count = 0u;
+        g_mock.nvm3_repack_calls = 0u;
+        g_mock.nvm3_storage_full_next_write = true;
+        CHECK(nvm3_store_init() == 0, "7h: legacy migration + repack nvm3_store_init() succeeds");
+        CHECK(g_mock.nvm3_repack_calls == 1u, "7h: legacy migration triggered repack on STORAGE_FULL");
+        CHECK(g_mock.wdog_feed_count == 11u,
+              "7h: legacy migration feeds WDOG0 (1 pre-migrate + 2 slots + 2 repack + 6 enum pages)");
+
+        /* nvm3_cb_set() STORAGE_FULL repack feeds WDOG0 before and after nvm3_repack() */
+        g_mock.wdog_feed_count = 0u;
+        g_mock.nvm3_repack_calls = 0u;
+        g_mock.nvm3_storage_full_next_write = true;
+        CHECK(nv.set(nv.ctx, 0x01u, 0x0046u, 0x0001u, w0, sizeof(w0)) == 0,
+              "7h: nv.set() STORAGE_FULL repack succeeds");
+        CHECK(g_mock.nvm3_repack_calls == 1u && g_mock.wdog_feed_count == 2u,
+              "7h: nv.set() feeds WDOG0 before and after nvm3_repack()");
+
+        /* nvm3_store_service_repack() feeds WDOG0 before and after nvm3_repack() */
+        g_mock.nvm3_repack_needed = true;
+        g_mock.nvm3_repack_calls = 0u;
+        g_mock.wdog_feed_count = 0u;
+        nvm3_store_service_repack(false);
+        CHECK(g_mock.wdog_feed_count == 0u,
+              "7h: nvm3_store_service_repack(false) does not feed WDOG0 when deferred");
+        nvm3_store_service_repack(true);
+        CHECK(g_mock.nvm3_repack_calls == 1u && g_mock.wdog_feed_count == 2u,
+              "7h: nvm3_store_service_repack(true) feeds WDOG0 before and after nvm3_repack()");
+    }
 }
 
 /* =========================================================================
@@ -1924,8 +2366,8 @@ static void test_8_rail_driver_features(void)
           "SPSC RX ring delivers PSDU, RSSI, and LQI cleanly in thread mode");
     CHECK(rail_driver_is_idle(), "Radio returns to idle after draining SPSC RX ring");
 
-    /* 8f: RAIL_EVENT_TX_CHANNEL_BUSY retries cleanly while g_tx_retries_left > 0
-     *     and succeeds on retry #1 (zero spurious drop), then exhausts to CCA_FAIL. */
+    /* 8f: RAIL_EVENT_TX_CHANNEL_BUSY retries cleanly while g_tx_cca_retries_left > 0
+     *     (with 2 ms backoff) and succeeds on retry #1, then exhausts 4 CCA retries to CCA_FAIL. */
     g_mock.rail_time_us = 100000u;
     g_mock.rail_tx_calls = 0u;
     g_ffi_tx_done_calls = 0u;
@@ -1934,39 +2376,43 @@ static void test_8_rail_driver_features(void)
     CHECK(g_mock.rail_tx_calls == 1u, "8f: Attempt #1 started");
     mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
     rail_driver_poll(&g_ncp_inst, 101000u);
-    CHECK(g_mock.rail_tx_calls == 2u, "8f: TX_CHANNEL_BUSY schedules retry #1");
+    CHECK(g_mock.rail_tx_calls == 1u, "8f: TX_CHANNEL_BUSY retry deferred during 2 ms backoff");
+    rail_driver_poll(&g_ncp_inst, 102000u);
+    CHECK(g_mock.rail_tx_calls == 2u, "8f: TX_CHANNEL_BUSY schedules retry #1 after 2 ms backoff");
     CHECK(g_ffi_tx_done_calls == 0u, "8f: zero spurious drop on TX_CHANNEL_BUSY with retries left");
     CHECK(!rail_driver_is_idle(), "8f: radio remains in flight after TX_CHANNEL_BUSY retry");
     mock_gsdk_queue_rx_frame(ack_psdu, sizeof(ack_psdu), true, -54, 255u);
     mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
-    rail_driver_poll(&g_ncp_inst, 102000u);
+    rail_driver_poll(&g_ncp_inst, 103000u);
     CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 10u
           && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_OK,
           "8f: HW ACK on TX_CHANNEL_BUSY retry #1 completes with ZIGBEE_NCP_TX_OK");
     CHECK(rail_driver_is_idle(), "8f: radio idle after TX_CHANNEL_BUSY retry success");
 
-    /* 8f-exhaust: 4 consecutive TX_CHANNEL_BUSY -> ZIGBEE_NCP_TX_CCA_FAIL */
+    /* 8f-exhaust: 5 consecutive TX_CHANNEL_BUSY (1 initial + 4 CCA retries) -> ZIGBEE_NCP_TX_CCA_FAIL */
     g_mock.rail_time_us = 200000u;
     g_mock.rail_tx_calls = 0u;
     g_ffi_tx_done_calls = 0u;
     CHECK(rv.tx_psdu(rv.ctx, psdu, sizeof(psdu), 15u, true, 11u) == 0,
           "8f-exhaust: TX accepted");
-    for (uint32_t r = 1u; r <= 3u; r++) {
+    for (uint32_t r = 0u; r < 4u; r++) {
+        uint32_t delay_us = 2000u + r * 1000u;
         mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
-        rail_driver_poll(&g_ncp_inst, 200000u + r * 2000u);
-        CHECK(g_mock.rail_tx_calls == (1u + r), "8f-exhaust: CSMA retry fired");
+        g_mock.rail_time_us += delay_us;
+        rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us);
+        CHECK(g_mock.rail_tx_calls == (2u + r), "8f-exhaust: CSMA retry fired after backoff");
         CHECK(g_ffi_tx_done_calls == 0u, "8f-exhaust: no premature CCA_FAIL while retries remain");
     }
     mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
-    rail_driver_poll(&g_ncp_inst, 210000u);
-    CHECK(g_mock.rail_tx_calls == 4u, "8f-exhaust: 1 initial + 3 retries = 4 attempts");
+    rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us + 1000u);
+    CHECK(g_mock.rail_tx_calls == 5u, "8f-exhaust: 1 initial + 4 CCA retries = 5 attempts");
     CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 11u
           && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_CCA_FAIL,
           "8f-exhaust: retry exhaustion delivers ZIGBEE_NCP_TX_CCA_FAIL");
 
     /* 8g: RAIL_EVENT_TX_ABORTED, RAIL_EVENT_TX_BLOCKED, and combined
      *     RAIL_EVENT_TX_ABORTED | RAIL_EVENT_TX_BLOCKED retry cleanly while
-     *     g_tx_retries_left > 0 and succeed on retry #1 (zero spurious drop!),
+     *     g_tx_cca_retries_left > 0 and succeed on retry #1 (zero spurious drop!),
      *     while RAIL_EVENT_TX_UNDERFLOW drops immediately without retry. */
     {
         static const RAIL_Events_t retry_events[3] = {
@@ -1983,14 +2429,14 @@ static void test_8_rail_driver_features(void)
             CHECK(rv.tx_psdu(rv.ctx, psdu, sizeof(psdu), 15u, true, tok) == 0,
                   "8g: TX accepted for TX_ABORTED/TX_BLOCKED retry test");
             mock_gsdk_fire_rail_events(retry_events[i]);
-            rail_driver_poll(&g_ncp_inst, base_us + 1000u);
+            rail_driver_poll(&g_ncp_inst, base_us + 2000u);
             CHECK(g_mock.rail_tx_calls == 2u, "8g: TX_ABORTED/TX_BLOCKED triggers retry #1");
             CHECK(g_ffi_tx_done_calls == 0u,
                   "8g: zero spurious drop on TX_ABORTED/TX_BLOCKED while retries remain");
             CHECK(!rail_driver_is_idle(), "8g: radio remains in flight for retry #1");
             mock_gsdk_queue_rx_frame(ack_psdu, sizeof(ack_psdu), true, -53, 255u);
             mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
-            rail_driver_poll(&g_ncp_inst, base_us + 2000u);
+            rail_driver_poll(&g_ncp_inst, base_us + 3000u);
             CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == tok
                   && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_OK,
                   "8g: HW ACK on TX_ABORTED/TX_BLOCKED retry #1 completes with ZIGBEE_NCP_TX_OK");
@@ -2011,8 +2457,8 @@ static void test_8_rail_driver_features(void)
               "8g-underflow: TX_UNDERFLOW immediately delivers ZIGBEE_NCP_TX_ABORTED");
     }
 
-    /* 8h: Transient RAIL_StartCcaCsmaTx busy error during g_tx_retry_pending keeps
-     *     retry armed across polls until the next poll succeeds (zero spurious drop!). */
+    /* 8h: Transient RAIL_StartCcaCsmaTx busy error during g_tx_retry_pending defers
+     *     by 500 us per busy attempt until the next eligible poll succeeds. */
     g_mock.rail_time_us = 400000u;
     g_mock.rail_tx_calls = 0u;
     g_ffi_tx_done_calls = 0u;
@@ -2021,13 +2467,17 @@ static void test_8_rail_driver_features(void)
     mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
     g_mock_rail_tx_fail_count = 2u; /* Next 2 RAIL_StartCcaCsmaTx calls return INVALID_STATE */
 
-    rail_driver_poll(&g_ncp_inst, 401000u);
+    rail_driver_poll(&g_ncp_inst, 402000u);
     CHECK(g_mock.rail_tx_calls == 2u, "8h: poll #1 attempted retry (transient busy #1)");
     CHECK(g_ffi_tx_done_calls == 0u, "8h: transient busy #1 does NOT drop frame");
     CHECK(!rail_driver_is_idle(), "8h: retry remains armed after transient busy #1");
 
-    rail_driver_poll(&g_ncp_inst, 402000u);
-    CHECK(g_mock.rail_tx_calls == 3u, "8h: poll #2 attempted retry (transient busy #2)");
+    /* Poll 200 us later (< 500 us defer): must NOT busy-spin */
+    rail_driver_poll(&g_ncp_inst, 402200u);
+    CHECK(g_mock.rail_tx_calls == 2u, "8h: poll during 500 us defer window does not spin");
+
+    rail_driver_poll(&g_ncp_inst, 402500u);
+    CHECK(g_mock.rail_tx_calls == 3u, "8h: poll #2 attempted retry after 500 us defer (transient busy #2)");
     CHECK(g_ffi_tx_done_calls == 0u, "8h: transient busy #2 does NOT drop frame");
     CHECK(!rail_driver_is_idle(), "8h: retry remains armed after transient busy #2");
 
@@ -2042,7 +2492,7 @@ static void test_8_rail_driver_features(void)
           "8h: deferred retry succeeds with ZIGBEE_NCP_TX_OK after transient busy clears");
     CHECK(rail_driver_is_idle(), "8h: radio idle after deferred retry completion");
 
-    /* 8i: Non-ACK broadcast (ack_req == false) gets 1 CSMA retry on TX_CHANNEL_BUSY. */
+    /* 8i: Non-ACK broadcast (ack_req == false) gets 4 CSMA retries on TX_CHANNEL_BUSY. */
     {
         uint8_t bcast_psdu[15] = {
             0x41, 0x88, 0x02, 0x69, 0x6C, 0xFF, 0xFF, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00
@@ -2055,35 +2505,39 @@ static void test_8_rail_driver_features(void)
               "8i-a: non-ACK broadcast TX accepted");
         CHECK(g_mock.rail_tx_calls == 1u, "8i-a: broadcast attempt #1 started");
         mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
-        rail_driver_poll(&g_ncp_inst, 501000u);
+        rail_driver_poll(&g_ncp_inst, 502000u);
         CHECK(g_mock.rail_tx_calls == 2u,
-              "8i-a: non-ACK broadcast gets 1 CSMA retry on TX_CHANNEL_BUSY");
+              "8i-a: non-ACK broadcast gets CSMA retry on TX_CHANNEL_BUSY after 2 ms backoff");
         CHECK(g_ffi_tx_done_calls == 0u,
               "8i-a: broadcast not dropped on first TX_CHANNEL_BUSY");
         mock_gsdk_fire_rail_events(RAIL_EVENT_TX_PACKET_SENT);
-        rail_driver_poll(&g_ncp_inst, 502000u);
+        rail_driver_poll(&g_ncp_inst, 503000u);
         CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 17u
               && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_OK,
               "8i-a: broadcast TX_PACKET_SENT on retry #1 delivers ZIGBEE_NCP_TX_OK");
         CHECK(rail_driver_is_idle(), "8i-a: radio idle after broadcast retry success");
 
-        /* 8i-b: Second TX_CHANNEL_BUSY exhausts the 1 broadcast CSMA retry -> CCA_FAIL */
+        /* 8i-b: 5th TX_CHANNEL_BUSY exhausts the 4 broadcast CSMA retries -> CCA_FAIL */
         g_mock.rail_time_us = 520000u;
         g_mock.rail_tx_calls = 0u;
         g_ffi_tx_done_calls = 0u;
         CHECK(rv.tx_psdu(rv.ctx, bcast_psdu, sizeof(bcast_psdu), 15u, false, 18u) == 0,
               "8i-b: second non-ACK broadcast TX accepted");
+        for (uint32_t r = 0u; r < 4u; r++) {
+            uint32_t delay_us = 2000u + r * 1000u;
+            mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
+            g_mock.rail_time_us += delay_us;
+            rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us);
+            CHECK(g_mock.rail_tx_calls == (2u + r) && g_ffi_tx_done_calls == 0u,
+                  "8i-b: broadcast CSMA retry fired");
+        }
         mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
-        rail_driver_poll(&g_ncp_inst, 521000u);
-        CHECK(g_mock.rail_tx_calls == 2u && g_ffi_tx_done_calls == 0u,
-              "8i-b: broadcast retry #1 fired");
-        mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
-        rail_driver_poll(&g_ncp_inst, 522000u);
-        CHECK(g_mock.rail_tx_calls == 2u,
-              "8i-b: broadcast does not exceed 1 CSMA retry");
+        rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us + 1000u);
+        CHECK(g_mock.rail_tx_calls == 5u,
+              "8i-b: broadcast does not exceed 4 CSMA retries");
         CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 18u
               && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_CCA_FAIL,
-              "8i-b: second TX_CHANNEL_BUSY delivers ZIGBEE_NCP_TX_CCA_FAIL");
+              "8i-b: 5th TX_CHANNEL_BUSY delivers ZIGBEE_NCP_TX_CCA_FAIL");
         CHECK(rail_driver_is_idle(), "8i-b: radio idle after broadcast CCA_FAIL");
     }
 
@@ -2110,18 +2564,21 @@ static void test_8_rail_driver_features(void)
               && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_OK,
               "8j: TX completes with ZIGBEE_NCP_TX_OK after stale-timestamp poll");
 
-        /* Genuine TX watchdog expiry (> 150 ms) DOES abort and recover cleanly */
+        /* Genuine TX watchdog expiry (> 250 ms) DOES abort, reset TX FIFO, and recover cleanly */
         g_mock.rail_time_us = 620000u;
         g_mock.rail_stop_tx_calls = 0u;
+        g_mock.rail_reset_tx_fifo_calls = 0u;
         g_ffi_tx_done_calls = 0u;
         CHECK(rv.tx_psdu(rv.ctx, psdu, sizeof(psdu), 15u, true, 20u) == 0,
               "8j: TX accepted for genuine watchdog expiry test");
-        rail_driver_poll(&g_ncp_inst, 620000ULL + 150000ULL);
+        rail_driver_poll(&g_ncp_inst, 620000ULL + 250000ULL);
         CHECK(g_mock.rail_stop_tx_calls == 0u && g_ffi_tx_done_calls == 0u,
-              "8j: TX watchdog does not expire at exact 150 ms boundary");
-        rail_driver_poll(&g_ncp_inst, 620000ULL + 150001ULL);
+              "8j: TX watchdog does not expire at exact 250 ms boundary");
+        rail_driver_poll(&g_ncp_inst, 620000ULL + 250001ULL);
         CHECK(g_mock.rail_stop_tx_calls >= 1u,
               "8j: genuine TX watchdog expiry calls RAIL_StopTx()");
+        CHECK(g_mock.rail_reset_tx_fifo_calls >= 1u,
+              "8j: genuine TX watchdog expiry calls RAIL_ResetFifo(txFifo=true)");
         CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 20u
               && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_ABORTED,
               "8j: genuine TX watchdog expiry delivers ZIGBEE_NCP_TX_ABORTED");
@@ -2180,6 +2637,87 @@ static void test_8_rail_driver_features(void)
         CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 21u
               && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_OK,
               "8k: subsequent TX completes cleanly after ED watchdog recovery");
+    }
+
+    /* 8l: > 4 (6) queued RX frames in RAIL FIFO are all drained in a single rail_event_handler() call */
+    {
+        g_ffi_raw_rx_calls = 0u;
+        for (uint8_t k = 0u; k < 6u; k++) {
+            uint8_t burst_psdu[12] = {
+                0x41, 0x88, (uint8_t)(0x10u + k), 0x69, 0x6C, 0x00, 0x00, 0x22, 0x11, 0xA0, 0xB0, k
+            };
+            mock_gsdk_queue_rx_frame(burst_psdu, sizeof(burst_psdu), false, (int8_t)(-55 - k), (uint8_t)(240u - k));
+        }
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
+        rail_driver_poll(&g_ncp_inst, 1600000ULL);
+        CHECK(g_ffi_raw_rx_calls == 6u,
+              "8l: all 6 queued RX frames drained in a single RAIL_EVENT_RX_PACKET_RECEIVED");
+        CHECK(g_ffi_last_raw_rx_len == 12u && g_ffi_last_raw_rx[11] == 5u,
+              "8l: 6th RX frame payload delivered intact");
+        CHECK(rail_driver_is_idle(), "8l: radio returns to idle after draining 6-frame RX burst");
+    }
+
+    /* 8m: Re-entrant cb_reset() during zigbee_ncp_feed_raw_frame() does not corrupt g_rx_tail */
+    {
+        g_ncp_inst.radio = rv;
+        rv.reset(rv.ctx);
+
+        /* Advance g_rx_head and g_rx_tail to 2 (tail > 0) */
+        uint8_t warmup_psdu[12] = {
+            0x41, 0x88, 0x30, 0x69, 0x6C, 0x00, 0x00, 0x22, 0x11, 0xAA, 0xBB, 0x01
+        };
+        g_ffi_raw_rx_calls = 0u;
+        mock_gsdk_queue_rx_frame(warmup_psdu, sizeof(warmup_psdu), false, -58, 240u);
+        warmup_psdu[2] = 0x31;
+        mock_gsdk_queue_rx_frame(warmup_psdu, sizeof(warmup_psdu), false, -58, 240u);
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
+        rail_driver_poll(&g_ncp_inst, 1650000ULL);
+        CHECK(g_ffi_raw_rx_calls == 2u && rail_driver_is_idle(),
+              "8m: warmup drains 2 frames so g_rx_tail == 2 > 0");
+
+        /* Queue 2 frames into slots 2 and 3; slot 2 callback invokes cb_reset() */
+        uint8_t reset_psdu[12] = {
+            0x41, 0x88, 0x32, 0x69, 0x6C, 0x00, 0x00, 0x22, 0x11, 0xCC, 0xDD, 0x02
+        };
+        mock_gsdk_queue_rx_frame(reset_psdu, sizeof(reset_psdu), false, -57, 238u);
+        reset_psdu[2] = 0x33;
+        mock_gsdk_queue_rx_frame(reset_psdu, sizeof(reset_psdu), false, -57, 238u);
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
+
+        g_ffi_raw_rx_calls = 0u;
+        g_ffi_reset_radio_on_raw_rx = true;
+        rail_driver_poll(&g_ncp_inst, 1660000ULL);
+        CHECK(g_ffi_raw_rx_calls == 1u,
+              "8m: cb_reset() inside zigbee_ncp_feed_raw_frame() halts RX drain (no stale replay)");
+        CHECK(rail_driver_is_idle(),
+              "8m: g_rx_tail remains 0 == g_rx_head after re-entrant cb_reset() at tail > 0");
+
+        /* Polling again must NOT replay any stale slots */
+        rail_driver_poll(&g_ncp_inst, 1661000ULL);
+        CHECK(g_ffi_raw_rx_calls == 1u && rail_driver_is_idle(),
+              "8m: subsequent poll replays 0 stale slots after re-entrant cb_reset()");
+
+        /* Queue 2 frames at tail == 0; slot 0 callback also invokes cb_reset() */
+        reset_psdu[2] = 0x34;
+        mock_gsdk_queue_rx_frame(reset_psdu, sizeof(reset_psdu), false, -56, 236u);
+        reset_psdu[2] = 0x35;
+        mock_gsdk_queue_rx_frame(reset_psdu, sizeof(reset_psdu), false, -56, 236u);
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
+
+        g_ffi_reset_radio_on_raw_rx = true;
+        rail_driver_poll(&g_ncp_inst, 1662000ULL);
+        CHECK(g_ffi_raw_rx_calls == 2u && rail_driver_is_idle(),
+              "8m: re-entrant cb_reset() at tail == 0 also keeps ring empty without wrap");
+
+        /* Fresh frame after reset is delivered cleanly */
+        uint8_t fresh_psdu[12] = {
+            0x41, 0x88, 0x36, 0x69, 0x6C, 0x00, 0x00, 0x22, 0x11, 0xEE, 0xFF, 0x99
+        };
+        mock_gsdk_queue_rx_frame(fresh_psdu, sizeof(fresh_psdu), false, -55, 245u);
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
+        rail_driver_poll(&g_ncp_inst, 1663000ULL);
+        CHECK(g_ffi_raw_rx_calls == 3u && g_ffi_last_raw_rx[11] == 0x99u && rail_driver_is_idle(),
+              "8m: fresh RX frame delivered cleanly after re-entrant cb_reset()");
     }
 }
 
@@ -2289,7 +2827,237 @@ static void test_9_wdog0_clock_restore_and_se_trng(void)
 }
 
 /* =========================================================================
- * 17. Main Entry Point
+ * 17. Test Suite 10: Perf & Reliability (CCA/ACK split, NV dedup, Quiet Repack)
+ * ========================================================================= */
+
+static void test_10_perf_reliability_and_latency(void)
+{
+    printf("[Test 10] CCA/ACK retry split, NV write dedup, quiet-window repack, 1 kHz tick...\n");
+
+    /* 10a: Separated CCA retries vs ACK retries + backoff + CSMA/ACK tuning + StartRx guard */
+    {
+        mock_gsdk_reset_peripherals();
+        reset_ffi_counters();
+        CHECK(rail_driver_init() == 0, "10a: rail_driver_init() succeeds");
+        CHECK(g_mock.rail_last_ack_timeout_us == 1050u,
+              "10a: RAIL_DRV_ACK_TIMEOUT_US set to 1050 us");
+
+        zigbee_ncp_radio_vtable_t rv = rail_driver_vtable();
+        rv.set_channel(rv.ctx, 15u);
+        rv.set_enabled(rv.ctx, true);
+
+        uint8_t psdu[15] = {
+            0x61, 0x88, 0x03, 0x69, 0x6C, 0x34, 0x12, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0x00
+        };
+        g_mock.rail_time_us = 1000000u;
+        g_mock.rail_tx_calls = 0u;
+        g_ffi_tx_done_calls = 0u;
+        CHECK(rv.tx_psdu(rv.ctx, psdu, sizeof(psdu), 15u, true, 31u) == 0,
+              "10a: unicast TX accepted");
+        CHECK(g_mock.rail_last_csma_cfg.csmaMinBoExp == 1u,
+              "10a: csmaMinBoExp lowered to 1");
+        CHECK(g_mock.rail_tx_calls == 1u, "10a: initial TX attempt started");
+
+        /* Fire 4 TX_CHANNEL_BUSY events (exhausting all 4 CCA retries with increasing backoff) */
+        for (uint32_t r = 0u; r < 4u; r++) {
+            uint32_t delay_us = 2000u + r * 1000u;
+            uint32_t expected_before = g_mock.rail_tx_calls;
+            mock_gsdk_fire_rail_events(RAIL_EVENT_TX_CHANNEL_BUSY);
+
+            /* Poll 1 us before backoff deadline -> must NOT transmit yet */
+            rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us + delay_us - 1u);
+            CHECK(g_mock.rail_tx_calls == expected_before,
+                  "10a: CCA retry deferred prior to g_tx_retry_not_before_us");
+
+            /* Advance to exact backoff deadline -> retry fires */
+            g_mock.rail_time_us += delay_us;
+            rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us);
+            CHECK(g_mock.rail_tx_calls == expected_before + 1u,
+                  "10a: CCA retry fires once now_us >= g_tx_retry_not_before_us");
+            CHECK(g_ffi_tx_done_calls == 0u,
+                  "10a: no tx_done during CCA retries");
+        }
+
+        /* Now verify all 3 ACK retries remain intact despite 4 prior TX_CHANNEL_BUSY events */
+        for (uint32_t a = 0u; a < 3u; a++) {
+            uint32_t expected_before = g_mock.rail_tx_calls;
+            mock_gsdk_fire_rail_events(RAIL_EVENT_RX_ACK_TIMEOUT);
+            g_mock.rail_time_us += 100u;
+            rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us);
+            CHECK(g_mock.rail_tx_calls == expected_before + 1u,
+                  "10a: ACK retry fires (CCA events did not consume ACK retries)");
+            CHECK(g_ffi_tx_done_calls == 0u,
+                  "10a: no tx_done while ACK retries remain");
+        }
+
+        /* 4th ACK timeout exhausts ACK retries -> ZIGBEE_NCP_TX_NO_ACK.
+         * Also test RAIL_StartRx guard: when radio is already in RAIL_RF_STATE_RX on
+         * the active channel, TX-done error must NOT call RAIL_StartRx(). */
+        g_mock.rail_radio_state = RAIL_RF_STATE_RX;
+        uint32_t start_rx_before = g_mock.rail_start_rx_calls;
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_ACK_TIMEOUT);
+        g_mock.rail_time_us += 100u;
+        rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us);
+        CHECK(g_ffi_tx_done_calls == 1u && g_ffi_last_tx_done_token == 31u
+              && g_ffi_last_tx_done_status == ZIGBEE_NCP_TX_NO_ACK,
+              "10a: 4th ACK timeout delivers ZIGBEE_NCP_TX_NO_ACK after 1+4+3=8 total attempts");
+        CHECK(g_mock.rail_tx_calls == 8u, "10a: total 8 TX attempts (1 init + 4 CCA + 3 ACK)");
+        CHECK(g_mock.rail_start_rx_calls == start_rx_before,
+              "10a: TX-done error skips RAIL_StartRx() when radio is already in RX state");
+
+        /* When radio is IDLE on TX-done error, RAIL_StartRx() IS called to restore RX */
+        g_ffi_tx_done_calls = 0u;
+        CHECK(rv.tx_psdu(rv.ctx, psdu, sizeof(psdu), 15u, true, 32u) == 0,
+              "10a: second TX accepted for StartRx idle-restore check");
+        g_mock.rail_radio_state = RAIL_RF_STATE_IDLE;
+        start_rx_before = g_mock.rail_start_rx_calls;
+        mock_gsdk_fire_rail_events(RAIL_EVENT_TX_UNDERFLOW);
+        rail_driver_poll(&g_ncp_inst, g_mock.rail_time_us + 100u);
+        CHECK(g_mock.rail_start_rx_calls == start_rx_before + 1u,
+              "10a: TX-done error restores RAIL_StartRx() when radio state != RX");
+    }
+
+    /* 10b: nvm3_store_set() skips unchanged writes (zero extra flash writes) */
+    {
+        mock_gsdk_reset_peripherals();
+        mock_gsdk_nvm3_wipe_flash();
+        CHECK(nvm3_store_init() == 0, "10b: nvm3_store_init() succeeds");
+        zigbee_ncp_nv_vtable_t nv = nvm3_store_vtable();
+
+        uint8_t val[32];
+        for (size_t i = 0u; i < sizeof(val); i++) {
+            val[i] = (uint8_t)(0x30u + i);
+        }
+
+        g_mock.nvm3_write_calls = 0u;
+        CHECK(nv.set(nv.ctx, 0x01u, 0x0055u, 0x0001u, val, sizeof(val)) == 0,
+              "10b: initial nv.set() succeeds");
+        CHECK(g_mock.nvm3_write_calls == 1u,
+              "10b: initial nv.set() writes inline-keyed object in 1 flash write (zero index-page amplification)");
+
+        /* Identical write must be skipped completely (0 flash writes) */
+        CHECK(nv.set(nv.ctx, 0x01u, 0x0055u, 0x0001u, val, sizeof(val)) == 0,
+              "10b: duplicate nv.set() returns 0");
+        CHECK(g_mock.nvm3_write_calls == 1u,
+              "10b: duplicate nv.set() performs 0 additional flash writes");
+
+        /* Modified byte triggers exactly 1 flash write */
+        val[15] ^= 0x01u;
+        CHECK(nv.set(nv.ctx, 0x01u, 0x0055u, 0x0001u, val, sizeof(val)) == 0,
+              "10b: modified nv.set() succeeds");
+        CHECK(g_mock.nvm3_write_calls == 2u,
+              "10b: modified nv.set() performs 1 flash write");
+
+        uint8_t rd[32];
+        CHECK(nv.get(nv.ctx, 0x01u, 0x0055u, 0x0001u, rd, sizeof(rd)) == 32
+              && memcmp(rd, val, sizeof(val)) == 0,
+              "10b: modified value reads back identically");
+
+        /* 0-byte duplicate write also skipped */
+        g_mock.nvm3_write_calls = 0u;
+        CHECK(nv.set(nv.ctx, 0x01u, 0x0056u, 0x0000u, NULL, 0u) == 0,
+              "10b: initial 0-byte nv.set() succeeds");
+        CHECK(g_mock.nvm3_write_calls == 1u,
+              "10b: initial 0-byte nv.set() writes 1 inline-keyed object");
+        CHECK(nv.set(nv.ctx, 0x01u, 0x0056u, 0x0000u, NULL, 0u) == 0,
+              "10b: duplicate 0-byte nv.set() returns 0");
+        CHECK(g_mock.nvm3_write_calls == 1u,
+              "10b: duplicate 0-byte nv.set() performs 0 additional flash writes");
+    }
+
+    /* 10c: Quiet-window nvm3_store_service_repack(), 1 kHz zigbee_ncp_tick(), & UART TX priming */
+    {
+        mock_gsdk_reset_peripherals();
+        mock_gsdk_nvm3_wipe_flash();
+        reset_ffi_counters();
+        mock_gsdk_simulate_mcu_reset();
+        EMU->RSTCAUSE = EMU_RSTCAUSE_POR;
+        g_mock.rail_time_us = 1000000u;
+        CHECK(run_app_init_trapped() == MOCK_TRAP_NONE, "10c: app_init() succeeds");
+        CHECK(!g_ncp_inst.tx_batching,
+              "10c: app_init() leaves ZNP TX batching disabled on EFR32");
+
+        /* Verify immediate UART TX priming on znp_tx_cb() without waiting for app_process_action() */
+        USART0->STATUS = USART_STATUS_TXBL;
+        USART0->TXDATA = 0u;
+        uint8_t tx_probe[3] = { 0xFE, 0x00, 0xA5 };
+        g_ncp_inst.znp_tx_cb(tx_probe, sizeof(tx_probe), g_ncp_inst.znp_tx_ctx);
+        CHECK(USART0->TXDATA == 0xA5u,
+              "10c: znp_tx_cb() immediately primes UART TX without waiting for app_process_action()");
+
+        /* Verify 1 kHz rate-limit on zigbee_ncp_tick() */
+        g_ffi_tick_calls = 0u;
+        for (uint32_t i = 0u; i < 10u; i++) {
+            g_mock.rail_time_us += 50u; /* +500 us total < 1000 us */
+            CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: sub-ms tick OK");
+        }
+        CHECK(g_ffi_tick_calls == 0u,
+              "10c: zigbee_ncp_tick() skipped during < 1000 us window");
+        g_mock.rail_time_us += 500u; /* now +1000 us since init */
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: 1 ms tick OK");
+        CHECK(g_ffi_tick_calls == 1u,
+              "10c: zigbee_ncp_tick() fires once >= 1000 us elapsed");
+
+        /* Quiet-window repack: arm repack_needed and generate UART RX traffic */
+        g_mock.nvm3_repack_needed = true;
+        g_mock.nvm3_repack_calls = 0u;
+        uint8_t rx_byte[1] = { 0x42 };
+        g_mock.rail_time_us = 2000000u;
+        mock_gsdk_uart_push_rx(rx_byte, sizeof(rx_byte));
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: active UART RX tick OK");
+        CHECK(g_mock.nvm3_repack_calls == 0u,
+              "10c: repack does NOT fire during active UART RX traffic");
+
+        /* Advance 499,999 us (< 500 ms quiet window) -> still must NOT repack */
+        g_mock.rail_time_us = 2000000u + 499999u;
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: 499.999 ms idle tick OK");
+        CHECK(g_mock.nvm3_repack_calls == 0u,
+              "10c: repack does NOT fire before 500 ms quiet window");
+
+        /* Generate RAIL RX traffic -> resets 500 ms quiet window */
+        uint8_t rx_frame[12] = { 0x41, 0x88, 0x05, 0x69, 0x6C, 0x00, 0x00, 0x22, 0x11, 0xDE, 0xAD, 0xBE };
+        g_mock.rail_time_us = 2499999u;
+        mock_gsdk_queue_rx_frame(rx_frame, sizeof(rx_frame), false, -60, 230u);
+        mock_gsdk_fire_rail_events(RAIL_EVENT_RX_PACKET_RECEIVED);
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: active RAIL RX tick OK");
+        CHECK(g_mock.nvm3_repack_calls == 0u,
+              "10c: repack does NOT fire during active RAIL RX traffic");
+
+        /* Advance 499,999 us after RAIL RX -> still blocked */
+        g_mock.rail_time_us = 2499999u + 499999u;
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: 499.999 ms post-RAIL-RX OK");
+        CHECK(g_mock.nvm3_repack_calls == 0u,
+              "10c: repack stays blocked < 500 ms after RAIL RX");
+
+        /* Advance to >= 500 ms idle -> repack fires! */
+        g_mock.rail_time_us = 2499999u + 500000u;
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10c: 500 ms idle tick OK");
+        CHECK(g_mock.nvm3_repack_calls == 1u,
+              "10c: repack fires once >= 500 ms quiet idle window elapsed");
+
+        /* 10d: 30 s max-deferral deadline prevents continuous traffic from starving nvm3_repack() */
+        g_mock.nvm3_repack_needed = true;
+        g_mock.nvm3_repack_calls = 0u;
+        uint32_t t0 = 5000000u;
+        /* Keep sending 1 UART byte every 200 ms (< 500 ms quiet window) for 29.8 s -> no repack yet */
+        for (uint32_t step = 0u; step < 150u; step++) {
+            g_mock.rail_time_us = t0 + step * 200000u;
+            mock_gsdk_uart_push_rx(rx_byte, sizeof(rx_byte));
+            CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10d: continuous traffic tick OK");
+        }
+        CHECK(g_mock.nvm3_repack_calls == 0u,
+              "10d: repack deferred before 30 s max-deferral deadline under continuous traffic");
+        /* At t0 + 30,000,000 us (30 s): repack MUST fire despite active UART traffic! */
+        g_mock.rail_time_us = t0 + 30000000u;
+        mock_gsdk_uart_push_rx(rx_byte, sizeof(rx_byte));
+        CHECK(run_app_process_trapped() == MOCK_TRAP_NONE, "10d: 30 s deadline tick OK");
+        CHECK(g_mock.nvm3_repack_calls == 1u,
+              "10d: repack fires at 30 s max-deferral deadline even under continuous traffic");
+    }
+}
+
+/* =========================================================================
+ * 18. Main Entry Point
  * ========================================================================= */
 
 int main(void)
@@ -2304,6 +3072,7 @@ int main(void)
     test_7_nvm3_384_slot_persistence();
     test_8_rail_driver_features();
     test_9_wdog0_clock_restore_and_se_trng();
+    test_10_perf_reliability_and_latency();
 
     printf("\n=== SUMMARY: %d passed, %d failed ===\n", g_checks_passed, g_checks_failed);
     return (g_checks_failed == 0) ? 0 : 1;

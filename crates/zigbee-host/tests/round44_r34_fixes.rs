@@ -380,14 +380,17 @@ fn mm5_4_zdo_reply_trust_gate_and_parent_annce_src_addr_guard() {
 #[test]
 fn mm8_1_install_code_keys_bounded_at_32() {
     let mut host = make_host();
+    assert_eq!(host.install_code_key_count(), 0);
     for i in 0..40u64 {
         host.register_install_code_key(
             0x0015_8D00_4434_0000 + i,
             [0xA0u8.wrapping_add(i as u8); 16],
         );
     }
-    // Re-registering an existing key still succeeds cleanly.
+    assert_eq!(host.install_code_key_count(), 32);
+    // Re-registering an existing key still succeeds cleanly without exceeding the cap.
     host.register_install_code_key(0x0015_8D00_4434_0027, [0xFE; 16]);
+    assert_eq!(host.install_code_key_count(), 32);
 }
 
 /// MM1-2: `tick_with_burst_cap_meta` emits exact `SpinelTxMeta` per frame.

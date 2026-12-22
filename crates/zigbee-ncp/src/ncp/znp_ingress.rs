@@ -34,11 +34,12 @@ use zigbee_znp::{
 #[cfg(feature = "green-power")]
 use zigbee_znp::gp_cmd;
 
+use super::persistence::delete_snapshot_bytes;
 use super::{
-    flush_host_spinel_into, push_znp_frame_ref_into, FrameQueue, PendingAfConfirm, SmallMap,
-    ZeroizedBytes, ZigbeeNcp, COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_ALT_KEY_IS_STAGED,
-    NV_ITEM_HOST_FC, NV_ITEM_HOST_SNAPSHOT, NV_SUB_ALT_KEY_IS_STAGED, NV_SUB_HOST_FC,
-    NV_SUB_HOST_SNAPSHOT, NV_SYS_ID_INTERNAL,
+    effective_tx_power_for_channel, flush_host_spinel_into, push_znp_frame_ref_into,
+    push_znp_frame_with_into, FrameQueue, PendingAfConfirm, SmallMap, ZeroizedBytes, ZigbeeNcp,
+    COORD_SHORT_ADDR, MAX_GROUPS, NV_ITEM_ALT_KEY_IS_STAGED, NV_ITEM_HOST_FC,
+    NV_SUB_ALT_KEY_IS_STAGED, NV_SUB_HOST_FC, NV_SYS_ID_INTERNAL,
 };
 use crate::zstack_mt_swra198::mt_af::handle_send_af_data;
 use crate::zstack_mt_swra198::mt_zdo::{handle_send_zdo, SendZdoOutcome};
@@ -66,7 +67,10 @@ enum DeferredServerAction {
     SetTxPower {
         dbm: i8,
     },
-    InterPanCtl(zigbee_znp::InterPanCtlAction),
+    InterPanCtl {
+        action: zigbee_znp::InterPanCtlAction,
+        prev_channel: u8,
+    },
     SoftReset {
         clear_config: bool,
         clear_state: bool,
@@ -95,20 +99,31 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 return;
             }
 
-            // SYS_RANDOM (0x210C): mix monotonic `now_us`, coordinator IEEE, and atomic counter.
+            // SYS_RANDOM (0x210C): keyed AES-MMO PRF when `tclk_seed` is present,
+            // falling back to SplitMix64 when unseeded.
             if frame.cmd_type == MtCmdType::Sreq
                 && frame.subsys == MtSubsys::Sys
                 && frame.cmd1 == sys_cmd::RANDOM
             {
                 let ctr = NCP_SYS_RANDOM_COUNTER.fetch_add(1, Ordering::Relaxed);
-                let mut z = self.coordinator_ieee
-                    ^ now_us.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ u64::from(ctr).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                z ^= z >> 31;
-                let value = (z as u16) ^ ((z >> 16) as u16);
+                let value = if let Some(ref seed) = self.tclk_seed {
+                    let h = zigbee_host::aes_mmo_hash_slices(&[
+                        b"ZIGBEE_SYSRAND_V1",
+                        &seed[..],
+                        &now_us.to_le_bytes(),
+                        &ctr.to_le_bytes(),
+                    ]);
+                    u16::from_le_bytes([h[0], h[1]])
+                } else {
+                    let mut z = self.coordinator_ieee
+                        ^ now_us.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        ^ u64::from(ctr).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    z ^= z >> 31;
+                    (z as u16) ^ ((z >> 16) as u16)
+                };
                 let bytes = value.to_le_bytes();
                 push_znp_frame_ref_into(
                     &mut self.znp_tx,
@@ -247,7 +262,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 return;
             }
 
-            // ZH-9: Fail closed synchronously at SRSP with `ApsSecurityFail (0xAD)` when
+ // Fail closed synchronously at SRSP with `ApsSecurityFail (0xAD)` when
             // `AF_OPT_EN_SECURITY (0x40)` targets a unicast destination without a verified TCLK.
             // Non-unicast / Inter-PAN / coordinator-self / malformed frames fall through to `ZnpServer`.
             if frame.cmd_type == MtCmdType::Sreq
@@ -282,6 +297,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
 
             let interpan_channel = self.server.interpan_channel();
+            let prev_active_ch = self.active_channel();
             let interpan_off_channel = interpan_channel
                 .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
             let af_ep_sync = if frame.subsys == MtSubsys::Af && !frame.payload.is_empty() {
@@ -341,6 +357,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 let pending_non_ack_af_confirms = &mut self.pending_non_ack_af_confirms;
                 let zdo_tsn = &mut self.zdo_tsn;
                 let use_ot_meta = self.use_ot_stream_raw_meta;
+                #[cfg(feature = "direct-radio")]
+                let direct_track = self.direct_radio_track_tx && !use_ot_meta;
+                #[cfg(not(feature = "direct-radio"))]
+                let direct_track = false;
                 let last_tick_us = self.last_tick_us;
 
                 if frame.subsys == MtSubsys::Zdo
@@ -349,6 +369,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         zdo_cmd::EXT_ROUTE_DISC | zdo_cmd::EXT_ROUTE_CHECK
                     )
                 {
+                    let mut short_circuit_src_rtg: Option<(u16, [u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS], usize)> = None;
                     let status = if frame.payload.len() < 2 {
                         ZnpStatus::InvalidParam.as_u8()
                     } else if frame.cmd1 == zdo_cmd::EXT_ROUTE_DISC {
@@ -358,24 +379,70 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
                             let options = frame.payload.get(2).copied().unwrap_or(0);
                             let radius = frame.payload.get(3).copied().unwrap_or(30);
-                            // LL10-2 / MM4-3: Honor `(options & 0x01) != 0` (MTORR) with
+ // Honor `(options & 0x01) != 0` (MTORR) with
                             // `with_route_record_table = (options & 0x02) == 0` and non-zero `radius`;
-                            // originate unicast NWK Route Request (0x01) for unicast targets.
+                            // originate unicast NWK Route Request (0x01) for unicast targets, unless
+                            // a fresh source route or symmetric 1-hop neighbor is already known.
                             let effective_radius = if radius == 0 { 30 } else { radius };
-                            let enqueued = if (options & 0x01) != 0
-                                || dst_addr == COORD_SHORT_ADDR
-                                || dst_addr >= 0xFFF8
+                            if (options & 0x01) == 0
+                                && dst_addr != COORD_SHORT_ADDR
+                                && dst_addr < 0xFFF8
                             {
-                                h.enqueue_mtorr_with_radius((options & 0x02) == 0, effective_radius)
-                            } else {
-                                h.enqueue_route_request_at(
+                                let known_sr = h.source_routes().get(dst_addr).filter(|sr| {
+                                    let first_hop =
+                                        sr.relays.last().copied().unwrap_or(dst_addr);
+                                    !h.neighbors()
+                                        .get(first_hop)
+                                        .is_some_and(|n| n.outgoing_cost == 0)
+                                });
+                                let is_sym_neighbor = h
+                                    .neighbors()
+                                    .get(dst_addr)
+                                    .is_some_and(|n| n.outgoing_cost > 0);
+                                if let Some(sr) = known_sr {
+                                    let mut relays = [0u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS];
+                                    let slice = sr.relays.as_slice();
+                                    let count = slice
+                                        .len()
+                                        .min(relays.len())
+                                        .min((zigbee_znp::MAX_PAYLOAD_LEN - 3) / 2);
+                                    relays[..count].copy_from_slice(&slice[..count]);
+                                    short_circuit_src_rtg = Some((dst_addr, relays, count));
+                                    ZnpStatus::Success.as_u8()
+                                } else if is_sym_neighbor {
+                                    short_circuit_src_rtg = Some((
+                                        dst_addr,
+                                        [0u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS],
+                                        0,
+                                    ));
+                                    ZnpStatus::Success.as_u8()
+                                } else if h.enqueue_route_request_at(
                                     dst_addr,
                                     options,
                                     effective_radius,
                                     now_us,
-                                )
-                            };
-                            if enqueued {
+                                ) {
+                                    if !interpan_off_channel {
+                                        flush_host_spinel_into(
+                                            Some(h),
+                                            spinel_tx,
+                                            &mut evicted_confirms,
+                                            pending_spinel_tx,
+                                            pending_non_ack_af_confirms,
+                                            use_ot_meta,
+                                            direct_track,
+                                            now_us,
+                                        );
+                                    }
+                                    sent_spinel = true;
+                                    ZnpStatus::Success.as_u8()
+                                } else {
+                                    ZnpStatus::BufferFull.as_u8()
+                                }
+                            } else if h.enqueue_mtorr_with_radius(
+                                (options & 0x02) == 0,
+                                effective_radius,
+                            ) {
                                 if !interpan_off_channel {
                                     flush_host_spinel_into(
                                         Some(h),
@@ -384,6 +451,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                         pending_spinel_tx,
                                         pending_non_ack_af_confirms,
                                         use_ot_meta,
+                                        direct_track,
                                         now_us,
                                     );
                                 }
@@ -426,6 +494,25 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         znp_tx,
                         MtFrameRef::srsp(MtSubsys::Zdo, frame.cmd1, &[status]),
                     );
+                    if let Some((dst_addr, relays, count)) = short_circuit_src_rtg {
+                        push_znp_frame_with_into(
+                            znp_tx,
+                            MtCmdType::Areq,
+                            MtSubsys::Zdo,
+                            zdo_cmd::SRC_RTG_IND,
+                            3 + count * 2,
+                            |buf| {
+                                buf[0..2].copy_from_slice(&dst_addr.to_le_bytes());
+                                buf[2] = count as u8;
+                                let mut pos = 3;
+                                for &hop in &relays[..count] {
+                                    buf[pos..pos + 2].copy_from_slice(&hop.to_le_bytes());
+                                    pos += 2;
+                                }
+                                Some(pos)
+                            },
+                        );
+                    }
                 } else if frame.subsys == MtSubsys::Util {
                     let host_ref = host.as_deref();
                     server.handle_frame_ref_with_lookups(
@@ -647,6 +734,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                             pending_spinel_tx,
                                             pending_non_ack_af_confirms,
                                             use_ot_meta,
+                                            direct_track,
                                             interpan_channel,
                                             fc_persist_blocked,
                                             last_tick_us,
@@ -736,6 +824,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                         pending_spinel_tx,
                                         pending_non_ack_af_confirms,
                                         use_ot_meta,
+                                        direct_track,
                                         interpan_off_channel,
                                         fc_persist_blocked,
                                         coord_ieee,
@@ -813,7 +902,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             ZnpActionRef::InterPanCtl(action) => {
                                 if deferred_len < deferred.len() {
                                     deferred[deferred_len] =
-                                        Some(DeferredServerAction::InterPanCtl(action));
+                                        Some(DeferredServerAction::InterPanCtl {
+                                            action,
+                                            prev_channel: prev_active_ch,
+                                        });
                                     deferred_len += 1;
                                 }
                             }
@@ -916,11 +1008,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
 
             if backup_nv_mutated {
-                let _ = self.server.nv_mut().delete(
-                    NV_SYS_ID_INTERNAL,
-                    NV_ITEM_HOST_SNAPSHOT,
-                    NV_SUB_HOST_SNAPSHOT,
-                );
+                delete_snapshot_bytes(self.server.nv_mut());
                 self.snapshot_had_routes = false;
                 self.last_saved_snapshot_hash = None;
             }
@@ -1507,12 +1595,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
             }
         }
         if let Some(mask) = channel_mask {
-            let _ = self.server.nv_mut().try_set(
-                NV_SYS_ID_OSAL,
-                zigbee_znp::nv::NV_CHANLIST,
-                NV_OSAL_SUB_ID,
-                &mask.to_le_bytes(),
-            );
+            self.server.set_primary_channel_mask(mask);
         }
         self.snapshot_dirty = true;
     }
@@ -2021,22 +2104,24 @@ impl<N: NvStore> ZigbeeNcp<N> {
             DeferredServerAction::SetTxPower { dbm } => {
                 let clamped = dbm.clamp(-20, 20);
                 self.tx_power_dbm = Some(clamped);
+                let active_ch = self.active_channel();
+                let effective = effective_tx_power_for_channel(active_ch, clamped);
+                self.server.set_tx_power(effective);
                 #[cfg(feature = "spinel-rcp")]
-                self.push_spinel_set(SpinelProp::PhyTxPower, &[clamped as u8]);
+                self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
             }
-            DeferredServerAction::InterPanCtl(action) => {
-                self.handle_interpan_ctl(action, now_us);
+            DeferredServerAction::InterPanCtl {
+                action,
+                prev_channel,
+            } => {
+                self.handle_interpan_ctl(action, prev_channel, now_us);
             }
             DeferredServerAction::SoftReset {
                 clear_config,
                 clear_state,
             } => {
                 if clear_config || clear_state {
-                    self.server.nv_mut().delete(
-                        NV_SYS_ID_INTERNAL,
-                        NV_ITEM_HOST_SNAPSHOT,
-                        NV_SUB_HOST_SNAPSHOT,
-                    );
+                    delete_snapshot_bytes(self.server.nv_mut());
                     self.server.nv_mut().delete(
                         NV_SYS_ID_INTERNAL,
                         NV_ITEM_HOST_FC,
@@ -2063,6 +2148,22 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     self.non_ep1_overflowed = false;
                     self.group_member_ieee.clear();
                 } else if self.host.is_some() {
+                    if let Some((new_ch, _)) = self.pending_channel_switch.take() {
+                        let ch = new_ch.get();
+                        if let Some(host) = self.host.as_mut() {
+                            host.set_channel(ch);
+                        }
+                        self.server.set_channel(ch);
+                        self.snapshot_dirty = true;
+                    }
+                    if let Some((new_pan_id, _)) = self.pending_pan_id_switch.take() {
+                        let pan = new_pan_id.get();
+                        if let Some(host) = self.host.as_mut() {
+                            host.set_pan_id(pan);
+                        }
+                        self.server.set_pan_id(pan);
+                        self.snapshot_dirty = true;
+                    }
                     self.snapshot_fail_until_us = None;
                     self.fc_fail_until_us = None;
                     if let Some(host) = self.host.as_mut() {
@@ -3403,5 +3504,41 @@ mod tests {
         .unwrap()
         .count;
         assert_eq!(assoc_cnt, 1);
+    }
+
+    #[test]
+    fn tr_r4_soft_reset_commits_pending_channel_and_pan_id_switch() {
+        let mut ncp = form_test_ncp();
+        assert_ne!(ncp.server.channel(), 20);
+        assert_ne!(ncp.server.pan_id(), 0x4321);
+
+        // Arm both a deferred channel switch and a deferred PAN ID switch.
+        ncp.pending_channel_switch = Some((core::num::NonZeroU8::new(20).unwrap(), 10_000_000));
+        ncp.pending_pan_id_switch = Some((core::num::NonZeroU16::new(0x4321).unwrap(), 10_000_000));
+
+        // Execute a non-clearing SoftReset before the deferred deadlines fire.
+        ncp.execute_deferred_action(
+            super::DeferredServerAction::SoftReset {
+                clear_config: false,
+                clear_state: false,
+            },
+            5_000_000,
+        );
+
+        assert!(ncp.pending_channel_switch.is_none());
+        assert!(ncp.pending_pan_id_switch.is_none());
+        assert_eq!(ncp.server.channel(), 20);
+        assert_eq!(ncp.server.pan_id(), 0x4321);
+
+        let raw = super::super::persistence::load_snapshot_bytes(ncp.server.nv())
+            .expect("load_snapshot_bytes must succeed")
+            .expect("snapshot must be persisted on non-clearing SoftReset");
+        let snap = zigbee_host::persist::decode_snapshot(&raw.0)
+            .expect("persisted snapshot must decode");
+        assert_eq!(snap.channel, 20, "new channel must persist across SoftReset");
+        assert_eq!(
+            snap.pan_id, 0x4321,
+            "new PAN ID must persist across SoftReset"
+        );
     }
 }

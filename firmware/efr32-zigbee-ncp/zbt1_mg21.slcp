@@ -69,7 +69,7 @@ configuration:
   - name: SL_CLOCK_MANAGER_WDOG0CLK_SOURCE
     value: CMU_WDOG0CLKCTRL_CLKSEL_ULFRCO
   - name: SL_STACK_SIZE
-    value: "4096"
+    value: "6144"
   - name: SL_HEAP_SIZE
     value: "0"
   - name: NVM3_DEFAULT_NVM_SIZE
@@ -88,8 +88,6 @@ configuration:
     value: "2048"
   - name: SL_IOSTREAM_USART_VCOM_CONVERT_BY_DEFAULT_LF_TO_CRLF
     value: "0"
-  - name: CORE_ATOMIC_BASE_PRIORITY_LEVEL
-    value: "1"
   - name: SL_RAIL_UTIL_PA_SELECTION_2P4GHZ
     value: RAIL_TX_POWER_MODE_2P4GIG_HIGHEST
   - name: SL_RAIL_UTIL_PA_VOLTAGE_MV

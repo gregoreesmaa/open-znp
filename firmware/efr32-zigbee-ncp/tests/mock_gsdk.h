@@ -23,9 +23,10 @@ extern "C" {
  * ========================================================================= */
 
 typedef uint32_t sl_status_t;
-#define SL_STATUS_OK    ((sl_status_t)0x0000u)
-#define SL_STATUS_FAIL  ((sl_status_t)0x0001u)
-#define SL_STATUS_EMPTY ((sl_status_t)0x0004u)
+#define SL_STATUS_OK                ((sl_status_t)0x0000u)
+#define SL_STATUS_FAIL              ((sl_status_t)0x0001u)
+#define SL_STATUS_EMPTY             ((sl_status_t)0x0004u)
+#define SL_STATUS_INVALID_SIGNATURE ((sl_status_t)0x0005u)
 
 typedef uint32_t Ecode_t;
 #define ECODE_NVM3_OK                ((Ecode_t)0x00000000u)
@@ -110,9 +111,13 @@ extern USART_TypeDef g_mock_usart0;
 #define CORE_DECLARE_IRQ_STATE uint32_t mock_irq_state_ = 0u
 #define CORE_ENTER_ATOMIC()    do { mock_irq_state_ = mock_core_enter_atomic(); } while (0)
 #define CORE_EXIT_ATOMIC()     do { mock_core_exit_atomic(mock_irq_state_); } while (0)
+#define CORE_ENTER_CRITICAL()  do { mock_irq_state_ = mock_core_enter_critical(); } while (0)
+#define CORE_EXIT_CRITICAL()   do { mock_core_exit_critical(mock_irq_state_); } while (0)
 
 uint32_t mock_core_enter_atomic(void);
 void mock_core_exit_atomic(uint32_t prev);
+uint32_t mock_core_enter_critical(void);
+void mock_core_exit_critical(uint32_t prev);
 void __disable_irq(void);
 void bootloader_rebootAndInstall(void);
 void NVIC_SystemReset(void);
@@ -146,6 +151,8 @@ sl_status_t sl_iostream_read(
 
 #define NVM3_OBJECTTYPE_DATA 0u
 
+typedef uint32_t nvm3_ObjectKey_t;
+
 typedef struct {
     int dummy;
 } nvm3_Handle_t;
@@ -153,6 +160,12 @@ typedef struct {
 extern nvm3_Handle_t *nvm3_defaultHandle;
 
 Ecode_t nvm3_initDefault(void);
+size_t nvm3_enumObjects(
+    nvm3_Handle_t *h,
+    nvm3_ObjectKey_t *keyListPtr,
+    size_t keyListSize,
+    nvm3_ObjectKey_t keyMin,
+    nvm3_ObjectKey_t keyMax);
 Ecode_t nvm3_getObjectInfo(
     nvm3_Handle_t *h,
     uint32_t key,
@@ -162,6 +175,12 @@ Ecode_t nvm3_readData(
     nvm3_Handle_t *h,
     uint32_t key,
     void *value,
+    size_t len);
+Ecode_t nvm3_readPartialData(
+    nvm3_Handle_t *h,
+    uint32_t key,
+    void *value,
+    size_t ofs,
     size_t len);
 Ecode_t nvm3_writeData(
     nvm3_Handle_t *h,
@@ -193,6 +212,18 @@ sl_status_t sli_aes_crypt_ecb_radio(
     const uint8_t *input,
     uint8_t *output);
 
+sl_status_t sli_ccm_zigbee(
+    bool encrypt,
+    const unsigned char *data_in,
+    unsigned char *data_out,
+    size_t length,
+    const unsigned char *key,
+    const unsigned char *iv,
+    const unsigned char *aad,
+    size_t aad_len,
+    unsigned char *tag,
+    size_t tag_len);
+
 /* =========================================================================
  * 7. RAIL 2.x IEEE 802.15.4 Mock API
  * ========================================================================= */
@@ -205,6 +236,7 @@ typedef uint32_t RAIL_RxOptions_t;
 typedef uint32_t RAIL_CalMask_t;
 typedef uint32_t RAIL_RxPacketHandle_t;
 typedef uint32_t RAIL_Status_t;
+typedef uint32_t RAIL_RadioState_t;
 
 #define RAIL_STATUS_NO_ERROR             ((RAIL_Status_t)0u)
 #define RAIL_STATUS_INVALID_PARAMETER    ((RAIL_Status_t)1u)
@@ -367,6 +399,7 @@ RAIL_Status_t RAIL_StartRx(
     void *schedulerInfo);
 void RAIL_Idle(RAIL_Handle_t handle, uint8_t mode, bool wait);
 void RAIL_ResetFifo(RAIL_Handle_t handle, bool txFifo, bool rxFifo);
+RAIL_RadioState_t RAIL_GetRadioState(RAIL_Handle_t handle);
 RAIL_Status_t RAIL_IEEE802154_SetPanId(
     RAIL_Handle_t handle,
     uint16_t panId,
@@ -448,6 +481,10 @@ typedef struct {
     uint16_t rail_last_rx_channel;
     uint32_t rail_stop_tx_calls;
     uint32_t rail_idle_calls;
+    uint32_t rail_reset_tx_fifo_calls;
+    RAIL_RadioState_t rail_radio_state;
+    RAIL_CsmaConfig_t rail_last_csma_cfg;
+    uint16_t rail_last_ack_timeout_us;
     int16_t rail_last_tx_power_ddbm;
     uint32_t rail_frame_pending_calls;
     RAIL_IEEE802154_Address_t rail_data_req_addr;
@@ -455,11 +492,14 @@ typedef struct {
 
     /* NVM3 mock instrumentation */
     uint32_t nvm3_init_calls;
+    uint32_t nvm3_write_calls;
     bool nvm3_repack_needed;
     uint32_t nvm3_repack_calls;
     bool nvm3_fail_next_write;
+    bool nvm3_storage_full_next_write;
     bool nvm3_fail_next_read;
     bool nvm3_fail_next_info;
+    bool nvm3_fail_next_delete;
     uint32_t nvm3_op_log_len;
     uint32_t nvm3_op_log_keys[16];
     uint8_t nvm3_op_log_types[16]; /* 1 = write, 2 = delete */
@@ -467,6 +507,7 @@ typedef struct {
     /* RADIOAES & Hardware TRNG mock instrumentation */
     bool radioaes_force_fail;
     uint32_t radioaes_fail_countdown;
+    uint32_t sli_ccm_zigbee_calls;
     bool se_force_fail;
     uint32_t se_random_calls;
     bool rail_entropy_force_zero;

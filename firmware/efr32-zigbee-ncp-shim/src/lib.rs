@@ -43,7 +43,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 
 /// Parse a decimal `usize` at compile time for `ZIGBEE_NCP_HEAP_BYTES`.
 const fn parse_usize(s: &str) -> usize {
@@ -614,15 +614,18 @@ impl<const N: usize> ArenaInner<N> {
     }
 }
 
-/// Interrupt-safe (Cortex-M `PRIMASK`) / atomic-spinlock-guarded static arena allocator.
+/// Lock-free `AtomicBool` re-entrancy-guarded static arena allocator.
+///
+/// Rust FFI is strictly single-threaded main-loop-only (never called from any
+/// ISR), so this guard detects illegal re-entrancy without ever masking RAIL
+/// or USART/EUSART interrupts.
 pub struct Efr32ArenaAllocator<const N: usize> {
     inner: UnsafeCell<ArenaInner<N>>,
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-    lock: core::sync::atomic::AtomicBool,
+    in_use: AtomicBool,
 }
 
-// SAFETY: All access to `inner` is serialized by `with_lock` (disabling Cortex-M
-// interrupts via `PRIMASK` on bare-metal ARM, or an atomic spinlock on host).
+// SAFETY: All access to `inner` is serialized by `with_lock` using an atomic
+// re-entrancy guard; re-entrant access panics/traps rather than aliasing.
 unsafe impl<const N: usize> Sync for Efr32ArenaAllocator<N> {}
 
 impl<const N: usize> Efr32ArenaAllocator<N> {
@@ -635,58 +638,25 @@ impl<const N: usize> Efr32ArenaAllocator<N> {
         }
         Self {
             inner: UnsafeCell::new(ArenaInner::new()),
-            #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-            lock: core::sync::atomic::AtomicBool::new(false),
+            in_use: AtomicBool::new(false),
         }
     }
 
     #[inline]
     fn with_lock<R>(&self, f: impl FnOnce(&mut ArenaInner<N>) -> R) -> R {
-        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        if self
+            .in_use
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
         {
-            let primask: u32;
-            // SAFETY: Reading `PRIMASK` and masking interrupts via `cpsid i` is
-            // valid in privileged Cortex-M33 thread/handler mode.
-            unsafe {
-                core::arch::asm!(
-                    "mrs {0}, PRIMASK",
-                    "cpsid i",
-                    out(reg) primask,
-                    options(nomem, nostack, preserves_flags)
-                );
-            }
-            compiler_fence(Ordering::SeqCst);
-
-            // SAFETY: Interrupts are masked on this single-core Cortex-M33, so
-            // we hold exclusive access to `self.inner`.
-            let result = f(unsafe { &mut *self.inner.get() });
-
-            compiler_fence(Ordering::SeqCst);
-            if (primask & 1) == 0 {
-                // SAFETY: Restoring interrupt state to what it was on entry.
-                unsafe {
-                    core::arch::asm!("cpsie i", options(nomem, nostack, preserves_flags));
-                }
-            }
-            result
+            panic!("Efr32ArenaAllocator re-entered");
         }
-
-        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-        {
-            while self
-                .lock
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
-            {
-                core::hint::spin_loop();
-            }
-            compiler_fence(Ordering::SeqCst);
-            // SAFETY: Spinlock acquired; exclusive access to `self.inner`.
-            let result = f(unsafe { &mut *self.inner.get() });
-            compiler_fence(Ordering::SeqCst);
-            self.lock.store(false, Ordering::Release);
-            result
-        }
+        compiler_fence(Ordering::SeqCst);
+        // SAFETY: Re-entrancy guard acquired; we hold exclusive access to `self.inner`.
+        let result = f(unsafe { &mut *self.inner.get() });
+        compiler_fence(Ordering::SeqCst);
+        self.in_use.store(false, Ordering::Release);
+        result
     }
 
     #[inline]
@@ -794,7 +764,7 @@ mod tests {
             assert!(used >= 64 + 128 + 64 + 3 * 8);
             assert_eq!(peak, used);
 
-            // Free middle, then left, then right — must coalesce back to full 1024 B.
+            // Free middle, then left, then right: must coalesce back to full 1024 B.
             alloc.dealloc(p2, l2);
             alloc.dealloc(p1, l1);
             alloc.dealloc(p3, l3);
@@ -869,5 +839,14 @@ mod tests {
             alloc.dealloc(p_grown, l_grown);
             assert_eq!(alloc.stats().0, 0);
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "Efr32ArenaAllocator re-entered")]
+    fn reentrancy_guard_traps() {
+        let alloc = Efr32ArenaAllocator::<1024>::new();
+        alloc.with_lock(|_| {
+            let _ = alloc.stats();
+        });
     }
 }

@@ -263,7 +263,7 @@ fn nn1_2_superseded_non_ack_unicast_resolves_af_data_confirm_immediately() {
         src_endpoint: 1,
         cluster_id: CLUSTER_ON_OFF,
         trans_id: 1,
-        options: 0x00,
+        options: 0x10,
         radius: 30,
         data: build_zcl_on_off(1, OnOffCmd::On),
     };
@@ -503,7 +503,7 @@ fn gate_1_1_two_frame_shaper_tick_and_interpan_respect_15_tid_cap() {
             src_endpoint: 1,
             cluster_id: CLUSTER_ON_OFF,
             trans_id: (i + 1) as u8,
-            options: 0x00,
+            options: if i == 11 { 0x10 } else { 0x00 },
             radius: 30,
             data: build_zcl_on_off((i + 1) as u8, OnOffCmd::On),
         };
@@ -579,9 +579,9 @@ fn gate_1_1_two_frame_shaper_tick_and_interpan_respect_15_tid_cap() {
         ncp.drain_spinel_tx().is_empty(),
         "Gate 1-1 setup: both frames must queue inside the active pacing window"
     );
-    // Advance past both unicast (25 ms) and broadcast (1.5 s) pacing intervals, staying below
-    // the 2 s pending_spinel_tx timeout.
-    now += 1_550_000;
+    // Advance past both unicast (20 ms) and broadcast (550 ms) pacing intervals, staying below
+    // both the 750 ms APS ACK retry timeout and the 2 s pending_spinel_tx timeout.
+    now += 600_000;
     ncp.tick(now);
     for raw in ncp.drain_spinel_tx() {
         if let Ok(sp) = decode_spinel_frame(&raw) {

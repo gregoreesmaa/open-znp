@@ -14,9 +14,9 @@ use ieee802154_core::frame::{
 };
 use zigbee_ncp::ffi::{
     zigbee_ncp_create_direct_radio, zigbee_ncp_destroy, zigbee_ncp_feed_raw_frame,
-    zigbee_ncp_feed_znp_bytes, zigbee_ncp_on_energy_scan_result, zigbee_ncp_on_radio_tx_done,
-    zigbee_ncp_tick, ZigbeeNcpNvVtable, ZigbeeNcpRadioVtable, ZIGBEE_NCP_TX_ABORTED,
-    ZIGBEE_NCP_TX_CCA_FAIL, ZIGBEE_NCP_TX_NO_ACK, ZIGBEE_NCP_TX_OK,
+    zigbee_ncp_feed_znp_bytes, zigbee_ncp_next_wakeup_us, zigbee_ncp_on_energy_scan_result,
+    zigbee_ncp_on_radio_tx_done, zigbee_ncp_tick, ZigbeeNcpNvVtable, ZigbeeNcpRadioVtable,
+    ZIGBEE_NCP_TX_ABORTED, ZIGBEE_NCP_TX_CCA_FAIL, ZIGBEE_NCP_TX_NO_ACK, ZIGBEE_NCP_TX_OK,
 };
 use zigbee_znp::{
     af_cmd, bdb_mode, AfDataConfirm, AfDataRequestExt, AfRegisterReq, AppCnfBdbSetChannelReq,
@@ -391,6 +391,10 @@ fn direct_radio_ffi_form_network_rx_tx_and_confirm_e2e() {
     assert_eq!(radio_ctx.tx_power_calls.len(), txp_before);
 
     // 2. Feed a raw IEEE 802.15.4 Beacon Request PSDU -> verify direct-radio `tx_psdu` emits a Beacon.
+    if let Some(last) = radio_ctx.tx_frames.last() {
+        let tok = last.tx_token;
+        unsafe { zigbee_ncp_on_radio_tx_done(handle, tok, ZIGBEE_NCP_TX_OK, 70_000) };
+    }
     radio_ctx.tx_frames.clear();
     let beacon_req = build_beacon_request_psdu();
     unsafe {
@@ -405,6 +409,8 @@ fn direct_radio_ffi_form_network_rx_tx_and_confirm_e2e() {
     assert!(!beacon_tx.ack_req, "MAC Beacon must not request ACK");
     let parsed_beacon = parse_frame(&beacon_tx.psdu).expect("valid IEEE 802.15.4 Beacon PSDU");
     assert_eq!(parsed_beacon.prefix.fcf.frame_type, FrameType::Beacon);
+    let beacon_tok = beacon_tx.tx_token;
+    unsafe { zigbee_ncp_on_radio_tx_done(handle, beacon_tok, ZIGBEE_NCP_TX_OK, 85_000) };
 
     // 3. Register AF endpoint 1 and send a broadcast AF_DATA_REQUEST_EXT -> verify `tx_psdu`
     //    emits a valid IEEE 802.15.4 Data PSDU on channel 15 and `AF_DATA_CONFIRM` is delivered.
@@ -698,15 +704,16 @@ fn direct_radio_ffi_single_in_flight_tx_pacing_zero_drops() {
         }
     }
 
-    // Only frame #1 was accepted while in flight; the remaining 5 stayed queued without drops.
+    // Only frame #1 was accepted while in flight; the remaining 5 stayed queued in DirectTxQueue
+    // without even hitting radio BUSY rejections (single-in-flight pacing holds them until tx_done).
     assert_eq!(
         radio_ctx.tx_frames.len(),
         1,
         "strict single-in-flight radio must accept only 1 frame at a time"
     );
     assert!(
-        radio_ctx.busy_rejections >= 5,
-        "subsequent frames while busy must receive -1 and remain queued"
+        radio_ctx.busy_rejections <= 1,
+        "single-in-flight FFI gate must queue subsequent frames (at most 1 watchdog probe at +300 ms)"
     );
 
     // Complete each in-flight frame one-by-one via `zigbee_ncp_on_radio_tx_done` and verify
@@ -1104,6 +1111,11 @@ fn direct_radio_ffi_in_flight_token_ignores_stale_wrong_token_and_syncs_clamped_
         "clamped TX power must be synced back so tick does not re-apply"
     );
 
+    // Complete any boot-time in-flight frame before sending the acknowledged unicast.
+    if let Some(last) = radio_ctx.tx_frames.last() {
+        let tok = last.tx_token;
+        unsafe { zigbee_ncp_on_radio_tx_done(handle, tok, ZIGBEE_NCP_TX_OK, 80_000) };
+    }
     // Send an acknowledged unicast so `in_flight_tx_token` becomes `Some(active_tok)`.
     radio_ctx.tx_frames.clear();
     let af_req_1 = AfDataRequestExt {
@@ -1365,6 +1377,282 @@ fn direct_radio_ffi_300_frame_non_empty_churn_and_queue_overflow_drop_notificati
         "at most 1 in-flight + 24 queued frames may be emitted on overflow (got {})",
         radio_ctx.tx_frames.len()
     );
+
+    unsafe { zigbee_ncp_destroy(handle) };
+}
+
+#[test]
+fn direct_radio_sync_af_tracks_tx_tokens_and_enforces_300ms_watchdog() {
+    let mut nv_ctx = MapNvCtx::default();
+    let mut znp_cap = ZnpCapture::default();
+    let mut radio_ctx = MockRadioCtx::default();
+    let (handle, _pan_id) =
+        create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
+
+    send_znp_frame(
+        handle,
+        &AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0000,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![0x0006],
+            out_clusters: vec![0x0006],
+        }
+        .to_frame(),
+        45_000,
+    );
+    for t in [1_000_000u64, 2_000_000, 3_000_000, 4_000_000] {
+        unsafe { zigbee_ncp_tick(handle, t) };
+    }
+    radio_ctx.tx_frames.clear();
+    let _ = znp_cap.decode_and_clear();
+    radio_ctx.single_in_flight = true;
+    radio_ctx.tx_in_flight = false;
+
+    // 1. Synchronous non-ACK AF unicast (options = 0x00) MUST allocate a tracked tx_token (1..=15)
+    //    and defer AF_DATA_CONFIRM until `zigbee_ncp_on_radio_tx_done`.
+    let unicast = AfDataRequestExt {
+        dst_addr_mode: 0x02,
+        dst_addr: [0x34, 0x12, 0, 0, 0, 0, 0, 0],
+        dst_endpoint: 1,
+        dst_pan_id: 0,
+        src_endpoint: 1,
+        cluster_id: 0x0006,
+        trans_id: 0x41,
+        options: 0x00,
+        radius: 30,
+        data: vec![0x01, 0x41, 0x01],
+    };
+    send_znp_frame(handle, &unicast.to_frame(), 5_000_000);
+    assert_eq!(radio_ctx.tx_frames.len(), 1);
+    let uni_tok = radio_ctx.tx_frames[0].tx_token;
+    assert!(
+        (1..=15).contains(&uni_tok),
+        "sync direct-radio non-ACK AF unicast must track tx_token (got {uni_tok})"
+    );
+    assert!(
+        !znp_cap
+            .decode_and_clear()
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "AF_DATA_CONFIRM must be deferred until on_radio_tx_done"
+    );
+
+    // 2. Stale wrong token MUST be ignored completely (must NOT emit premature AF_DATA_CONFIRM).
+    let wrong_tok = if uni_tok == 15 { 1 } else { uni_tok + 1 };
+    unsafe { zigbee_ncp_on_radio_tx_done(handle, wrong_tok, ZIGBEE_NCP_TX_NO_ACK, 5_050_000) };
+    assert!(
+        !znp_cap
+            .decode_and_clear()
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "stale tx_token must NOT emit AF_DATA_CONFIRM"
+    );
+
+    // 3. Watchdog MUST NOT fire at +260 ms (< 300 ms), and MUST fire at +300 ms with MacChannelAccessFailure.
+    unsafe { zigbee_ncp_tick(handle, 5_260_000) };
+    assert!(
+        !znp_cap
+            .decode_and_clear()
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "300 ms watchdog must NOT fire at +260 ms"
+    );
+    radio_ctx.tx_in_flight = false;
+    unsafe { zigbee_ncp_tick(handle, 5_300_000) };
+    assert!(
+        znp_cap.decode_and_clear().iter().any(|f| {
+            f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+                && f.payload == [0xE1, 1, 0x41]
+        }),
+        "300 ms watchdog must emit AF_DATA_CONFIRM(MacChannelAccessFailure)"
+    );
+
+    // 4. Synchronous AF broadcast (mode = 0x0F) MUST also track tx_token and defer AF_DATA_CONFIRM.
+    radio_ctx.tx_frames.clear();
+    let _ = znp_cap.decode_and_clear();
+    let bcast = AfDataRequestExt {
+        dst_addr_mode: 0x0F,
+        dst_addr: [0xFD, 0xFF, 0, 0, 0, 0, 0, 0],
+        dst_endpoint: 1,
+        dst_pan_id: 0,
+        src_endpoint: 1,
+        cluster_id: 0x0006,
+        trans_id: 0x42,
+        options: 0x00,
+        radius: 30,
+        data: vec![0x01, 0x42, 0x01],
+    };
+    send_znp_frame(handle, &bcast.to_frame(), 6_000_000);
+    assert_eq!(radio_ctx.tx_frames.len(), 1);
+    let bcast_tok = radio_ctx.tx_frames[0].tx_token;
+    assert!(
+        (1..=15).contains(&bcast_tok),
+        "sync direct-radio AF broadcast must track tx_token (got {bcast_tok})"
+    );
+    assert!(
+        !znp_cap
+            .decode_and_clear()
+            .iter()
+            .any(|f| f.subsys == MtSubsys::Af && f.cmd1 == af_cmd::DATA_CONFIRM),
+        "broadcast AF_DATA_CONFIRM must be deferred until on_radio_tx_done"
+    );
+    radio_ctx.tx_in_flight = false;
+    unsafe { zigbee_ncp_on_radio_tx_done(handle, bcast_tok, ZIGBEE_NCP_TX_OK, 6_010_000) };
+    assert!(
+        znp_cap.decode_and_clear().iter().any(|f| {
+            f.subsys == MtSubsys::Af
+                && f.cmd1 == af_cmd::DATA_CONFIRM
+                && f.payload == [0x00, 1, 0x42]
+        }),
+        "matching broadcast tx_token must emit AF_DATA_CONFIRM(Success)"
+    );
+
+    unsafe { zigbee_ncp_destroy(handle) };
+}
+
+#[test]
+fn tr_r2_direct_radio_ed_scan_forwards_period_ms_and_wakeup_folds_radio_timers() {
+    let mut nv_ctx = MapNvCtx::default();
+    let mut znp_cap = ZnpCapture::default();
+    let mut radio_ctx = MockRadioCtx::default();
+    let (handle, _pan_id) =
+        create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
+
+    send_znp_frame(
+        handle,
+        &AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0000,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![0x0006],
+            out_clusters: vec![0x0006],
+        }
+        .to_frame(),
+        45_000,
+    );
+    for t in [1_000_000u64, 2_000_000, 3_000_000, 4_000_000] {
+        unsafe { zigbee_ncp_tick(handle, t) };
+    }
+    radio_ctx.tx_frames.clear();
+    radio_ctx.ed_scan_starts.clear();
+    let _ = znp_cap.decode_and_clear();
+
+    // 1. Trigger ZDO_MGMT_NWK_UPDATE_REQ (0x2537) with scan_duration = 4:
+    //    expected period_ms = (((1 << 4) + 1) * 1536) / 100 = 261 ms.
+    let mask: u32 = 1 << 15;
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&0x0000u16.to_le_bytes()); // dstAddr = coordinator
+    payload.push(0x02); // dstAddrMode = short
+    payload.extend_from_slice(&mask.to_le_bytes());
+    payload.push(4); // scanDuration = 4
+    payload.push(1); // scanCount = 1
+    payload.extend_from_slice(&0x0000u16.to_le_bytes()); // nwkManagerAddr
+    let req = MtFrame::sreq(MtSubsys::Zdo, zigbee_znp::zdo_cmd::MGMT_NWK_UPDATE_REQ, payload);
+    send_znp_frame(handle, &req, 5_000_000);
+
+    assert_eq!(radio_ctx.ed_scan_starts.len(), 1);
+    assert_eq!(radio_ctx.ed_scan_starts[0], (mask, 261));
+
+    // Complete scan cleanly.
+    unsafe { zigbee_ncp_on_energy_scan_result(handle, 15, -75, true, 5_100_000) };
+
+    // 2. Verify zigbee_ncp_next_wakeup_us folds direct-radio in-flight TX watchdog (+300 ms).
+    radio_ctx.single_in_flight = true;
+    radio_ctx.tx_in_flight = false;
+    let unicast = AfDataRequestExt {
+        dst_addr_mode: 0x02,
+        dst_addr: [0x34, 0x12, 0, 0, 0, 0, 0, 0],
+        dst_endpoint: 1,
+        dst_pan_id: 0,
+        src_endpoint: 1,
+        cluster_id: 0x0006,
+        trans_id: 0x51,
+        options: 0x00,
+        radius: 30,
+        data: vec![0x01, 0x51, 0x01],
+    };
+    send_znp_frame(handle, &unicast.to_frame(), 6_000_000);
+    let wake = unsafe { zigbee_ncp_next_wakeup_us(handle, 6_000_000) };
+    assert!(
+        wake > 6_000_000 && wake <= 6_300_000,
+        "next_wakeup_us must fold direct-radio 300 ms in-flight TX watchdog (got {wake})"
+    );
+
+    unsafe { zigbee_ncp_destroy(handle) };
+}
+
+#[test]
+fn direct_radio_ffi_next_wakeup_after_busy_timeout_does_not_strand_tx_queue() {
+    let mut nv_ctx = MapNvCtx::default();
+    let mut znp_cap = ZnpCapture::default();
+    let mut radio_ctx = MockRadioCtx::default();
+    let (handle, _pan_id) =
+        create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
+
+    send_znp_frame(
+        handle,
+        &AfRegisterReq {
+            endpoint: 1,
+            app_prof_id: 0x0104,
+            app_device_id: 0x0000,
+            app_dev_ver: 0,
+            latency_req: 0,
+            in_clusters: vec![0x0006],
+            out_clusters: vec![0x0006],
+        }
+        .to_frame(),
+        45_000,
+    );
+    for t in [1_000_000u64, 2_000_000, 3_000_000, 4_000_000] {
+        unsafe { zigbee_ncp_tick(handle, t) };
+    }
+    radio_ctx.tx_frames.clear();
+    radio_ctx.busy_rejections = 0;
+
+    // Make radio return BUSY on every tx_psdu attempt.
+    radio_ctx.single_in_flight = true;
+    radio_ctx.tx_in_flight = true;
+
+    let t0 = 5_000_000u64;
+    for trans_id in [0x61u8, 0x62u8] {
+        let req = AfDataRequestExt {
+            dst_addr_mode: 0x02,
+            dst_addr: [0x34, 0x12, 0, 0, 0, 0, 0, 0],
+            dst_endpoint: 1,
+            dst_pan_id: 0,
+            src_endpoint: 1,
+            cluster_id: 0x0006,
+            trans_id,
+            options: 0x00,
+            radius: 30,
+            data: vec![0x01, trans_id, 0x01],
+        };
+        send_znp_frame(handle, &req.to_frame(), t0);
+    }
+    assert!(radio_ctx.busy_rejections >= 1);
+
+    // Advance past 500 ms BUSY timeout: frame 1 is popped & dropped as CCA_FAILURE,
+    // direct_tx_busy_since_us is cleared to None, while frame 2 remains queued in tx_queue.
+    let t_drop = t0 + 500_000;
+    unsafe { zigbee_ncp_tick(handle, t_drop) };
+
+    // next_wakeup_us MUST return t_drop (immediate) so frame 2 is never stranded!
+    let wake = unsafe { zigbee_ncp_next_wakeup_us(handle, t_drop) };
+    assert_eq!(
+        wake, t_drop,
+        "next_wakeup_us must return now_us when tx_queue is non-empty and idle after BUSY drop"
+    );
+
+    // Unblock radio and tick: frame 2 transmits immediately.
+    radio_ctx.tx_in_flight = false;
+    unsafe { zigbee_ncp_tick(handle, t_drop + 1_000) };
+    assert_eq!(radio_ctx.tx_frames.len(), 1);
 
     unsafe { zigbee_ncp_destroy(handle) };
 }

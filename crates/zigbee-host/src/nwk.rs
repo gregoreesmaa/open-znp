@@ -1499,7 +1499,7 @@ impl NeighborTable {
     }
 
     /// Collect all active router neighbors as [`LinkStatusEntry`] values, sorted ascending by
-    /// short address per Zigbee PRO `05-3474-23` §3.4.8 (`ZH-01` multi-frame Link Status).
+ /// short address per Zigbee PRO `05-3474-23` §3.4.8 ( multi-frame Link Status).
     pub fn all_router_link_status_entries(&self) -> Vec<LinkStatusEntry> {
         self.entries
             .iter()
@@ -1750,6 +1750,9 @@ impl core::fmt::Debug for SourceRouteSlots {
     }
 }
 
+/// Consecutive failover strikes before dropping a sole cached source route.
+const SOLE_ROUTE_MAX_FAILOVER_STRIKES: u8 = 5;
+
 /// Maximum number of distinct destination short addresses retained in [`SourceRouteCache`].
 #[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
 pub const MAX_SOURCE_ROUTE_DESTS: usize = 128;
@@ -1910,15 +1913,16 @@ impl SourceRouteCache {
     /// Strip backup routes (index `>= 1`) for `dst_addr` (no-op in `compact-tables`).
     pub fn retain_backups(&mut self, _dst_addr: u16, _keep: impl FnMut(&[u16]) -> bool) {}
 
-    /// Drop a sole route immediately when `drop_sole_now` is true or after 4 consecutive
-    /// failover strikes so dead routes are not pounded for 30 minutes (LL11-1).
+    /// Drop a sole route immediately when `drop_sole_now` is true or after
+    /// `SOLE_ROUTE_MAX_FAILOVER_STRIKES` (5) consecutive failover strikes so dead routes
+    /// are not pounded for 30 minutes.
     pub fn failover_or_drop_dead_sole(&mut self, dst_addr: u16, drop_sole_now: bool) -> bool {
         let Ok(idx) = self.routes.binary_search_by_key(&dst_addr, |e| e.dst_addr) else {
             return false;
         };
         let sole = &mut self.routes[idx];
         sole.relays.failover_strikes = sole.relays.failover_strikes.saturating_add(1);
-        if drop_sole_now || sole.relays.failover_strikes >= 4 {
+        if drop_sole_now || sole.relays.failover_strikes >= SOLE_ROUTE_MAX_FAILOVER_STRIKES {
             self.routes.remove(idx);
         }
         false
@@ -2026,7 +2030,7 @@ impl SourceRouteCache {
     /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
     /// primary route. If `dst_addr` has no cached primary route, the asymmetric route is dropped
     /// so we never install a 1-way (`outgoing_cost == 0`) link as the sole/primary route
-    /// (`05-3474-23` §3.6.4.4, LL11-2).
+ /// (`05-3474-23` §3.6.4.4).
     pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
         if relays.is_empty() || relays.len() > MAX_SOURCE_ROUTE_HOPS {
             return;
@@ -2174,8 +2178,9 @@ impl SourceRouteCache {
     }
 
     /// Promote a backup route if one exists; if only a sole route remains, either drop it
-    /// immediately when `drop_sole_now` is true (e.g., dead/asymmetric first hop) or after a
-    /// second consecutive failover strike so dead routes are not pounded for 30 minutes (LL11-1).
+    /// immediately when `drop_sole_now` is true (e.g., dead/asymmetric first hop) or after
+    /// `SOLE_ROUTE_MAX_FAILOVER_STRIKES` (5) consecutive failover strikes so dead routes
+    /// are not pounded for 30 minutes.
     pub fn failover_or_drop_dead_sole(&mut self, dst_addr: u16, drop_sole_now: bool) -> bool {
         let SmallMapEntry::Occupied { entries, idx } = self.routes.entry(dst_addr) else {
             return false;
@@ -2183,7 +2188,7 @@ impl SourceRouteCache {
         let list = &mut entries[idx].1;
         if list.len() > 1 {
             list.remove(0);
-            // NN4-4: Strip empty (`relays.is_empty()`) backup entries when failing over for a
+ // Strip empty (`relays.is_empty`) backup entries when failing over for a
             // non-symmetric-neighbor destination so `has_backup` is `false` and failover MTORR fires.
             list.retain(|e| !e.relays.is_empty());
             if !list.is_empty() {
@@ -2194,7 +2199,7 @@ impl SourceRouteCache {
         }
         if let Some(sole) = list.first_mut() {
             sole.relays.failover_strikes = sole.relays.failover_strikes.saturating_add(1);
-            if drop_sole_now || sole.relays.failover_strikes >= 4 {
+            if drop_sole_now || sole.relays.failover_strikes >= SOLE_ROUTE_MAX_FAILOVER_STRIKES {
                 entries.remove(idx);
             }
         }
@@ -2981,8 +2986,8 @@ mod compact_source_route_tests {
         assert!(cache.get(0x1000).is_none());
         assert_eq!(cache.get_relays(0x1FFF), Some(&[0x3000][..]));
 
-        // 4 strikes drop a sole dead route.
-        for _ in 0..3 {
+        // SOLE_ROUTE_MAX_FAILOVER_STRIKES (5) strikes drop a sole dead route.
+        for _ in 0..(SOLE_ROUTE_MAX_FAILOVER_STRIKES - 1) {
             assert!(!cache.failover_or_drop_dead_sole(0x1FFF, false));
             assert!(cache.get(0x1FFF).is_some());
         }

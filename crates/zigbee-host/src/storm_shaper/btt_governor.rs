@@ -9,7 +9,7 @@ use super::types::{
     GroupcastSemantics, ParsedBroadcastMeta, QueuedBroadcast, BTT_MAX_ACTIVE, BTT_WINDOW_US,
     GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US, INTERACTIVE_GEAR1_SPACING_US,
     INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US,
-    PRIORITY_BCAST_SPACING_US,
+    PRIORITY_BCAST_FAST_SPACING_US, PRIORITY_BCAST_SPACING_US,
 };
 use super::StormShaper;
 
@@ -71,9 +71,14 @@ impl StormShaper {
                 .map_or(0, |last| last.saturating_add(LINK_STATUS_SPACING_US)),
             BroadcastClass::Priority => {
                 let active = self.active_btt_slice(now_us);
+                let spacing_us = if active.len() < 3 {
+                    PRIORITY_BCAST_FAST_SPACING_US
+                } else {
+                    PRIORITY_BCAST_SPACING_US
+                };
                 let spacing_at = self
                     .last_multihop_bcast_us
-                    .map_or(0, |last| last.saturating_add(PRIORITY_BCAST_SPACING_US));
+                    .map_or(0, |last| last.saturating_add(spacing_us));
                 if active.len() < BTT_MAX_ACTIVE {
                     spacing_at
                 } else {

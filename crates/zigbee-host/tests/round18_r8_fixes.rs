@@ -378,22 +378,22 @@ fn h4_3_full_broadcast_queue_does_not_prune_pending_groupcasts() {
     let first = shaper.tick(1_000);
     assert_eq!(first.len(), 1);
 
-    // Queue coalesced OnOff(On) for group 0x0001 and flush at t=110_000 (within 250ms spacing of t=1_000).
+    // Queue coalesced OnOff(On) for group 0x0001 and flush at t=36_000 (within 40ms fast spacing of t=1_000).
     shaper.enqueue_light_on_off(0x1001, true, 10_000);
     shaper.enqueue_light_on_off(0x1002, true, 10_000);
-    let _ = shaper.tick(120_000); // moves GroupcastOnOff(1, true) into pending_groupcasts (spaced until 251_000)
+    let _ = shaper.tick(36_000); // moves GroupcastOnOff(1, true) into pending_groupcasts (spaced until 41_000)
 
     // Fill broadcast_queue to max_broadcast_queue (2) with non-matching group 0x0099 Toggle broadcasts.
     let fill1 = build_groupcast_bcast(0x0099, CLUSTER_ON_OFF, &[0x11, 2, 0x02]);
     let fill2 = build_groupcast_bcast(0x0099, CLUSTER_ON_OFF, &[0x11, 3, 0x02]);
-    assert!(shaper.enqueue_broadcast_at(fill1, 130_000));
-    assert!(shaper.enqueue_broadcast_at(fill2, 130_000));
+    assert!(shaper.enqueue_broadcast_at(fill1, 37_000));
+    assert!(shaper.enqueue_broadcast_at(fill2, 37_000));
 
     // Attempt to enqueue Off for group 0x0001 when broadcast_queue is full with no 0x0001 entry.
     let off_g1 = build_groupcast_bcast(0x0001, CLUSTER_ON_OFF, &[0x11, 4, 0x00]);
     let throttled_before = shaper.stats().broadcasts_throttled;
     assert!(
-        !shaper.enqueue_broadcast_at(off_g1, 140_000),
+        !shaper.enqueue_broadcast_at(off_g1, 38_000),
         "full broadcast_queue with no matching entry must reject"
     );
     assert_eq!(shaper.stats().broadcasts_throttled, throttled_before + 1);

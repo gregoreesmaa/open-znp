@@ -96,17 +96,27 @@ fn extract_zdo_tx(
     nwk_key: &[u8; 16],
 ) -> (u16, ApsHeader, Vec<u8>) {
     let spinel = ncp.drain_spinel_tx();
-    let sp = spinel
-        .iter()
-        .filter_map(|raw| decode_spinel_frame(raw).ok())
-        .find(|s| s.prop == Some(SpinelProp::StreamRaw))
-        .expect("missing ZDO StreamRaw frame");
-    let mac = parse_frame(sp.payload).expect("valid MAC frame");
-    let nwk =
-        decrypt_nwk_frame(mac.payload, nwk_key, Some(COORD_IEEE)).expect("valid encrypted NWK");
-    let (aps, aps_len) = ApsHeader::parse(&nwk.payload).expect("valid APS header");
-    let zdo = nwk.payload[aps_len..].to_vec();
-    (nwk.header.dst_addr, aps, zdo)
+    for raw in &spinel {
+        let Ok(sp) = decode_spinel_frame(raw) else {
+            continue;
+        };
+        if sp.prop != Some(SpinelProp::StreamRaw) {
+            continue;
+        }
+        let Ok(mac) = parse_frame(sp.payload) else {
+            continue;
+        };
+        let Ok(nwk) = decrypt_nwk_frame(mac.payload, nwk_key, Some(COORD_IEEE)) else {
+            continue;
+        };
+        if nwk.header.frame_ctrl.frame_type != zigbee_host::NwkFrameType::Data {
+            continue;
+        }
+        let (aps, aps_len) = ApsHeader::parse(&nwk.payload).expect("valid APS header");
+        let zdo = nwk.payload[aps_len..].to_vec();
+        return (nwk.header.dst_addr, aps, zdo);
+    }
+    panic!("missing ZDO Data StreamRaw frame");
 }
 
 #[test]

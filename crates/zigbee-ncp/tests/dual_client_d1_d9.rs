@@ -600,12 +600,13 @@ fn d2_source_routing_wire_order_0hop_malformed_and_ext_route_disc() {
     assert_eq!(nwk_m.radius, 5);
     assert_eq!(pay_m[0], 0x01);
 
+    // Unicast Route Request for an unknown target 0x4099 (radius=0 -> default 30).
     let r_uni = send_znp(
         &mut ncp,
         &MtFrame::sreq(
             MtSubsys::Zdo,
             zdo_cmd::EXT_ROUTE_DISC,
-            vec![0x00, 0x40, 0x00, 0],
+            vec![0x99, 0x40, 0x00, 0],
         ),
         2_500_000,
     );

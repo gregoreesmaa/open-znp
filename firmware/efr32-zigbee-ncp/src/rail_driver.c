@@ -30,6 +30,14 @@
 #include "sl_rail_util_compatible_pa.h"
 #endif
 
+#if defined(EFR32_GSDK_PRESENT) && (defined(__arm__) || defined(__thumb__)) \
+    && (defined(BOARD_ZBT2_MG24) || defined(ZIGBEE_NCP_TARGET_MG24) \
+        || defined(EFR32MG24A420F1536IM40) || defined(_SILICON_LABS_32B_SERIES_2_CONFIG_4))
+#define ZIGBEE_RAMFUNC __attribute__((section("text_application_ram"), noinline))
+#else
+#define ZIGBEE_RAMFUNC
+#endif
+
 /* Target-specific RAM sizing (must be power-of-2 for SPSC ring mask). */
 #if defined(BOARD_ZBT2_MG24) || defined(ZIGBEE_NCP_TARGET_MG24) \
     || defined(EFR32MG24A420F1536IM40) || defined(_SILICON_LABS_32B_SERIES_2_CONFIG_4)
@@ -60,9 +68,14 @@
 #define RAIL_DRV_CCA_THRESHOLD_DBM  (-75)
 #define RAIL_DRV_CH26_MAX_POWER_DBM 0
 #define RAIL_DRV_MIN_TX_POWER_DBM   (-30)
-#define RAIL_DRV_ACK_TIMEOUT_US     1000u
-#define RAIL_DRV_MAX_ACK_RETRIES    3u
-#define RAIL_DRV_TX_WATCHDOG_US     150000ULL
+#define RAIL_DRV_ACK_TIMEOUT_US      1050u
+#define RAIL_DRV_MAX_ACK_RETRIES     3u
+// EDGE-CASE: 4 software CCA retries (5 total CSMA attempts) for 2.4 GHz Wi-Fi coexistence.
+#define RAIL_DRV_MAX_CCA_RETRIES     4u
+#define RAIL_DRV_CCA_BACKOFF_BASE_US 2000ULL
+#define RAIL_DRV_CCA_BACKOFF_STEP_US 1000ULL
+#define RAIL_DRV_TX_BUSY_DEFER_US    500ULL
+#define RAIL_DRV_TX_WATCHDOG_US      250000ULL
 #define RAIL_DRV_ED_MIN_DURATION_US 1000u
 #define RAIL_DRV_ED_MAX_DURATION_US 500000u
 #define RAIL_DRV_VALID_CH_MASK      0x07FFF800u /* Channels 11..26 */
@@ -85,6 +98,7 @@ static rail_rx_slot_t g_rx_ring[RAIL_DRV_RX_RING_SLOTS];
 static volatile uint32_t g_rx_head = 0u;
 static volatile uint32_t g_rx_tail = 0u;
 static volatile uint32_t g_rx_overflow_drops = 0u;
+static volatile uint32_t g_rail_start_rx_errors = 0u;
 
 /* Active TX state and atomic completion slot. */
 static uint8_t g_tx_psdu_copy[RAIL_DRV_MAX_PSDU_LEN];
@@ -92,10 +106,13 @@ static uint8_t g_tx_psdu_len = 0u;
 static uint8_t g_tx_channel = 15u;
 static bool g_tx_ack_req = false;
 static uint8_t g_tx_token = 0u;
-static volatile uint8_t g_tx_retries_left = 0u;
+static volatile uint8_t g_tx_ack_retries_left = 0u;
+static volatile uint8_t g_tx_cca_retries_left = 0u;
 static volatile bool g_tx_in_flight = false;
 static volatile bool g_tx_retry_pending = false;
+static volatile uint64_t g_tx_retry_not_before_us = 0ULL;
 static volatile uint64_t g_tx_started_us = 0ULL;
+static volatile uint64_t g_rail_last_activity_us = 0ULL;
 
 static volatile bool g_tx_done_pending = false;
 static volatile uint8_t g_tx_done_token = 0u;
@@ -148,7 +165,7 @@ static inline void rail_mem_barrier(void)
 }
 
 #ifdef EFR32_GSDK_PRESENT
-static int8_t clamp_tx_power_dbm(uint8_t channel, int8_t dbm)
+static ZIGBEE_RAMFUNC int8_t clamp_tx_power_dbm(uint8_t channel, int8_t dbm)
 {
     int8_t max_dbm = (channel == 26u)
         ? (int8_t)RAIL_DRV_CH26_MAX_POWER_DBM
@@ -163,25 +180,25 @@ static int8_t clamp_tx_power_dbm(uint8_t channel, int8_t dbm)
 }
 #endif
 
-uint64_t rail_driver_now_us(void)
+ZIGBEE_RAMFUNC uint64_t rail_driver_now_us(void)
 {
 #ifdef EFR32_GSDK_PRESENT
     CORE_DECLARE_IRQ_STATE;
-    CORE_ENTER_ATOMIC();
+    CORE_ENTER_CRITICAL();
     uint32_t now32 = RAIL_GetTime();
     if (now32 < g_last_rail_time_32) {
         g_time_high_32 += (1ULL << 32u);
     }
     g_last_rail_time_32 = now32;
     uint64_t res = g_time_high_32 | (uint64_t)now32;
-    CORE_EXIT_ATOMIC();
+    CORE_EXIT_CRITICAL();
     return res;
 #else
     return 0ULL;
 #endif
 }
 
-static bool src_match_has_short(uint16_t addr)
+static ZIGBEE_RAMFUNC bool src_match_has_short(uint16_t addr)
 {
     for (uint8_t i = 0u; i < g_src_short_count; i++) {
         if (g_src_short[i] == addr) {
@@ -191,7 +208,7 @@ static bool src_match_has_short(uint16_t addr)
     return false;
 }
 
-static bool src_match_has_ext(uint64_t ext)
+static ZIGBEE_RAMFUNC bool src_match_has_ext(uint64_t ext)
 {
     for (uint8_t i = 0u; i < g_src_ext_count; i++) {
         if (g_src_ext[i] == ext) {
@@ -202,17 +219,18 @@ static bool src_match_has_ext(uint64_t ext)
 }
 
 #ifdef EFR32_GSDK_PRESENT
-static void latch_tx_done_isr(uint8_t status)
+static ZIGBEE_RAMFUNC void latch_tx_done_isr(uint8_t status)
 {
     g_tx_in_flight = false;
     g_tx_retry_pending = false;
+    g_tx_retry_not_before_us = 0ULL;
     g_tx_done_token = g_tx_token;
     g_tx_done_status = status;
     rail_mem_barrier();
     g_tx_done_pending = true;
 }
 
-static bool apply_tx_power_if_needed(uint8_t channel)
+static ZIGBEE_RAMFUNC bool apply_tx_power_if_needed(uint8_t channel)
 {
     if (g_rail_handle == NULL) {
         return false;
@@ -235,7 +253,21 @@ static bool apply_tx_power_if_needed(uint8_t channel)
     return true;
 }
 
-static int32_t start_rail_csma_tx(void)
+static void rail_start_rx_checked(uint8_t channel)
+{
+    if (g_rail_handle == NULL) {
+        return;
+    }
+    if (RAIL_StartRx(g_rail_handle, channel, NULL) != RAIL_STATUS_NO_ERROR) {
+        g_rail_start_rx_errors++;
+        RAIL_Idle(g_rail_handle, RAIL_IDLE_ABORT, true);
+        if (RAIL_StartRx(g_rail_handle, channel, NULL) != RAIL_STATUS_NO_ERROR) {
+            g_rail_start_rx_errors++;
+        }
+    }
+}
+
+static ZIGBEE_RAMFUNC int32_t start_rail_csma_tx(void)
 {
     if (g_rail_handle == NULL || g_tx_psdu_len < 3u || g_tx_psdu_len > RAIL_DRV_MAX_PSDU_LEN) {
         return -1;
@@ -245,19 +277,16 @@ static int32_t start_rail_csma_tx(void)
         return -1;
     }
 
-    /* Strip trailing 2-byte software FCS; RAIL appends hardware CRC-16-CCITT. */
-    size_t body_len = (size_t)g_tx_psdu_len - 2u;
-    uint8_t tx_buf[RAIL_DRV_MAX_PSDU_LEN];
-    tx_buf[0] = g_tx_psdu_len; /* IEEE 802.15.4 PHR = PSDU length incl. 2 B FCS */
-    memcpy(&tx_buf[1], g_tx_psdu_copy, body_len);
-
-    uint16_t total_len = (uint16_t)(body_len + 1u);
-    if (RAIL_WriteTxFifo(g_rail_handle, tx_buf, total_len, true) != total_len) {
+    /* g_tx_psdu_copy already holds [PHR, PSDU_without_2B_FCS]; RAIL appends HW CRC-16. */
+    uint16_t total_len = (uint16_t)(g_tx_psdu_len - 1u);
+    if (RAIL_WriteTxFifo(g_rail_handle, g_tx_psdu_copy, total_len, true) != total_len) {
         return -1;
     }
 
     RAIL_CsmaConfig_t csma = RAIL_CSMA_CONFIG_802_15_4_2003_2p4_GHz_OQPSK_CSMA;
     csma.ccaThreshold = RAIL_DRV_CCA_THRESHOLD_DBM;
+    // EDGE-CASE: IEEE 802.15.4-2015 allows macMinBE in 0..=macMaxBE; tuned to 1 for low-latency home coordinator.
+    csma.csmaMinBoExp = 1u;
     RAIL_TxOptions_t opts = RAIL_TX_OPTIONS_DEFAULT;
     if (g_tx_ack_req) {
         opts |= RAIL_TX_OPTION_WAIT_FOR_ACK;
@@ -267,7 +296,7 @@ static int32_t start_rail_csma_tx(void)
     return (st == RAIL_STATUS_NO_ERROR) ? 0 : -1;
 }
 
-static void handle_data_request_isr(RAIL_Handle_t handle)
+static ZIGBEE_RAMFUNC void handle_data_request_isr(RAIL_Handle_t handle)
 {
     if (!g_src_match_enabled) {
         return;
@@ -292,7 +321,7 @@ static void handle_data_request_isr(RAIL_Handle_t handle)
     }
 }
 
-static void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_t events)
+static ZIGBEE_RAMFUNC void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_t events)
 {
     /* 1. Data Request command: set Frame Pending bit in outgoing HW Imm-Ack. */
     if ((events & RAIL_EVENT_IEEE802154_DATA_REQUEST_COMMAND) != 0u) {
@@ -307,8 +336,9 @@ static void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_t events)
     }
     if ((events & RAIL_EVENT_RX_ACK_TIMEOUT) != 0u) {
         if (g_tx_in_flight && g_tx_ack_req) {
-            if (g_tx_retries_left > 0u) {
-                g_tx_retries_left--;
+            if (g_tx_ack_retries_left > 0u) {
+                g_tx_ack_retries_left--;
+                g_tx_retry_not_before_us = 0ULL;
                 g_tx_retry_pending = true;
             } else {
                 latch_tx_done_isr(RAIL_DRV_TX_STATUS_NO_ACK);
@@ -317,8 +347,12 @@ static void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_t events)
     }
     if ((events & RAIL_EVENT_TX_CHANNEL_BUSY) != 0u) {
         if (g_tx_in_flight) {
-            if (g_tx_retries_left > 0u) {
-                g_tx_retries_left--;
+            if (g_tx_cca_retries_left > 0u) {
+                uint8_t attempt = (uint8_t)(RAIL_DRV_MAX_CCA_RETRIES - g_tx_cca_retries_left);
+                uint64_t delay_us = RAIL_DRV_CCA_BACKOFF_BASE_US
+                    + ((uint64_t)attempt * RAIL_DRV_CCA_BACKOFF_STEP_US);
+                g_tx_cca_retries_left--;
+                g_tx_retry_not_before_us = rail_driver_now_us() + delay_us;
                 g_tx_retry_pending = true;
             } else {
                 latch_tx_done_isr(RAIL_DRV_TX_STATUS_CCA_FAILURE);
@@ -329,8 +363,12 @@ static void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_t events)
                    | RAIL_EVENT_TX_BLOCKED
                    | RAIL_EVENT_TX_UNDERFLOW)) != 0u) {
         if (g_tx_in_flight) {
-            if ((events & RAIL_EVENT_TX_UNDERFLOW) == 0u && g_tx_retries_left > 0u) {
-                g_tx_retries_left--;
+            if ((events & RAIL_EVENT_TX_UNDERFLOW) == 0u && g_tx_cca_retries_left > 0u) {
+                uint8_t attempt = (uint8_t)(RAIL_DRV_MAX_CCA_RETRIES - g_tx_cca_retries_left);
+                uint64_t delay_us = RAIL_DRV_CCA_BACKOFF_BASE_US
+                    + ((uint64_t)attempt * RAIL_DRV_CCA_BACKOFF_STEP_US);
+                g_tx_cca_retries_left--;
+                g_tx_retry_not_before_us = rail_driver_now_us() + delay_us;
                 g_tx_retry_pending = true;
             } else {
                 latch_tx_done_isr(RAIL_DRV_TX_STATUS_DROPPED);
@@ -340,7 +378,7 @@ static void rail_event_handler(RAIL_Handle_t handle, RAIL_Events_t events)
 
     /* 3. Completed RX frames: hardware ACK completes TX; data frames push to SPSC ring. */
     if ((events & RAIL_EVENT_RX_PACKET_RECEIVED) != 0u) {
-        for (uint8_t iter = 0u; iter < 4u; iter++) {
+        for (uint32_t iter = 0u; iter < (RAIL_DRV_RX_RING_SLOTS * 2u); iter++) {
             RAIL_RxPacketInfo_t pkt_info;
             RAIL_RxPacketHandle_t pkt_handle = RAIL_GetRxPacketInfo(
                 handle, RAIL_RX_PACKET_HANDLE_OLDEST_COMPLETE, &pkt_info);
@@ -403,8 +441,13 @@ int32_t rail_driver_init(void)
     g_rx_head = 0u;
     g_rx_tail = 0u;
     g_rx_overflow_drops = 0u;
+    g_rail_start_rx_errors = 0u;
     g_tx_in_flight = false;
+    g_tx_ack_retries_left = 0u;
+    g_tx_cca_retries_left = 0u;
     g_tx_retry_pending = false;
+    g_tx_retry_not_before_us = 0ULL;
+    g_rail_last_activity_us = 0ULL;
     g_tx_done_pending = false;
     g_radio_enabled = false;
     g_active_channel = 15u;
@@ -530,24 +573,29 @@ static int32_t cb_tx_psdu(
         return -1;
     }
 
-    memcpy(g_tx_psdu_copy, psdu, len);
+    /* Store [PHR, PSDU_without_2B_FCS] once to avoid a second stack copy in start_rail_csma_tx(). */
+    g_tx_psdu_copy[0] = (uint8_t)len;
+    memcpy(&g_tx_psdu_copy[1], psdu, len - 2u);
     g_tx_psdu_len = (uint8_t)len;
     g_tx_channel = channel;
     g_tx_ack_req = ack_req;
     g_tx_token = tx_token;
-    g_tx_retries_left = ack_req ? RAIL_DRV_MAX_ACK_RETRIES : 1u;
+    g_tx_ack_retries_left = ack_req ? RAIL_DRV_MAX_ACK_RETRIES : 0u;
+    g_tx_cca_retries_left = RAIL_DRV_MAX_CCA_RETRIES;
     g_tx_retry_pending = false;
+    g_tx_retry_not_before_us = 0ULL;
     g_tx_started_us = rail_driver_now_us();
+    g_rail_last_activity_us = g_tx_started_us;
 
 #ifdef EFR32_GSDK_PRESENT
     CORE_DECLARE_IRQ_STATE;
-    CORE_ENTER_ATOMIC();
+    CORE_ENTER_CRITICAL();
     g_tx_in_flight = true;
     int32_t rc = start_rail_csma_tx();
     if (rc != 0) {
         g_tx_in_flight = false;
     }
-    CORE_EXIT_ATOMIC();
+    CORE_EXIT_CRITICAL();
     return rc;
 #else
     g_tx_in_flight = false;
@@ -569,7 +617,7 @@ static void cb_set_enabled(void *ctx, bool enabled)
 #ifdef EFR32_GSDK_PRESENT
         if (!g_tx_in_flight && !g_ed_active) {
             (void)apply_tx_power_if_needed(g_active_channel);
-            (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+            rail_start_rx_checked(g_active_channel);
         }
 #endif
     } else {
@@ -579,18 +627,21 @@ static void cb_set_enabled(void *ctx, bool enabled)
             RAIL_Idle(g_rail_handle, RAIL_IDLE_ABORT, true);
         }
         CORE_DECLARE_IRQ_STATE;
-        CORE_ENTER_ATOMIC();
+        CORE_ENTER_CRITICAL();
 #endif
         g_ed_active = false;
         g_ed_sample_started = false;
         g_ed_rssi_ready = false;
         g_tx_in_flight = false;
+        g_tx_ack_retries_left = 0u;
+        g_tx_cca_retries_left = 0u;
         g_tx_retry_pending = false;
+        g_tx_retry_not_before_us = 0ULL;
         g_tx_done_pending = false;
         g_rx_head = 0u;
         g_rx_tail = 0u;
 #ifdef EFR32_GSDK_PRESENT
-        CORE_EXIT_ATOMIC();
+        CORE_EXIT_CRITICAL();
 #endif
     }
 }
@@ -601,14 +652,19 @@ static void cb_set_channel(void *ctx, uint8_t channel)
     if (!g_radio_initialized || channel < 11u || channel > 26u) {
         return;
     }
+    bool same_channel = (g_active_channel == channel);
     g_active_channel = channel;
 #ifdef EFR32_GSDK_PRESENT
     if (!g_tx_in_flight && !g_ed_active) {
         (void)apply_tx_power_if_needed(channel);
-        if (g_radio_enabled) {
-            (void)RAIL_StartRx(g_rail_handle, channel, NULL);
+        if (g_radio_enabled
+            && (!same_channel
+                || (RAIL_GetRadioState(g_rail_handle) & RAIL_RF_STATE_RX) == 0u)) {
+            rail_start_rx_checked(channel);
         }
     }
+#else
+    (void)same_channel;
 #endif
 }
 
@@ -683,7 +739,7 @@ static void cb_src_match_short(void *ctx, uint16_t short_addr, bool add)
     (void)ctx;
 #ifdef EFR32_GSDK_PRESENT
     CORE_DECLARE_IRQ_STATE;
-    CORE_ENTER_ATOMIC();
+    CORE_ENTER_CRITICAL();
 #endif
     if (add) {
         if (!src_match_has_short(short_addr)) {
@@ -701,7 +757,7 @@ static void cb_src_match_short(void *ctx, uint16_t short_addr, bool add)
         }
     }
 #ifdef EFR32_GSDK_PRESENT
-    CORE_EXIT_ATOMIC();
+    CORE_EXIT_CRITICAL();
 #endif
 }
 
@@ -710,7 +766,7 @@ static void cb_src_match_ext(void *ctx, uint64_t ext_addr, bool add)
     (void)ctx;
 #ifdef EFR32_GSDK_PRESENT
     CORE_DECLARE_IRQ_STATE;
-    CORE_ENTER_ATOMIC();
+    CORE_ENTER_CRITICAL();
 #endif
     if (add) {
         if (!src_match_has_ext(ext_addr)) {
@@ -728,7 +784,7 @@ static void cb_src_match_ext(void *ctx, uint64_t ext_addr, bool add)
         }
     }
 #ifdef EFR32_GSDK_PRESENT
-    CORE_EXIT_ATOMIC();
+    CORE_EXIT_CRITICAL();
 #endif
 }
 
@@ -737,12 +793,12 @@ static void cb_src_match_clear(void *ctx)
     (void)ctx;
 #ifdef EFR32_GSDK_PRESENT
     CORE_DECLARE_IRQ_STATE;
-    CORE_ENTER_ATOMIC();
+    CORE_ENTER_CRITICAL();
 #endif
     g_src_short_count = 0u;
     g_src_ext_count = 0u;
 #ifdef EFR32_GSDK_PRESENT
-    CORE_EXIT_ATOMIC();
+    CORE_EXIT_CRITICAL();
 #endif
 }
 
@@ -796,7 +852,7 @@ static void cb_stop_energy_scan(void *ctx)
     g_ed_rssi_ready = false;
 #ifdef EFR32_GSDK_PRESENT
     if (g_radio_initialized && g_radio_enabled && !g_tx_in_flight) {
-        (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+        rail_start_rx_checked(g_active_channel);
     }
 #endif
 }
@@ -810,24 +866,27 @@ static void cb_reset(void *ctx)
         RAIL_ResetFifo(g_rail_handle, true, true);
     }
     CORE_DECLARE_IRQ_STATE;
-    CORE_ENTER_ATOMIC();
+    CORE_ENTER_CRITICAL();
 #endif
     g_ed_active = false;
     g_ed_sample_started = false;
     g_ed_rssi_ready = false;
     g_tx_in_flight = false;
+    g_tx_ack_retries_left = 0u;
+    g_tx_cca_retries_left = 0u;
     g_tx_retry_pending = false;
+    g_tx_retry_not_before_us = 0ULL;
     g_tx_done_pending = false;
     g_rx_head = 0u;
     g_rx_tail = 0u;
 #ifdef EFR32_GSDK_PRESENT
-    CORE_EXIT_ATOMIC();
+    CORE_EXIT_CRITICAL();
 #endif
     cb_src_match_clear(NULL);
 #ifdef EFR32_GSDK_PRESENT
     if (g_rail_handle != NULL && g_radio_enabled) {
         (void)apply_tx_power_if_needed(g_active_channel);
-        (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+        rail_start_rx_checked(g_active_channel);
     }
 #endif
 }
@@ -853,7 +912,7 @@ zigbee_ncp_radio_vtable_t rail_driver_vtable(void)
     return vt;
 }
 
-void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
+ZIGBEE_RAMFUNC void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
 {
     if (!g_radio_initialized) {
         return;
@@ -863,39 +922,42 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
 #ifdef EFR32_GSDK_PRESENT
     if (g_tx_in_flight && g_tx_retry_pending) {
         CORE_DECLARE_IRQ_STATE;
-        CORE_ENTER_ATOMIC();
-        bool do_retry = g_tx_in_flight && g_tx_retry_pending;
-        g_tx_retry_pending = false;
+        CORE_ENTER_CRITICAL();
+        bool do_retry = g_tx_in_flight && g_tx_retry_pending && (now_us >= g_tx_retry_not_before_us);
         if (do_retry) {
+            g_tx_retry_pending = false;
+            g_rail_last_activity_us = now_us;
             if (!g_radio_enabled) {
                 g_tx_in_flight = false;
+                g_tx_retry_not_before_us = 0ULL;
                 g_tx_done_token = g_tx_token;
                 g_tx_done_status = RAIL_DRV_TX_STATUS_DROPPED;
                 g_tx_done_pending = true;
             } else if (start_rail_csma_tx() != 0) {
                 /* Transient radio busy (e.g. incoming RX or outgoing HW Imm-Ack):
-                 * keep retry pending until the next poll or TX watchdog expiry
-                 * instead of immediately dropping the frame and stalling for
-                 * the 1.5 s APS retry timeout. */
+                 * defer by 500 us instead of spinning in a critical section. */
+                g_tx_retry_not_before_us = now_us + RAIL_DRV_TX_BUSY_DEFER_US;
                 g_tx_retry_pending = true;
             }
         }
-        CORE_EXIT_ATOMIC();
+        CORE_EXIT_CRITICAL();
     }
     if (g_tx_in_flight && now_us > g_tx_started_us
         && (now_us - g_tx_started_us) > RAIL_DRV_TX_WATCHDOG_US) {
         CORE_DECLARE_IRQ_STATE;
-        CORE_ENTER_ATOMIC();
+        CORE_ENTER_CRITICAL();
         if (g_tx_in_flight) {
             (void)RAIL_StopTx(g_rail_handle, RAIL_STOP_MODE_ACTIVE);
             (void)RAIL_StopTx(g_rail_handle, RAIL_STOP_MODE_PENDING);
+            RAIL_ResetFifo(g_rail_handle, true, false);
             g_tx_in_flight = false;
             g_tx_retry_pending = false;
+            g_tx_retry_not_before_us = 0ULL;
             g_tx_done_token = g_tx_token;
             g_tx_done_status = RAIL_DRV_TX_STATUS_DROPPED;
             g_tx_done_pending = true;
         }
-        CORE_EXIT_ATOMIC();
+        CORE_EXIT_CRITICAL();
     }
 #endif
 
@@ -905,11 +967,14 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
         uint8_t st = g_tx_done_status;
         rail_mem_barrier();
         g_tx_done_pending = false;
+        g_rail_last_activity_us = now_us;
 #ifdef EFR32_GSDK_PRESENT
         if (g_radio_enabled && !g_ed_active
-            && (g_tx_channel != g_active_channel || st != RAIL_DRV_TX_STATUS_OK)) {
+            && (g_tx_channel != g_active_channel
+                || (st != RAIL_DRV_TX_STATUS_OK
+                    && (RAIL_GetRadioState(g_rail_handle) & RAIL_RF_STATE_RX) == 0u))) {
             (void)apply_tx_power_if_needed(g_active_channel);
-            (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+            rail_start_rx_checked(g_active_channel);
         }
 #endif
         if (ncp != NULL) {
@@ -917,26 +982,30 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
         }
     }
 
-    /* 3. Drain SPSC RX ring buffer to Rust NCP (zero ISR re-entrancy). */
+    /* 3. Drain SPSC RX ring buffer to Rust NCP (zero ISR re-entrancy, zero-copy). */
     for (uint8_t n = 0u; n < RAIL_DRV_RX_RING_SLOTS; n++) {
         uint32_t tail = g_rx_tail;
         if (tail == g_rx_head) {
             break;
         }
         rail_mem_barrier();
-        rail_rx_slot_t local_slot = g_rx_ring[tail];
-        rail_mem_barrier();
-        g_rx_tail = (tail + 1u) & RAIL_DRV_RX_RING_MASK;
+        const rail_rx_slot_t *slot = &g_rx_ring[tail];
+        g_rail_last_activity_us = now_us;
 
         if (ncp != NULL) {
             zigbee_ncp_feed_raw_frame(
                 ncp,
-                local_slot.psdu,
-                local_slot.len,
-                local_slot.rssi_dbm,
-                local_slot.lqi,
+                slot->psdu,
+                slot->len,
+                slot->rssi_dbm,
+                slot->lqi,
                 now_us);
         }
+        rail_mem_barrier();
+        if (g_rx_tail != tail || g_rx_head == tail) {
+            break;
+        }
+        g_rx_tail = (tail + 1u) & RAIL_DRV_RX_RING_MASK;
     }
 
     /* 4. Advance non-blocking Energy Detection scan when no TX is active. */
@@ -946,7 +1015,7 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
             g_ed_sample_started = false;
 #ifdef EFR32_GSDK_PRESENT
             if (g_radio_enabled) {
-                (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+                rail_start_rx_checked(g_active_channel);
             }
 #endif
         } else if (!g_ed_sample_started) {
@@ -966,7 +1035,7 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
                     g_ed_active = false;
                     if (g_radio_enabled) {
                         (void)apply_tx_power_if_needed(g_active_channel);
-                        (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+                        rail_start_rx_checked(g_active_channel);
                     }
                 }
                 if (ncp != NULL) {
@@ -1003,7 +1072,7 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
 #ifdef EFR32_GSDK_PRESENT
                 if (g_radio_enabled) {
                     (void)apply_tx_power_if_needed(g_active_channel);
-                    (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+                    rail_start_rx_checked(g_active_channel);
                 }
 #endif
             }
@@ -1030,7 +1099,7 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
 #ifdef EFR32_GSDK_PRESENT
                 if (g_radio_enabled) {
                     (void)apply_tx_power_if_needed(g_active_channel);
-                    (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+                    rail_start_rx_checked(g_active_channel);
                 }
 #endif
             }
@@ -1048,7 +1117,7 @@ void rail_driver_poll(ZigbeeNcpHandle *ncp, uint64_t now_us)
             g_cal_needed = false;
         }
         if (g_radio_enabled) {
-            (void)RAIL_StartRx(g_rail_handle, g_active_channel, NULL);
+            rail_start_rx_checked(g_active_channel);
         }
     }
 #endif
@@ -1062,6 +1131,11 @@ bool rail_driver_is_idle(void)
         && (g_rx_head == g_rx_tail);
 }
 
+uint64_t rail_driver_last_activity_us(void)
+{
+    return g_rail_last_activity_us;
+}
+
 uint16_t rail_driver_get_entropy(uint8_t *out, uint16_t len)
 {
     if (out == NULL || len == 0u) {
@@ -1073,13 +1147,4 @@ uint16_t rail_driver_get_entropy(uint8_t *out, uint16_t len)
     }
 #endif
     return 0u;
-}
-
-void rail_driver_prepare_reboot(void)
-{
-#ifdef EFR32_GSDK_PRESENT
-    if (g_rail_handle != NULL) {
-        RAIL_Idle(g_rail_handle, RAIL_IDLE_ABORT, true);
-    }
-#endif
 }

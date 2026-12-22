@@ -349,7 +349,7 @@ impl ZigbeeHost {
             }
         }
 
-        // ZH-03: Once a directly associated FFD emits its first authenticated NWK frame, cancel
+ // Once a directly associated FFD emits its first authenticated NWK frame, cancel
         // any pending `Transport-Key(NWK)` direct-followup retries for it.
         self.clear_pending_direct_followup(auth_src_ieee);
 
@@ -367,7 +367,7 @@ impl ZigbeeHost {
             }
         }
 
-        // S11-1: If an authenticated multi-hop NWK-secured frame (strict FC check passed) arrives
+ // If an authenticated multi-hop NWK-secured frame (strict FC check passed) arrives
         // addressed to the coordinator, clear any stale `pending_rejoin_sleepy` marker so an
         // active multi-hop device self-heals immediately.
         if deferred_nwk_fc.is_none()
@@ -418,12 +418,34 @@ impl ZigbeeHost {
             auth_known_or_bound: auth_src_was_known || auth_src_was_bound,
         };
 
+        if allow_nwk_side_effects && src_addr != COORDINATOR_SHORT_ADDR && src_addr < 0xFFF8 {
+            self.no_ack_streak.remove(&src_addr);
+        }
+
         if allow_nwk_side_effects
             && rx_ctx.mac_src_ok
             && src_addr != COORDINATOR_SHORT_ADDR
             && src_addr < 0xFFF8
             && mac.prefix.src_addr == Addr::Short(src_addr)
         {
+            let is_app_data_or_ack = nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
+                && nwk_payload.first().is_some_and(|&fcf| match fcf & 0x03 {
+                    // APS Data with non-ZDO destination endpoint (dst_ep != 0) or Groupcast.
+                    0x00 => {
+                        let delivery = (fcf >> 2) & 0x03;
+                        delivery == 0x03 || nwk_payload.get(1).is_some_and(|&ep| ep != 0)
+                    }
+                    // APS ACK frame.
+                    0x02 => true,
+                    _ => false,
+                });
+            let can_seed_direct_router = is_app_data_or_ack
+                && bound_nwk_src_ieee.is_some()
+                && !self.end_device_children.contains(&auth_src_ieee)
+                && !self.sleepy_neighbors.contains(&src_addr)
+                && !self.pending_join_timeouts.contains_key(&auth_src_ieee)
+                && !self.pending_rejoin_sleepy.contains_key(&auth_src_ieee)
+                && !nwk_header.frame_ctrl.end_device_initiator;
             if let Some(nb) = self.neighbors.get_mut(src_addr) {
                 let is_end_device = nb.device_type == DeviceType::EndDevice;
                 // Per 05-3474-23 §3.6.4.4.2, neighbor `age` resets ONLY on Link Status (0x08),
@@ -436,6 +458,23 @@ impl ZigbeeHost {
                 if is_end_device && self.end_device_children.contains(&auth_src_ieee) {
                     self.child_keepalive_received.insert(auth_src_ieee);
                 }
+            } else if can_seed_direct_router {
+                let lqi = rx_lqi.unwrap_or(255);
+                let incoming_cost = lqi_to_link_cost(lqi);
+                self.upsert_neighbor(crate::nwk::NeighborEntry {
+                    short_addr: src_addr,
+                    ext_addr: bound_nwk_src_ieee,
+                    device_type: DeviceType::Router,
+                    incoming_cost,
+                    outgoing_cost: incoming_cost.max(1),
+                    age: 0,
+                    lqi,
+                    last_seen_us: now_us,
+                });
+                self.passively_seeded_neighbors.insert(src_addr);
+            }
+            if can_seed_direct_router && self.source_routes.get(src_addr).is_none() {
+                self.source_routes.insert_slice(src_addr, &[], now_us);
             }
         }
 
@@ -496,7 +535,7 @@ impl ZigbeeHost {
             }
         }
         if allow_nwk_side_effects {
-            // NN10-3 (`05-3474-23` §3.6.4.4.2 / §4.3.1.2): Allow passive `short_to_ieee` binding
+ // (`05-3474-23` §3.6.4.4.2 / §4.3.1.2): Allow passive `short_to_ieee` binding
             // from NWK-authenticated 1-hop `aux.source_ieee` or `nwk_header.src_ieee` when the
             // short address is unbound (never overwriting an existing binding or verified-TCLK
             // entry), even while Permit-Join is closed.
@@ -824,7 +863,7 @@ impl ZigbeeHost {
         let is_direct_tc_rejoin = pending_reset_entry
             .is_some_and(|e| e.allow_fc_reset && e.is_direct_rejoin)
             && is_direct_from_auth_src;
-        // S11-1/S11-2: Never re-anchor `incoming_nwk_fc` on arbitrary NWK-only Data/ZCL
+ // Never re-anchor `incoming_nwk_fc` on arbitrary NWK-only Data/ZCL
         // frames or multi-hop frames. Only defer re-anchoring for 1-hop APS Command frames
         // originated by `auth_src_ieee` and addressed to the coordinator so key possession
         // can be proven via APS security (with strictly increasing APS FC) or a verified
@@ -901,7 +940,7 @@ impl ZigbeeHost {
                 false,
             ))
         } else if is_direct_tc_rejoin_device_annce || is_direct_tc_rejoin_ed_timeout_req {
-            // ZH-1: Align direct TC Rejoin with router-mediated `Update-Device(TrustCenterRejoin)`:
+ // Align direct TC Rejoin with router-mediated `Update-Device(TrustCenterRejoin)`:
             // once `Transport-Key(NWK)` was legitimately issued for a known device, allow its first
             // post-rejoin NWK-authenticated `Device_annce` or `End_Device_Timeout_Req` to re-anchor
             // `incoming_nwk_fc` once, then immediately close `allow_fc_reset` so strict monotonic

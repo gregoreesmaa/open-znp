@@ -72,7 +72,7 @@ Adds end-to-end verified Home Assistant ZHA compatibility alongside Zigbee2MQTT,
   - TI `EX_TCLK_TABLE` wire layout, `NV_APS_LINK_KEY_TABLE` `authOpt=0x01`, and `EX_ADDRMGR` `Security` bit.
   - `AF.DataRequestExt` `PROFILE_ZDO` routing (without misclassifying `AddrMode.Group` `dst_ep=0` as ZDO), local `0x0000` ZDO delivery via `ZDO.MsgCbIncoming` (`security_use` populated), and ZDO `AF.DataConfirm` suppression.
   - `AF.IncomingMsgExt` 3-byte trailer, `SYS.SetTxPower` `0x00` status reply, `PANID=0xFFFF` wildcard resolution, and `UTIL.AssocGetWithAddress` 29-byte `ctrl` payload.
-- **Audit and specification hardening** *(internal tracking: `ZH-01`..`ZH-15`, `W4`–`W7`)*:
+- **Audit and specification hardening:**
   - Multi-frame Link Status for >20 routers, 60 ms FFD `Transport-Key` delay and retry, APS fragmentation 6-slot RX/TX cap with TTL isolation, and APS-encrypted ACK matching (`on_aps_enc_ack`).
   - `ExtRouteCheck` broadcast/asymmetric/dead/healthy routing, NWK status `0x00..=0x0D` target-address and failover handling, Spinel init `MacSrcMatch` table clears, and `StormShaper` group barrier and coalescer fixes.
   - ESP32-S3 hardware AES-CCM\* length and null-empty pointer validation, NV write I/O error mapping, and fail-closed FFI NV vtable when `ffi-nv-fallback` is disabled.

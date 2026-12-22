@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Wave 3 Clause-by-Clause Deep Conformance Suite:
+//! Clause-by-Clause Deep Conformance Suite:
 //! - Zigbee Green Power Basic Specification v1.1.2 (`14-0563-19` §A.1–§A.4)
 //! - Zigbee Base Device Behavior Specification (`13-0402-13` §8 Touchlink / Inter-PAN)
 //! - Zigbee PRO (`05-3474-23` §2.2.5.1.1 / §3.3.1) & ZCL (`07-5123-08` Ch. 13)
@@ -246,7 +246,7 @@ fn make_touchlink_zcl_frame(
 
 // ============================================================================
 // PART 1: GP Stub NWK FCF & ExtNwkFCF Exhaustive Conformance
-//         (14-0563-19 §A.1.4.1–§A.1.4.2) — Tests 1..=18
+//         (14-0563-19 §A.1.4.1–§A.1.4.2) -- Tests 1..=18
 // ============================================================================
 
 #[test]
@@ -1263,7 +1263,7 @@ fn gp_a1511_host_accepts_encrypted_0xf0_to_0xff_ciphertext_bytes() {
 
 // ============================================================================
 // PART 3: GP Security Key Types, 4-Quadrant Nonces, CCM* & Replay/Duplicate
-//         (14-0563-19 §A.1.5.3–§A.1.5.11, §A.3.6.1) — Tests 35..=60
+//         (14-0563-19 §A.1.5.3–§A.1.5.11, §A.3.6.1) -- Tests 35..=60
 // ============================================================================
 
 #[test]
@@ -2424,7 +2424,7 @@ fn gp_persist_snapshot_max_32_gp_keys_and_32_gp_replay_entries_roundtrip() {
 
 // ============================================================================
 // PART 5: Touchlink / Inter-PAN (13-0402-13 §8, 05-3474-23 §2.2.5 / §3.3.1,
-//         07-5123-08 Ch. 13) — Tests 73..=96
+//         07-5123-08 Ch. 13) -- Tests 73..=96
 // ============================================================================
 
 #[test]

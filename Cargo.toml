@@ -8,6 +8,7 @@ members = [
 ]
 exclude = [
     "firmware/esp32s3-zigbee-ncp-shim",
+    "firmware/efr32-zigbee-ncp-shim",
 ]
 
 [workspace.package]

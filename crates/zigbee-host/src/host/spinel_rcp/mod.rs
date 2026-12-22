@@ -37,7 +37,7 @@ const fn spinel_zigbee_header_byte(tid: u8) -> u8 {
 impl ZigbeeHost {
     /// Emit Spinel `IID 1` (`Iid::Zigbee`) configuration frames for initializing the RCP:
     /// `PhyChan`, `Mac154PanId`, `Mac154Saddr`, `Mac154Laddr`, `MaxChildren`, clearing
-    /// `MacSrcMatchShortEntries` / `MacSrcMatchExtEntries` (`W5-09`), and
+ /// `MacSrcMatchShortEntries` / `MacSrcMatchExtEntries`, and
     /// `MacSrcMatchEnabled` (`[1]`).
     #[cfg(feature = "spinel-rcp")]
     pub fn init_spinel_frames(&mut self) -> Vec<Vec<u8>> {

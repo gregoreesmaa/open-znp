@@ -53,6 +53,14 @@
 #include "rail_driver.h"
 #include "zigbee_ncp_ffi.h"
 
+#if defined(EFR32_GSDK_PRESENT) && (defined(__arm__) || defined(__thumb__)) \
+    && (defined(BOARD_ZBT2_MG24) || defined(ZIGBEE_NCP_TARGET_MG24) \
+        || defined(EFR32MG24A420F1536IM40) || defined(_SILICON_LABS_32B_SERIES_2_CONFIG_4))
+#define ZIGBEE_RAMFUNC __attribute__((section("text_application_ram"), noinline))
+#else
+#define ZIGBEE_RAMFUNC
+#endif
+
 /* Anti-bricking boot-crash guard in retained `.noinit` SRAM. */
 #define ZIGBEE_BOOT_GUARD_MAGIC       0x5A425431u /* "ZBT1" */
 #define ZIGBEE_BOOT_GUARD_MAX_CRASHES 3u
@@ -76,13 +84,17 @@ static zigbee_boot_guard_t g_boot_guard __attribute__((section(".noinit")));
 #define ZIGBEE_UART_TX_RING_MASK    (ZIGBEE_UART_TX_RING_BYTES - 1u)
 #define ZIGBEE_UART_RX_CHUNK_BYTES  128u
 #define ZIGBEE_UART_RX_MAX_PER_TICK 512u
-#define ZIGBEE_UART_TX_MAX_PER_TICK 256u
+#define ZIGBEE_UART_TX_MAX_PER_TICK 512u
+#define ZIGBEE_NCP_TICK_INTERVAL_US 1000ULL
+#define ZIGBEE_NVM3_REPACK_QUIET_US 500000ULL
+#define ZIGBEE_NVM3_REPACK_MAX_DEFER_US 30000000ULL
 #define ZIGBEE_WDOG_FEED_INTERVAL_US 250000ULL
 #define ZIGBEE_BTL_SNIFF_IDLE_TIMEOUT_US 100000ULL
 
 static uint8_t g_znp_tx_ring[ZIGBEE_UART_TX_RING_BYTES];
 static uint32_t g_znp_tx_head = 0u;
 static uint32_t g_znp_tx_tail = 0u;
+static uint32_t g_znp_tx_drops = 0u;
 #ifdef EFR32_GSDK_PRESENT
 static uint8_t g_uart_rx_buf[ZIGBEE_UART_RX_CHUNK_BYTES];
 static uint64_t g_btl_last_rx_us = 0ULL;
@@ -91,6 +103,9 @@ static uint64_t g_btl_last_rx_us = 0ULL;
 static ZigbeeNcpHandle *g_ncp = NULL;
 static uint64_t g_boot_start_us = 0ULL;
 static uint64_t g_last_wdog_feed_us = 0ULL;
+static uint64_t g_last_ncp_tick_us = 0ULL;
+static uint64_t g_last_activity_us = 0ULL;
+static uint64_t g_repack_needed_since_us = 0ULL;
 static bool g_boot_marked_healthy = false;
 static bool g_early_boot_checked = false;
 
@@ -147,10 +162,22 @@ __attribute__((noreturn)) void zigbee_efr32_panic_trap(void)
 }
 
 #ifdef EFR32_GSDK_PRESENT
+#if defined(__ARM_ARCH)
+extern uint32_t __StackTop;
+__attribute__((naked)) void HardFault_Handler(void)
+{
+    __asm volatile(
+        "ldr r0, =__StackTop\n"
+        "msr msp, r0\n"
+        "b zigbee_efr32_panic_trap\n"
+    );
+}
+#else
 void HardFault_Handler(void)
 {
     zigbee_efr32_panic_trap();
 }
+#endif
 #endif
 
 static void boot_guard_early_check(void)
@@ -257,25 +284,7 @@ static void wdog0_feed(uint64_t now_us)
 #endif
 }
 
-static void znp_tx_cb(const uint8_t *data, size_t len, void *ctx)
-{
-    (void)ctx;
-    if (data == NULL || len == 0u) {
-        return;
-    }
-    uint32_t used = (g_znp_tx_head - g_znp_tx_tail) & ZIGBEE_UART_TX_RING_MASK;
-    uint32_t free_bytes = ZIGBEE_UART_TX_RING_MASK - used;
-    if (len > (size_t)free_bytes) {
-        /* Ring full (host port closed/stalled): drop whole frame atomically. */
-        return;
-    }
-    for (size_t i = 0u; i < len; i++) {
-        g_znp_tx_ring[g_znp_tx_head] = data[i];
-        g_znp_tx_head = (g_znp_tx_head + 1u) & ZIGBEE_UART_TX_RING_MASK;
-    }
-}
-
-static void drain_uart_tx_bounded(void)
+static ZIGBEE_RAMFUNC size_t drain_uart_tx_bounded(void)
 {
     size_t sent = 0u;
     while (g_znp_tx_tail != g_znp_tx_head && sent < ZIGBEE_UART_TX_MAX_PER_TICK) {
@@ -283,13 +292,13 @@ static void drain_uart_tx_bounded(void)
 #if defined(SL_CATALOG_IOSTREAM_EUSART_PRESENT)
         EUSART_TypeDef *eusart = SL_IOSTREAM_EUSART_VCOM_PERIPHERAL;
         if ((eusart->STATUS & EUSART_STATUS_TXFL) == 0u) {
-            return;
+            break;
         }
         eusart->TXDATA = (uint32_t)g_znp_tx_ring[g_znp_tx_tail];
 #elif defined(SL_CATALOG_IOSTREAM_USART_PRESENT)
         USART_TypeDef *usart = SL_IOSTREAM_USART_VCOM_PERIPHERAL;
         if ((usart->STATUS & USART_STATUS_TXBL) == 0u) {
-            return;
+            break;
         }
         usart->TXDATA = (uint32_t)g_znp_tx_ring[g_znp_tx_tail];
 #else
@@ -299,6 +308,29 @@ static void drain_uart_tx_bounded(void)
         g_znp_tx_tail = (g_znp_tx_tail + 1u) & ZIGBEE_UART_TX_RING_MASK;
         sent++;
     }
+    return sent;
+}
+
+static ZIGBEE_RAMFUNC void znp_tx_cb(const uint8_t *data, size_t len, void *ctx)
+{
+    (void)ctx;
+    if (data == NULL || len == 0u) {
+        return;
+    }
+    uint32_t used = (g_znp_tx_head - g_znp_tx_tail) & ZIGBEE_UART_TX_RING_MASK;
+    uint32_t free_bytes = ZIGBEE_UART_TX_RING_MASK - used;
+    if (len > (size_t)free_bytes) {
+        /* Ring full (host port closed/stalled): drop whole frame atomically. */
+        g_znp_tx_drops++;
+        return;
+    }
+    for (size_t i = 0u; i < len; i++) {
+        g_znp_tx_ring[g_znp_tx_head] = data[i];
+        g_znp_tx_head = (g_znp_tx_head + 1u) & ZIGBEE_UART_TX_RING_MASK;
+    }
+    g_last_activity_us = rail_driver_now_us();
+    /* Called strictly from main-loop Rust FFI (never ISR): prime UART TX immediately. */
+    (void)drain_uart_tx_bounded();
 }
 
 bool zigbee_efr32_sniff_bootloader_trigger(const uint8_t *data, size_t len)
@@ -421,6 +453,7 @@ void app_init(void)
 
     g_znp_tx_head = 0u;
     g_znp_tx_tail = 0u;
+    g_znp_tx_drops = 0u;
     g_btl_state = ZNP_SNIFF_SOF;
     g_btl_len = 0u;
     g_btl_pos = 0u;
@@ -443,6 +476,9 @@ void app_init(void)
 
     uint64_t now_us = rail_driver_now_us();
     g_boot_start_us = now_us;
+    g_last_ncp_tick_us = now_us;
+    g_last_activity_us = now_us;
+    g_repack_needed_since_us = 0ULL;
     wdog0_feed_now(now_us);
 
     /* 4. Read factory EUI-64 and hardware TRNG seed, then create Rust NCP. */
@@ -462,10 +498,9 @@ void app_init(void)
     if (g_ncp == NULL) {
         zigbee_efr32_panic_trap();
     }
-    zigbee_ncp_set_znp_tx_batching(g_ncp, true);
 }
 
-void app_process_action(void)
+ZIGBEE_RAMFUNC void app_process_action(void)
 {
     uint64_t now_us = rail_driver_now_us();
 
@@ -500,6 +535,7 @@ void app_process_action(void)
         }
         zigbee_ncp_feed_znp_bytes(g_ncp, g_uart_rx_buf, bytes_read, now_us);
         now_us = rail_driver_now_us();
+        g_last_activity_us = now_us;
         total_rx += bytes_read;
         if (bytes_read < sizeof(g_uart_rx_buf)) {
             break;
@@ -510,15 +546,52 @@ void app_process_action(void)
     /* 3. Refresh timestamp after UART RX, then drain RAIL SPSC RX ring, TX, ED scan, cal. */
     now_us = rail_driver_now_us();
     rail_driver_poll(g_ncp, now_us);
+    {
+        uint64_t rail_act = rail_driver_last_activity_us();
+        if (rail_act > g_last_activity_us) {
+            g_last_activity_us = rail_act;
+        }
+    }
 
-    /* 4. Advance Rust NCP timers. */
-    zigbee_ncp_tick(g_ncp, now_us);
+    /* 4. Rate-limit Rust NCP timer ticks to <= 1 kHz (1 ms interval). */
+    if (now_us < g_last_ncp_tick_us
+        || (now_us - g_last_ncp_tick_us) >= ZIGBEE_NCP_TICK_INTERVAL_US) {
+        g_last_ncp_tick_us = now_us;
+        zigbee_ncp_tick(g_ncp, now_us);
+    }
 
     /* 5. Bounded-wait UART TX drain so a stalled host never trips WDOG0. */
-    drain_uart_tx_bounded();
+    if (drain_uart_tx_bounded() > 0u) {
+        g_last_activity_us = now_us;
+    }
 
-    /* 6. Defer NVM3 flash repack to idle radio windows only. */
-    nvm3_store_service_repack(rail_driver_is_idle());
+    /* 6. Defer NVM3 flash repack to idle radio windows with >= 500 ms quiet time,
+     *    bounded by a 30 s max-deferral deadline so continuous traffic cannot starve it. */
+    bool radio_idle = rail_driver_is_idle();
+    if (!radio_idle) {
+        g_last_activity_us = now_us;
+    }
+    bool repack_needed = nvm3_store_repack_needed();
+    bool repack_deadline_hit = false;
+    if (repack_needed) {
+        if (g_repack_needed_since_us == 0ULL) {
+            g_repack_needed_since_us = (now_us > 0ULL) ? now_us : 1ULL;
+        } else if (now_us >= g_repack_needed_since_us
+                   && (now_us - g_repack_needed_since_us) >= ZIGBEE_NVM3_REPACK_MAX_DEFER_US) {
+            repack_deadline_hit = true;
+        }
+    } else {
+        g_repack_needed_since_us = 0ULL;
+    }
+    bool radio_quiet = radio_idle
+        && now_us >= g_last_activity_us
+        && (now_us - g_last_activity_us) >= ZIGBEE_NVM3_REPACK_QUIET_US;
+    if (radio_quiet || (radio_idle && repack_deadline_hit)) {
+        nvm3_store_service_repack(true);
+        if (!nvm3_store_repack_needed()) {
+            g_repack_needed_since_us = 0ULL;
+        }
+    }
 }
 
 #ifdef ZIGBEE_NCP_STANDALONE_MAIN

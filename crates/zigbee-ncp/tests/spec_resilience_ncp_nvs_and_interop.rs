@@ -936,20 +936,20 @@ fn post_key_rotation_nwk_fc_reset_detected_and_persisted_immediately_without_sat
     // Step 2: advance new key's FC to 512 (step boundary) -> persists 512.
     let w1 = ncp.server().nv().write_count(FaultNvStore::fc_key());
     ncp.host_mut().unwrap().raise_nwk_frame_counter(512);
-    ncp.tick(t0 + 300_000);
+    ncp.tick(t0 + 250_000);
     assert_eq!(read_nv_host_fc(ncp.server().nv()).unwrap().0, 1); // delta = 511 < 512
     ncp.host_mut().unwrap().raise_nwk_frame_counter(513);
-    ncp.tick(t0 + 400_000);
+    ncp.tick(t0 + 260_000);
     assert!(ncp.server().nv().write_count(FaultNvStore::fc_key()) > w1);
     assert_eq!(read_nv_host_fc(ncp.server().nv()).unwrap().0, 513);
 
     // Step 3: advance to 960 (delta = 447 < 512) -> no unnecessary write; then 1025 -> persists 1025.
     let w2 = ncp.server().nv().write_count(FaultNvStore::fc_key());
     ncp.host_mut().unwrap().raise_nwk_frame_counter(960);
-    ncp.tick(t0 + 500_000);
+    ncp.tick(t0 + 270_000);
     assert_eq!(ncp.server().nv().write_count(FaultNvStore::fc_key()), w2);
     ncp.host_mut().unwrap().raise_nwk_frame_counter(1025);
-    ncp.tick(t0 + 600_000);
+    ncp.tick(t0 + 280_000);
     assert!(ncp.server().nv().write_count(FaultNvStore::fc_key()) > w2);
     assert_eq!(read_nv_host_fc(ncp.server().nv()).unwrap().0, 1025);
 }
@@ -1104,7 +1104,7 @@ fn post_key_rotation_double_rotation_and_seq_wraparound_255_to_0_monotonic_fc() 
 
     // Advance FC on seq 255 to 700, then wrap seq 255 -> 0 with KEY_2.
     ncp.host_mut().unwrap().raise_nwk_frame_counter(700);
-    ncp.tick(t0 + 300_000);
+    ncp.tick(t0 + 250_000);
     assert_eq!(read_nv_host_fc(ncp.server().nv()).unwrap().0, 700);
 
     let _ = ncp
@@ -1112,7 +1112,7 @@ fn post_key_rotation_double_rotation_and_seq_wraparound_255_to_0_monotonic_fc() 
         .unwrap()
         .rotate_network_key(KEY_2, 0)
         .expect("rotate 255 -> 0");
-    ncp.tick(t0 + 400_000);
+    ncp.tick(t0 + 260_000);
     assert_eq!(read_nv_host_fc(ncp.server().nv()).unwrap().0, 1);
 
     // Reboot and verify restored FC is strictly ahead of KEY_2's persisted FC (1 + safety jump).

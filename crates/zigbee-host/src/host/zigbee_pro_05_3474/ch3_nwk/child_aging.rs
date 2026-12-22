@@ -67,7 +67,7 @@ impl ZigbeeHost {
     }
 
     pub(in crate::host) fn can_send_orphan_leave(&mut self, device_ieee: u64, now_us: u64) -> bool {
-        // S11-1 / AA11-4: Per-IEEE 30 s cooldown prevents NVS flash-wear and Leave TX amplification.
+ // Per-IEEE 30 s cooldown prevents NVS flash-wear and Leave TX amplification.
         if self
             .aged_out_leave_last_us
             .get(&device_ieee)
@@ -75,7 +75,7 @@ impl ZigbeeHost {
         {
             return false;
         }
-        // S11-1 / AA11-4: Global 2/s rate limit.
+ // Global 2/s rate limit.
         if now_us.saturating_sub(self.aged_out_leave_window_start_us) >= 1_000_000 {
             self.aged_out_leave_window_start_us = now_us;
             self.aged_out_leave_window_count = 0;
@@ -119,7 +119,7 @@ impl ZigbeeHost {
         if !self.can_send_orphan_leave(device_ieee, now_us) {
             return;
         }
-        // S11-1: Cap concurrent aged-out-leave indirect entries so they cannot exhaust
+ // Cap concurrent aged-out-leave indirect entries so they cannot exhaust
         // `MAX_INDIRECT_TX_DEVICES` (shares `is_denied = true` bounded evictable cap).
         let denied_count = self
             .indirect_tx_queue
@@ -342,6 +342,7 @@ impl ZigbeeHost {
                 {
                     self.neighbors.remove(short);
                     self.neighbor_link_costs.remove(&short);
+                    self.passively_seeded_neighbors.remove(&short);
                 }
             }
         }
@@ -384,10 +385,11 @@ impl ZigbeeHost {
         {
             return Ok(());
         }
-        let is_known_router = self
-            .neighbors
-            .get(src_addr)
-            .is_some_and(|n| n.device_type == DeviceType::Router);
+        let is_known_router = !self.passively_seeded_neighbors.contains(&src_addr)
+            && self
+                .neighbors
+                .get(src_addr)
+                .is_some_and(|n| n.device_type == DeviceType::Router);
         if is_known_router {
             return Ok(());
         }
@@ -516,10 +518,11 @@ impl ZigbeeHost {
         }
         let src_addr = nwk_header.src_addr;
         let req = parse_end_device_timeout_req_cmd(nwk_payload)?;
-        let is_known_router = self
-            .neighbors
-            .get(src_addr)
-            .is_some_and(|n| n.device_type == DeviceType::Router);
+        let is_known_router = !self.passively_seeded_neighbors.contains(&src_addr)
+            && self
+                .neighbors
+                .get(src_addr)
+                .is_some_and(|n| n.device_type == DeviceType::Router);
         if is_known_router {
             return Ok(());
         }

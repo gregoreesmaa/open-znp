@@ -4,9 +4,9 @@
 
 #include "sl_component_catalog.h"
 
-/* ZBT-1 (EFR32MG21, 64 KiB SRAM): 4 KiB main stack. */
+/* ZBT-1 (EFR32MG21, 64 KiB SRAM): 6 KiB main stack. */
 #ifndef SL_STACK_SIZE
-#define SL_STACK_SIZE 4096
+#define SL_STACK_SIZE 6144
 #endif
 
 #endif /* SL_MEMORY_MANAGER_REGION_CONFIG_H */

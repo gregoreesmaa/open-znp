@@ -38,7 +38,7 @@ pub(crate) struct DeviceAnnceValidationInput {
 }
 
 /// Pure validation decision for an incoming ZDO `Device_annce` (`05-3474-23` §2.4.3.1.11.2,
-/// `S11-2`, `NN10-1`).
+///).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeviceAnnceDecision {
     Accept,
@@ -50,7 +50,7 @@ pub(crate) enum DeviceAnnceDecision {
 }
 
 /// Pure decision function validating whether an incoming ZDO `Device_annce` may update
-/// coordinator address/neighbor state (`05-3474-23` §2.4.3.1.11.2, `S11-2`, `NN10-1`).
+/// coordinator address/neighbor state (`05-3474-23` §2.4.3.1.11.2).
 #[inline]
 pub(crate) const fn validate_device_annce_update(
     input: DeviceAnnceValidationInput,
@@ -138,7 +138,7 @@ impl ZigbeeHost {
         // Zigbee PRO 05-3474-23 §3.6.1.11: When a genuine short-address collision is detected
         // (valid origin and unicast short address already bound to a different IEEE), broadcast
         // a rate-limited NWK Network Status (0x0D Address Conflict) to 0xFFFD so colliding
-        // devices resolve their short addresses — while preserving any protected binding.
+        // devices resolve their short addresses -- while preserving any protected binding.
         if !matches!(
             decision,
             DeviceAnnceDecision::IgnoreInvalidAddress | DeviceAnnceDecision::IgnoreOriginMismatch
@@ -162,7 +162,7 @@ impl ZigbeeHost {
             let mut consume_entry = is_direct_hop;
             if let Some(entry) = self.pending_tc_rejoin_fc_reset.get_mut(&annce.ieee_addr) {
                 entry.tc_rejoin_new_short = None;
-                // ZH-04: Multi-hop TC Rejoin of a verified-TCLK device via an authenticated router
+ // Multi-hop TC Rejoin of a verified-TCLK device via an authenticated router
                 // `Update-Device(TrustCenterRejoin)` followed by a valid relayed `Device_annce`:
                 // the device's own NWK FC was not seen at the 1-hop NWK layer (which authenticated
                 // the relaying router), so perform a one-shot reset of `incoming_nwk_fc` /
@@ -213,7 +213,7 @@ impl ZigbeeHost {
                 .ieee_to_short(annce.ieee_addr)
                 .filter(|&s| s != annce.nwk_addr)
             {
-                // NN10-1 (`05-3474-23` §2.4.3.1.11.2, §3.6.1.10.5): Allow NWK-authenticated
+ // (`05-3474-23` §2.4.3.1.11.2, §3.6.1.10.5): Allow NWK-authenticated
                 // `Device_annce` to update `nwkAddressMap` and clean up `old_short` regardless
                 // of `annce_has_tclk` or `permit_join_open` (while preserving `link_key`/FCs);
                 // verified-TCLK non-displacement was already enforced by `validate_device_annce_update`.

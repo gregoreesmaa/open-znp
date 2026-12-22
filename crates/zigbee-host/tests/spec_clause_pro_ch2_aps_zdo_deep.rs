@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Wave 3 Clause-by-Clause Deep Conformance Suite — Zigbee PRO Chapter 2 (APS §2.2 & ZDP/ZDO §2.3–§2.5).
+//! Clause-by-Clause Deep Conformance Suite - Zigbee PRO Chapter 2 (APS §2.2 & ZDP/ZDO §2.3–§2.5).
 //!
 //! Strictly derived from CSA `05-3474-23-csg-zigbee-specificationR23.1.pdf`:
 //! - Section 1: Exhaustive APS FCF Byte (`0x00..=0xFF`) & Extended Header Byte (`0x00..=0xFF`) (§2.2.5.1, Tables 2-20..2-22)
@@ -3648,7 +3648,7 @@ fn s5_83_zdo_mgmt_lqi_req_0x0031_entry_flags_router_vs_sleepy_ed_and_bcast_suppr
     assert_eq!(rsp.start_index, 0);
     assert_eq!(rsp.entries.len(), 2);
 
-    // Entry 0: Router (0x5101) — dev_type=1, rx_on=1, relationship=2 (Sibling), permit_join=2 (Unknown)
+    // Entry 0: Router (0x5101) -- dev_type=1, rx_on=1, relationship=2 (Sibling), permit_join=2 (Unknown)
     let e0 = rsp.entries[0];
     assert_eq!(e0.network_addr, r_short);
     assert_eq!(e0.extended_addr, r_ieee);
@@ -3657,7 +3657,7 @@ fn s5_83_zdo_mgmt_lqi_req_0x0031_entry_flags_router_vs_sleepy_ed_and_bcast_suppr
     assert_eq!((e0.flags1 >> 4) & 0x07, 0x02, "Relationship=Sibling");
     assert_eq!(e0.flags2 & 0x03, 0x02, "PermitJoining=Unknown for router");
 
-    // Entry 1: Sleepy EndDevice (0x5102) — dev_type=2, rx_on=0, relationship=1 (Child), permit_join=0
+    // Entry 1: Sleepy EndDevice (0x5102) -- dev_type=2, rx_on=0, relationship=1 (Child), permit_join=0
     let e1 = rsp.entries[1];
     assert_eq!(e1.network_addr, ed_short);
     assert_eq!(e1.extended_addr, ed_ieee);

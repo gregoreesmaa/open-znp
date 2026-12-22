@@ -340,15 +340,15 @@ fn m4_1_equal_rank_broadcast_and_groupcast_tiebreak_by_seq() {
     ));
     let _ = shaper2.tick(t0);
 
-    // Coalesce group 0x0010 into `pending_groupcasts` at t0 + 150_000 (inside pacing gap -> stays queued).
+    // Coalesce group 0x0010 into `pending_groupcasts` at t0 + 30_000 (inside 40ms fast pacing gap -> stays queued).
     assert!(shaper2.enqueue_light_on_off(0x1111, true, t0 + 1_000));
     assert!(shaper2.enqueue_light_on_off(0x2222, true, t0 + 2_000));
-    assert!(shaper2.tick(t0 + 150_000).is_empty());
+    assert!(shaper2.tick(t0 + 30_000).is_empty());
 
     // Now enqueue a Priority broadcast into `broadcast_queue` with a HIGHER seq.
     assert!(shaper2.enqueue_broadcast_at(
         make_groupcast_tx(0x0020, CLUSTER_ON_OFF, &[0x01, 2, 0x01]),
-        t0 + 160_000,
+        t0 + 35_000,
     ));
 
     // Advance past pacing gap so both are eligible simultaneously.

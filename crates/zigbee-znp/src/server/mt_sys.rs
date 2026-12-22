@@ -437,13 +437,19 @@ impl<N: NvStore> ZnpServer<N> {
             sys_cmd::STACK_TUNE => match SysStackTuneReq::decode(frame.payload) {
                 Ok(req) => {
                     let clamped_val = if req.operation == 0x00 {
+                        let active_ch = self.interpan_channel.unwrap_or(self.channel);
                         let clamped = req.value.clamp(-20, 20);
-                        self.tx_power = clamped;
-                        clamped
+                        let effective = if active_ch == 26 {
+                            clamped.min(0)
+                        } else {
+                            clamped
+                        };
+                        self.tx_power = effective;
+                        effective
                     } else {
                         req.value
                     };
-                    // LL10-6 / MM5-5: For op 0x01 (RxOnWhenIdle), Coordinator always has
+ // For op 0x01 (RxOnWhenIdle), Coordinator always has
                     // RxOnWhenIdle = true (1) regardless of requested value.
                     let rsp_val = if req.operation == 0x01 {
                         1u8
@@ -463,15 +469,21 @@ impl<N: NvStore> ZnpServer<N> {
             },
             sys_cmd::SET_TX_POWER => match SysSetTxPowerReq::decode(frame.payload) {
                 Ok(req) => {
+                    let active_ch = self.interpan_channel.unwrap_or(self.channel);
                     let clamped = req.tx_power.clamp(-20, 20);
-                    self.tx_power = clamped;
+                    let effective = if active_ch == 26 {
+                        clamped.min(0)
+                    } else {
+                        clamped
+                    };
+                    self.tx_power = effective;
                     emit_status_srsp(
                         MtSubsys::Sys,
                         sys_cmd::SET_TX_POWER,
                         ZnpStatus::Success.as_u8(),
                         on_response,
                     );
-                    on_action(ZnpActionRef::SetTxPower { dbm: clamped });
+                    on_action(ZnpActionRef::SetTxPower { dbm: effective });
                 }
                 Err(_) => {
                     emit_status_srsp(
@@ -810,5 +822,71 @@ mod tests {
                 .as_deref(),
             Some(secret.as_slice())
         );
+    }
+
+    #[test]
+    fn ch26_fcc_tx_power_cap_clamps_sys_set_tx_power_and_stack_tune() {
+        let mut server = ZnpServer::new(
+            InMemoryNvStore::new(),
+            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+        );
+
+        // On default channel 15, +20 dBm is allowed.
+        let out = server.handle_frame(&SysStackTuneReq {
+            operation: 0x00,
+            value: 20,
+        }.to_frame());
+        assert_eq!(out.responses[0].payload, vec![20u8]);
+        assert_eq!(server.tx_power(), 20);
+
+        // On channel 26, SYS_STACK_TUNE(0x00, +20) clamps SRSP, stored power, and action to 0 dBm.
+        server.set_channel(26);
+        let out = server.handle_frame(&SysStackTuneReq {
+            operation: 0x00,
+            value: 20,
+        }.to_frame());
+        assert_eq!(out.responses[0].payload, vec![0u8]);
+        assert_eq!(server.tx_power(), 0);
+        assert!(matches!(
+            out.actions.as_slice(),
+            [crate::ZnpAction::SetTxPower { dbm: 0 }]
+        ));
+
+        // On channel 26, SYS_SET_TX_POWER(+20) clamps stored power and action to 0 dBm.
+        let out = server.handle_frame(&SysSetTxPowerReq { tx_power: 20 }.to_frame());
+        assert_eq!(out.responses[0].payload, vec![ZnpStatus::Success.as_u8()]);
+        assert_eq!(server.tx_power(), 0);
+        assert!(matches!(
+            out.actions.as_slice(),
+            [crate::ZnpAction::SetTxPower { dbm: 0 }]
+        ));
+
+        // Negative power (-5 dBm) on channel 26 is preserved without raising to 0.
+        let out = server.handle_frame(&SysStackTuneReq {
+            operation: 0x00,
+            value: -5,
+        }.to_frame());
+        assert_eq!(out.responses[0].payload, vec![(-5i8) as u8]);
+        assert_eq!(server.tx_power(), -5);
+        assert!(matches!(
+            out.actions.as_slice(),
+            [crate::ZnpAction::SetTxPower { dbm: -5 }]
+        ));
+
+        // Inter-PAN override onto channel 26 also enforces the cap even when home channel is 15.
+        server.set_channel(15);
+        let ip_set = AfInterPanCtlReq {
+            cmd: InterPanCtlCmd::Set as u8,
+            data: [26, 0, 0, 0],
+            data_len: 1,
+        }
+        .to_frame();
+        let _ = server.handle_frame(&ip_set);
+        let out = server.handle_frame(&SysStackTuneReq {
+            operation: 0x00,
+            value: 12,
+        }.to_frame());
+        assert_eq!(out.responses[0].payload, vec![0u8]);
+        assert_eq!(server.tx_power(), 0);
     }
 }

@@ -54,16 +54,16 @@ bool rail_driver_is_idle(void);
 uint64_t rail_driver_now_us(void);
 
 /**
+ * Timestamp (us) of the most recent RAIL RX/TX/ED activity.
+ */
+uint64_t rail_driver_last_activity_us(void);
+
+/**
  * Fill `out[0..len]` with hardware radio entropy (`RAIL_GetRadioEntropy`).
  *
  * @return Number of random bytes written.
  */
 uint16_t rail_driver_get_entropy(uint8_t *out, uint16_t len);
-
-/**
- * Gracefully idle the radio before a software reset or bootloader entry.
- */
-void rail_driver_prepare_reboot(void);
 
 #ifdef __cplusplus
 }

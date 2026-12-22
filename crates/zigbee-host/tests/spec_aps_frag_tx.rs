@@ -444,7 +444,17 @@ fn zcl_200b_multi_attr_write_retries_dropped_block_1_and_completes() {
             }
         );
         if !is_last {
-            let tx_next = host.tick(now);
+            let tx_next: Vec<_> = host
+                .tick(now)
+                .into_iter()
+                .filter(|f| {
+                    let sp = decode_spinel_frame(f).unwrap();
+                    let mac = parse_frame(sp.payload).unwrap();
+                    let nwk =
+                        decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, Some(COORD_IEEE)).unwrap();
+                    nwk.header.frame_ctrl.frame_type == zigbee_host::nwk::NwkFrameType::Data
+                })
+                .collect();
             assert_eq!(tx_next.len(), 1, "block {} must be transmitted", blk + 1);
             let (_, _, aps_next, chunk_next) = decode_tx_aps(&tx_next[0]);
             assert_eq!(aps_next.aps_counter, aps_cnt);
@@ -717,7 +727,16 @@ fn frag_tx_survives_8s_rx_ttl_and_late_block0_ack_never_falsely_completes() {
             vec![0x01, 0x02, 0x03, 0x04],
         )
         .expect("enqueue small unfragmented unicast");
-    let tx_plain = host.tick(t_late2 + 50_000);
+    let tx_plain: Vec<_> = host
+        .tick(t_late2 + 50_000)
+        .into_iter()
+        .filter(|f| {
+            let sp = decode_spinel_frame(f).unwrap();
+            let mac = parse_frame(sp.payload).unwrap();
+            let nwk = decrypt_nwk_frame(mac.payload, &TEST_NWK_KEY, Some(COORD_IEEE)).unwrap();
+            nwk.header.frame_ctrl.frame_type == zigbee_host::nwk::NwkFrameType::Data
+        })
+        .collect();
     assert_eq!(tx_plain.len(), 1);
     let (_, _, aps_plain, _) = decode_tx_aps(&tx_plain[0]);
     assert!(!aps_plain.extended_header);
@@ -936,4 +955,63 @@ fn frag_tx_sleepy_child_block1_preserves_indirect_aps_counter() {
         1,
         "StormShaper must not enqueue duplicate Block 1 while unexpired in indirect_tx_queue"
     );
+}
+
+#[test]
+fn frag_tx_cancel_frees_slot_and_intermediate_ack_preserves_retry_stats() {
+    let mut host = new_host();
+    let dst = 0x6201u16;
+    let dst_ieee = 0x0015_8D00_0000_6201u64;
+    let t0 = 100_000u64;
+    host.import_backup_device(dst, dst_ieee, None);
+
+    // 1. Start a fragmented TX, let block 0 retry once (incrementing aps_retries_sent),
+    //    then ACK block 0: reset_in_flight_block_timer must preserve stats.aps_retries_sent.
+    let payload: Vec<u8> = (0..120u8).map(|i| i.wrapping_add(0x11)).collect();
+    let aps_cnt = host
+        .enqueue_unicast_with_options(dst, 1, 1, CLUSTER_OTA, PROFILE_HA, true, 30, payload.clone())
+        .expect("enqueue 120 B");
+    let tx0 = host.tick(t0);
+    assert_eq!(tx0.len(), 1);
+    let (_, _, aps0, _) = decode_tx_aps(&tx0[0]);
+    assert_eq!(aps0.aps_counter, aps_cnt);
+
+    // Trigger 1 APS retry of block 0.
+    let t_retry = t0 + 1_600_000;
+    let retry_tx = host.tick(t_retry);
+    assert_eq!(retry_tx.len(), 1);
+    let retries_before_ack = host.shaper_stats().aps_retries_sent;
+    assert_eq!(retries_before_ack, 1);
+
+    // ACK block 0 -> advances to block 1 without decrementing stats.aps_retries_sent.
+    let mut nwk_fc = 20u32;
+    let _ = send_frag_ack(&mut host, dst, dst_ieee, &mut nwk_fc, &aps0, 0, 0x01, t_retry + 50_000);
+    assert_eq!(
+        host.shaper_stats().aps_retries_sent,
+        retries_before_ack,
+        "reset_in_flight_block_timer must not decrement stats.aps_retries_sent"
+    );
+    let _ = host.tick(t_retry + 50_000);
+
+    // 2. Cancel the in-flight fragmented TX -> must immediately clear its TX frag slot.
+    host.cancel_in_flight_unicast(dst, aps_cnt);
+    assert_eq!(host.in_flight_count(), 0);
+
+    // Enqueue 4 consecutive fragmented TXs (exceeding APS_FRAG_TX_MAX_SLOTS=2) and cancel each;
+    // every one must emit block 0 on its first tick (proving cancel_in_flight_unicast frees slots).
+    let mut t = t_retry + 500_000;
+    for i in 0..4u16 {
+        let d = 0x6210 + i;
+        let cnt = host
+            .enqueue_unicast_with_options(d, 1, 1, CLUSTER_OTA, PROFILE_HA, true, 30, payload.clone())
+            .expect("enqueue fragmented TX");
+        let frames = host.tick(t);
+        let emitted_frag = frames.iter().any(|f| {
+            let (_, nwk, aps, _) = decode_tx_aps(f);
+            nwk.dst_addr == d && aps.aps_counter == cnt && aps.ext_hdr.is_some()
+        });
+        assert!(emitted_frag, "slot must be free for fragmented TX #{i}");
+        host.cancel_in_flight_unicast(d, cnt);
+        t += 100_000;
+    }
 }

@@ -283,26 +283,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
         );
     }
 
-    /// Emit typed MT `ZDO_*_RSP` (`0x4580..=0x45B8`) and optional `ZDO_MSG_CB_INCOMING`
-    /// (`0x45FF`) AREQ frames for an incoming ZDO response on endpoint 0.
-    #[allow(dead_code)]
-    pub(crate) fn emit_zdo_incoming_rsp(
-        &mut self,
-        src_addr: u16,
-        cluster_id: u16,
-        payload: &[u8],
-        aps_meta: Option<&RxApsMeta>,
-    ) {
-        emit_zdo_incoming_rsp_into(
-            &self.server,
-            &mut self.znp_tx,
-            src_addr,
-            cluster_id,
-            payload,
-            aps_meta,
-        );
-    }
-
     /// P0-7: Handle a local coordinator (`0x0000`) ZDO request submitted via
     /// `AF_DATA_REQUEST_EXT` / `AF_DATA_REQUEST_SRC_RTG` (`dst_ep == 0`, `dst_short == 0x0000`),
     /// emitting `ZDO_MSG_CB_INCOMING (0x45FF)` with `cluster_id = req_cluster | 0x8000`
@@ -612,6 +592,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     .server
                     .interpan_channel()
                     .is_some_and(|ch| self.host.as_ref().is_none_or(|h| ch != h.config().channel));
+                #[cfg(feature = "direct-radio")]
+                let direct_track = self.direct_radio_track_tx && !self.use_ot_stream_raw_meta;
+                #[cfg(not(feature = "direct-radio"))]
+                let direct_track = false;
                 let mut evicted = Vec::new();
                 let outcome = handle_send_zdo(
                     self.host.as_deref_mut(),
@@ -620,6 +604,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     &mut self.pending_spinel_tx,
                     &mut self.pending_non_ack_af_confirms,
                     self.use_ot_stream_raw_meta,
+                    direct_track,
                     interpan_off_channel,
                     fc_persist_blocked,
                     coord_ieee,
@@ -845,6 +830,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
 
         self.pending_ed_scan = Some(PendingEdScan {
             scan_channels_mask: eff_mask,
+            period_ms,
             ed_values: [0u8; 16],
             received_mask: 0,
             started_at_us: now_us,
@@ -1066,7 +1052,7 @@ pub(crate) enum SendZdoOutcome {
     /// Answered locally with a short (<= 12-byte) typed MT `ZDO_*_RSP` AREQ without heap alloc.
     LocalShortRsp(u8, u8, [u8; 12]),
     /// Local coordinator `ZDO_MGMT_LEAVE_REQ(dst_addr == 0x0000, !rejoin)` purged device state
-    /// and enqueued an OTA `NWK Leave(request=1, rejoin=0)` frame (`UU2-3`).
+ /// and enqueued an OTA `NWK Leave(request=1, rejoin=0)` frame.
     LocalLeavePurged { short_addr: u16, device_ieee: u64 },
     /// Enqueued an OTA ZDO frame over RF (with optional newly-bumped `nwkUpdateId` and
     /// optional deferred 9 s channel switch target from `ZDO_MGMT_NWK_UPDATE_REQ` `0xFE`).
@@ -1101,6 +1087,7 @@ pub(crate) fn handle_send_zdo(
     pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
+    direct_radio_track_tx: bool,
     interpan_active: bool,
     fc_persist_blocked: bool,
     coord_ieee: u64,
@@ -1254,7 +1241,7 @@ pub(crate) fn handle_send_zdo(
                                 ) {
                                     Ok(frame) => {
                                         if !rejoin {
-                                            // UU2-3 (`05-3474-23` §3.6.1.10.2): Purge coordinator
+ // (`05-3474-23` §3.6.1.10.2): Purge coordinator
                                             // state for local `Mgmt_Leave_req(!rejoin)` and keep
                                             // the indirect `NWK Leave` pollable via alias if sleepy.
                                             host.purge_device_state(child_short, device_ieee);
@@ -1286,6 +1273,7 @@ pub(crate) fn handle_send_zdo(
                                                     pending_spinel_tx,
                                                     pending_non_ack_af_confirms,
                                                     use_ot_stream_raw_meta,
+                                                    direct_radio_track_tx,
                                                     now_us,
                                                 );
                                             }
@@ -1309,6 +1297,7 @@ pub(crate) fn handle_send_zdo(
                                                 pending_spinel_tx,
                                                 pending_non_ack_af_confirms,
                                                 use_ot_stream_raw_meta,
+                                                direct_radio_track_tx,
                                                 now_us,
                                             );
                                         }
@@ -1557,7 +1546,7 @@ pub(crate) fn handle_send_zdo(
             return SendZdoOutcome::None;
         };
         let total = hdr_len + 1 + body.len();
-        if total <= MAX_PSDU_LEN {
+        if total <= MAX_PSDU_LEN - 37 {
             let mut aps_frame = Vec::with_capacity(total);
             aps_frame.extend_from_slice(&hdr_buf[..hdr_len]);
             aps_frame.push(tsn);
@@ -1587,6 +1576,7 @@ pub(crate) fn handle_send_zdo(
             pending_spinel_tx,
             pending_non_ack_af_confirms,
             use_ot_stream_raw_meta,
+            direct_radio_track_tx,
             now_us,
         );
     }

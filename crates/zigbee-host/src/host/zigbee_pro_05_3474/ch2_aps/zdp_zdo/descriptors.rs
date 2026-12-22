@@ -318,7 +318,7 @@ impl ZigbeeHost {
                         .iter()
                         .find(|ep| ep.endpoint == endpoint)
                     {
-                        // W5-10: Cap encoded cluster lists to fit the caller's unicast MTU
+ // Cap encoded cluster lists to fit the caller's unicast MTU
                         // (<= 88 B ZDO payload) rather than silently dropping `Simple_Desc_rsp`
                         // with `BufferTooSmall`.
                         let max_clusters = buf.len().saturating_sub(13) / 2;

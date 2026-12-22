@@ -2,7 +2,7 @@
 
 //! Zigbee PRO `05-3474-23` (R23.1) Chapter 3 Deep Clause-by-Clause NWK Conformance Suite.
 //!
-//! Wave 3 Clause-by-Clause Spec Author 2:
+//! Clause-by-Clause Deep Conformance Suite:
 //! - Section 1 (§3.3.1–§3.3.2, §3.6.7): NWK Frame Format, FCF, Optional Fields, Source Route
 //!   Subframe, Beacon Payload wire layout & capacity boundaries.
 //! - Section 2 (§3.4 Table 3-54, §3.6.13): Every NWK Command ID (`0x01..=0x0C` + reserved

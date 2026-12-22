@@ -87,9 +87,12 @@ Verified against [`zigbee_ncp_host.rs`](../crates/zigbee-ncp/src/bin/zigbee_ncp_
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--spinel <target>` | *(required)* | Spinel serial device path or `tcp://host:port` |
+| `--preset <name>` | *(none)* | Hardware/firmware preset (`zbt1-ot-rcp`, `zbt2-ot-rcp`, `zbt2-multipan`); explicit flags override preset defaults |
 | `--baud <rate>` | `460800` | Serial baud rate (Unix `stty`; ignored for `tcp://` and Windows) |
+| `--flow-control <none\|hw>` | `none` | Serial flow control (`hw` enables hardware RTS/CTS) |
+| `--rtscts` | `false` | Shorthand for `--flow-control hw` |
 | `--spinel-wire-iid <0..3>` | `1` | Spinel wire IID on transport (`0..=3`; use `0` for ZBT-2 USB serial `if02`, `1` for raw MultiPAN RCP) |
-| `--listen <addr>` | `0.0.0.0:6638` | ZNP TCP listen address (**security tip:** pass `--listen 127.0.0.1:6638` whenever HA/Z2M runs on the same host, as TCP ZNP is unauthenticated) |
+| `--listen <addr>` | `127.0.0.1:6638` | ZNP TCP listen address (defaults to loopback-only; avoid binding `0.0.0.0:6638` on untrusted networks since TCP ZNP is unauthenticated) |
 | `--ieee <hex>` | `0x00124b0000000001` | Coordinator 64-bit IEEE extended address in hex |
 | `--nv-file <path>` | `/config/zigbee2mqtt/zigbee_ncp_nv.bin` | Atomic CRC32-verified NV persistence file (`0600` permissions) |
 | `--init-nwk-fc <u32>` | `1` | Minimum initial outgoing NWK frame counter (raise when migrating an existing network) |
@@ -142,7 +145,7 @@ cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,al
 # Output: target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a
 ```
 
-*You can skip Step 1 by downloading the prebuilt `zigbee-ncp-esp32s3-v0.2.4.tar.gz` archive from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/tag/v0.2.4).*
+*You can skip Step 1 by downloading the prebuilt `zigbee-ncp-esp32s3-v0.2.5.tar.gz` archive from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest).*
 
 ### Step 2: Build `open-multipan` ESP-IDF firmware
 
@@ -209,7 +212,7 @@ Link `libzigbee_ncp.a` directly into your own ESP-IDF or C/C++ firmware via the 
 
 ### Download the prebuilt archive (ESP32-S3)
 
-Download `zigbee-ncp-esp32s3-v0.2.4.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/tag/v0.2.4). The archive contains 3 files:
+Download `zigbee-ncp-esp32s3-v0.2.5.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest). The archive contains 3 files:
 
 - `libzigbee_ncp.a` – `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `small-crc`, `esp32s3-hw-aes`, fail-closed NV)
 - `include/zigbee_ncp_ffi.h` – C ABI header

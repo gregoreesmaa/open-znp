@@ -432,7 +432,7 @@ impl ZnpWireOrderingMonitor {
                 if let Some(sp) = midstream_spinel {
                     let _ = ncp.feed_spinel_frame(sp, now_us + 10);
                     // Drain any AREQs produced by the mid-stream Spinel RX BEFORE the SREQ
-                    // completes — those AREQs were triggered by Spinel, not by the SREQ.
+                    // completes -- those AREQs were triggered by Spinel, not by the SREQ.
                     let sp_areqs = decode_znp(&ncp.drain_znp_tx());
                     for f in sp_areqs {
                         assert_eq!(
@@ -2304,9 +2304,9 @@ fn four_way_table_mirror_multi_device_churn_lifecycle() {
     checker.assert_all(&mut ncp, "after-route-record", None, now_us);
     now_us += 1_000;
 
-    // STEP 4: AF_DATA_REQUEST_SRC_RTG + NO_ACK failover
+    // STEP 4: AF_DATA_REQUEST_SRC_RTG + NO_ACK failover (1st NO_ACK promotes healthy backup [B, C])
     ncp.set_ot_stream_raw_meta(true);
-    for attempt in 0..3u8 {
+    for attempt in 0..1u8 {
         let req_frame = if attempt == 0 {
             AfDataRequestSrcRtg {
                 dst_addr: dev_a_old,

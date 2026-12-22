@@ -780,12 +780,16 @@ impl ZigbeeHost {
             self.clear_previous_network_key();
         }
         self.pending_tclk_keys.clear();
+        self.immediate_tx.clear();
         self.pending_join_timeouts.clear();
         self.pending_tclk_cmd_retries.clear();
         self.pending_tunnel_retries.clear();
         self.pending_direct_followups.clear();
         self.pending_aps_enc_acks.clear();
         self.pending_link_status_chunks.clear();
+        self.pending_passive_acks.clear();
+        self.delayed_broadcast_relays.clear();
+        self.passively_seeded_neighbors.clear();
         self.last_confirm_keys.clear();
         if let Some(slots) = self.aps_frag_slots.as_deref_mut() {
             for slot in slots.iter_mut() {
@@ -795,6 +799,39 @@ impl ZigbeeHost {
         self.child_keepalive_received.clear();
         self.source_routes.clear();
         self.restored_routes_need_rebase = false;
+        if !same_network {
+            self.devices.clear();
+            self.short_to_ieee.clear();
+            self.prev_nwk_incoming_fc.clear();
+            self.addr_table_dirty = true;
+            self.neighbors = crate::nwk::NeighborTable::new();
+            self.neighbor_link_costs.clear();
+            self.sleepy_neighbors.clear();
+            self.no_ack_streak.clear();
+            self.end_device_children.clear();
+            self.current_end_device_children = 0;
+            self.end_device_timeouts.clear();
+            self.aged_out_children.clear();
+            self.aged_out_leave_last_us.clear();
+            self.restored_children_need_rebase = false;
+            self.next_child_aging_due_us = 0;
+            self.indirect_tx_queue.clear();
+            self.next_indirect_tx_expiry_us = u64::MAX;
+            self.rejoin_poll_aliases.clear();
+            self.pending_rejoin_sleepy.clear();
+            self.pending_tc_rejoin_fc_reset.clear();
+            self.expired_indirect_tx_confirms.clear();
+            self.aps_tx_failures.clear();
+            *self.aps_dup_table = crate::aps_zcl::ApsDupTable::new(crate::host::APS_DUP_TTL_US);
+            #[cfg(feature = "green-power")]
+            {
+                self.gp_dup = None;
+            }
+            self.incoming_btt =
+                crate::host::zigbee_pro_05_3474::ch3_nwk::broadcast::IncomingBtt::new();
+            *self.route_discovery = crate::host::RouteDiscoveryTable::default();
+            *self.shaper = crate::storm_shaper::HostShaper::new(*self.shaper.config());
+        }
         for slot in self.tclk_cipher_cache.iter_mut() {
             *slot = None;
         }
@@ -1498,5 +1535,92 @@ mod tests {
             Some(&tclk),
             "export_link_key_at must see TCLK restored via import_snapshot_bytes"
         );
+    }
+
+    #[test]
+    fn tr_r1_restore_snapshot_clears_transient_and_different_network_tables() {
+        let cfg_a = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, KEY_0, 15);
+        let cfg_b = ZigbeeHostConfig::new(0x2B73, COORD_IEEE, KEY_1, 20);
+
+        let mut host = ZigbeeHost::new(cfg_a.clone());
+        let old_ieee = 0x0015_8D00_0000_AAAA;
+        host.import_backup_device(0x1111, old_ieee, Some([0x11; 16]));
+        host.add_end_device_child(old_ieee);
+        host.sleepy_neighbors.insert(0x1111);
+        host.end_device_timeouts.insert(0x1111, 8);
+        host.passively_seeded_neighbors.insert(0x1111);
+        host.upsert_neighbor(NeighborEntry {
+            short_addr: 0x1111,
+            ext_addr: Some(old_ieee),
+            device_type: DeviceType::EndDevice,
+            incoming_cost: 1,
+            outgoing_cost: 1,
+            age: 0,
+            lqi: 200,
+            last_seen_us: 1_000,
+        });
+        assert!(host.enqueue_indirect_tx_inner(old_ieee, alloc::vec![0x01, 0x02], 1_000, Some(7)));
+        let nwk_hdr = crate::nwk::NwkHeader {
+            frame_ctrl: crate::nwk::NwkFrameControl::data_secured(),
+            dst_addr: 0xFFFC,
+            src_addr: 0x1111,
+            radius: 30,
+            seq_num: 1,
+            dst_ieee: None,
+            src_ieee: None,
+            multicast_ctrl: None,
+            source_route: None,
+        };
+        host.pending_passive_acks
+            .push(crate::host::PendingBroadcastPassiveAck {
+                nwk_hdr: nwk_hdr.clone(),
+                nwk_payload: alloc::vec![0x01],
+                expected_relayers: alloc::vec![0x1111],
+                quorum_remaining: 1,
+                retries_left: 1,
+                next_retry_us: 50_000,
+            });
+        host.delayed_broadcast_relays
+            .push(crate::host::DelayedBroadcastRelay {
+                nwk_hdr,
+                nwk_payload: alloc::vec![0x01],
+                due_us: 50_000,
+                passive_ack: false,
+                expected_relayers: Vec::new(),
+                quorum_remaining: 0,
+            });
+
+        // 1. Same-network restore clears pending_passive_acks, delayed_broadcast_relays,
+        //    immediate_tx, and passively_seeded_neighbors while keeping existing network devices.
+        host.push_immediate_tx_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(host.immediate_tx.len(), 1);
+        let snap_same = host.export_snapshot();
+        host.restore_snapshot(&snap_same);
+        assert_eq!(host.immediate_tx.len(), 0);
+        assert!(host.pending_passive_acks.is_empty());
+        assert!(host.delayed_broadcast_relays.is_empty());
+        assert!(host.passively_seeded_neighbors.is_empty());
+        assert_eq!(host.ieee_to_short(old_ieee), Some(0x1111));
+
+        // 2. Different-network restore clears all network-scoped device, neighbor, child,
+        //    indirect-TX, dedup, and BTT tables before restoring the new snapshot.
+        let mut host_b = ZigbeeHost::new(cfg_b);
+        let new_ieee = 0x0015_8D00_0000_BBBB;
+        host_b.import_backup_device(0x2222, new_ieee, Some([0x22; 16]));
+        let snap_other = host_b.export_snapshot();
+
+        host.passively_seeded_neighbors.insert(0x1111);
+        host.restore_snapshot(&snap_other);
+        assert!(host.passively_seeded_neighbors.is_empty());
+        assert_eq!(host.ieee_to_short(old_ieee), None);
+        assert_eq!(host.short_to_ieee(0x1111), None);
+        assert!(host.neighbors.get(0x1111).is_none());
+        assert!(host.end_device_children.is_empty());
+        assert_eq!(host.current_end_device_children, 0);
+        assert!(host.sleepy_neighbors.is_empty());
+        assert!(host.end_device_timeouts.is_empty());
+        assert!(host.indirect_tx_queue.is_empty());
+        assert_eq!(host.next_indirect_tx_expiry_us, u64::MAX);
+        assert_eq!(host.ieee_to_short(new_ieee), Some(0x2222));
     }
 }

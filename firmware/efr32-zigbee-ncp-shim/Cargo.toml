@@ -43,3 +43,8 @@ opt-level = 3
 
 [profile.release.package.ieee802154-core]
 opt-level = 3
+
+[profile.release-mg24]
+inherits = "release"
+opt-level = 3
+lto = "fat"

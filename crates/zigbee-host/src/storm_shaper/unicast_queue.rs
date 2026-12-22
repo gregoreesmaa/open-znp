@@ -13,7 +13,7 @@ use crate::host::SmallSortedMap;
 
 use super::types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, CanceledTxConfirm, ColorSubKind,
-    InlinePayload, QueuedUnicast, UnicastTx, DEFAULT_VERIFICATION_TIMEOUT_US,
+    InlinePayload, QueuedUnicast, UnicastTx, DEFAULT_VERIFICATION_TIMEOUT_US, MAX_FAST_CCA_RETRIES,
 };
 use super::StormShaper;
 
@@ -537,6 +537,9 @@ impl StormShaper {
                 payload,
                 retries: 0,
                 last_tx_us: 0,
+                next_retry_us: None,
+                cca_retries: 0,
+                pending_cca_retry: false,
             },
             seq,
         });
@@ -644,8 +647,10 @@ impl StormShaper {
             .in_flight
             .values()
             .map(|entry| {
-                let raw = entry.last_tx_us.saturating_add(ack_timeout_us);
-                if raw <= now_us {
+                let raw = entry
+                    .next_retry_us
+                    .unwrap_or_else(|| entry.last_tx_us.saturating_add(ack_timeout_us));
+                if raw <= now_us && !entry.pending_cca_retry {
                     last_tx.map_or(raw, |last| raw.max(last.saturating_add(pacing_us)))
                 } else {
                     raw
@@ -653,6 +658,41 @@ impl StormShaper {
             })
             .min()
             .unwrap_or(u64::MAX);
+    }
+
+    /// Accelerate the next retry of an in-flight APS unicast transaction.
+    ///
+    /// - When `count_as_cca_backoff == true` (e.g. `CCA_FAILURE`/`DROPPED`/`BUSY`): reschedules
+    ///   `next_retry_us = now_us + delay_us` without incrementing APS `retries`, capped at
+    ///   [`MAX_FAST_CCA_RETRIES`] (`2`) fast CCA retries per in-flight entry.
+    /// - When `count_as_cca_backoff == false` (e.g. `NO_ACK`): reschedules
+    ///   `next_retry_us = now_us + delay_us` with normal APS retry accounting.
+    pub fn accelerate_in_flight_retry(
+        &mut self,
+        dst_addr: u16,
+        aps_counter: u8,
+        delay_us: u64,
+        count_as_cca_backoff: bool,
+        now_us: u64,
+    ) -> bool {
+        let Some(tx) = self.in_flight.get_mut(&(dst_addr, aps_counter)) else {
+            return false;
+        };
+        if count_as_cca_backoff {
+            if tx.cca_retries >= MAX_FAST_CCA_RETRIES {
+                return false;
+            }
+            tx.pending_cca_retry = true;
+        } else {
+            tx.pending_cca_retry = false;
+        }
+        let target_us = now_us.saturating_add(delay_us);
+        tx.next_retry_us = Some(match tx.next_retry_us {
+            Some(existing) => existing.min(target_us),
+            None => target_us,
+        });
+        self.recompute_next_in_flight_timeout(now_us);
+        true
     }
 
     /// Defer an in-flight APS unicast retry that was suppressed because the frame is still
@@ -667,6 +707,22 @@ impl StormShaper {
             if self.last_unicast_tx_us == Some(now_us) {
                 self.last_unicast_tx_us = self.prev_last_unicast_tx_us;
             }
+            tx.last_tx_us = now_us;
+            tx.next_retry_us = None;
+            tx.pending_cca_retry = false;
+            self.recompute_next_in_flight_timeout(now_us);
+        }
+    }
+
+    /// Reset the per-block retry budget and ACK timeout timer of an in-flight APS unicast
+    /// (used when an intermediate APS fragmentation block is acknowledged) without modifying
+    /// `stats.aps_retries_sent` or `last_unicast_tx_us`.
+    pub fn reset_in_flight_block_timer(&mut self, dst_addr: u16, aps_counter: u8, now_us: u64) {
+        if let Some(tx) = self.in_flight.get_mut(&(dst_addr, aps_counter)) {
+            tx.retries = 0;
+            tx.cca_retries = 0;
+            tx.pending_cca_retry = false;
+            tx.next_retry_us = None;
             tx.last_tx_us = now_us;
             self.recompute_next_in_flight_timeout(now_us);
         }

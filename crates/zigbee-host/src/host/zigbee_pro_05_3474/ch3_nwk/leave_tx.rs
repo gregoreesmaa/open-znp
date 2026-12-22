@@ -75,6 +75,7 @@ impl ZigbeeHost {
             self.clear_indirect_tx_and_aliases(device_ieee);
             self.neighbors.remove(src_addr);
             self.neighbor_link_costs.remove(&src_addr);
+            self.passively_seeded_neighbors.remove(&src_addr);
             child_state_changed |= self.sleepy_neighbors.remove(&src_addr);
             child_state_changed |= self.end_device_timeouts.remove(&src_addr).is_some();
             self.clear_aps_frag_slots_for(src_addr, Some(device_ieee));
@@ -264,7 +265,7 @@ impl ZigbeeHost {
         nwk_fcf.source_route = sr_relays.is_some();
         nwk_fcf.dst_ieee = dst_ieee.is_some();
         nwk_fcf.src_ieee = src_ieee.is_some();
-        if !is_unicast || sr_relays.is_some() {
+        if !is_unicast || force_direct || sr_relays.is_some() {
             nwk_fcf.discover_route = NwkDiscoverRoute::Suppress;
         }
 

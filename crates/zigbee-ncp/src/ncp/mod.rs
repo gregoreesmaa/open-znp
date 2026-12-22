@@ -90,9 +90,26 @@ pub(super) const NV_SUB_ALT_KEY_IS_STAGED: u16 = 0x0000;
 const SNAPSHOT_FLUSH_INTERVAL_US: u64 = 60_000_000;
 /// Periodic RX frame-counter-only snapshot flush interval in [`ZigbeeNcp::tick`] (30 minutes).
 const RX_FC_SNAPSHOT_FLUSH_INTERVAL_US: u64 = 1_800_000_000;
+/// Inter-PAN temporary channel override TTL (30 seconds).
+const INTERPAN_SET_TTL_US: u64 = 30_000_000;
 
 /// Maximum number of Zigbee groups tracked in `group_members`.
 const MAX_GROUPS: usize = 64;
+
+/// FCC maximum IEEE 802.15.4 TX power on Channel 26 (2480 MHz band-edge limit, 0 dBm).
+pub(crate) const CH26_MAX_TX_POWER_DBM: i8 = 0;
+
+/// Compute the effective radio TX power in dBm for `channel` given a requested power,
+/// clamping to `[-20, 20]` dBm and enforcing the FCC Channel 26 ceiling (`<= 0 dBm`).
+#[inline]
+pub(crate) fn effective_tx_power_for_channel(channel: u8, requested_dbm: i8) -> i8 {
+    let clamped = requested_dbm.clamp(-20, 20);
+    if channel == 26 {
+        clamped.min(CH26_MAX_TX_POWER_DBM)
+    } else {
+        clamped
+    }
+}
 
 /// Flat byte-arena queue storing variable-length frames with zero per-frame heap allocations
 /// in steady state.
@@ -390,6 +407,8 @@ impl<K: Ord, V> SmallMap<K, V> {
 /// (`scan_duration = 0..=5`) over Spinel (`MacScanMask` / `MacScanPeriod` / `MacScanState = 2`).
 pub(crate) struct PendingEdScan {
     pub(crate) scan_channels_mask: u32,
+    #[cfg_attr(not(feature = "direct-radio"), allow(dead_code))]
+    pub(crate) period_ms: u16,
     pub(crate) ed_values: [u8; 16],
     pub(crate) received_mask: u32,
     pub(crate) started_at_us: u64,
@@ -675,9 +694,131 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.host.as_ref()?.ieee_to_short(ieee)
     }
 
+    /// Return the earliest timestamp (in microseconds) when [`Self::tick`] has
+    /// scheduled work to emit or expire, or `None` when idle.
+    pub fn next_wakeup_us(&self, now_us: u64) -> Option<u64> {
+        let mut earliest: Option<u64> = None;
+        let mut consider = |ts: u64| {
+            let clamped = ts.max(now_us);
+            earliest = Some(earliest.map_or(clamped, |e| e.min(clamped)));
+        };
+
+        if let Some(ts) = self.host.as_ref().and_then(|h| h.next_wakeup_us(now_us)) {
+            consider(ts);
+        }
+        if let Some(due) = self.boot_mtorr_due_us {
+            consider(due.get());
+        }
+        if let Some((_, due)) = self.pending_channel_switch {
+            consider(due);
+        }
+        if let Some((_, due)) = self.pending_pan_id_switch {
+            consider(due);
+        }
+        if let Some(set_at) = self.interpan_set_at_us {
+            consider(set_at.saturating_add(INTERPAN_SET_TTL_US));
+        }
+        if let Some(ref scan) = self.pending_ed_scan {
+            consider(scan.started_at_us.saturating_add(scan.timeout_us));
+        }
+        for entry in &self.pending_spinel_tx {
+            consider(
+                entry
+                    .enqueued_at_us
+                    .saturating_add(spinel_af_bridge::SPINEL_TX_CONFIRM_TIMEOUT_US),
+            );
+        }
+        for entry in &self.pending_af_confirms {
+            consider(
+                entry
+                    .enqueued_at_us
+                    .saturating_add(spinel_af_bridge::PENDING_AF_CONFIRM_TIMEOUT_US),
+            );
+        }
+        for entry in &self.pending_non_ack_af_confirms {
+            consider(
+                entry
+                    .enqueued_at_us
+                    .saturating_add(spinel_af_bridge::PENDING_AF_CONFIRM_TIMEOUT_US),
+            );
+        }
+        if self.host.is_some() {
+            if let Some(until) = self.fc_fail_until_us {
+                consider(until.get());
+            }
+            if !self.snapshot_write_blocked {
+                if self.snapshot_dirty {
+                    let mut due = self
+                        .last_snapshot_save_us
+                        .saturating_add(SNAPSHOT_FLUSH_INTERVAL_US);
+                    if let Some(until) = self.snapshot_fail_until_us {
+                        due = due.max(until.get());
+                    }
+                    consider(due);
+                }
+                if self.rx_fc_snapshot_dirty {
+                    let mut due = self
+                        .last_snapshot_save_us
+                        .saturating_add(RX_FC_SNAPSHOT_FLUSH_INTERVAL_US);
+                    if let Some(until) = self.snapshot_fail_until_us {
+                        due = due.max(until.get());
+                    }
+                    consider(due);
+                }
+            }
+        }
+        earliest
+    }
+
+    /// Return the currently active IEEE 802.15.4 channel (`11..=26`), accounting for
+    /// any temporary Inter-PAN channel override before the home network channel.
+    #[inline]
+    pub(crate) fn active_channel(&self) -> u8 {
+        self.server
+            .interpan_channel()
+            .or_else(|| self.host.as_ref().map(|h| h.config().channel))
+            .unwrap_or_else(|| self.server.channel())
+    }
+
+    /// Emit Spinel `PhyChan` (and `PhyTxPower` when entering or leaving Channel 26)
+    /// enforcing the FCC Channel 26 TX power cap (`<= 0 dBm`):
+    /// - Entering Ch 26 (`target_ch == 26`): emit `PhyTxPower(<= 0)` BEFORE `PhyChan(26)`.
+    /// - Leaving Ch 26 (`prev_ch == Some(26)` and `target_ch != 26`): emit `PhyChan(target_ch)`
+    ///   and then restore `PhyTxPower(requested)` AFTER `PhyChan(target_ch)`.
+    pub(crate) fn emit_channel_switch_with_ch26_power(
+        &mut self,
+        prev_ch: Option<u8>,
+        target_ch: u8,
+    ) {
+        if target_ch == 26 {
+            let effective = effective_tx_power_for_channel(26, self.tx_power_dbm.unwrap_or(0));
+            self.server.set_tx_power(effective);
+            #[cfg(feature = "spinel-rcp")]
+            {
+                self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
+                self.push_spinel_set(SpinelProp::PhyChan, &[target_ch]);
+            }
+        } else {
+            #[cfg(feature = "spinel-rcp")]
+            self.push_spinel_set(SpinelProp::PhyChan, &[target_ch]);
+            if prev_ch == Some(26) {
+                if let Some(req) = self.tx_power_dbm {
+                    let effective = effective_tx_power_for_channel(target_ch, req);
+                    self.server.set_tx_power(effective);
+                    #[cfg(feature = "spinel-rcp")]
+                    self.push_spinel_set(SpinelProp::PhyTxPower, &[effective as u8]);
+                }
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn apply_pending_channel_switch(&mut self, new_ch: u8, now_us: u64) {
+        let old_ch = self
+            .host
+            .as_ref()
+            .map_or_else(|| self.server.channel(), |h| h.config().channel);
         self.pending_channel_switch = None;
         if let Some(host) = self.host.as_mut() {
             host.set_channel(new_ch);
@@ -687,9 +828,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if self.host.is_some() {
             self.save_snapshot_now(now_us);
         }
-        #[cfg(feature = "spinel-rcp")]
         if self.server.interpan_channel().is_none() {
-            self.push_spinel_set(SpinelProp::PhyChan, &[new_ch]);
+            self.emit_channel_switch_with_ch26_power(Some(old_ch), new_ch);
         }
         self.push_znp_frame_ref(MtFrameRef::areq(
             MtSubsys::Zdo,
@@ -750,13 +890,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
 
         if let Some(set_at) = self.interpan_set_at_us {
-            const INTERPAN_SET_TTL_US: u64 = 30_000_000;
             if now_us.saturating_sub(set_at) >= INTERPAN_SET_TTL_US {
+                let prev_interpan = self.server.interpan_channel();
                 self.interpan_set_at_us = None;
                 self.server.clear_interpan_channel();
-                #[cfg(feature = "spinel-rcp")]
                 if let Some(home_ch) = self.host.as_ref().map(|h| h.config().channel) {
-                    self.push_spinel_set(SpinelProp::PhyChan, &[home_ch]);
+                    self.emit_channel_switch_with_ch26_power(prev_interpan, home_ch);
                 }
             }
         }
@@ -832,12 +971,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 &[spinel_af_bridge::SPINEL_SCAN_STATE_IDLE],
             );
         }
-        if self.server.interpan_channel().is_some() {
+        if let Some(prev_interpan) = self.server.interpan_channel() {
             self.server.clear_interpan_channel();
             self.interpan_set_at_us = None;
-            #[cfg(feature = "spinel-rcp")]
             if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
-                self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
+                self.emit_channel_switch_with_ch26_power(Some(prev_interpan), ch);
             }
         }
     }
@@ -1024,5 +1162,92 @@ mod frame_queue_tests {
             "oversized FrameQueue lens capacity {} must shrink to <= 64",
             q.lens.capacity()
         );
+    }
+
+    #[test]
+    fn tr_r2_next_wakeup_us_folds_ncp_deadlines_and_clamps_to_now() {
+        let nv = zigbee_znp::InMemoryNvStore::new();
+        let mut ncp = ZigbeeNcp::new(nv, 0x0012_4B00_0000_1234, None);
+        assert_eq!(ncp.next_wakeup_us(1_000), None);
+
+        // Inter-PAN TTL (30 s from set_at)
+        ncp.interpan_set_at_us = Some(2_000_000);
+        assert_eq!(ncp.next_wakeup_us(2_500_000), Some(32_000_000));
+
+        // Pending channel switch earlier than Inter-PAN TTL
+        ncp.pending_channel_switch = Some((NonZeroU8::new(20).unwrap(), 10_000_000));
+        assert_eq!(ncp.next_wakeup_us(2_500_000), Some(10_000_000));
+
+        // Pending Spinel TX confirm timeout (2 s from enqueue) even earlier
+        ncp.pending_spinel_tx.push(PendingSpinelTxConfirm {
+            enqueued_at_us: 3_000_000,
+            unicast_dst: None,
+            tid: 1,
+            af_confirm: None,
+            aps_counter: None,
+        });
+        assert_eq!(ncp.next_wakeup_us(2_500_000), Some(5_000_000));
+
+        // Pending ED scan timeout earlier still
+        ncp.pending_ed_scan = Some(PendingEdScan {
+            scan_channels_mask: 1 << 15,
+            period_ms: 138,
+            ed_values: [0u8; 16],
+            received_mask: 0,
+            started_at_us: 2_500_000,
+            timeout_us: 1_000_000,
+            from_af_zdo: false,
+            zdo_seq: 1,
+        });
+        assert_eq!(ncp.next_wakeup_us(2_500_000), Some(3_500_000));
+
+        // Overdue deadline clamps to now_us
+        assert_eq!(ncp.next_wakeup_us(4_000_000), Some(4_000_000));
+
+        // Boot MTORR deadline
+        ncp.pending_ed_scan = None;
+        ncp.pending_spinel_tx.clear();
+        ncp.pending_channel_switch = None;
+        ncp.interpan_set_at_us = None;
+        ncp.boot_mtorr_due_us = NonZeroU64::new(9_000_000);
+        assert_eq!(ncp.next_wakeup_us(1_000_000), Some(9_000_000));
+
+        // Pending PAN ID switch
+        ncp.pending_pan_id_switch = Some((NonZeroU16::new(0x1234).unwrap(), 7_000_000));
+        assert_eq!(ncp.next_wakeup_us(1_000_000), Some(7_000_000));
+    }
+
+    #[test]
+    fn tr_r2_sys_random_uses_keyed_aes_mmo_prf_when_seeded() {
+        let req = MtFrame::sreq(MtSubsys::Sys, zigbee_znp::sys_cmd::RANDOM, Vec::new()).encode();
+        let mut ncp_a = ZigbeeNcp::new(
+            zigbee_znp::InMemoryNvStore::new(),
+            0x0012_4B00_0000_0001,
+            Some([0x11; 32]),
+        );
+        let mut ncp_b = ZigbeeNcp::new(
+            zigbee_znp::InMemoryNvStore::new(),
+            0x0012_4B00_0000_0001,
+            Some([0x22; 32]),
+        );
+        ncp_a.feed_znp_bytes(&req, 500_000);
+        ncp_b.feed_znp_bytes(&req, 500_000);
+
+        let mut dec_a = MtFrameDecoder::new();
+        let mut out_a = Vec::new();
+        ncp_a.drain_znp_tx_with(|b| {
+            dec_a.feed_with(b, |f| out_a.push(f.payload.to_vec()));
+        });
+        let mut dec_b = MtFrameDecoder::new();
+        let mut out_b = Vec::new();
+        ncp_b.drain_znp_tx_with(|b| {
+            dec_b.feed_with(b, |f| out_b.push(f.payload.to_vec()));
+        });
+
+        assert_eq!(out_a.len(), 1);
+        assert_eq!(out_a[0].len(), 2);
+        assert_eq!(out_b.len(), 1);
+        assert_eq!(out_b[0].len(), 2);
+        assert_ne!(out_a[0], out_b[0], "distinct seeds should yield distinct PRF outputs");
     }
 }

@@ -36,8 +36,8 @@ const FALLBACK_NETWORK_KEY: [u8; 16] = [
 ];
 
 /// Delay after coordinator network start before sending the one-shot post-boot Many-to-One
-/// Route Request (`MTORR`) so routers report their `Route Record`s (2 seconds).
-const BOOT_MTORR_DELAY_US: u64 = 2_000_000;
+/// Route Request (`MTORR`) so routers report their `Route Record`s (300 ms).
+const BOOT_MTORR_DELAY_US: u64 = 300_000;
 
 impl<N: NvStore> ZigbeeNcp<N> {
     #[cold]
@@ -58,7 +58,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pending_af_confirms.clear();
         self.pending_spinel_tx.clear();
         self.pending_non_ack_af_confirms.clear();
-        // MM12-3: Always clear prior Green Power state before forming/restoring a network.
+ // Always clear prior Green Power state before forming/restoring a network.
         #[cfg(feature = "green-power")]
         {
             self.gp_replay = None;
@@ -77,7 +77,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.rx_fc_snapshot_dirty = false;
         self.snapshot_had_routes = false;
         let nwk_cfg_io_err = !self.server.reconcile_nwk_cfg();
-        // LL5-2 / MM6-1: Refresh local pan_id / extended_pan_id / channel_mask after `reconcile_nwk_cfg()`.
+ // Refresh local pan_id / extended_pan_id / channel_mask after `reconcile_nwk_cfg`.
         let channel_mask = if !nwk_cfg_io_err {
             self.server.primary_channel_mask()
         } else {
@@ -124,7 +124,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         // transparently reassembles `ZBC1` chunked snapshots or reads legacy single-blob
         // snapshots. Decoded in a single streaming pass via `ZigbeeHost::import_snapshot_bytes_with_gp`
         // without allocating an intermediate `CoordinatorSnapshot`.
-        let (persisted_snap_raw, mut snapshot_io_err) =
+        let (persisted_snap_raw, snapshot_io_err) =
             match super::persistence::load_snapshot_bytes(self.server.nv()) {
                 Err(()) => (None, true),
                 Ok(raw) => (raw, false),
@@ -139,7 +139,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.fc_mirror_key_rotated = false;
         self.aps_backup_fc_needs_reconcile = false;
 
-        // LL5-3: Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
+ // Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
         // `snapshot_write_blocked`, and `save_snapshot_now`.
         let (probed_precfg_key, precfg_io_err) =
             match self
@@ -197,7 +197,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pre_start_snapshot_host = None;
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
         // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109], probing
-        // fail-closed with `try_len` before `get_into` (OO6-2).
+ // fail-closed with `try_len` before `get_into`.
         let (network_key_seq_num, nwk_key_seq_io_err) = if let Some(seq) = probed_active_key_seq {
             (seq, false)
         } else {
@@ -297,7 +297,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 .allow_rejoin_tc_policy()
                 .unwrap_or(!self.server.tc_require_key_exchange());
             cfg.mtorr_period_us = Some(120_000_000);
-            cfg.passive_ack_retries = 2;
+            cfg.passive_ack_retries = 1;
             cfg
         };
 
@@ -349,7 +349,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 };
                 match import_res {
                     Err(_) => {
-                        snapshot_io_err = true;
                         self.snapshot_fc_needs_reconcile = true;
                         self.fc_needs_reconcile = true;
                         self.snapshot_write_blocked = true;
@@ -410,17 +409,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                     host.export_device_entry_at(idx)
                                 {
                                     if short_addr != COORD_SHORT_ADDR && short_addr < 0xFFF8 {
-                                        let before_first =
-                                            self.server.assoc_devices().first().copied();
-                                        self.server.register_device_addr(
+                                        let evicted = self.server.register_device_addr_evicted(
                                             ieee_addr.to_le_bytes(),
                                             short_addr,
                                         );
                                         self.assoc_device_ieee.insert(short_addr, ieee_addr);
-                                        if let Some(evicted) = before_first {
-                                            if evicted != short_addr
-                                                && !self.server.assoc_devices().contains(&evicted)
-                                            {
+                                        if let Some(evicted) = evicted {
+                                            if evicted != short_addr {
                                                 self.assoc_device_ieee.remove(&evicted);
                                             }
                                         }
@@ -557,7 +552,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             // Snapshot belongs to a different PAN/EPID/key: rebuild clean host.
                             host = ZigbeeHost::new_boxed(build_host_cfg(&fallback_key));
                             init_host_runtime(&mut host);
-                            // PP6-1: Even when PAN/EPID/NWK-key changed and full snapshot device
+ // Even when PAN/EPID/NWK-key changed and full snapshot device
                             // restore is skipped, preserve monotonic APS FC (keyed by coord_ieee)
                             // and NWK FC (when the network key matches) so CCM* nonces are never
                             // reused across re-form/restore.
@@ -580,7 +575,6 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 }
             }
         }
-        let _ = snapshot_io_err;
 
         // Load NV_NWK_ALTERN_KEY_INFO (0x003B) after `restore_snapshot` so the alternate key is
         // validated against the final resolved active key/sequence number (including u8 wraparound
@@ -697,14 +691,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             if (user & 0x01) != 0 {
                                 addrmgr_assoc_shorts.push(short_addr);
                             }
-                            let before_first = self.server.assoc_devices().first().copied();
-                            self.server
-                                .register_device_addr(ext_addr.to_le_bytes(), short_addr);
+                            let evicted = self
+                                .server
+                                .register_device_addr_evicted(ext_addr.to_le_bytes(), short_addr);
                             self.assoc_device_ieee.insert(short_addr, ext_addr);
-                            if let Some(evicted) = before_first {
-                                if evicted != short_addr
-                                    && !self.server.assoc_devices().contains(&evicted)
-                                {
+                            if let Some(evicted) = evicted {
+                                if evicted != short_addr {
                                     self.assoc_device_ieee.remove(&evicted);
                                 }
                             }
@@ -998,14 +990,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 (rx_fc > 0).then_some(rx_fc),
                             );
                             if short_addr < 0xFFF8 {
-                                let before_first = self.server.assoc_devices().first().copied();
-                                self.server
-                                    .register_device_addr(ext_addr.to_le_bytes(), short_addr);
+                                let evicted = self.server.register_device_addr_evicted(
+                                    ext_addr.to_le_bytes(),
+                                    short_addr,
+                                );
                                 self.assoc_device_ieee.insert(short_addr, ext_addr);
-                                if let Some(evicted) = before_first {
-                                    if evicted != short_addr
-                                        && !self.server.assoc_devices().contains(&evicted)
-                                    {
+                                if let Some(evicted) = evicted {
+                                    if evicted != short_addr {
                                         self.assoc_device_ieee.remove(&evicted);
                                     }
                                 }

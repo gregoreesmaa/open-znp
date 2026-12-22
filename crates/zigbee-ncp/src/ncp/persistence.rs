@@ -139,6 +139,20 @@ pub(super) fn write_snapshot_bytes<N: NvStore>(nv: &mut N, encoded: &[u8]) -> bo
     true
 }
 
+/// Delete `NV_ITEM_HOST_SNAPSHOT` (`sub_id = 0`) and any chunked `ZBC1`/`ZBC2` bank
+/// sub-items across Bank A (`1..=64`) and Bank B (`65..=128`).
+#[cold]
+#[inline(never)]
+pub(super) fn delete_snapshot_bytes<N: NvStore>(nv: &mut N) {
+    let _ = nv.delete(
+        NV_SYS_ID_INTERNAL,
+        NV_ITEM_HOST_SNAPSHOT,
+        NV_SUB_HOST_SNAPSHOT,
+    );
+    cleanup_bank_chunks(nv, SNAPSHOT_BANK_A_BASE, 0);
+    cleanup_bank_chunks(nv, SNAPSHOT_BANK_B_BASE, 0);
+}
+
 /// Delete contiguous stale snapshot chunks within one bank starting at `start_offset`.
 /// Probes forward to find the highest contiguous existing offset, then deletes in reverse
 /// order so a mid-cleanup power cut leaves remaining chunks contiguous and never leaks NVM3 slots.
@@ -363,13 +377,36 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             .collect()
                     })
                     .unwrap_or_default();
-                host.encode_snapshot_direct_with_gp(&gp_keys, &gp_replay, &mut encoded);
+                let total_len = host.snapshot_encoded_len_direct_with_gp(&gp_keys, &gp_replay);
+                if encoded.try_reserve_exact(total_len).is_err() {
+                    for entry in &mut gp_keys {
+                        entry.key.zeroize();
+                    }
+                    self.snapshot_dirty = true;
+                    self.snapshot_fail_until_us =
+                        NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                    return;
+                }
+                host.encode_snapshot_streaming_with_gp(&gp_keys, &gp_replay, |chunk| {
+                    encoded.extend_from_slice(chunk);
+                });
                 for entry in &mut gp_keys {
                     entry.key.zeroize();
                 }
             }
             #[cfg(not(feature = "green-power"))]
-            host.encode_snapshot_direct_with_gp(&[], &[], &mut encoded);
+            {
+                let total_len = host.snapshot_encoded_len_direct_with_gp(&[], &[]);
+                if encoded.try_reserve_exact(total_len).is_err() {
+                    self.snapshot_dirty = true;
+                    self.snapshot_fail_until_us =
+                        NonZeroU64::new(now_us.saturating_add(NV_FAIL_BACKOFF_US));
+                    return;
+                }
+                host.encode_snapshot_streaming_with_gp(&[], &[], |chunk| {
+                    encoded.extend_from_slice(chunk);
+                });
+            }
             let snap_hash = fxhash64(&encoded);
             if self.last_saved_snapshot_hash == Some(snap_hash) {
                 encoded.zeroize();
@@ -1105,6 +1142,11 @@ mod security_hardening_tests {
             ncp.fc_fail_until_us,
             NonZeroU64::new(t1 + NV_FAIL_BACKOFF_US)
         );
+        let wake = ncp.next_wakeup_us(t1 + 1_000);
+        assert!(
+            wake.is_some_and(|w| w <= t1 + NV_FAIL_BACKOFF_US),
+            "next_wakeup_us must fold fc_fail_until_us backoff deadline (got {wake:?})"
+        );
         assert_eq!(ncp.host().unwrap().nwk_frame_counter(), post_rot_fc);
 
         // Clear fault and advance past second backoff: mirror succeeds, flags clear,
@@ -1583,5 +1625,48 @@ mod security_hardening_tests {
             ncp.persisted_aps_fc, aps_t0,
             "mirror-only retry must NOT advance persisted_aps_fc past NV_ITEM_HOST_FC"
         );
+    }
+
+    #[test]
+    fn delete_snapshot_bytes_removes_manifest_and_both_chunk_banks() {
+        let mut nv = InMemoryNvStore::new();
+        let big_a = alloc::vec![0xA5u8; SNAPSHOT_CHUNK_BYTES * 2 + 123];
+        assert!(write_snapshot_bytes(&mut nv, &big_a));
+        // Second write switches to Bank B; seed an extra Bank A chunk too to verify both banks clean.
+        let big_b = alloc::vec![0x5Au8; SNAPSHOT_CHUNK_BYTES * 2 + 45];
+        assert!(write_snapshot_bytes(&mut nv, &big_b));
+        assert!(nv.try_set(
+            NV_SYS_ID_INTERNAL,
+            NV_ITEM_HOST_SNAPSHOT,
+            SNAPSHOT_BANK_A_BASE,
+            &[0x11; 16],
+        ));
+
+        delete_snapshot_bytes(&mut nv);
+        assert!(matches!(load_snapshot_bytes(&nv), Ok(None)));
+        assert_eq!(
+            nv.len(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT),
+            None
+        );
+        for offset in 0..4u16 {
+            assert_eq!(
+                nv.len(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    SNAPSHOT_BANK_A_BASE + offset
+                ),
+                None,
+                "Bank A chunk {offset} must be deleted"
+            );
+            assert_eq!(
+                nv.len(
+                    NV_SYS_ID_INTERNAL,
+                    NV_ITEM_HOST_SNAPSHOT,
+                    SNAPSHOT_BANK_B_BASE + offset
+                ),
+                None,
+                "Bank B chunk {offset} must be deleted"
+            );
+        }
     }
 }

@@ -20,7 +20,7 @@ use crate::nwk::NWK_CMD_LINK_STATUS;
 use super::types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastTx, CanceledTxConfirm,
     HostScheduledTx, InlinePayload, StormShaperConfig, StormShaperStats, UnicastTx,
-    GENERAL_BCAST_SPACING_US, LINK_STATUS_SPACING_US,
+    GENERAL_BCAST_SPACING_US, LINK_STATUS_SPACING_US, MAX_FAST_CCA_RETRIES,
 };
 
 /// Maximum queued unicasts in the lean [`TxPacer`] (`16` entries).
@@ -37,7 +37,8 @@ pub const TX_PACER_MAX_APS_RETRIES: u8 = 3;
 pub struct TxPacer {
     config: StormShaperConfig,
     broadcast_queue: VecDeque<BroadcastTx>,
-    last_bcast_tx_us: Option<u64>,
+    last_multihop_bcast_us: Option<u64>,
+    last_any_bcast_us: Option<u64>,
     unicast_queue: VecDeque<UnicastTx>,
     last_unicast_tx_us: Option<u64>,
     prev_last_unicast_tx_us: Option<u64>,
@@ -56,7 +57,8 @@ impl TxPacer {
         Self {
             config,
             broadcast_queue: VecDeque::new(),
-            last_bcast_tx_us: None,
+            last_multihop_bcast_us: None,
+            last_any_bcast_us: None,
             unicast_queue: VecDeque::new(),
             last_unicast_tx_us: None,
             prev_last_unicast_tx_us: None,
@@ -162,6 +164,7 @@ impl TxPacer {
 
     pub fn enqueue_broadcast(&mut self, tx: BroadcastTx) -> bool {
         if self.broadcast_queue.len() >= self.config.max_broadcast_queue {
+            self.stats.broadcasts_throttled += 1;
             return false;
         }
         self.broadcast_queue.push_back(tx);
@@ -241,6 +244,9 @@ impl TxPacer {
             payload,
             retries: 0,
             last_tx_us: 0,
+            next_retry_us: None,
+            cca_retries: 0,
+            pending_cca_retry: false,
         });
         Some(aps_counter)
     }
@@ -301,6 +307,34 @@ impl TxPacer {
         removed
     }
 
+    pub fn accelerate_in_flight_retry(
+        &mut self,
+        dst_addr: u16,
+        aps_counter: u8,
+        delay_us: u64,
+        count_as_cca_backoff: bool,
+        now_us: u64,
+    ) -> bool {
+        let Some(tx) = self.in_flight.get_mut(&(dst_addr, aps_counter)) else {
+            return false;
+        };
+        if count_as_cca_backoff {
+            if tx.cca_retries >= MAX_FAST_CCA_RETRIES {
+                return false;
+            }
+            tx.pending_cca_retry = true;
+        } else {
+            tx.pending_cca_retry = false;
+        }
+        let target_us = now_us.saturating_add(delay_us);
+        tx.next_retry_us = Some(match tx.next_retry_us {
+            Some(existing) => existing.min(target_us),
+            None => target_us,
+        });
+        self.recompute_next_in_flight_timeout(now_us);
+        true
+    }
+
     pub fn defer_in_flight_retry(&mut self, dst_addr: u16, aps_counter: u8, now_us: u64) {
         if let Some(tx) = self.in_flight.get_mut(&(dst_addr, aps_counter)) {
             if tx.retries > 0 {
@@ -310,6 +344,22 @@ impl TxPacer {
             if self.last_unicast_tx_us == Some(now_us) {
                 self.last_unicast_tx_us = self.prev_last_unicast_tx_us;
             }
+            tx.last_tx_us = now_us;
+            tx.next_retry_us = None;
+            tx.pending_cca_retry = false;
+            self.recompute_next_in_flight_timeout(now_us);
+        }
+    }
+
+    /// Reset the per-block retry budget and ACK timeout timer of an in-flight APS unicast
+    /// (used when an intermediate APS fragmentation block is acknowledged) without modifying
+    /// `stats.aps_retries_sent` or `last_unicast_tx_us`.
+    pub fn reset_in_flight_block_timer(&mut self, dst_addr: u16, aps_counter: u8, now_us: u64) {
+        if let Some(tx) = self.in_flight.get_mut(&(dst_addr, aps_counter)) {
+            tx.retries = 0;
+            tx.cca_retries = 0;
+            tx.pending_cca_retry = false;
+            tx.next_retry_us = None;
             tx.last_tx_us = now_us;
             self.recompute_next_in_flight_timeout(now_us);
         }
@@ -327,8 +377,10 @@ impl TxPacer {
             .in_flight
             .values()
             .map(|entry| {
-                let raw = entry.last_tx_us.saturating_add(ack_timeout_us);
-                if raw <= now_us {
+                let raw = entry
+                    .next_retry_us
+                    .unwrap_or_else(|| entry.last_tx_us.saturating_add(ack_timeout_us));
+                if raw <= now_us && !entry.pending_cca_retry {
                     last_tx.map_or(raw, |last| raw.max(last.saturating_add(pacing_us)))
                 } else {
                     raw
@@ -339,14 +391,20 @@ impl TxPacer {
     }
 
     #[inline]
-    fn broadcast_spacing_us(tx: &BroadcastTx) -> u64 {
-        if tx.is_nwk_command
+    fn is_link_status_1hop(tx: &BroadcastTx) -> bool {
+        tx.is_nwk_command
             && tx.radius == 1
             && tx.payload.first() == Some(&NWK_CMD_LINK_STATUS)
-        {
-            LINK_STATUS_SPACING_US
+    }
+
+    #[inline]
+    fn broadcast_eligible_at_us(&self, tx: &BroadcastTx, now_us: u64) -> u64 {
+        if Self::is_link_status_1hop(tx) {
+            self.last_any_bcast_us
+                .map_or(now_us, |last| last.saturating_add(LINK_STATUS_SPACING_US))
         } else {
-            GENERAL_BCAST_SPACING_US
+            self.last_multihop_bcast_us
+                .map_or(now_us, |last| last.saturating_add(GENERAL_BCAST_SPACING_US))
         }
     }
 
@@ -360,11 +418,7 @@ impl TxPacer {
         };
 
         if let Some(front) = self.broadcast_queue.front() {
-            let due = match self.last_bcast_tx_us {
-                None => now_us,
-                Some(last) => last.saturating_add(Self::broadcast_spacing_us(front)),
-            };
-            consider(due);
+            consider(self.broadcast_eligible_at_us(front, now_us));
         }
 
         if self
@@ -372,9 +426,13 @@ impl TxPacer {
             .front()
             .is_some_and(|u| !u.ack_request || self.in_flight.len() < TX_PACER_MAX_IN_FLIGHT)
         {
-            let due = match self.last_unicast_tx_us {
-                None => now_us,
-                Some(last) => last.saturating_add(self.config.unicast_pacing_us),
+            let due = if self.in_flight.is_empty() {
+                now_us
+            } else {
+                match self.last_unicast_tx_us {
+                    None => now_us,
+                    Some(last) => last.saturating_add(self.config.unicast_pacing_us),
+                }
             };
             consider(due);
         }
@@ -383,15 +441,17 @@ impl TxPacer {
             consider(self.next_in_flight_timeout_us);
         }
 
-        earliest
+        earliest.map(|ts| ts.max(now_us))
     }
 
     pub(crate) fn tick_host_into(&mut self, now_us: u64, out: &mut Vec<HostScheduledTx>) {
         self.last_tick_us = self.last_tick_us.max(now_us);
         let unicast_pacing_us = self.config.unicast_pacing_us;
-        let mut can_send_unicast = self
-            .last_unicast_tx_us
-            .is_none_or(|last| now_us.saturating_sub(last) >= unicast_pacing_us);
+        let mut can_send_unicast = self.in_flight.is_empty()
+            || self
+                .last_unicast_tx_us
+                .is_none_or(|last| now_us.saturating_sub(last) >= unicast_pacing_us);
+        let mut sent_retry_this_tick = false;
 
         // 1. Check in-flight APS ACK timeouts & bounded retries.
         if !self.in_flight.is_empty() && now_us >= self.next_in_flight_timeout_us {
@@ -402,17 +462,44 @@ impl TxPacer {
             let prev_last_unicast_tx_us = &mut self.prev_last_unicast_tx_us;
             let stats = &mut self.stats;
             self.in_flight.retain(|_, tx| {
-                if now_us.saturating_sub(tx.last_tx_us) >= ack_timeout_us {
-                    if tx.retries < max_retries {
-                        if can_send_unicast {
-                            tx.retries += 1;
+                let deadline_us = tx
+                    .next_retry_us
+                    .unwrap_or_else(|| tx.last_tx_us.saturating_add(ack_timeout_us));
+                if now_us >= deadline_us {
+                    if tx.pending_cca_retry {
+                        if !sent_retry_this_tick {
+                            tx.pending_cca_retry = false;
+                            tx.cca_retries = tx.cca_retries.saturating_add(1);
+                            tx.next_retry_us = None;
                             tx.last_tx_us = now_us;
                             *prev_last_unicast_tx_us = *last_unicast_tx_us;
                             *last_unicast_tx_us = Some(now_us);
                             can_send_unicast = false;
+                            sent_retry_this_tick = true;
                             next_timeout = next_timeout.min(now_us.saturating_add(ack_timeout_us));
                             stats.aps_retries_sent += 1;
-                            if tx.retries >= 2 {
+                            out.push(HostScheduledTx::InFlightUnicast {
+                                dst_addr: tx.dst_addr,
+                                aps_counter: tx.aps_counter,
+                            });
+                        } else {
+                            let retry_ready_at = (*last_unicast_tx_us)
+                                .map_or(now_us, |last| last.saturating_add(unicast_pacing_us));
+                            next_timeout = next_timeout.min(retry_ready_at);
+                        }
+                        true
+                    } else if tx.retries < max_retries {
+                        if can_send_unicast {
+                            tx.retries += 1;
+                            tx.next_retry_us = None;
+                            tx.last_tx_us = now_us;
+                            *prev_last_unicast_tx_us = *last_unicast_tx_us;
+                            *last_unicast_tx_us = Some(now_us);
+                            can_send_unicast = false;
+                            sent_retry_this_tick = true;
+                            next_timeout = next_timeout.min(now_us.saturating_add(ack_timeout_us));
+                            stats.aps_retries_sent += 1;
+                            if tx.retries >= 1 {
                                 out.push(HostScheduledTx::RouteFailover(tx.dst_addr));
                             }
                             out.push(HostScheduledTx::InFlightUnicast {
@@ -435,22 +522,24 @@ impl TxPacer {
                         false
                     }
                 } else {
-                    next_timeout = next_timeout.min(tx.last_tx_us.saturating_add(ack_timeout_us));
+                    next_timeout = next_timeout.min(deadline_us);
                     true
                 }
             });
             self.next_in_flight_timeout_us = next_timeout;
         }
 
-        // 2. Simple paced broadcast drain.
+        // 2. Simple paced broadcast drain (1-hop Link Status uses `last_any_bcast_us`;
+        //    multi-hop broadcasts use `last_multihop_bcast_us` so Link Status never stalls them).
         if let Some(front) = self.broadcast_queue.front() {
-            let spacing = Self::broadcast_spacing_us(front);
-            let ready = self
-                .last_bcast_tx_us
-                .is_none_or(|last| now_us.saturating_sub(last) >= spacing);
-            if ready {
+            if self.broadcast_eligible_at_us(front, now_us) <= now_us {
                 if let Some(bcast) = self.broadcast_queue.pop_front() {
-                    self.last_bcast_tx_us = Some(now_us);
+                    if Self::is_link_status_1hop(&bcast) {
+                        self.last_any_bcast_us = Some(now_us);
+                    } else {
+                        self.last_multihop_bcast_us = Some(now_us);
+                        self.last_any_bcast_us = Some(now_us);
+                    }
                     self.stats.broadcasts_sent += 1;
                     out.push(HostScheduledTx::Broadcast(bcast));
                 }
@@ -567,5 +656,95 @@ mod tests {
         assert_eq!(pacer.in_flight_count(), 0);
         assert_eq!(pacer.stats().unicasts_sent, 40);
         assert_eq!(pacer.stats().aps_tx_failures, 40);
+    }
+
+    #[test]
+    fn rel4_tx_pacer_link_status_1hop_does_not_stall_multihop_groupcast() {
+        let mut pacer = TxPacer::new(StormShaperConfig::default());
+        let t0 = 1_000_000u64;
+
+        // Enqueue and emit a 1-hop NWK Link Status broadcast at t0.
+        assert!(pacer.enqueue_broadcast(BroadcastTx {
+            dst_addr: crate::nwk::NWK_BROADCAST_ROUTERS,
+            is_nwk_command: true,
+            radius: 1,
+            payload: alloc::vec![NWK_CMD_LINK_STATUS, 0x60],
+        }));
+        let mut out = Vec::new();
+        pacer.tick_host_into(t0, &mut out);
+        assert_eq!(out.len(), 1);
+
+        // Immediately enqueue a multi-hop APS groupcast 5 ms later.
+        assert!(pacer.enqueue_broadcast(BroadcastTx {
+            dst_addr: crate::nwk::NWK_BROADCAST_ALL,
+            is_nwk_command: false,
+            radius: 30,
+            payload: alloc::vec![0x0C, 0x01, 0x00, 0x06, 0x00, 0x04, 0x01, 0x01, 0x01, 0x11, 0x01, 0x01],
+        }));
+        // Must NOT be stalled by 550 ms GENERAL_BCAST_SPACING_US from the 1-hop Link Status!
+        assert_eq!(pacer.next_wakeup_us(t0 + 5_000), Some(t0 + 5_000));
+        out.clear();
+        pacer.tick_host_into(t0 + 5_000, &mut out);
+        assert_eq!(
+            out.len(),
+            1,
+            "1-hop Link Status must not stall multi-hop groupcast by 550 ms"
+        );
+    }
+
+    #[test]
+    fn rel4_tx_pacer_accelerate_in_flight_retry_and_adaptive_pacing() {
+        let mut pacer = TxPacer::new(StormShaperConfig::default());
+        let t0 = 500_000u64;
+        let c1 = pacer
+            .enqueue_unicast_with_options(0x2201, 1, 1, 0x0006, 0x0104, true, 30, [0x11, 0x01, 0x01])
+            .unwrap();
+        let mut out = Vec::new();
+        pacer.tick_host_into(t0, &mut out);
+        assert_eq!(out.len(), 1);
+
+        // 2 fast CCA retries allowed without burning APS retries; 3rd rejected.
+        assert!(pacer.accelerate_in_flight_retry(0x2201, c1, 6_000, true, t0));
+        out.clear();
+        pacer.tick_host_into(t0 + 6_000, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(pacer.get_in_flight(0x2201, c1).unwrap().retries, 0);
+
+        assert!(pacer.accelerate_in_flight_retry(0x2201, c1, 6_000, true, t0 + 6_000));
+        out.clear();
+        pacer.tick_host_into(t0 + 12_000, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(pacer.get_in_flight(0x2201, c1).unwrap().retries, 0);
+        assert!(!pacer.accelerate_in_flight_retry(0x2201, c1, 6_000, true, t0 + 12_000));
+
+        // NO_ACK acceleration at 40 ms increments retries and triggers RouteFailover.
+        assert!(pacer.accelerate_in_flight_retry(0x2201, c1, 40_000, false, t0 + 12_000));
+        out.clear();
+        pacer.tick_host_into(t0 + 52_000, &mut out);
+        assert!(out.iter().any(|x| matches!(x, HostScheduledTx::RouteFailover(0x2201))));
+        assert_eq!(pacer.get_in_flight(0x2201, c1).unwrap().retries, 1);
+
+        // ACK completes c1 -> in_flight is empty -> next unicast emits with 0 ms pacing delay.
+        assert!(pacer.on_aps_ack_at(0x2201, c1, t0 + 54_000));
+        assert!(pacer.enqueue_unicast(0x2202, 1, 1, 0x0006, 0x0104, [0x11, 0x02, 0x01]));
+        out.clear();
+        pacer.tick_host_into(t0 + 54_000, &mut out);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn tr_r1_tx_pacer_next_wakeup_us_clamps_past_timestamps_to_now() {
+        let mut pacer = TxPacer::new(StormShaperConfig::default());
+        let t0 = 1_000_000u64;
+        let _c1 = pacer
+            .enqueue_unicast_with_options(0x2210, 1, 1, 0x0006, 0x0104, true, 30, [0x11, 0x01, 0x01])
+            .unwrap();
+        let mut out = Vec::new();
+        pacer.tick_host_into(t0, &mut out);
+        assert_eq!(out.len(), 1);
+
+        // Query well past aps_ack_timeout_us (750 ms): next_wakeup_us must clamp to now_us.
+        let late_now = t0 + 5_000_000;
+        assert_eq!(pacer.next_wakeup_us(late_now), Some(late_now));
     }
 }

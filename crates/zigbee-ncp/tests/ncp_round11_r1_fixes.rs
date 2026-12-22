@@ -207,7 +207,7 @@ fn r1_s12_s9_form_network_wires_mtorr_120s_and_passive_ack_2() {
 
     let cfg = ncp.host().unwrap().config();
     assert_eq!(cfg.mtorr_period_us, Some(120_000_000));
-    assert_eq!(cfg.passive_ack_retries, 2);
+    assert_eq!(cfg.passive_ack_retries, 1);
 }
 
 #[test]

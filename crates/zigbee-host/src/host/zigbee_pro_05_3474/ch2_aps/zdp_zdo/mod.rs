@@ -9,11 +9,6 @@ mod descriptors;
 mod discovery;
 mod mgmt;
 
-#[allow(unused_imports)]
-pub(crate) use self::discovery::{
-    validate_device_annce_update, DeviceAnnceDecision, DeviceAnnceValidationInput,
-};
-
 use ieee802154_core::frame::{Addr, FrameType};
 
 use crate::aps_zcl::{
@@ -188,21 +183,17 @@ impl ZigbeeHost {
         if target_nwk != COORDINATOR_SHORT_ADDR {
             return (0, page, 0);
         }
-        // Sort EndDevice neighbor short addresses ascending on the stack for deterministic
-        // pagination (`NeighborTable` is `FxHashMap`-backed, so iteration order is unsorted).
-        let mut sorted = [0u16; crate::nwk::MAX_NEIGHBORS];
-        let mut total = 0usize;
-        for n in self.neighbors.iter() {
-            if n.device_type == DeviceType::EndDevice && total < sorted.len() {
-                sorted[total] = n.short_addr;
-                total += 1;
-            }
-        }
-        sorted[..total].sort_unstable();
+        // `NeighborTable::iter()` yields entries sorted ascending by `short_addr`.
         let start = usize::from(start_index);
         let mut count = 0usize;
-        for &short in sorted[..total].iter().skip(start).take(page.len()) {
-            page[count] = short;
+        for n in self
+            .neighbors
+            .iter()
+            .filter(|n| n.device_type == DeviceType::EndDevice)
+            .skip(start)
+            .take(page.len())
+        {
+            page[count] = n.short_addr;
             count += 1;
         }
         (count as u8, page, count)

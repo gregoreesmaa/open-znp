@@ -17,11 +17,11 @@ name = "zigbee_ncp"
 crate-type = ["staticlib"]
 
 [dependencies]
-ieee802154-core = { path = "../../crates/ieee802154-core", features = ["small-crc", "esp32s3-hw-aes"] }
+ieee802154-core = { path = "../../crates/ieee802154-core", features = ["esp32s3-hw-aes"] }
 zigbee-ncp = { path = "../../crates/zigbee-ncp", default-features = false, features = ["profile-zbt2"] }
 
 [profile.release]
-opt-level = "z"
+opt-level = 2
 lto = true
 codegen-units = 1
 debug = false

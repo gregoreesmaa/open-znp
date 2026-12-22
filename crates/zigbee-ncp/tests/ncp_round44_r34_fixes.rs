@@ -179,6 +179,25 @@ fn mm1_2_mm1_3_paced_non_ack_and_source_route_no_ack_not_fast_failed() {
     ncp.set_ot_stream_raw_meta(true);
     boot_and_form(&mut ncp);
 
+    // Prime an in-flight APS-ACK unicast so adaptive unicast pacing is active for req1/req2.
+    let mut dst0 = [0u8; 8];
+    dst0[0..2].copy_from_slice(&0x2000u16.to_le_bytes());
+    let req0 = AfDataRequestExt {
+        dst_addr_mode: 0x02,
+        dst_addr: dst0,
+        dst_endpoint: 1,
+        dst_pan_id: 0,
+        src_endpoint: 1,
+        cluster_id: CLUSTER_ON_OFF,
+        trans_id: 99,
+        options: 0x10,
+        radius: 30,
+        data: build_zcl_on_off(99, OnOffCmd::On),
+    };
+    ncp.feed_znp_bytes(&req0.to_frame().encode(), 20_000);
+    let _ = ncp.drain_spinel_tx();
+    let _ = ncp.drain_znp_tx();
+
     let mut dst1 = [0u8; 8];
     dst1[0..2].copy_from_slice(&0x2001u16.to_le_bytes());
     let mut dst2 = [0u8; 8];

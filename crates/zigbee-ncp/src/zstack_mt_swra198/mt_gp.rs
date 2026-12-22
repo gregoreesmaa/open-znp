@@ -218,7 +218,7 @@ fn clear_gp_keys_for_shared_nwk_reconfig(
 }
 
 /// Shared GP key upsert + replay-counter seeding helper called by both `handle_mt_gp_sec_rsp`
-/// and `sniff_zcl_gp_pairing` (LL6-2). Returns `true` if `gp_keys` or `gp_replay` was mutated,
+/// and `sniff_zcl_gp_pairing`. Returns `true` if `gp_keys` or `gp_replay` was mutated,
 /// and purges matching entries from `gp_unverified_dedup` when mutated.
 #[cold]
 #[inline(never)]
@@ -381,7 +381,7 @@ fn upsert_gp_key_and_seed_replay(
 }
 
 /// Allocate a boxed [`GpReplayTable`] out-of-line so callers do not inflate their stack frames
-/// (`MM7-3`).
+///.
 #[inline(never)]
 pub(crate) fn new_boxed_gp_replay() -> Box<GpReplayTable> {
     Box::new(GpReplayTable::new())

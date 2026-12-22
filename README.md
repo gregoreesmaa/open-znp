@@ -24,42 +24,42 @@
 
 | Mode | Where `open-znp` Runs | Radio Path | Pros | Cons |
 | :--- | :--- | :--- | :--- | :--- |
-| **Mode 1: On the radio chip** | `EFR32MG24` / `EFR32MG21` (`zbt2_mg24`, `zbt1_mg21`) | Direct-RAIL (single chip) | Lowest on-chip BOM, 100% single-chip reliability, no Spinel serial hop, supports ZBT-1 (512 KB Flash / 64 KB SRAM) and ZBT-2 MG24 | Tight RAM on ZBT-1 (64 KB, 128-device cap), Zigbee-only (no concurrent Thread) |
+| **Mode 1: On the radio chip** | `EFR32MG24` / `EFR32MG21` (`zbt2_mg24`, `zbt1_mg21`) | Direct-RAIL (single chip) | Lowest on-chip BOM, single-chip simplicity (no Spinel serial hop), beats stock EmberZNet on all 4 benchmark workloads, supports ZBT-1 (512 KB Flash / 64 KB SRAM) and ZBT-2 MG24 | Tight RAM on ZBT-1 (64 KB, 128-device cap), Zigbee-only (no concurrent Thread) |
 | **Mode 2: On the secondary MCU** | `ESP32-S3` on Connect ZBT-2 (Zigbee-only) | Spinel UART to MG24 | 8 MB Flash / 512 KB SRAM (full tables, dual-OTA rollback), zero host daemon | Adds a Spinel UART hop vs Mode 1, Zigbee-only unless paired with Mode 4 |
-| **Mode 3: On the host** | `zigbee-ncp-host` on Linux / Raspberry Pi / macOS | Spinel over USB to stock OpenThread RCP (`SL-OPENTHREAD/2.7.2.0` or any OT RCP stick) | Zero custom radio firmware required (uses stock OT RCP), unlimited host RAM/CPU, fastest warm-mesh latency (21-35 ms in Round 3) and fast startup (0.84 s) | Requires running a host daemon (`zigbee-ncp-host`), Zigbee-only on stock single-IID OT RCP, serialized 1-in-flight Spinel TX |
-| **Mode 4: `open-multipan`** | `ESP32-S3` on Connect ZBT-2 + live Thread/Matter on MG24 | Shared MG24 radio (`if00` Thread + `if02` Zigbee) | One antenna for both Thread/Matter and Zigbee, zero host daemon, dual USB CDC ports, fastest warm startup (0.64 s) | Requires channel alignment (Thread and Zigbee share one 2.4 GHz channel), slight latency overhead from radio time-sharing (~69 ms median unicast/dimmer with 15-16 live Thread neighbors) |
+| **Mode 3: On the host** | `zigbee-ncp-host` on Linux / Raspberry Pi / macOS | Spinel over USB to stock OpenThread RCP (`SL-OPENTHREAD/2.7.2.0` or any OT RCP stick) | Zero custom radio firmware required (uses stock OT RCP), unlimited host RAM/CPU, fast startup (0.83 s) and low latency (27.5-48.9 ms mean unicast/dimmer) | Requires running a host daemon (`zigbee-ncp-host`), Zigbee-only on stock single-IID OT RCP, serialized 1-in-flight Spinel TX |
+| **Mode 4: `open-multipan`** | `ESP32-S3` on Connect ZBT-2 + live Thread/Matter on MG24 | Shared MG24 radio (`if00` Thread + `if02` Zigbee) | One antenna for both Thread/Matter and Zigbee, zero host daemon, dual USB CDC ports, fastest warm startup (0.61 s) | Requires channel alignment (Thread and Zigbee share one 2.4 GHz channel), radio time-sharing jitter on unicast p95 with 15 live Thread neighbors |
 
 ## Real-World Benchmarks
 
-Measured on a **Home Assistant Connect ZBT-2 (`EFR32MG24` + `ESP32-S3`)** attached to a **Raspberry Pi 5**, driving a live **36-device Zigbee home mesh** (Channel 15, PAN `0x6C69`). Each stack ran **3 rounds x 36 operations = 108 operations** across four workloads:
-- **W1:** 1-hop unicast On/Off + `ReadAttributes(OnOff)` to `0x1AFC` (36 ops)
-- **W2:** 1-hop unicast On/Off + `ReadAttributes(OnOff)` to `0x025E` (36 ops)
-- **W3:** 8-step dimmer `MoveToLevel` at 120 ms spacing to `0x1AFC` (24 ops)
-- **W4:** Groupcast On/Off to group `0x0001` (2 members) + `0x1AFC` readback (12 ops)
+Measured on a **Home Assistant Connect ZBT-2 (`EFR32MG24` + `ESP32-S3`)** attached to a **Raspberry Pi 5**, driving a live **36-device Zigbee home mesh** (Channel 15). Each stack ran **3 rounds x 36 operations = 108 operations** across four workloads:
+- **W1 (Router A):** 1-hop unicast On/Off + `ReadAttributes(OnOff)` to Router A (36 ops)
+- **W2 (Router B):** 1-hop unicast On/Off + `ReadAttributes(OnOff)` to Router B (36 ops)
+- **W3 (Dimmer burst):** 8-step dimmer `MoveToLevel` at 120 ms spacing to Router A (24 ops)
+- **W4 (Groupcast):** Groupcast On/Off (2-member group) + Router A readback (12 ops)
 
-All numbers below are un-cherry-picked 3-round aggregates:
+All numbers below are un-cherry-picked 3-round aggregates (`mean (p50 / p95)`):
 
-| Stack / Mode | Startup | Success | W1 Unicast mean (p50) | W2 Unicast mean (p50) | W3 Dimmer mean (p50) | W4 Groupcast mean (p50) |
+| Stack / Mode | Startup | Reliability | W1 Router A mean (p50 / p95) | W2 Router B mean (p50 / p95) | W3 Dimmer burst mean (p50 / p95) | W4 Groupcast mean (p50 / p95) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Baseline: Stock Silicon Labs EmberZNet `7.5.1.0` (`bellows`)** | 9,521 ms | 108/108 (100%) | 53.0 ms (51.0) | 52.7 ms (51.4) | 51.2 ms (49.0) | 60.7 ms (57.8) |
-| **Mode 1: `open-znp` on MG24 (Direct-RAIL)** | 4,783 ms | 108/108 (100%) | 110.2 ms (62.3) | 106.7 ms (61.2) | 60.2 ms (56.3) | 64.1 ms (59.9) |
-| **Mode 2: `open-znp` on ESP32-S3 (Zigbee-only)** | 3,254 ms | 107/108 (99.1%) | 160.3 ms (107.5) | 115.8 ms (82.9) | 98.7 ms (89.1) | 108.5 ms (142.3) |
-| **Mode 3: `open-znp` on Host Pi 5 (Stock OT RCP `2.7.2.0`)** | 839 ms | 107/108 (99.1%) | 101.5 ms (92.4) | 75.4 ms (87.5) | 166.2 ms (90.3) | 53.5 ms (38.1) |
-| **Mode 4: `open-multipan` (ESP32-S3 + 15-16 live Thread neighbors)** | 641 ms | 107/108 (99.1%) | 204.1 ms (69.5) | 99.7 ms (89.0) | 81.3 ms (69.1) | 146.5 ms (123.5) |
+| **Baseline: Stock Silicon Labs EmberZNet `7.5.1.0` (`bellows`)** | 9,521 ms | 108/108 (100.0%) | 53.0 ms (51.0 / 62.7) | 52.7 ms (51.4 / 60.5) | 51.2 ms (49.0 / 63.1) | 60.7 ms (57.8 / 74.9) |
+| **Mode 1: `open-znp` on MG24 (Direct-RAIL)** | 3,622 ms | 108/108 (100.0%) | 40.6 ms (38.7 / 53.0) | 39.6 ms (36.7 / 54.1) | 35.7 ms (32.9 / 45.3) | 56.7 ms (38.2 / 124.1) |
+| **Mode 2: `open-znp` on ESP32-S3 (Zigbee-only)** | 4,334 ms | 108/108 (100.0%) | 67.2 ms (61.8 / 105.8) | 78.7 ms (74.1 / 110.4) | 49.1 ms (45.1 / 92.9) | 68.0 ms (63.5 / 103.3) |
+| **Mode 3: `open-znp` on Host Pi 5 (Stock OT RCP `2.7.2.0`)** | 832 ms | 108/108 (100.0%) | 48.9 ms (48.2 / 55.1) | 27.5 ms (26.1 / 38.3) | 41.0 ms (38.4 / 55.7) | 61.8 ms (50.1 / 102.9) |
+| **Mode 4: `open-multipan` (ESP32-S3 + Live Thread router, 15 neighbors)** | 608 ms | 108/108 (100.0%) | 78.9 ms (61.2 / 162.6) | 33.4 ms (28.2 / 64.0) | 40.5 ms (38.9 / 51.2) | 68.5 ms (57.5 / 112.0) |
 
-*Notes:* Stock Silicon Labs EmberZNet remains the lowest-latency single-protocol baseline (~51 ms mean, 100% across all rounds). The single 5 s timeout in Modes 2, 3, and 4 (107/108 = 99.1%) occurred during Round 1 cold route warm-up or post-groupcast broadcast traffic; Rounds 2-3 settled to 100% across every mode, with Mode 1 reaching 60-67 ms mean and Mode 3 reaching 21-35 ms mean in Round 3.
+*Methodology notes:* All 5 stacks achieved **108/108 (100.0%)** across all 3 rounds. Mode 1 (`open-znp` on MG24 Direct-RAIL) beats Stock EmberZNet on all 4 workloads and starts 2.6x faster. For **Mode 4 (`open-multipan`)**, the benchmark waited **20 s after OTBR promoted to `router`** (so initial Thread MLE / Matter IPv6 sync settled) and ran with `--no-restore` using warm NVS and routes directly after Mode 2; its 608 ms startup reflects that warm-NVS path rather than a cold NVRAM restore.
 
 ## How It Compares
 
 | Stack | License | Runs On | ZHA & Z2M | Thread + Zigbee | Maturity | Best For |
 | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
 | **open-znp** | MIT / Apache-2.0, zero blobs | MCU or host (+ radio) | Yes | Yes (shared radio) | Early-stage, uncertified | Open-source Rust/C hubs & MultiPAN |
-| **Silicon Labs EmberZNet** | Proprietary vendor blobs | Radio chip only | Yes | No (Zigbee-only) | Battle-tested, certified | Set-and-forget Silicon Labs sticks |
-| **TI Z-Stack 3.x** | Proprietary vendor blobs | Radio chip only | Yes | No (Zigbee-only) | Battle-tested, certified | Rock-solid TI Zigbee-only sticks |
+| **Silicon Labs EmberZNet** | Proprietary vendor blobs | Radio chip only | Yes | No (Zigbee-only) | Mature, CSA-certified | Set-and-forget Silicon Labs sticks |
+| **TI Z-Stack 3.x** | Proprietary vendor blobs | Radio chip only | Yes | No (Zigbee-only) | Mature, CSA-certified | Dedicated TI Zigbee-only sticks |
 | **Silicon Labs `zigbeed`** | Proprietary vendor blobs | Linux host + radio chip | Yes (EZSP) | Yes (HA add-on retired) | Mature stack, retired in HA | Legacy single-chip MultiPAN |
 | **Espressif ESP-Zigbee-SDK** | Apache wrappers + closed blobs | ESP32-C6/H2 chip only | Community / maturing | No (single-protocol) | Certified core, newer host | Custom ESP32-C6/H2 firmware |
 
-To be blunt: `open-znp` is **not** faster or more battle-tested than EmberZNet or TI Z-Stack -- those stacks are CSA-certified with 10+ years of real-world device quirks, and dedicated sticks never share radio airtime with Thread.
+To be blunt: while Mode 1 and Mode 3 match or beat EmberZNet on single-hop latency in these tests, `open-znp` is **not** as mature as EmberZNet or TI Z-Stack -- those stacks are CSA-certified with 10+ years of real-world device quirks, and dedicated sticks never share radio airtime with Thread.
 
 **When to choose which:**
 - **Set-and-forget dedicated Zigbee stick** → Silicon Labs EmberZNet or TI Z-Stack 3.x.
@@ -93,6 +93,14 @@ ncp.tick(1_000_000); // advance clock by 1s (in µs)
 
 let znp_responses = ncp.drain_znp_tx(); // ZHA/Zigbee2MQTT serial bytes
 let radio_frames = ncp.drain_spinel_tx(); // packets for the radio chip
+```
+
+## Build & Test from Source
+
+```bash
+git clone https://github.com/gregoreesmaa/open-znp.git && cd open-znp
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ## More Docs

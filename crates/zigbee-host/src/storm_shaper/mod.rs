@@ -42,8 +42,9 @@ pub use types::{
     DEFAULT_VERIFICATION_DELAY_US, DEFAULT_VERIFICATION_STAGGER_US,
     DEFAULT_VERIFICATION_TIMEOUT_US, GENERAL_BCAST_MAX_ACTIVE, GENERAL_BCAST_SPACING_US,
     INLINE_PAYLOAD_CAP, INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US,
-    INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES,
-    PRIORITY_BCAST_SPACING_US,
+    INTERACTIVE_SETTLE_IDLE_US, LINK_STATUS_SPACING_US, MAX_FAST_CCA_RETRIES,
+    MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_FAST_SPACING_US, PRIORITY_BCAST_SPACING_US,
+    STORM_SHAPER_MAX_IN_FLIGHT,
 };
 pub(crate) use types::HostScheduledTx;
 #[cfg(feature = "storm-shaper")]
@@ -285,7 +286,11 @@ impl StormShaper {
     /// an older pending APS groupcast for one of its groups or an earlier queued unicast to the
     /// same destination address.
     fn next_eligible_unicast_index(&self) -> Option<usize> {
+        let in_flight_full = self.in_flight.len() >= STORM_SHAPER_MAX_IN_FLIGHT;
         for (idx, u) in self.unicast_queue.iter().enumerate() {
+            if in_flight_full && u.ack_request {
+                continue;
+            }
             if self
                 .unicast_queue
                 .iter()
@@ -358,18 +363,28 @@ impl StormShaper {
             }
         }
         if self.next_eligible_unicast_index().is_some() {
-            let unicast_at = self.last_unicast_tx_us.map_or(now_us, |last| {
-                last.saturating_add(self.config.unicast_pacing_us)
-            });
+            let unicast_at = if self.in_flight.is_empty() {
+                now_us
+            } else {
+                self.last_unicast_tx_us.map_or(now_us, |last| {
+                    last.saturating_add(self.config.unicast_pacing_us)
+                })
+            };
             consider(&mut earliest, unicast_at);
         }
         if self.next_in_flight_timeout_us != u64::MAX {
             consider(&mut earliest, self.next_in_flight_timeout_us);
         }
-        if self.unsent_verifications > 0 && self.next_verification_due_us != u64::MAX {
-            let unicast_at = self
-                .last_unicast_tx_us
-                .map_or(0, |last| last.saturating_add(self.config.unicast_pacing_us));
+        if self.unsent_verifications > 0
+            && self.in_flight.len() < STORM_SHAPER_MAX_IN_FLIGHT
+            && self.next_verification_due_us != u64::MAX
+        {
+            let unicast_at = if self.in_flight.is_empty() {
+                0
+            } else {
+                self.last_unicast_tx_us
+                    .map_or(0, |last| last.saturating_add(self.config.unicast_pacing_us))
+            };
             consider(&mut earliest, self.next_verification_due_us.max(unicast_at));
         }
         if self.next_verification_expiry_us != u64::MAX {
@@ -435,11 +450,14 @@ impl StormShaper {
 
         // 2. Check in-flight APS unicasts for retry timeouts in a single pass (O(1) gated),
         //    pacing retries via `can_send_unicast` (at most 1 retry per tick) so bursts never
-        //    starve concurrent Thread CSL windows.
-        let mut can_send_unicast = match self.last_unicast_tx_us {
-            None => true,
-            Some(last) => now_us.saturating_sub(last) >= self.config.unicast_pacing_us,
-        };
+        //    starve concurrent Thread CSL windows. Bypass `unicast_pacing_us` when `in_flight`
+        //    is empty so sequential interactive unicasts have 0 ms artificial pacing delay.
+        let mut can_send_unicast = self.in_flight.is_empty()
+            || match self.last_unicast_tx_us {
+                None => true,
+                Some(last) => now_us.saturating_sub(last) >= self.config.unicast_pacing_us,
+            };
+        let mut sent_retry_this_tick = false;
         if !self.in_flight.is_empty() && now_us >= self.next_in_flight_timeout_us {
             let ack_timeout_us = self.config.aps_ack_timeout_us;
             let unicast_pacing_us = self.config.unicast_pacing_us;
@@ -450,17 +468,41 @@ impl StormShaper {
             let prev_last_unicast_tx_us = &mut self.prev_last_unicast_tx_us;
             let mut next_timeout = u64::MAX;
             self.in_flight.retain(|_, tx| {
-                if now_us.saturating_sub(tx.last_tx_us) >= ack_timeout_us {
-                    if tx.retries < max_retries {
-                        if can_send_unicast {
-                            tx.retries += 1;
+                let deadline_us = tx
+                    .next_retry_us
+                    .unwrap_or_else(|| tx.last_tx_us.saturating_add(ack_timeout_us));
+                if now_us >= deadline_us {
+                    if tx.pending_cca_retry {
+                        if !sent_retry_this_tick {
+                            tx.pending_cca_retry = false;
+                            tx.cca_retries = tx.cca_retries.saturating_add(1);
+                            tx.next_retry_us = None;
                             tx.last_tx_us = now_us;
                             *prev_last_unicast_tx_us = *last_unicast_tx_us;
                             *last_unicast_tx_us = Some(now_us);
                             can_send_unicast = false;
+                            sent_retry_this_tick = true;
                             next_timeout = next_timeout.min(now_us.saturating_add(ack_timeout_us));
                             stats.aps_retries_sent += 1;
-                            if tx.retries >= 2 {
+                            out.push_unicast_retry(tx);
+                        } else {
+                            let retry_ready_at = (*last_unicast_tx_us)
+                                .map_or(now_us, |last| last.saturating_add(unicast_pacing_us));
+                            next_timeout = next_timeout.min(retry_ready_at);
+                        }
+                        true
+                    } else if tx.retries < max_retries {
+                        if can_send_unicast {
+                            tx.retries += 1;
+                            tx.next_retry_us = None;
+                            tx.last_tx_us = now_us;
+                            *prev_last_unicast_tx_us = *last_unicast_tx_us;
+                            *last_unicast_tx_us = Some(now_us);
+                            can_send_unicast = false;
+                            sent_retry_this_tick = true;
+                            next_timeout = next_timeout.min(now_us.saturating_add(ack_timeout_us));
+                            stats.aps_retries_sent += 1;
+                            if tx.retries >= 1 {
                                 out.on_route_failover(tx.dst_addr);
                             }
                             out.push_unicast_retry(tx);
@@ -487,7 +529,7 @@ impl StormShaper {
                         false
                     }
                 } else {
-                    next_timeout = next_timeout.min(tx.last_tx_us.saturating_add(ack_timeout_us));
+                    next_timeout = next_timeout.min(deadline_us);
                     true
                 }
             });
@@ -658,8 +700,9 @@ impl StormShaper {
         }
 
         // 4. Drain paced unicast queue (or emit a due post-Groupcast verification probe).
-        let has_due_verification =
-            self.unsent_verifications > 0 && now_us >= self.next_verification_due_us;
+        let has_due_verification = self.unsent_verifications > 0
+            && self.in_flight.len() < STORM_SHAPER_MAX_IN_FLIGHT
+            && now_us >= self.next_verification_due_us;
         let eligible_unicast_idx = if can_send_unicast {
             self.next_eligible_unicast_index()
         } else {
@@ -757,6 +800,9 @@ impl StormShaper {
                         payload,
                         retries: 0,
                         last_tx_us: now_us,
+                        next_retry_us: None,
+                        cca_retries: 0,
+                        pending_cca_retry: false,
                     };
                     self.last_unicast_tx_us = Some(now_us);
                     self.stats.unicasts_sent += 1;
@@ -1004,5 +1050,215 @@ mod tests {
             wake_zero >= t + 1_000,
             "next_wakeup_us must respect 1 ms floor when coalesce_window_us=0 and unicast_pacing_us=0 (t={t}, wake={wake_zero})"
         );
+    }
+
+    #[test]
+    fn rel4_accelerate_in_flight_retry_cca_backoff_capped_at_2_and_no_ack_40ms() {
+        let mut shaper = StormShaper::new(StormShaperConfig::default());
+        let cnt = shaper
+            .enqueue_unicast_with_options(
+                0x2101,
+                1,
+                1,
+                CLUSTER_ON_OFF,
+                PROFILE_HA,
+                true,
+                30,
+                InlinePayload::from_slice(&[0x11, 0x01, 0x01]),
+            )
+            .expect("enqueue unicast");
+        let t0 = 100_000u64;
+        let out0 = shaper.tick(t0);
+        assert_eq!(out0.len(), 1);
+        assert_eq!(shaper.in_flight_count(), 1);
+
+        // 1st fast CCA backoff (8 ms): must fire at t0 + 8 ms without incrementing APS retries.
+        assert!(shaper.accelerate_in_flight_retry(0x2101, cnt, 8_000, true, t0));
+        assert_eq!(shaper.next_wakeup_us(t0), Some(t0 + 8_000));
+        assert!(shaper.tick(t0 + 7_999).is_empty());
+        let cca1 = shaper.tick(t0 + 8_000);
+        assert_eq!(cca1.len(), 1);
+        match &cca1[0] {
+            ScheduledTx::Unicast(u) => assert_eq!(u.retries, 0, "CCA backoff must not burn APS retries"),
+            other => panic!("expected Unicast retry, got {other:?}"),
+        }
+
+        // 2nd fast CCA backoff (12 ms): still does not burn APS retries.
+        let t1 = t0 + 8_000;
+        assert!(shaper.accelerate_in_flight_retry(0x2101, cnt, 12_000, true, t1));
+        let cca2 = shaper.tick(t1 + 12_000);
+        assert_eq!(cca2.len(), 1);
+        match &cca2[0] {
+            ScheduledTx::Unicast(u) => assert_eq!(u.retries, 0, "2nd CCA backoff must not burn APS retries"),
+            other => panic!("expected Unicast retry, got {other:?}"),
+        }
+
+        // 3rd fast CCA backoff must be rejected (capped at 2 per in-flight entry).
+        let t2 = t1 + 12_000;
+        assert!(
+            !shaper.accelerate_in_flight_retry(0x2101, cnt, 10_000, true, t2),
+            "CCA backoff must be capped at 2 fast retries"
+        );
+
+        // NO_ACK acceleration (40 ms, count_as_cca_backoff = false): fires at t2 + 40 ms and increments retries.
+        assert!(shaper.accelerate_in_flight_retry(0x2101, cnt, 40_000, false, t2));
+        assert!(shaper.tick(t2 + 39_999).is_empty());
+        let no_ack_retry = shaper.tick(t2 + 40_000);
+        assert_eq!(no_ack_retry.len(), 1);
+        match &no_ack_retry[0] {
+            ScheduledTx::Unicast(u) => assert_eq!(u.retries, 1, "NO_ACK retry must increment APS retries"),
+            other => panic!("expected Unicast retry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rel4_adaptive_unicast_pacing_zero_when_idle_and_paced_under_burst() {
+        let mut shaper = StormShaper::new(StormShaperConfig::default());
+        let t0 = 1_000_000u64;
+
+        // Sequential interactive unicast #1 -> ACKed immediately so in_flight becomes empty.
+        let c1 = shaper
+            .enqueue_unicast_with_options(
+                0x3001,
+                1,
+                1,
+                CLUSTER_ON_OFF,
+                PROFILE_HA,
+                true,
+                30,
+                InlinePayload::from_slice(&[0x11, 0x01, 0x01]),
+            )
+            .unwrap();
+        assert_eq!(shaper.tick(t0).len(), 1);
+        assert!(shaper.on_aps_ack_at(0x3001, c1, t0 + 2_000));
+        assert_eq!(shaper.in_flight_count(), 0);
+
+        // Sequential interactive unicast #2 just 2 ms later (well under 20 ms pacing):
+        // in_flight is empty, so it MUST emit immediately with 0 ms artificial pacing delay!
+        let _c2 = shaper
+            .enqueue_unicast_with_options(
+                0x3002,
+                1,
+                1,
+                CLUSTER_ON_OFF,
+                PROFILE_HA,
+                true,
+                30,
+                InlinePayload::from_slice(&[0x11, 0x02, 0x01]),
+            )
+            .unwrap();
+        assert_eq!(shaper.next_wakeup_us(t0 + 2_000), Some(t0 + 2_000));
+        assert_eq!(shaper.tick(t0 + 2_000).len(), 1);
+        assert_eq!(shaper.in_flight_count(), 1);
+
+        // Concurrent burst unicast #3 while #2 is still in flight: MUST be paced by 6 ms!
+        let _c3 = shaper
+            .enqueue_unicast_with_options(
+                0x3003,
+                1,
+                1,
+                CLUSTER_ON_OFF,
+                PROFILE_HA,
+                true,
+                30,
+                InlinePayload::from_slice(&[0x11, 0x03, 0x01]),
+            )
+            .unwrap();
+        assert_eq!(shaper.next_wakeup_us(t0 + 5_000), Some(t0 + 8_000));
+        assert!(shaper.tick(t0 + 6_000).is_empty());
+        assert_eq!(shaper.tick(t0 + 8_000).len(), 1);
+    }
+
+    #[test]
+    fn tr_r1_storm_shaper_in_flight_cap_blocks_ack_allows_no_ack_and_avoids_busy_spin() {
+        let cfg = StormShaperConfig {
+            unicast_pacing_us: 1_000,
+            ..StormShaperConfig::default()
+        };
+        assert_eq!(cfg.aps_ack_timeout_us, 750_000);
+        let mut shaper = StormShaper::new(cfg);
+        let mut now_us = 100_000u64;
+
+        // Fill in_flight to STORM_SHAPER_MAX_IN_FLIGHT.
+        let mut first_cnt = 0u8;
+        for i in 0..STORM_SHAPER_MAX_IN_FLIGHT {
+            let dst = 0x4000u16 + i as u16;
+            let cnt = shaper
+                .enqueue_unicast_with_options(
+                    dst,
+                    1,
+                    1,
+                    CLUSTER_ON_OFF,
+                    PROFILE_HA,
+                    true,
+                    30,
+                    InlinePayload::from_slice(&[0x11, i as u8, 0x01]),
+                )
+                .unwrap();
+            if i == 0 {
+                first_cnt = cnt;
+            }
+            let out = shaper.tick(now_us);
+            assert_eq!(out.len(), 1);
+            now_us += 2_000;
+        }
+        assert_eq!(shaper.in_flight_count(), STORM_SHAPER_MAX_IN_FLIGHT);
+
+        // Enqueue one more ACK-requested unicast and one non-ACK unicast to another dst.
+        let _blocked_ack = shaper
+            .enqueue_unicast_with_options(
+                0x5001,
+                1,
+                1,
+                CLUSTER_ON_OFF,
+                PROFILE_HA,
+                true,
+                30,
+                InlinePayload::from_slice(&[0x11, 0xAA, 0x01]),
+            )
+            .unwrap();
+        let _no_ack = shaper
+            .enqueue_unicast_with_options(
+                0x5002,
+                1,
+                1,
+                CLUSTER_ON_OFF,
+                PROFILE_HA,
+                false,
+                30,
+                InlinePayload::from_slice(&[0x11, 0xBB, 0x01]),
+            )
+            .unwrap();
+
+        // Non-ACK unicast MUST drain even when in_flight is full.
+        let out = shaper.tick(now_us);
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            ScheduledTx::Unicast(u) => {
+                assert_eq!(u.dst_addr, 0x5002);
+                assert!(!u.ack_request);
+            }
+            other => panic!("expected non-ACK unicast, got {other:?}"),
+        }
+        assert_eq!(shaper.in_flight_count(), STORM_SHAPER_MAX_IN_FLIGHT);
+        assert_eq!(shaper.queued_unicast_count(), 1);
+
+        // With only the ACK-requested unicast queued and in_flight full, tick emits nothing
+        // and next_wakeup_us MUST jump to the earliest in-flight timeout (no busy-spin at now_us).
+        now_us += 5_000;
+        assert!(shaper.tick(now_us).is_empty());
+        let wake = shaper.next_wakeup_us(now_us).expect("in-flight timeout wakeup");
+        assert!(
+            wake > now_us,
+            "next_wakeup_us must wait for in_flight timeout when full (now={now_us}, wake={wake})"
+        );
+
+        // Once one in-flight slot frees via APS ACK, the queued ACK unicast drains.
+        assert!(shaper.on_aps_ack_at(0x4000, first_cnt, now_us));
+        assert_eq!(shaper.in_flight_count(), STORM_SHAPER_MAX_IN_FLIGHT - 1);
+        let out2 = shaper.tick(now_us);
+        assert_eq!(out2.len(), 1);
+        assert_eq!(shaper.in_flight_count(), STORM_SHAPER_MAX_IN_FLIGHT);
+        assert_eq!(shaper.queued_unicast_count(), 0);
     }
 }

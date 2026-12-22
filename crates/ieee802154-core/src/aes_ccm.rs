@@ -165,6 +165,22 @@ extern "C" {
         encrypt: bool,
         mic_out: *mut u8,
     );
+
+    /// Perform a full-frame IEEE 802.15.4 / RFC 3610 AES-128-CCM* (`L = 2`) decrypt
+    /// and constant-time MIC verification in a single hardware operation.
+    ///
+    /// Returns `true` on success; on authentication failure or hardware error, zeroes
+    /// `buf` and returns `false`.
+    fn zigbee_hw_aes128_ccm_star_decrypt_verify(
+        key: *const u8,
+        nonce: *const u8,
+        aad: *const u8,
+        aad_len: usize,
+        buf: *mut u8,
+        buf_len: usize,
+        expected_mic: *const u8,
+        mic_len: u8,
+    ) -> bool;
 }
 
 #[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
@@ -400,40 +416,74 @@ impl Aes128BlockCipher for OneshotAes128Enc {
         } else {
             payload.as_mut_ptr()
         };
-        let mut computed_mic = [0u8; 16];
-        let mic_ptr = if mic_len > 0 {
-            computed_mic.as_mut_ptr()
-        } else {
-            core::ptr::null_mut()
-        };
-        // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad_ptr` and
-        // `payload_ptr` are valid slice pointers (or NULL when empty), `aad.len() < 0xFF00`,
-        // `payload.len() <= u16::MAX`, and `mic_ptr` points to `mic_len <= 16` writable bytes
-        // (or NULL when `mic_len == 0`).
-        unsafe {
-            hw_aes128_ccm_star_crypt(
-                self.0.as_ptr(),
-                nonce.as_ptr(),
-                aad_ptr,
-                aad.len(),
-                payload_ptr,
-                payload.len(),
-                mic_len as u8,
-                false,
-                mic_ptr,
-            );
-        }
-        if mic_len > 0 {
-            let ok = bool::from(computed_mic[..mic_len].ct_eq(mic));
-            computed_mic.zeroize();
+        #[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+        {
+            let mic_ptr = if mic_len > 0 {
+                mic.as_ptr()
+            } else {
+                core::ptr::null()
+            };
+            // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad_ptr` and
+            // `payload_ptr` are valid slice pointers (or NULL when empty), `aad.len() < 0xFF00`,
+            // `payload.len() <= u16::MAX`, and `mic_ptr` points to `mic_len` readable bytes
+            // (or NULL when `mic_len == 0`).
+            let ok = unsafe {
+                zigbee_hw_aes128_ccm_star_decrypt_verify(
+                    self.0.as_ptr(),
+                    nonce.as_ptr(),
+                    aad_ptr,
+                    aad.len(),
+                    payload_ptr,
+                    payload.len(),
+                    mic_ptr,
+                    mic_len as u8,
+                )
+            };
             if !ok {
                 if sec_level.is_encrypted() {
                     payload.zeroize();
                 }
                 return Some(Err(CcmError::AuthFailed));
             }
+            Some(Ok(()))
         }
-        Some(Ok(()))
+        #[cfg(feature = "esp32s3-hw-aes")]
+        {
+            let mut computed_mic = [0u8; 16];
+            let mic_ptr = if mic_len > 0 {
+                computed_mic.as_mut_ptr()
+            } else {
+                core::ptr::null_mut()
+            };
+            // SAFETY: `self.0` is a valid 16-byte key, `nonce` is 13 bytes, `aad_ptr` and
+            // `payload_ptr` are valid slice pointers (or NULL when empty), `aad.len() < 0xFF00`,
+            // `payload.len() <= u16::MAX`, and `mic_ptr` points to `mic_len <= 16` writable bytes
+            // (or NULL when `mic_len == 0`).
+            unsafe {
+                hw_aes128_ccm_star_crypt(
+                    self.0.as_ptr(),
+                    nonce.as_ptr(),
+                    aad_ptr,
+                    aad.len(),
+                    payload_ptr,
+                    payload.len(),
+                    mic_len as u8,
+                    false,
+                    mic_ptr,
+                );
+            }
+            if mic_len > 0 {
+                let ok = bool::from(computed_mic[..mic_len].ct_eq(mic));
+                computed_mic.zeroize();
+                if !ok {
+                    if sec_level.is_encrypted() {
+                        payload.zeroize();
+                    }
+                    return Some(Err(CcmError::AuthFailed));
+                }
+            }
+            Some(Ok(()))
+        }
     }
 }
 
@@ -1042,7 +1092,7 @@ fn ccm_star_encrypt_validated<C: Aes128BlockCipher>(
 
     let a_base = build_a_base(nonce);
 
-    // Hot path: EncMic* with non-empty payload — pair CBC-MAC and CTR keystream blocks.
+    // Hot path: EncMic* with non-empty payload -- pair CBC-MAC and CTR keystream blocks.
     if sec_level.is_encrypted() && mic_len > 0 && !payload.is_empty() {
         let mut cbc = build_b0(&a_base, !aad.is_empty(), mic_len, payload.len() as u16);
         let mut s0 = a_base;
@@ -1186,7 +1236,7 @@ fn ccm_star_decrypt_validated<C: Aes128BlockCipher>(
     let mic_len = mic.len();
     let a_base = build_a_base(nonce);
 
-    // Hot path: EncMic* with non-empty payload — fuse CTR decryption and CBC-MAC authentication.
+    // Hot path: EncMic* with non-empty payload -- fuse CTR decryption and CBC-MAC authentication.
     if sec_level.is_encrypted() && mic_len > 0 && !payload.is_empty() {
         let mut cbc = build_b0(&a_base, !aad.is_empty(), mic_len, payload.len() as u16);
         let mut s0 = a_base;

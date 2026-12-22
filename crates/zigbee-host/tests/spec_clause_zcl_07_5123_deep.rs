@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Wave 3 Clause-by-Clause Deep Conformance Suite:
+//! Clause-by-Clause Deep Conformance Suite:
 //! ZCL Specification `07-5123-08` (Rev 8, Chapters 2–5) & Two-Gear 9 s BTT `StormShaper` (`05-3474-23` §3.6.5).
 //!
 //! Organized strictly by specification clause:
 //! - Section 1: ZCL General Frame Format & Frame Control `0x00..=0xFF` (`07-5123-08` §2.4.1)
 //! - Section 2: ZCL Global Commands `0x00..=0x16` & Status Enumerations `0x00..=0xFF` (`07-5123-08` §2.5, §2.6.3)
 //! - Section 3: ZCL Table 2-11 Data Types `0x00..=0xFF`, Sentinels, Strings & Nested Containers (`07-5123-08` §2.6.2)
-//! - Section 4: Cluster Wire Formats & Semantics — Groups (`0x0004`), Scenes (`0x0005`), On/Off (`0x0006`),
+//! - Section 4: Cluster Wire Formats & Semantics - Groups (`0x0004`), Scenes (`0x0005`), On/Off (`0x0006`),
 //!   Level Control (`0x0008`), Color Control (`0x0300`) (`07-5123-08` §3.6–§3.10, §5.2)
 //! - Section 5: `StormShaper` Two-Gear 9 s BTT Window, Priority/Settle, & Unicast-Behind-Groupcast Barriers
 
@@ -37,6 +37,7 @@ use zigbee_host::aps_zcl::{
     ZCL_TYPE_UINT32, ZCL_TYPE_UINT40, ZCL_TYPE_UINT48, ZCL_TYPE_UINT56, ZCL_TYPE_UINT64,
     ZCL_TYPE_UINT8,
 };
+use zigbee_host::storm_shaper::PRIORITY_BCAST_FAST_SPACING_US;
 use zigbee_host::{
     build_link_status_cmd, build_mtorr_cmd, build_route_request_cmd, BroadcastTx, CoalescedZclCmd,
     LinkStatusEntry, RouteRequestCmd, ScheduledTx, StormShaper, StormShaperConfig, BTT_MAX_ACTIVE,
@@ -1638,7 +1639,7 @@ fn clause_2_6_2_scan_on_off_multiple_on_off_records_in_single_frame() {
 }
 
 // ============================================================================
-// SECTION 4: Cluster Wire Formats — Groups (0x0004), Scenes (0x0005),
+// SECTION 4: Cluster Wire Formats -- Groups (0x0004), Scenes (0x0005),
 //            On/Off (0x0006), Level (0x0008), Color (0x0300) (07-5123-08 Ch. 3 & 5)
 // ============================================================================
 
@@ -1850,9 +1851,9 @@ fn clause_3_8_on_off_off_with_effect_0x40_semantic_off_superseding_and_priority(
     ));
     assert_eq!(shaper.queued_broadcast_count(), 1);
 
-    // Emits at Priority 250 ms spacing (NOT 550 ms General/Interactive)!
-    assert!(shaper.tick(PRIORITY_BCAST_SPACING_US - 1).is_empty());
-    let emitted = shaper.tick(PRIORITY_BCAST_SPACING_US);
+    // Emits at Priority fast-path 40 ms spacing (active < 3, NOT 550 ms General/Interactive)!
+    assert!(shaper.tick(PRIORITY_BCAST_FAST_SPACING_US - 1).is_empty());
+    let emitted = shaper.tick(PRIORITY_BCAST_FAST_SPACING_US);
     assert_eq!(emitted.len(), 1);
     let ScheduledTx::Broadcast(b) = &emitted[0] else {
         panic!("expected broadcast");
@@ -2077,8 +2078,8 @@ fn clause_3_10_level_0x04_level_zero_classified_as_priority_off_vs_nonzero_inter
         20_000
     ));
     assert_eq!(shaper.queued_broadcast_count(), 1);
-    assert!(shaper.tick(PRIORITY_BCAST_SPACING_US - 1).is_empty());
-    assert_eq!(shaper.tick(PRIORITY_BCAST_SPACING_US).len(), 1);
+    assert!(shaper.tick(PRIORITY_BCAST_FAST_SPACING_US - 1).is_empty());
+    assert_eq!(shaper.tick(PRIORITY_BCAST_FAST_SPACING_US).len(), 1);
 
     // Now queue Off + Color, then MoveToLevelWithOnOff(level=128): cancels Off, keeps Color, waits 550 ms.
     let off = build_zcl_on_off(3, OnOffCmd::Off);
@@ -2102,11 +2103,16 @@ fn clause_3_10_level_0x04_level_zero_classified_as_priority_off_vs_nonzero_inter
     ));
     // Off was canceled, Color + Level128 both remain.
     assert_eq!(shaper.queued_broadcast_count(), 2);
-    // Interactive Gear 1 spacing = 550 ms from 250_000 -> 800_000.
+    // Interactive Gear 1 spacing = 550 ms from PRIORITY_BCAST_FAST_SPACING_US (40_000).
     assert!(shaper
-        .tick(250_000 + INTERACTIVE_GEAR1_SPACING_US - 1)
+        .tick(PRIORITY_BCAST_FAST_SPACING_US + INTERACTIVE_GEAR1_SPACING_US - 1)
         .is_empty());
-    assert_eq!(shaper.tick(250_000 + INTERACTIVE_GEAR1_SPACING_US).len(), 1);
+    assert_eq!(
+        shaper
+            .tick(PRIORITY_BCAST_FAST_SPACING_US + INTERACTIVE_GEAR1_SPACING_US)
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -2395,7 +2401,7 @@ fn clause_5_2_color_control_never_invalidates_known_on_off_state() {
 }
 
 // ============================================================================
-// SECTION 5: StormShaper Deep Semantics — BTT 9 s Window, Two-Gear Spacing,
+// SECTION 5: StormShaper Deep Semantics -- BTT 9 s Window, Two-Gear Spacing,
 //            Settle Idle, & Unicast-Behind-Groupcast Barriers
 // ============================================================================
 
@@ -2650,18 +2656,18 @@ fn storm_btt_same_class_tiebreak_uses_monotonic_seq_across_pg_and_bq() {
         ),
         10_000
     ));
-    // Enqueue coalesced OnOff for Group 0x1001 at t=20 ms -> flushes at t=120 ms (gets later seq)
-    assert!(shaper.enqueue_light_on_off(0x2001, false, 20_000));
-    assert!(shaper.enqueue_light_on_off(0x2002, false, 25_000));
-    assert!(shaper.tick(120_000).is_empty());
+    // Enqueue coalesced OnOff for Group 0x1001 at t=10 ms -> flushes at t=35 ms (gets later seq)
+    assert!(shaper.enqueue_light_on_off(0x2001, false, 10_000));
+    assert!(shaper.enqueue_light_on_off(0x2002, false, 12_000));
+    assert!(shaper.tick(35_000).is_empty());
 
-    // At t = 250_000: both are Priority and eligible; raw broadcast_queue (earlier seq) emits first!
-    let o1 = shaper.tick(PRIORITY_BCAST_SPACING_US);
+    // At t = 40_000 (fast Priority spacing, active < 3): both are Priority and eligible; raw broadcast_queue (earlier seq) emits first!
+    let o1 = shaper.tick(PRIORITY_BCAST_FAST_SPACING_US);
     assert_eq!(o1.len(), 1);
     assert!(matches!(&o1[0], ScheduledTx::Broadcast(b) if extract_bcast_aps_counter(b) == 40));
 
-    // At t = 500_000: coalesced pending_groupcast emits second!
-    let o2 = shaper.tick(2 * PRIORITY_BCAST_SPACING_US);
+    // At t = 80_000: coalesced pending_groupcast emits second!
+    let o2 = shaper.tick(2 * PRIORITY_BCAST_FAST_SPACING_US);
     assert_eq!(o2.len(), 1);
     assert_eq!(
         o2[0],
@@ -2937,12 +2943,12 @@ fn storm_barrier_unicast_behind_pending_groupcast_cannot_overtake() {
     assert!(shaper.enqueue_broadcast_at(make_general_bcast(1), 0));
     assert_eq!(shaper.tick(0).len(), 1);
 
-    // Enqueue OnOff for both group members at t=10 ms -> flushes into pending_groupcasts at t=110 ms.
-    assert!(shaper.enqueue_light_on_off(0x2001, true, 10_000));
-    assert!(shaper.enqueue_light_on_off(0x2002, true, 15_000));
-    assert!(shaper.tick(110_000).is_empty());
+    // Enqueue OnOff for both group members at t=5 ms -> flushes into pending_groupcasts at t=30 ms.
+    assert!(shaper.enqueue_light_on_off(0x2001, true, 5_000));
+    assert!(shaper.enqueue_light_on_off(0x2002, true, 6_000));
+    assert!(shaper.tick(30_000).is_empty());
 
-    // Enqueue unicast to member 0x2001 AND unicast to ungrouped 0x2099 at t=120 ms (newer seq!).
+    // Enqueue unicast to member 0x2001 AND unicast to ungrouped 0x2099 at t=32 ms (newer seq!).
     assert!(shaper.enqueue_unicast(
         0x2001,
         1,
@@ -2960,16 +2966,17 @@ fn storm_barrier_unicast_behind_pending_groupcast_cannot_overtake() {
         build_zcl_on_off(6, OnOffCmd::On)
     ));
 
-    // At t=120 ms: 0x2001 is blocked behind pending_groupcast, so 0x2099 emits!
-    let o1 = shaper.tick(120_000);
+    // At t=32 ms: 0x2001 is blocked behind pending_groupcast, so 0x2099 emits!
+    let o1 = shaper.tick(32_000);
     assert_eq!(o1.len(), 1);
     assert!(matches!(&o1[0], ScheduledTx::Unicast(u) if u.dst_addr == 0x2099));
 
-    // At t=200 ms: 0x2001 is STILL blocked!
-    assert!(shaper.tick(200_000).is_empty());
+    // At t=38 ms: 0x2001 is STILL blocked!
+    assert!(shaper.tick(38_000).is_empty());
 
-    // At t=250 ms: GroupcastOnOff emits AND unblocks 0x2001 in the same tick!
-    let o2 = shaper.tick(PRIORITY_BCAST_SPACING_US);
+    // At t=60 ms (past 40 ms fast Priority spacing + 20 ms unicast pacing since 0x2099 is in flight):
+    // GroupcastOnOff emits AND unblocks 0x2001 in the same tick!
+    let o2 = shaper.tick(60_000);
     assert_eq!(o2.len(), 2);
     assert_eq!(
         o2[0],
@@ -3091,14 +3098,14 @@ fn storm_barrier_same_dst_unicasts_preserve_fifo_when_earlier_blocked_by_groupca
         PROFILE_HA,
         build_zcl_add_group(3, 0x1002, "G2")
     ));
-    assert!(shaper.tick(PRIORITY_BCAST_SPACING_US - 1).is_empty());
+    assert!(shaper.tick(PRIORITY_BCAST_FAST_SPACING_US - 1).is_empty());
 
-    let o1 = shaper.tick(PRIORITY_BCAST_SPACING_US);
+    let o1 = shaper.tick(PRIORITY_BCAST_FAST_SPACING_US);
     assert_eq!(o1.len(), 2);
     assert!(matches!(&o1[0], ScheduledTx::Broadcast(_)));
     assert!(matches!(&o1[1], ScheduledTx::Unicast(u) if u.cluster_id == CLUSTER_LEVEL_CONTROL));
 
-    let o2 = shaper.tick(PRIORITY_BCAST_SPACING_US + 20_000);
+    let o2 = shaper.tick(PRIORITY_BCAST_FAST_SPACING_US + 20_000);
     assert_eq!(o2.len(), 1);
     assert!(matches!(&o2[0], ScheduledTx::Unicast(u) if u.cluster_id == CLUSTER_GROUPS));
 }
@@ -3134,9 +3141,9 @@ fn storm_barrier_bulb_in_multiple_groups_blocked_by_any_older_groupcast() {
         build_zcl_on_off(2, OnOffCmd::On)
     ));
 
-    // Must remain blocked until group 0x1005 emits at 250 ms
-    assert!(shaper.tick(PRIORITY_BCAST_SPACING_US - 1).is_empty());
-    let out = shaper.tick(PRIORITY_BCAST_SPACING_US);
+    // Must remain blocked until group 0x1005 emits at 40 ms fast Priority spacing
+    assert!(shaper.tick(PRIORITY_BCAST_FAST_SPACING_US - 1).is_empty());
+    let out = shaper.tick(PRIORITY_BCAST_FAST_SPACING_US);
     assert_eq!(out.len(), 2);
     assert!(matches!(&out[0], ScheduledTx::Broadcast(b) if extract_bcast_aps_counter(b) == 66));
     assert!(matches!(&out[1], ScheduledTx::Unicast(u) if u.dst_addr == 0x2001));

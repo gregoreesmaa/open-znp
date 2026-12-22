@@ -18,8 +18,6 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
-#[cfg(feature = "spinel-rcp")]
-use ieee802154_core::spinel::SpinelProp;
 #[cfg(feature = "green-power")]
 use zigbee_host::{GpReplayTable, CLUSTER_GREEN_POWER, ENDPOINT_GREEN_POWER, PROFILE_GP};
 #[cfg(feature = "storm-shaper")]
@@ -154,25 +152,20 @@ impl<N: NvStore> ZigbeeNcp<N> {
     pub(crate) fn handle_interpan_ctl(
         &mut self,
         action: zigbee_znp::InterPanCtlAction,
+        prev_channel: u8,
         now_us: u64,
     ) {
         match action {
             zigbee_znp::InterPanCtlAction::Set { channel } => {
                 if self.host.is_some() {
                     self.interpan_set_at_us = Some(now_us);
-                    #[cfg(feature = "spinel-rcp")]
-                    self.push_spinel_set(SpinelProp::PhyChan, &[channel]);
-                    #[cfg(not(feature = "spinel-rcp"))]
-                    let _ = channel;
+                    self.emit_channel_switch_with_ch26_power(Some(prev_channel), channel);
                 }
             }
             zigbee_znp::InterPanCtlAction::Clr => {
                 self.interpan_set_at_us = None;
                 if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
-                    #[cfg(feature = "spinel-rcp")]
-                    self.push_spinel_set(SpinelProp::PhyChan, &[ch]);
-                    #[cfg(not(feature = "spinel-rcp"))]
-                    let _ = ch;
+                    self.emit_channel_switch_with_ch26_power(Some(prev_channel), ch);
                     self.flush_host_spinel(now_us);
                 }
             }
@@ -207,6 +200,7 @@ pub(crate) fn handle_send_af_data(
     pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
+    direct_radio_track_tx: bool,
     interpan_channel: Option<u8>,
     fc_persist_blocked: bool,
     _last_tick_us: u64,
@@ -223,6 +217,7 @@ pub(crate) fn handle_send_af_data(
         return (ZnpStatus::Failure.as_u8(), false, None, false);
     };
     let interpan_off_channel = interpan_channel.is_some_and(|ch| ch != host.config().channel);
+    let track_tx_status = use_ot_stream_raw_meta || direct_radio_track_tx;
     let aps_security = (req.options & AF_OPT_EN_SECURITY) != 0;
 
     // Inter-PAN / Touchlink TX (13-0402 §10.2.1): matches TI Z-Stack's
@@ -242,6 +237,7 @@ pub(crate) fn handle_send_af_data(
                 evicted_confirms,
                 pending_spinel_tx,
                 use_ot_stream_raw_meta,
+                track_tx_status,
                 interpan_channel,
                 registered_profile_id,
                 req,
@@ -260,7 +256,7 @@ pub(crate) fn handle_send_af_data(
         return (ZnpStatus::Failure.as_u8(), false, None, false);
     }
 
-    // P0-6: Endpoint 0 is always ZDO (`PROFILE_ZDO = 0x0000`) — must be checked BEFORE
+    // P0-6: Endpoint 0 is always ZDO (`PROFILE_ZDO = 0x0000`) - must be checked BEFORE
     // Green Power because ZDO `Bind_req` shares cluster ID `0x0021` with `CLUSTER_GREEN_POWER`.
     // Groupcasts (`dst_addr_mode == 0x01`) have no destination endpoint (zigpy-znp sets
     // `dst_endpoint = 0`), so they are NEVER ZDO.
@@ -329,6 +325,7 @@ pub(crate) fn handle_send_af_data(
                 pending_spinel_tx,
                 pending_non_ack_af_confirms,
                 use_ot_stream_raw_meta,
+                direct_radio_track_tx,
                 interpan_off_channel,
                 &mut confirm_deferred,
                 now_us,
@@ -374,6 +371,7 @@ pub(crate) fn handle_send_af_data(
                 pending_spinel_tx,
                 pending_non_ack_af_confirms,
                 use_ot_stream_raw_meta,
+                direct_radio_track_tx,
                 interpan_off_channel,
                 &mut confirm_deferred,
                 now_us,
@@ -392,14 +390,14 @@ pub(crate) fn handle_send_af_data(
                 // self-unicast OTA TX while still running the GP pairing/commissioning sniffer.
                 true
             } else {
-                // ZH-9: Fail closed on APS security if destination is coordinator or lacks verified TCLK.
+ // Fail closed on APS security if destination is coordinator or lacks verified TCLK.
                 if aps_security
                     && (dst_short == COORD_SHORT_ADDR
                         || !host.has_verified_link_key_short(dst_short))
                 {
                     return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
                 }
-                // ZH-9: Fast-fail with `0xCD NWK_NO_ROUTE` when `SUPPRESS_ROUTE_DISC_NETWORK`
+ // Fast-fail with `0xCD NWK_NO_ROUTE` when `SUPPRESS_ROUTE_DISC_NETWORK`
                 // (`options & 0x20`) is set on non-SRC_RTG unicast and no cached source route,
                 // direct neighbor, or direct end-device child exists for `dst_short`.
                 if req.relay_list.is_none()
@@ -572,7 +570,7 @@ pub(crate) fn handle_send_af_data(
                     false
                 };
                 if ok
-                    && (use_ot_stream_raw_meta || host.is_sleepy_reply_target(dst_short, now_us))
+                    && (track_tx_status || host.is_sleepy_reply_target(dst_short, now_us))
                     && !is_zdo
                 {
                     if let Some(aps_cnt) = non_ack_aps_cnt {
@@ -641,6 +639,7 @@ pub(crate) fn handle_send_af_data(
                         pending_spinel_tx,
                         pending_non_ack_af_confirms,
                         use_ot_stream_raw_meta,
+                        direct_radio_track_tx,
                         now_us,
                     );
                 }
@@ -840,6 +839,7 @@ fn handle_send_af_interpan(
     evicted_confirms: &mut Vec<(u8, u8, u8)>,
     pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     use_ot_stream_raw_meta: bool,
+    track_tx_status: bool,
     interpan_channel: Option<u8>,
     registered_profile_id: Option<u16>,
     req: AfSendRequestRef<'_>,
@@ -855,9 +855,9 @@ fn handle_send_af_interpan(
     } else {
         registered_profile_id.unwrap_or(PROFILE_HA)
     };
-    // Gate 1-1: Fail fast with BufferFull when all 15 tracked Spinel TIDs are in flight
+    // Fail fast with BufferFull when all 15 tracked Spinel TIDs are in flight
     // so Inter-PAN TX never wraps or evicts an in-flight intra-PAN TID.
-    if use_ot_stream_raw_meta && pending_spinel_tx.len() >= 15 {
+    if track_tx_status && pending_spinel_tx.len() >= 15 {
         return (ZnpStatus::BufferFull.as_u8(), false);
     }
     let mut spinel_buf = [0u8; MAX_PSDU_LEN + 3];
@@ -882,12 +882,12 @@ fn handle_send_af_interpan(
                 use_ot_stream_raw_meta,
                 interpan_channel.unwrap_or(host.config().channel),
                 occupied,
-                true,
+                track_tx_status,
                 &spinel_buf[..len],
             );
-            let deferred = if use_ot_stream_raw_meta {
+            let deferred = if track_tx_status {
                 if let Some(tid) = tid {
-                    // MM7-2: `unicast_dst = None` for Inter-PAN TX so foreign-PAN
+ // `unicast_dst = None` for Inter-PAN TX so foreign-PAN
                     // Touchlink NO_ACK never touches own-PAN routing.
                     let _ = record_pending_spinel_tx_into(
                         pending_spinel_tx,
@@ -896,6 +896,7 @@ fn handle_send_af_interpan(
                             enqueued_at_us: now_us,
                             unicast_dst: None,
                             af_confirm: Some((req.src_endpoint, req.trans_id)),
+                            aps_counter: None,
                             tid,
                         },
                     );
@@ -926,6 +927,7 @@ fn enqueue_af_broadcast_or_groupcast(
     pending_spinel_tx: &mut Vec<PendingSpinelTxConfirm>,
     pending_non_ack_af_confirms: &mut Vec<PendingNonAckAfConfirm>,
     use_ot_stream_raw_meta: bool,
+    direct_radio_track_tx: bool,
     interpan_active: bool,
     confirm_deferred: &mut bool,
     now_us: u64,
@@ -943,7 +945,8 @@ fn enqueue_af_broadcast_or_groupcast(
     aps_frame.extend_from_slice(req.data);
     let ok = host.enqueue_aps_broadcast(nwk_dst, req.radius, aps_frame);
     let is_zdo = req.dst_addr_mode != 0x01 && (req.dst_endpoint == 0 || req.src_endpoint == 0);
-    if ok && use_ot_stream_raw_meta && !is_zdo {
+    let track_tx_status = use_ot_stream_raw_meta || direct_radio_track_tx;
+    if ok && track_tx_status && !is_zdo {
         push_pending_non_ack_af_confirm(
             pending_non_ack_af_confirms,
             evicted_confirms,
@@ -968,6 +971,7 @@ fn enqueue_af_broadcast_or_groupcast(
             pending_spinel_tx,
             pending_non_ack_af_confirms,
             use_ot_stream_raw_meta,
+            direct_radio_track_tx,
             now_us,
         );
     }

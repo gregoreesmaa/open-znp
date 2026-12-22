@@ -48,6 +48,11 @@ pub const BTT_MAX_ACTIVE: usize = 7;
 pub const LINK_STATUS_SPACING_US: u64 = 50_000;
 /// Minimum spacing for priority `Off`/`On` groupcasts (`250_000` us = 250 ms).
 pub const PRIORITY_BCAST_SPACING_US: u64 = 250_000;
+/// Fast-path spacing for priority `Off`/`On` groupcasts when `active_in_9s < 3`
+/// (`40_000` us = 40 ms).
+pub const PRIORITY_BCAST_FAST_SPACING_US: u64 = 40_000;
+/// Maximum fast CCA backoff retries per in-flight unicast without burning APS retries.
+pub const MAX_FAST_CCA_RETRIES: u8 = 2;
 /// Gear 1 spacing for interactive `Level`/`Color` groupcasts when `active_in_9s < 4`
 /// (`550_000` us = 550 ms, strictly above Zigbee PRO's 500 ms `nwkPassiveAckTimeout`).
 pub const INTERACTIVE_GEAR1_SPACING_US: u64 = 550_000;
@@ -60,15 +65,26 @@ pub const INTERACTIVE_SETTLE_IDLE_US: u64 = 400_000;
 pub const GENERAL_BCAST_MAX_ACTIVE: usize = 5;
 /// Minimum spacing for general/maintenance multi-hop broadcasts (`550_000` us = 550 ms).
 pub const GENERAL_BCAST_SPACING_US: u64 = 550_000;
+/// Maximum concurrent in-flight ACK-tracked unicasts in [`StormShaper`]
+/// (`32` in full mode, `16` in `compact-tables`).
+#[cfg(all(feature = "compact-tables", not(feature = "full-tables")))]
+pub const STORM_SHAPER_MAX_IN_FLIGHT: usize = 16;
+/// Maximum concurrent in-flight ACK-tracked unicasts in [`StormShaper`]
+/// (`32` in full mode, `16` in `compact-tables`).
+#[cfg(not(all(feature = "compact-tables", not(feature = "full-tables"))))]
+pub const STORM_SHAPER_MAX_IN_FLIGHT: usize = 32;
 
 /// Configuration for [`StormShaper`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StormShaperConfig {
-    /// Coalescing window for multi-bulb `OnOff` bursts in microseconds (default: `100_000` us = 100 ms).
+    /// Coalescing window for multi-bulb `OnOff` bursts in microseconds (default: `25_000` us = 25 ms).
     pub coalesce_window_us: u64,
-    /// Minimum pacing gap between consecutive unicast transmissions in microseconds (default: `20_000` us = 20 ms).
+    /// Minimum pacing gap between consecutive unicast transmissions in microseconds (default: `6_000` us = 6 ms).
     pub unicast_pacing_us: u64,
-    /// APS ACK timeout before retrying a unicast in microseconds (default: `1_500_000` us = 1,500 ms).
+    /// APS ACK timeout before retrying a unicast in microseconds (default: `750_000` us = 750 ms).
+    // EDGE-CASE: Intentional 750 ms low-latency home-mesh default vs Zigbee PRO 05-3474-23
+    // §2.2.7.1 1.6 s `apscAckWaitDuration` so retry recovery completes rapidly on local meshes;
+    // callers with deeper or higher-latency meshes can raise `aps_ack_timeout_us` to 1_600_000.
     pub aps_ack_timeout_us: u64,
     /// Maximum number of APS unicast retries after initial transmission (default: `3`).
     pub max_aps_retries: u8,
@@ -93,9 +109,11 @@ pub struct StormShaperConfig {
 impl Default for StormShaperConfig {
     fn default() -> Self {
         Self {
-            coalesce_window_us: 100_000,
-            unicast_pacing_us: 20_000,
-            aps_ack_timeout_us: 1_500_000,
+            coalesce_window_us: 25_000,
+            unicast_pacing_us: 6_000,
+            // EDGE-CASE: Intentional 750 ms low-latency home-mesh default vs Zigbee PRO
+            // 05-3474-23 §2.2.7.1 1.6 s `apscAckWaitDuration`.
+            aps_ack_timeout_us: 750_000,
             max_aps_retries: 3,
             max_broadcast_queue: 16,
             max_unicast_queue: 64,
@@ -329,6 +347,12 @@ pub struct UnicastTx {
     pub payload: InlinePayload,
     pub retries: u8,
     pub last_tx_us: u64,
+    /// Optional accelerated retry deadline (microseconds); overrides `last_tx_us + aps_ack_timeout_us`.
+    pub(crate) next_retry_us: Option<u64>,
+    /// Number of fast CCA backoff retries already consumed by this in-flight entry (capped at 2).
+    pub(crate) cca_retries: u8,
+    /// When `true`, the next scheduled retry is a fast CCA backoff retry (does not increment `retries`).
+    pub(crate) pending_cca_retry: bool,
 }
 
 /// Internal wrapper pairing a queued [`UnicastTx`] with its monotonic `bcast_seq`
@@ -695,7 +719,7 @@ pub(super) struct QueuedBroadcast {
     /// computed once at enqueue time so barrier checks never re-parse `ApsHeader`.
     pub(super) non_coalesceable_group_id: Option<u16>,
     /// Cached APS counter for non-NWK-command broadcasts/groupcasts, parsed once at enqueue time
-    /// so superseded/canceled broadcasts resolve `pending_non_ack_af_confirms` immediately (`NN1-2`).
+ /// so superseded/canceled broadcasts resolve `pending_non_ack_af_confirms` immediately.
     pub(super) aps_counter: Option<u8>,
     pub(super) enqueued_at_us: Option<u64>,
     pub(super) throttled_counted: bool,

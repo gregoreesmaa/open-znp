@@ -402,7 +402,7 @@ fn j4_3_unicast_coalescing_respects_barriers() {
                 order.push((u.cluster_id, u.payload[1], u.payload[2]));
             }
         }
-        t += 500_000;
+        t += 100_000;
     }
     assert_eq!(
         order,

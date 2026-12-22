@@ -94,7 +94,7 @@ impl IncomingBtt {
         let mut oldest_untrusted_any: Option<(usize, u64)> = None;
 
         // Single-pass expiry compaction + duplicate detection + per-src/untrusted accounting
-        // (NN4-1 `05-3474-23` §3.6.6 Table 3-81: cap per-originator `src_addr`, not 1-hop relayer).
+ // ( `05-3474-23` §3.6.6 Table 3-81: cap per-originator `src_addr`, not 1-hop relayer).
         for read in 0..self.entries.len() {
             let e = self.entries[read];
             if now_us.saturating_sub(e.inserted_at_us) >= BTT_WINDOW_US {
@@ -290,19 +290,25 @@ impl ZigbeeHost {
         nwk_hdr: NwkHeader,
         nwk_payload: Vec<u8>,
         expected_relayers: Vec<u16>,
+        quorum_remaining: u8,
         now_us: u64,
     ) {
-        if self.config.passive_ack_retries == 0 || expected_relayers.is_empty() {
+        if self.config.passive_ack_retries == 0
+            || expected_relayers.is_empty()
+            || quorum_remaining == 0
+        {
             return;
         }
         if self.pending_passive_acks.len() >= crate::storm_shaper::BTT_MAX_ACTIVE {
             self.pending_passive_acks.remove(0);
         }
+        let quorum = quorum_remaining.min(expected_relayers.len().min(3) as u8);
         self.pending_passive_acks
             .push(crate::host::PendingBroadcastPassiveAck {
                 nwk_hdr,
                 nwk_payload,
                 expected_relayers,
+                quorum_remaining: quorum,
                 retries_left: self.config.passive_ack_retries,
                 next_retry_us: now_us.saturating_add(crate::nwk::NWK_PASSIVE_ACK_TIMEOUT_US),
             });
@@ -385,6 +391,7 @@ impl ZigbeeHost {
             if self.delayed_broadcast_relays.len() >= crate::storm_shaper::BTT_MAX_ACTIVE {
                 self.delayed_broadcast_relays.remove(0);
             }
+            let quorum_remaining = expected_relayers.len().min(3) as u8;
             self.delayed_broadcast_relays
                 .push(crate::host::DelayedBroadcastRelay {
                     nwk_hdr: relay_hdr,
@@ -392,6 +399,7 @@ impl ZigbeeHost {
                     due_us: now_us.saturating_add(jitter_us),
                     passive_ack,
                     expected_relayers,
+                    quorum_remaining,
                 });
         }
         Ok(true)
@@ -444,6 +452,7 @@ impl ZigbeeHost {
         }
         let spinel_len =
             self.wrap_mac_data_spinel_into(MAC_BROADCAST_ADDR, false, &nwk_buf[..nwk_len], out)?;
+        self.last_coord_bcast_us = Some(now_us);
         // Zigbee PRO 05-3474-23 §3.6.6: passive-ACK only applies to multi-hop broadcasts
         // (radius > 1); single-hop broadcasts like Link Status (radius == 1) and dedicated
         // NWK commands (Link Status / Route Request) are never passive-ACK retried.
@@ -459,11 +468,13 @@ impl ZigbeeHost {
             && !is_dedicated_nwk_cmd
         {
             let expected_relayers = self.collect_expected_passive_ack_relayers(None, None);
+            let quorum_remaining = expected_relayers.len().min(3) as u8;
             if !expected_relayers.is_empty() {
                 self.register_pending_passive_ack(
                     nwk_hdr,
                     payload.to_vec(),
                     expected_relayers,
+                    quorum_remaining,
                     now_us,
                 );
             }
@@ -491,7 +502,8 @@ impl ZigbeeHost {
     }
 
     /// Record an overheard neighbor router rebroadcast for `(src_addr, nwk_seq)` and cancel
-    /// pending §3.6.6 passive-ACK retries once all expected router neighbors have rebroadcast.
+    /// pending §3.6.6 passive-ACK retries once a quorum of `min(3, initial_expected_count)`
+    /// router neighbors have been overheard rebroadcasting.
     pub(in crate::host) fn cancel_broadcast_passive_ack(
         &mut self,
         src_addr: u16,
@@ -500,15 +512,23 @@ impl ZigbeeHost {
     ) {
         self.pending_passive_acks.retain_mut(|p| {
             if p.nwk_hdr.src_addr == src_addr && p.nwk_hdr.seq_num == nwk_seq {
+                let before = p.expected_relayers.len();
                 p.expected_relayers.retain(|&s| s != relayer_short);
-                !p.expected_relayers.is_empty()
+                if p.expected_relayers.len() < before {
+                    p.quorum_remaining = p.quorum_remaining.saturating_sub(1);
+                }
+                p.quorum_remaining > 0 && !p.expected_relayers.is_empty()
             } else {
                 true
             }
         });
         for d in &mut self.delayed_broadcast_relays {
             if d.nwk_hdr.src_addr == src_addr && d.nwk_hdr.seq_num == nwk_seq {
+                let before = d.expected_relayers.len();
                 d.expected_relayers.retain(|&s| s != relayer_short);
+                if d.expected_relayers.len() < before {
+                    d.quorum_remaining = d.quorum_remaining.saturating_sub(1);
+                }
             }
         }
     }

@@ -170,7 +170,7 @@ void zigbee_ncp_feed_znp_bytes(
 
 /**
  * Feed one **HDLC-Lite decoded** Spinel `IID 1` frame received from the
- * MultiPAN RCP (MG24) — no `0x7E` flags, escape bytes, or CRC-16 FCS.
+ * MultiPAN RCP (MG24) -- no `0x7E` flags, escape bytes, or CRC-16 FCS.
  * Single-IID transports must rewrite the Spinel header `IID 0 -> 1` before
  * calling this function (and `IID 1 -> 0` on frames emitted via `spinel_tx_cb`).
  * Emits any resulting ZNP indications via `znp_tx_cb` and Spinel replies via
@@ -193,6 +193,12 @@ void zigbee_ncp_feed_spinel_frame(
  *   broadcast/unicast pacing and retry timers fire accurately.
  */
 void zigbee_ncp_tick(ZigbeeNcpHandle *handle, uint64_t now_us);
+
+/**
+ * Return the earliest timestamp (in microseconds, >= 1) when `zigbee_ncp_tick`
+ * has scheduled work to emit or expire, or `0` if `handle` is NULL or idle.
+ */
+uint64_t zigbee_ncp_next_wakeup_us(ZigbeeNcpHandle *handle, uint64_t now_us);
 
 /**
  * Notify the NCP that the USB/serial host disconnected.
@@ -427,7 +433,7 @@ extern void esp32s3_hw_aes128_ccm_star_crypt(
  * Target-neutral Hardware AES-128 symbols (`ieee802154-core/hw-aes-ffi`,
  * `firmware/efr32-zigbee-ncp-shim`):
  * When linking a `libzigbee_ncp.a` built with `hw-aes-ffi` (and without
- * `esp32s3-hw-aes`), the host firmware MUST provide these three C symbols
+ * `esp32s3-hw-aes`), the host firmware MUST provide these four C symbols
  * following the exact same RFC 3610 / IEEE 802.15.4 CCM* contract documented
  * above. Define `ZIGBEE_NCP_HW_AES` before including this header to expose
  * their `extern` prototypes for compile-time signature verification.
@@ -454,6 +460,16 @@ extern void zigbee_hw_aes128_ccm_star_crypt(
     uint8_t mic_len,
     bool encrypt,
     uint8_t *mic_out);
+
+extern bool zigbee_hw_aes128_ccm_star_decrypt_verify(
+    const uint8_t key[16],
+    const uint8_t nonce[13],
+    const uint8_t *aad,
+    size_t aad_len,
+    uint8_t *buf,
+    size_t buf_len,
+    const uint8_t *expected_mic,
+    uint8_t mic_len);
 #endif /* ZIGBEE_NCP_HW_AES */
 
 #ifdef __cplusplus

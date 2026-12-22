@@ -8,7 +8,7 @@ At its core, `open-znp` is the translator that lets **Home Assistant ZHA** and *
 
 `open-znp` is a clean-room, `#![no_std]` + `alloc` Zigbee 3.0 coordinator and Network Co-Processor (NCP) stack written in Rust. It bridges standard **Z-Stack 3.30 ZNP (Monitor & Test)** serial hosts -- with verified dual-client compatibility for both **Zigbee2MQTT (`adapter: zstack`)** and **Home Assistant ZHA (`zigpy-znp`, `radio_type: znp`)** -- to an **OpenThread Multi-IID Spinel (`IID 1`)** 802.15.4 radio co-processor (RCP), enabling concurrent Thread (`IID 0`) and Zigbee (`IID 1`) operation on a single radio. The exact same `zigbee-ncp` crate builds both deployment targets: a Linux/host daemon (`zigbee-ncp-host`) and an onboard ESP32-S3 static library (`libzigbee_ncp.a`) linked into `open-multipan`.
 
-All protocol crates enforce `#![forbid(unsafe_code)]` by default (`ieee802154-core` uses `#![cfg_attr(not(feature = "esp32s3-hw-aes"), forbid(unsafe_code))]`, permitting `unsafe` only for its optional ESP32-S3 hardware AES FFI hooks with `#![deny(unsafe_op_in_unsafe_fn)]`; `zigbee-ncp` uses `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "ffi", deny(unsafe_code))]`, restricting `unsafe` strictly to `zigbee-ncp::ffi`); the only other `unsafe` lives in the ESP32-S3 ESP-IDF allocator shim (`firmware/esp32s3-zigbee-ncp-shim`).
+All protocol crates enforce `#![forbid(unsafe_code)]` by default (`ieee802154-core` uses `#![cfg_attr(not(any(feature = "esp32s3-hw-aes", feature = "hw-aes-ffi")), forbid(unsafe_code))]`, permitting `unsafe` only for its optional hardware AES FFI hooks with `#![deny(unsafe_op_in_unsafe_fn)]`; `zigbee-ncp` uses `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` and `#![cfg_attr(feature = "ffi", deny(unsafe_code))]`, restricting `unsafe` strictly to `zigbee-ncp::ffi`); the only other `unsafe` lives in the embedded allocator shims (`firmware/esp32s3-zigbee-ncp-shim`, `firmware/efr32-zigbee-ncp-shim`).
 
 ---
 
@@ -69,7 +69,7 @@ sequenceDiagram
 
 ```text
 crates/     # Core #![no_std] Rust workspace crates (ieee802154-core, zigbee-host, zigbee-znp, zigbee-ncp)
-firmware/   # ESP32-S3 ESP-IDF staticlib shim (libzigbee_ncp.a)
+firmware/   # Embedded staticlib shims & firmware shells (esp32s3-zigbee-ncp-shim, efr32-zigbee-ncp-shim, efr32-zigbee-ncp)
 docs/       # Runbooks, troubleshooting guide, and specification reference index
 examples/   # Ready-to-use ZHA, Zigbee2MQTT, and systemd configs
 tests/      # Python zigpy-znp dual-client ZHA/Z2M end-to-end compatibility suite
@@ -79,11 +79,13 @@ tests/      # Python zigpy-znp dual-client ZHA/Z2M end-to-end compatibility suit
 
 | Crate / Package | `#![no_std]` | `unsafe` Policy | Responsibility |
 | :--- | :---: | :---: | :--- |
-| `crates/ieee802154-core` | Yes (no `alloc`) | `#![forbid(unsafe_code)]` (`esp32s3-hw-aes` FFI opt-in) | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16/CCITT, Spinel & HDLC-Lite codec |
+| `crates/ieee802154-core` | Yes (no `alloc`) | `#![forbid(unsafe_code)]` (`esp32s3-hw-aes` / `hw-aes-ffi` FFI opt-in) | IEEE 802.15.4-2015 MAC framing, AES-128-CCM\*, CRC-16/CCITT, Spinel & HDLC-Lite codec |
 | `crates/zigbee-host` | Yes (`+ alloc`) | `#![forbid(unsafe_code)]` | Zigbee PRO NWK/APS/ZCL/ZDO stack, Trust Center security, persistence snapshots, MultiPAN `StormShaper` |
 | `crates/zigbee-znp` | Yes (`+ alloc`) | `#![forbid(unsafe_code)]` | Z-Stack 3.x.0 Monitor & Test (MT) framing, SREQ/SRSP/AREQ state machine, OSAL & extended NV store |
 | `crates/zigbee-ncp` | Yes (`+ alloc`) | `#![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]` / `deny(unsafe_code)` (`ffi` only) | Wires `ZnpServer` to `ZigbeeHost`, exposes C ABI (`zigbee_ncp_ffi.h`) and optional `zigbee-ncp-host` `std` binary |
 | `firmware/esp32s3-zigbee-ncp-shim` | Yes (`+ alloc`) | Allocator & panic glue | Produces `libzigbee_ncp.a` staticlib for ESP-IDF on ESP32-S3 (`CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP`) |
+| `firmware/efr32-zigbee-ncp-shim` | Yes (`+ alloc`) | Static `.bss` allocator & panic glue | Produces `libzigbee_ncp.a` staticlib for Silicon Labs EFR32MG21 (`zbt1`) and EFR32MG24 (`mg24`) |
+| `firmware/efr32-zigbee-ncp` | C99 (Simplicity SDK) | Board HAL / RAIL / NVM3 | Standalone direct-RAIL EFR32 `.gbl` firmware shell, anti-bricking recovery, and host C simulator (`tests/sim_zbt1.c`) |
 
 ---
 

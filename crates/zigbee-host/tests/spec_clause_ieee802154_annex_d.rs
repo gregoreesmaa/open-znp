@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Wave 3 Clause-by-Clause Conformance Test Suite:
+//! Clause-by-Clause Conformance Test Suite:
 //! IEEE Std 802.15.4-2015 (§6–§7, §9.4) & Zigbee PRO `05-3474-23` (R23.1) Annex D (D.1–D.11).
 //!
 //! Covers every untested clause, table row, bitfield combination, edge-of-edge-case, and error

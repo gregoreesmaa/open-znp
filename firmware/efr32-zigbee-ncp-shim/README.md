@@ -2,8 +2,8 @@
 
 `#![no_std]` Rust staticlib shim (`libzigbee_ncp.a`) for running `zigbee-ncp` directly on Silicon Labs EFR32 Cortex-M33 SoCs:
 
-- **`zbt1` (default):** `EFR32MG21` (64 KB SRAM, 512 KB Flash) — `zigbee-ncp/profile-zbt1` (`direct-radio`, `compact-tables`, `small-crc`, `hw-aes-ffi`), `32 KiB` static `.bss` heap.
-- **`mg24`:** `EFR32MG24` on ZBT-2 radio chip (256 KB SRAM, 1536 KB Flash) — `zigbee-ncp/profile-mg24-ncp` (`direct-radio`, `full-tables`, `green-power`, `touchlink`, `small-crc`, `hw-aes-ffi`), `96 KiB` static `.bss` heap.
+- **`zbt1` (default):** `EFR32MG21` (64 KB SRAM, 512 KB Flash): `zigbee-ncp/profile-zbt1` (`direct-radio`, `compact-tables`, `green-power`, `touchlink`, `small-crc`, `hw-aes-ffi`), `40 KiB` static `.bss` heap.
+- **`mg24`:** `EFR32MG24` on ZBT-2 radio chip (256 KB SRAM, 1536 KB Flash): `zigbee-ncp/profile-mg24-ncp` (`direct-radio`, `full-tables`, `green-power`, `touchlink`, `small-crc`, `hw-aes-ffi`), `96 KiB` static `.bss` heap.
 
 ## Prerequisites
 
@@ -48,5 +48,5 @@ The staticlib exports:
 - `void zigbee_ncp_heap_stats(uint32_t *used_out, uint32_t *peak_out, uint32_t *capacity_out)` for live heap usage and peak watermark telemetry (any pointer may be `NULL`).
 
 The linking C firmware must provide:
-- `__attribute__((noreturn)) void zigbee_efr32_panic_trap(void)` — called by the Rust `#[panic_handler]` to increment the retained crash counter and reboot into Gecko Bootloader recovery.
+- `__attribute__((noreturn)) void zigbee_efr32_panic_trap(void)` - called by the Rust `#[panic_handler]` to increment the retained crash counter and reboot into Gecko Bootloader recovery.
 - The Direct-RAIL and hardware AES-128 FFI callbacks expected by `zigbee-ncp` (`direct-radio`, `hw-aes-ffi`).

@@ -194,7 +194,7 @@ impl ZigbeeHost {
                                 !e.is_expired(now_us)
                             });
                             if let Some(q) = self.indirect_tx_queue.get(&device_ieee) {
-                                // LL1-2: Stale `is_denied` entries are evicted on accepted retry,
+ // Stale `is_denied` entries are evicted on accepted retry,
                                 // so only non-denied entries count against queue capacity.
                                 let non_denied_count = q.iter().filter(|e| !e.is_denied).count();
                                 if non_denied_count >= MAX_INDIRECT_TX_PER_DEVICE {
@@ -305,20 +305,24 @@ impl ZigbeeHost {
                             let mut preserve_awake = false;
                             let mut is_known_router_existing = false;
                             if preserve_verified_existing {
-                                // S11-1: Do not let an unauthenticated MAC Association Request
+ // Do not let an unauthenticated MAC Association Request
                                 // wipe routing/dedup/child/indirect state of an already-bound
                                 // verified-TCLK device; only arm pending FC reset & join timeout
                                 // so a legitimate factory-reset device can still complete TCLK
                                 // re-pairing after permit-join closes (S12-3).
                                 self.record_pending_tc_rejoin_fc_reset(device_ieee, now_us);
-                                let is_known_router = self
-                                    .neighbors
-                                    .get(short_addr)
-                                    .is_some_and(|n| n.device_type == DeviceType::Router);
-                                let is_awake_direct_neighbor = self
-                                    .neighbors
-                                    .get(short_addr)
-                                    .is_some_and(|_| !self.sleepy_neighbors.contains(&short_addr));
+                                let is_confirmed_neighbor =
+                                    !self.passively_seeded_neighbors.contains(&short_addr);
+                                let is_known_router = is_confirmed_neighbor
+                                    && self
+                                        .neighbors
+                                        .get(short_addr)
+                                        .is_some_and(|n| n.device_type == DeviceType::Router);
+                                let is_awake_direct_neighbor = is_confirmed_neighbor
+                                    && self
+                                        .neighbors
+                                        .get(short_addr)
+                                        .is_some_and(|_| !self.sleepy_neighbors.contains(&short_addr));
                                 is_known_router_existing = is_known_router;
                                 preserve_awake = is_known_router || is_awake_direct_neighbor;
                                 if !is_ffd
@@ -436,7 +440,7 @@ impl ZigbeeHost {
                         removed_indirect = self.remove_indirect_tx_entry(device_ieee);
                         self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
                     } else if !is_denied && preserve_verified_existing {
-                        // LL1-2: Evict stale `is_denied` entries on accepted retry while
+ // Evict stale `is_denied` entries on accepted retry while
                         // preserving all `!is_denied` entries so retries don't fail or reorder.
                         removed_indirect =
                             self.retain_indirect_tx_for_ieee(device_ieee, false, |e| !e.is_denied);
@@ -569,8 +573,9 @@ impl ZigbeeHost {
                 if let Some(dst_addr) = self.ieee_to_short(device_ieee) {
                     for cnt in expired_aps {
                         self.shaper.abort_in_flight(dst_addr, cnt);
+                        self.clear_tx_frag_slot(dst_addr, cnt);
                         self.cancel_pending_aps_enc_ack(dst_addr, cnt);
-                        self.expired_indirect_tx_confirms.push((dst_addr, cnt));
+                        self.record_expired_indirect_tx_confirm(dst_addr, cnt);
                     }
                     if let Some(cnt) = popped_aps {
                         if self.shaper.get_in_flight(dst_addr, cnt).is_none()
@@ -607,7 +612,7 @@ impl ZigbeeHost {
                         self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
                     if !direct_followup.is_empty() {
-                        // ZH-03: Delay staged FFD follow-ups (e.g. `Transport-Key(NWK)`) by ~60 ms
+ // Delay staged FFD follow-ups (e.g. `Transport-Key(NWK)`) by ~60 ms
                         // behind `Association Response` and attach bounded 2× retries (cleared on
                         // first authenticated NWK frame from `device_ieee`) so the newly associated
                         // router has time to program its MAC/NWK before receiving the key.
@@ -676,7 +681,7 @@ impl ZigbeeHost {
                         let is_direct_child = self.end_device_children.contains(&device_ieee)
                             || self.neighbors.get(short_addr).is_some();
                         if is_direct_child {
-                            // S11-3: Rate-limit unauthenticated Orphan Notification -> Coordinator
+ // Rate-limit unauthenticated Orphan Notification -> Coordinator
                             // Realignment TX (100 ms global, 1 s per-IEEE) and never touch neighbor
                             // activity/LQI from an unauthenticated MAC command.
                             const ORPHAN_REALIGN_GLOBAL_COOLDOWN_US: u64 = 100_000;
@@ -958,66 +963,83 @@ impl ZigbeeHost {
                 }
             }
         }
-        let queue = self.indirect_tx_queue.entry(dst_ieee).or_default();
-        // EDGE-CASE: Cap dead sleepy child indirect queue at MAX_INDIRECT_TX_PER_DEVICE (16)
-        // with oldest-entry eviction so an offline SED cannot cause unbounded memory growth.
-        // Never allow a denied, broadcast, or third-party forwarded frame to evict a
-        // coordinator-originated non-denied unicast frame.
-        if is_broadcast {
-            let bcast_count = queue.iter().filter(|e| e.is_broadcast).count();
-            if bcast_count >= MAX_INDIRECT_BROADCAST_PER_DEVICE {
-                if let Some(pos) = queue.iter().position(|e| e.is_broadcast) {
-                    queue.remove(pos);
-                } else {
-                    return false;
+        let mut evicted_aps: Vec<u8> = Vec::new();
+        {
+            let queue = self.indirect_tx_queue.entry(dst_ieee).or_default();
+            // EDGE-CASE: Cap dead sleepy child indirect queue at MAX_INDIRECT_TX_PER_DEVICE (16)
+            // with oldest-entry eviction so an offline SED cannot cause unbounded memory growth.
+            // Never allow a denied, broadcast, or third-party forwarded frame to evict a
+            // coordinator-originated non-denied unicast frame.
+            if is_broadcast {
+                let bcast_count = queue.iter().filter(|e| e.is_broadcast).count();
+                if bcast_count >= MAX_INDIRECT_BROADCAST_PER_DEVICE {
+                    if let Some(pos) = queue.iter().position(|e| e.is_broadcast) {
+                        queue.remove(pos);
+                    } else {
+                        return false;
+                    }
+                }
+                if queue.len() >= MAX_INDIRECT_TX_PER_DEVICE {
+                    if let Some(pos) = queue
+                        .iter()
+                        .position(|e| e.is_broadcast || e.is_forwarded || e.is_denied)
+                    {
+                        queue.remove(pos);
+                    } else {
+                        return false;
+                    }
+                }
+            } else if is_forwarded {
+                let fwd_count = queue.iter().filter(|e| e.is_forwarded).count();
+                if fwd_count >= MAX_INDIRECT_FORWARDED_PER_DEVICE {
+                    if let Some(pos) = queue.iter().position(|e| e.is_forwarded) {
+                        queue.remove(pos);
+                    } else {
+                        return false;
+                    }
+                }
+                if queue.len() >= MAX_INDIRECT_TX_PER_DEVICE {
+                    if let Some(pos) = queue.iter().position(|e| e.is_forwarded || e.is_denied) {
+                        queue.remove(pos);
+                    } else {
+                        return false;
+                    }
+                }
+            } else {
+                while queue.len() >= MAX_INDIRECT_TX_PER_DEVICE {
+                    if is_denied && queue.front().is_some_and(|e| !e.is_denied) {
+                        return false;
+                    }
+                    if let Some(evicted) = queue.pop_front() {
+                        if let Some(cnt) = evicted.aps_counter {
+                            evicted_aps.push(cnt);
+                        }
+                    }
                 }
             }
-            if queue.len() >= MAX_INDIRECT_TX_PER_DEVICE {
-                if let Some(pos) = queue
-                    .iter()
-                    .position(|e| e.is_broadcast || e.is_forwarded || e.is_denied)
-                {
-                    queue.remove(pos);
-                } else {
-                    return false;
+            let entry = IndirectTxEntry {
+                enqueued_at_us: now_us,
+                aps_counter,
+                is_denied,
+                is_broadcast,
+                is_forwarded,
+                is_aged_out_leave,
+                psdu,
+            };
+            let expiry = entry.expires_at_us();
+            queue.push_back(entry);
+            self.next_indirect_tx_expiry_us = self.next_indirect_tx_expiry_us.min(expiry);
+        }
+        if !evicted_aps.is_empty() {
+            if let Some(dst_addr) = self.ieee_to_short(dst_ieee) {
+                for cnt in evicted_aps {
+                    self.shaper.abort_in_flight(dst_addr, cnt);
+                    self.clear_tx_frag_slot(dst_addr, cnt);
+                    self.cancel_pending_aps_enc_ack(dst_addr, cnt);
+                    self.record_expired_indirect_tx_confirm(dst_addr, cnt);
                 }
-            }
-        } else if is_forwarded {
-            let fwd_count = queue.iter().filter(|e| e.is_forwarded).count();
-            if fwd_count >= MAX_INDIRECT_FORWARDED_PER_DEVICE {
-                if let Some(pos) = queue.iter().position(|e| e.is_forwarded) {
-                    queue.remove(pos);
-                } else {
-                    return false;
-                }
-            }
-            if queue.len() >= MAX_INDIRECT_TX_PER_DEVICE {
-                if let Some(pos) = queue.iter().position(|e| e.is_forwarded || e.is_denied) {
-                    queue.remove(pos);
-                } else {
-                    return false;
-                }
-            }
-        } else {
-            while queue.len() >= MAX_INDIRECT_TX_PER_DEVICE {
-                if is_denied && queue.front().is_some_and(|e| !e.is_denied) {
-                    return false;
-                }
-                queue.pop_front();
             }
         }
-        let entry = IndirectTxEntry {
-            enqueued_at_us: now_us,
-            aps_counter,
-            is_denied,
-            is_broadcast,
-            is_forwarded,
-            is_aged_out_leave,
-            psdu,
-        };
-        let expiry = entry.expires_at_us();
-        queue.push_back(entry);
-        self.next_indirect_tx_expiry_us = self.next_indirect_tx_expiry_us.min(expiry);
         true
     }
 
@@ -1239,7 +1261,7 @@ impl ZigbeeHost {
 
     /// Variant of [`Self::enqueue_reply_spinel_slice`] for third-party forwarded unicast frames:
     /// caps sleepy child indirect entries at [`MAX_INDIRECT_FORWARDED_PER_DEVICE`] without
-    /// evicting coordinator-originated frames (`KK11-3`).
+ /// evicting coordinator-originated frames.
     pub(in crate::host) fn enqueue_forwarded_spinel_slice(
         &mut self,
         dst_short: u16,
@@ -1468,9 +1490,9 @@ impl ZigbeeHost {
         for (dst_ieee, aps_counter) in expired_aps {
             if let Some(dst_addr) = self.ieee_to_short(dst_ieee) {
                 self.shaper.abort_in_flight(dst_addr, aps_counter);
+                self.clear_tx_frag_slot(dst_addr, aps_counter);
                 self.cancel_pending_aps_enc_ack(dst_addr, aps_counter);
-                self.expired_indirect_tx_confirms
-                    .push((dst_addr, aps_counter));
+                self.record_expired_indirect_tx_confirm(dst_addr, aps_counter);
             }
         }
         self.next_indirect_tx_expiry_us = next_expiry;
