@@ -46,8 +46,8 @@ required-features = ["std", "radio-spinel"]
 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"], optional = true }
-ieee802154-core = { version = "1.0.0", path = "../ieee802154-core", default-features = false }
+ieee802154-core = { version = "1.0.1", path = "../ieee802154-core", default-features = false }
 subtle = { version = "2.6", default-features = false }
-zigbee-host = { version = "1.0.0", path = "../zigbee-host", default-features = false }
-zigbee-znp = { version = "1.0.0", path = "../zigbee-znp", default-features = false }
+zigbee-host = { version = "1.0.1", path = "../zigbee-host", default-features = false }
+zigbee-znp = { version = "1.0.1", path = "../zigbee-znp", default-features = false }
 zeroize = { version = "1.9", default-features = false }

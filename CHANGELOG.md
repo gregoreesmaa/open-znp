@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
+Patch release upgrading `aes` to `0.9.4` (`cipher 0.5`), adding an optional `vendor-quirks` feature flag with full feature-matrix test gating, and tightening the README.
+
+### Added
+- **Optional `vendor-quirks` feature flag:** Labeled all vendor interoperability workarounds across `zigbee-host` and `zigbee-ncp` (documented in `docs/VENDOR_QUIRKS.md`) and made them opt-out via the default-enabled `vendor-quirks` Cargo feature.
+
+### Changed
+- **Crypto dependency upgrade:** Migrated `ieee802154-core` from `aes 0.8.4` (`cipher 0.4`) to `aes 0.9.4` (`cipher 0.5`) and synchronized the workspace and ESP32-S3 / EFR32 firmware shim lockfiles.
+- **Documentation:** Tightened `README.md` for integrators, embedded developers, and power users.
+
+### Fixed
+- **Feature-matrix test gating:** Gated `vendor-quirks`-dependent tests (`tuya_missing_aps_ack_does_not_hol_block_healthy_peers` and `ikea_rodret_burst_12_groupcasts_in_2s_and_0x0000_bcast_all_delivered`) in `crates/zigbee-host/tests/vendor_quirks_and_scale.rs` behind `#[cfg(feature = "vendor-quirks")]` so `--no-default-features --features tables-128,radio-direct` builds and passes cleanly without warnings.
+
 ## [1.0.0] - 2026-12-22
 
 First stable release of `open-znp`: a 100% clean-room `#![no_std]` Rust Zigbee 3.0 coordinator and Z-Stack 3.x.0 ZNP Network Co-Processor spanning four hardware deployment modes, verified end-to-end on real Home Assistant Connect ZBT-1 and ZBT-2 hardware.

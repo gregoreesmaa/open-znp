@@ -28,7 +28,7 @@ aes-hw-ffi = ["ieee802154-core/aes-hw-ffi"]
 vendor-quirks = []
 
 [dependencies]
-ieee802154-core = { version = "1.0.0", path = "../ieee802154-core", default-features = false }
+ieee802154-core = { version = "1.0.1", path = "../ieee802154-core", default-features = false }
 subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1.9", default-features = false }
 
