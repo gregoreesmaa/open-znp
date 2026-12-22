@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
+First stable release of `open-znp`: a 100% clean-room `#![no_std]` Rust Zigbee 3.0 coordinator and Z-Stack 3.x.0 ZNP Network Co-Processor spanning four hardware deployment modes, verified end-to-end on real Home Assistant Connect ZBT-1 and ZBT-2 hardware.
+
+### Added
+- **Four Deployment Modes:**
+  - **Mode 1 (Direct-RAIL Standalone EFR32):** Native Cortex-M33 GBL firmware for Home Assistant Connect ZBT-1 (`EFR32MG21`) and ZBT-2 (`EFR32MG24`) running `open-znp` directly over Silicon Labs RAIL + NVM3 + hardware AES (`aes-hw-ffi`), with zero external host daemon.
+  - **Mode 2 (ZBT-2 ESP32-S3 Zigbee-Only):** Onboard ESP32-S3 `zigbee-ncp` over Spinel to the MG24 radio using hardware AES-128-CCM\* (`aes-hw-esp32s3`).
+  - **Mode 3 (Host Daemon over Stock OT RCP):** `zigbee-ncp-host` on Raspberry Pi, Linux, and macOS speaking Spinel over USB/UART (`--flow-control hardware` supported) to a stock OpenThread RCP.
+  - **Mode 4 (`open-multipan` Simultaneous Thread + Zigbee):** Single-antenna concurrent Thread + Zigbee on Connect ZBT-2 using Multi-IID Spinel (`IID 1`) and the Two-Gear BTT `StormShaper`.
+- **20-Vendor Interoperability & Normal-Behavior Invariance:**
+  - Codified replay coverage across 20 Zigbee ecosystems (`crates/zigbee-host/tests/vendor_20_ecosystems.rs`): Xiaomi/Aqara, Tuya, IKEA, Philips Hue, EnOcean PTM 215Z / ZGP (`14-0563`), Touchlink (`11-0037`), Konke/Centralite/SmartThings/Heiman, Sengled, Danfoss/Eurotronic TRVs, Osram/LEDVANCE, Bosch/Schneider, Legrand/Netatmo, ubisys, Develco/Frient, ThirdReality/Sonoff, and Innr/Orvibo/Moes.
+  - 100-device 4-phase chaos-mesh simulator (`crates/zigbee-host/tests/chaos_mesh_100dev.rs`) validating join, routing churn, power-loss recovery, and sustained multi-hop traffic under load.
+  - 28-frame Wireshark (`tshark`) independent cross-dissector CI gate (`scripts/verify_pcap_tshark.py`) verifying over-the-wire IEEE 802.15.4, Zigbee NWK/APS/ZDP/ZCL, Green Power, and Touchlink frame compliance.
+- **ZBT-1 (`EFR32MG21`) Hardening & Tooling:**
+  - Fits 128 devices in 64 KiB SRAM with a 7 KiB stack and 1,588 B free headroom, carrying the official SkyConnect `product_id` UUID.
+  - Added `RAIL_EVENT_RX_FIFO_OVERFLOW` recovery and MG21 `WDOG0` ULFRCO synchronization.
+  - Added host C firmware simulator (`firmware/efr32-zigbee-ncp/tests/sim_zbt1.c`) with 1,740 tests verified under ASan/UBSan, plus `scripts/efr32_flash.py` with `--allow-cross-flashing` and 2.0 s post-flash boot verification.
+
+### Changed
+- **Performance & 100% Hardware Reliability:**
+  - Verified 432/432 (100.0%) across all 4 deployment modes on real Connect ZBT-2 hardware.
+  - Mode 1 (`--profile release-mg24`) outperforms stock Silicon Labs EmberZNet 7.5.1.0 across all 4 benchmark workloads by 19-31% (`35.4-48.9 ms` vs `51.2-60.7 ms`) with 2.7x faster startup.
+- **Systematic Feature & CLI Naming:**
+  - Standardized Cargo features to `category-name` conventions across workspace crates: hardware profiles (`profile-zbt1-mg21`, `profile-zbt2-mg24`, `profile-zbt2-esp32s3`, `profile-host`), table sizing (`tables-128`, `tables-256`), radio transports (`radio-direct`, `radio-spinel`), hardware crypto (`aes-hw-ffi`, `aes-hw-esp32s3`), CRC (`crc-small-table`), NV storage (`nv-ffi-fallback`, `nv-ram-cache`, `nv-compact`, `nv-full`), and `multipan-shaper`.
+  - Standardized CLI flags across build/flash/host tooling: `--board zbt1-mg21` / `--board zbt2-mg24` and `--flow-control hardware`.
+
+### Security
+- **Multi-Round Blind Adversarial Review Closures:**
+  - Closed zero-key direct-rejoin replay downgrade vulnerability.
+  - Closed passive-replay forced-leave Denial-of-Service (DoS) vector.
+  - Enforced IEEE 802.15.4 Channel 26 FCC `<= 0 dBm` TX power-before-channel ordering across all deployment targets.
+  - Completed secret zeroization (`zeroize`) and `Debug` redaction across all key material, link keys, install codes, and cryptographic buffers.
+
 ## [0.2.5] - 2026-12-21
 
 Hardens NV persistence, Trust Center security defaults, ZNP wire isolation, and network key rotation across reboots.

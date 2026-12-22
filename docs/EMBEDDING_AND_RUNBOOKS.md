@@ -144,7 +144,7 @@ cargo +esp build --release --target xtensa-esp32s3-none-elf -Z build-std=core,al
 # Output: target/xtensa-esp32s3-none-elf/release/libzigbee_ncp.a
 ```
 
-*You can skip Step 1 by downloading the prebuilt `zigbee-ncp-esp32s3-v0.2.5.tar.gz` archive from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest).*
+*You can skip Step 1 by downloading the prebuilt `zigbee-ncp-esp32s3-v1.0.0.tar.gz` archive from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest).*
 
 ### Step 2: Build `open-multipan` ESP-IDF firmware
 
@@ -211,9 +211,9 @@ Link `libzigbee_ncp.a` directly into your own ESP-IDF or C/C++ firmware via the 
 
 ### Download the prebuilt archive (ESP32-S3)
 
-Download `zigbee-ncp-esp32s3-v0.2.5.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest). The archive contains 3 files:
+Download `zigbee-ncp-esp32s3-v1.0.0.tar.gz` and verify its checksum with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gregoreesmaa/open-znp/releases/latest). The archive contains 3 files:
 
-- `libzigbee_ncp.a` – `xtensa-esp32s3-none-elf` static library (`opt-level = "z"`, LTO, `crc-small-table`, `aes-hw-esp32s3`, fail-closed NV)
+- `libzigbee_ncp.a` – `xtensa-esp32s3-none-elf` static library (`opt-level = 2`, LTO, `profile-zbt2-esp32s3`, `aes-hw-esp32s3`, fail-closed NV)
 - `include/zigbee_ncp_ffi.h` – C ABI header
 - `VERSION` – release tag and exact git commit SHA
 
@@ -295,8 +295,8 @@ Exact prototypes and null-pointer contracts are documented in [`zigbee_ncp_ffi.h
 
 To build `libzigbee_ncp.a` for other microcontrollers without external AES symbols, omit `aes-hw-esp32s3`:
 
-- Depend on `zigbee-ncp` with `default-features = false, features = ["ffi", "crc-small-table"]`, **or**
-- Remove `"aes-hw-esp32s3"` from `ieee802154-core` features in [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml).
+- Depend on `zigbee-ncp` with `default-features = false, features = ["ffi", "crc-small-table", "radio-spinel", "tables-256"]`, **or**
+- In [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml), remove `"aes-hw-esp32s3"` from `ieee802154-core` and replace `profile-zbt2-esp32s3` with explicit features omitting `aes-hw-esp32s3` (`["ffi", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256", "nv-ram-cache"]`).
 
 No external AES linker symbols are required, and `ieee802154-core` compiles under `#![forbid(unsafe_code)]`.
 

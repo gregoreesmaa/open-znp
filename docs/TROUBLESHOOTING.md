@@ -76,7 +76,8 @@ advanced:
 
 **Fix (pick one):**
 - **Keep hardware AES:** Implement the three functions matching [`crates/zigbee-ncp/include/zigbee_ncp_ffi.h`](../crates/zigbee-ncp/include/zigbee_ncp_ffi.h). See the working reference in [`open-multipan/.../zigbee_ncp_task.c`](https://github.com/gregoreesmaa/open-multipan/blob/main/firmware/zbt2-stock-multipan/esp32s3/main/zigbee_ncp_task.c).
-- **Use pure-Rust software AES instead:** Remove `"aes-hw-esp32s3"` from [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml) and rebuild (zero external AES symbols required):
+- **Use pure-Rust software AES instead:** In [`firmware/esp32s3-zigbee-ncp-shim/Cargo.toml`](../firmware/esp32s3-zigbee-ncp-shim/Cargo.toml), remove `"aes-hw-esp32s3"` from `ieee802154-core` and replace `profile-zbt2-esp32s3` with explicit features omitting `aes-hw-esp32s3`, then rebuild (zero external AES symbols required):
   ```toml
   ieee802154-core = { path = "../../crates/ieee802154-core", features = ["crc-small-table"] }
+  zigbee-ncp = { path = "../../crates/zigbee-ncp", default-features = false, features = ["ffi", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256", "nv-ram-cache"] }
   ```

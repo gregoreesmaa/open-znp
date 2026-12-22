@@ -50,31 +50,51 @@ You do not need a ZBT-2 or Zigbee radio to develop or verify changes. Before ope
 # 1. Formatting
 cargo fmt --all -- --check
 
-# 2. Clippy (workspace + std binary)
+# 2. License gate
+python3 scripts/check_licenses.py
+
+# 3. Clippy (workspace + std binary + minimal no_std/ffi)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p zigbee-ncp --features std --all-targets -- -D warnings
+cargo clippy -p zigbee-ncp --no-default-features --lib -- -D warnings
+cargo clippy -p zigbee-ncp --no-default-features --features ffi --lib -- -D warnings
 
-# 3. Full test suite (matches CI; avoids linking external esp32s3_hw_aes128_* symbols in downstream crates)
+# 4. Full Rust test suite (matches CI, including 20-vendor interop & 100-device chaos mesh)
 cargo test --workspace
+cargo test -p ieee802154-core --features std,crc-small-table
 cargo test -p ieee802154-core --lib --features std,crc-small-table,aes-hw-esp32s3
-cargo test -p zigbee-host --all-features
+cargo test -p ieee802154-core --lib --features std,crc-small-table,aes-hw-ffi
+cargo test -p zigbee-host --features std,crc-small-table,zcl-attr-parse,multipan-shaper,green-power,touchlink,radio-spinel,radio-direct,tables-256
 cargo test -p zigbee-znp --all-features
-cargo test -p zigbee-ncp --all-features
+cargo test -p zigbee-ncp --features std,ffi,nv-ffi-fallback,nv-ram-cache,crc-small-table,multipan-shaper,green-power,touchlink,radio-spinel,radio-direct,tables-256
+cargo test --manifest-path firmware/efr32-zigbee-ncp-shim/Cargo.toml
 
-# 4. no_std verification (host + ARMv8-M cross-check)
-cargo check --no-default-features -p ieee802154-core
-cargo check --no-default-features -p zigbee-host
-cargo check --no-default-features -p zigbee-znp
-cargo check --no-default-features -p zigbee-ncp
-
+# 5. no_std, ARMv8-M, and hardware profile cross-checks
+cargo check --no-default-features -p ieee802154-core -p zigbee-host -p zigbee-znp -p zigbee-ncp
 rustup target add thumbv8m.main-none-eabihf
 cargo check --target thumbv8m.main-none-eabihf --no-default-features \
   -p ieee802154-core -p zigbee-host -p zigbee-znp -p zigbee-ncp
+cargo check --target thumbv8m.main-none-eabihf -p zigbee-ncp --no-default-features --features profile-zbt1-mg21
+cargo check --target thumbv8m.main-none-eabihf -p zigbee-ncp --no-default-features --features profile-zbt2-mg24
 
-# 5. Host release binary
+# 6. Wireshark (tshark) 28-frame independent cross-dissector (requires tshark)
+python3 scripts/verify_pcap_tshark.py
+
+# 7. ZBT-1 C firmware simulator (1,740 tests; add -fsanitize=address,undefined for ASan/UBSan) & flasher tests
+gcc -std=c99 -O2 -Wall -Wextra -Werror \
+  -DEFR32_GSDK_PRESENT -DSL_CATALOG_IOSTREAM_USART_PRESENT \
+  -Ifirmware/efr32-zigbee-ncp/tests -Ifirmware/efr32-zigbee-ncp/tests/mock_inc \
+  -Ifirmware/efr32-zigbee-ncp/src -Icrates/zigbee-ncp/include \
+  firmware/efr32-zigbee-ncp/tests/sim_zbt1.c \
+  firmware/efr32-zigbee-ncp/src/main.c \
+  firmware/efr32-zigbee-ncp/src/rail_driver.c \
+  firmware/efr32-zigbee-ncp/src/nvm3_store.c \
+  firmware/efr32-zigbee-ncp/src/radioaes_hw.c \
+  -o /tmp/sim_zbt1 && /tmp/sim_zbt1
+python3 -m unittest discover -s tests -p "test_efr32_flash.py" -v
+
+# 8. Host release binary & dual-client ZHA (zigpy-znp) + Z2M E2E suite
 cargo build --release -p zigbee-ncp --features std --bin zigbee-ncp-host
-
-# 6. Dual-client ZHA (zigpy-znp) + Z2M E2E suite (no hardware required)
 cargo build -p zigbee-ncp --features std --bin zigbee-ncp-host
 pip install -r tests/zigpy_znp_compat/requirements.txt
 pytest -v tests/zigpy_znp_compat/
@@ -82,12 +102,14 @@ pytest -v tests/zigpy_znp_compat/
 
 ### Test Coverage Summary
 
-The workspace ships with an extensive Rust unit/integration test suite (`0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean) plus a zero-hardware dual-client Python E2E suite (`tests/zigpy_znp_compat/`, run in CI via the `zigpy-znp-e2e` job):
+The workspace ships with an extensive Rust unit/integration test suite (`0` warnings under `RUSTFLAGS="-D warnings"`, `cargo fmt --check` clean), a Wireshark cross-dissector gate, a host C firmware simulator, and a zero-hardware dual-client Python E2E suite:
 
 | Suite | Coverage |
 | :--- | :--- |
-| **Rust Workspace (`cargo test --workspace`)** | `ieee802154-core` (MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite), `zigbee-host` (NWK routing/MTORR/Link Status, APS/ZCL, outbound APS frag TX, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, `CoordinatorSnapshot` v2 persistence, Two-Gear BTT `StormShaper`, clause-by-clause spec & adversarial regression suites), `zigbee-znp` (MT framing/FCS, Z-Stack 3.30 startup, `SYS_PING` capabilities, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance), and `zigbee-ncp` (ZNP ↔ Spinel E2E, `zigpy-znp` ZHA + Z2M dual-client wire compatibility, backup restore/export, Spinel ED scan, `zigbee-ncp-host` `std` daemon tests) |
-| **`tests/zigpy_znp_compat/` (Python E2E)** | Zero-hardware `zigpy-znp` (ZHA) & `zigbee-herdsman` (Z2M) dual-client E2E: probe/boot, `auto_form` + restart, `open-coordinator-backup` v1 JSON restore, live Z2M → ZHA `reuse_settings` NVRAM migration, multi-manufacturer (Aqara/IKEA/Hue) interview, permit-join/ZDO, and behavioral/wire regressions (`zigpy-znp-e2e` CI job) |
+| **Rust Workspace (`cargo test --workspace`)** | `ieee802154-core` (MAC, AES-128-CCM\*, CRC-16, Spinel/HDLC-Lite), `zigbee-host` (NWK routing/MTORR/Link Status, APS/ZCL, outbound APS frag TX, CCM\* security, ZDO, Green Power, Touchlink, SED indirect TX, `CoordinatorSnapshot` v2 persistence, Two-Gear BTT `StormShaper`, 20-vendor interop `vendor_20_ecosystems.rs`, 100-device 4-phase `chaos_mesh_100dev.rs`, clause-by-clause spec & adversarial regression suites), `zigbee-znp` (MT framing/FCS, Z-Stack 3.30 startup, AF/ZDO/NV/BDB/GP/Inter-PAN wire compliance), and `zigbee-ncp` (ZNP <-> Spinel & Direct-RAIL E2E, `zigpy-znp` ZHA + Z2M dual-client wire compatibility, backup restore/export, ED scan, `zigbee-ncp-host` `std` daemon tests) |
+| **Wireshark Cross-Dissector (`scripts/verify_pcap_tshark.py`)** | Independent `tshark` dissection of 28 generated over-the-wire frames across IEEE 802.15.4, Zigbee NWK/APS/ZDP/ZCL, Green Power, and Touchlink (`wireshark-dissector` CI job) |
+| **EFR32 C Simulator & Flasher (`sim_zbt1.c`, `test_efr32_flash.py`)** | 1,740 host-compiled C tests (ASan/UBSan clean) exercising ZBT-1/ZBT-2 RAIL driver, `RAIL_EVENT_RX_FIFO_OVERFLOW` recovery, NVM3 persistence, `WDOG0`, and hardware AES, plus `scripts/efr32_flash.py` unit tests (`efr32-sim-and-flasher` CI job) |
+| **Dual-Client Python E2E (`tests/zigpy_znp_compat/`)** | Zero-hardware `zigpy-znp` (ZHA) & `zigbee-herdsman` (Z2M) dual-client E2E: probe/boot, `auto_form` + restart, `open-coordinator-backup` v1 JSON restore, live Z2M -> ZHA `reuse_settings` NVRAM migration, multi-manufacturer (Aqara/IKEA/Hue) interview, permit-join/ZDO, and wire/behavioral regressions (`zigpy-znp-e2e` CI job) |
 
 ---
 

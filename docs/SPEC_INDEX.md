@@ -22,3 +22,9 @@
 | – | **IETF `RFC 2104`** | *HMAC: Keyed-Hashing for Message Authentication* | Keyed HMAC construction (`ipad` `0x36` / `opad` `0x5C`) over AES-MMO-128 for Zigbee key-transport / key-load derivation | `zigbee-host::security` |
 | – | **Thread Group `Thread 1.2 / 1.4`** | *Thread Specification* | Shared IEEE 802.15.4 MultiPAN RCP coexistence context (Link Metrics, CSL timing, and `IID 0` / `IID 1` channel sharing) | `zigbee-host::host::spinel_rcp` |
 | – | **`open-coordinator-backup` v1** | *Open Zigbee Coordinator Backup JSON Format* | Interoperable coordinator backup/restore schema (network key, PAN ID, extended PAN ID, IEEE address, frame counters, TCLK / device table) for ZHA and Zigbee2MQTT migration | `zigbee-ncp::backup`, `tests/zigpy_znp_compat` |
+
+## Independent Cross-Dissector & Conformance Verification
+
+- **Wireshark `tshark` 28-frame CI cross-dissector ([`scripts/verify_pcap_tshark.py`](../scripts/verify_pcap_tshark.py)):** Independently dissects and decrypts a 28-frame IEEE 802.15.4 / Zigbee PRO / ZGP / Touchlink PCAP corpus across all 9 protocol families with a negative 1-byte corruption self-check.
+- **100-device 4-phase chaos-mesh simulator ([`crates/zigbee-host/tests/chaos_mesh_100dev.rs`](../crates/zigbee-host/tests/chaos_mesh_100dev.rs)):** Verifies coordinator routing, source-route maintenance, child aging, and recovery across a 100-device 4-phase chaos simulation.
+- **20-vendor ecosystem replay & normal-behavior invariance suites ([`crates/zigbee-host/tests/vendor_20_ecosystems.rs`](../crates/zigbee-host/tests/vendor_20_ecosystems.rs), [`crates/zigbee-ncp/tests/vendor_20_ncp_quirks.rs`](../crates/zigbee-ncp/tests/vendor_20_ncp_quirks.rs)):** Validates interoperability across 20 vendor device ecosystems while ensuring standard Zigbee 3.0 behavior remains invariant.
