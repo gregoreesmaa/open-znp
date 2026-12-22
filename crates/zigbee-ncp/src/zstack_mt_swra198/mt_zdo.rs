@@ -1296,6 +1296,9 @@ pub(crate) fn handle_send_zdo(
                                             // state for local `Mgmt_Leave_req(!rejoin)` and keep
                                             // the indirect `NWK Leave` pollable via alias if sleepy.
                                             host.purge_device_state(child_short, device_ieee);
+                                            // VENDOR-QUIRK(innr-orvibo-moes): Suppress passive
+                                            // re-binding and re-send Leave(rejoin=0) for stubborn
+                                            // recently-left devices while Permit-Join is closed.
                                             host.mark_recently_left(device_ieee, now_us);
                                             if was_sleepy {
                                                 host.enqueue_indirect_spinel_for_ieee(

@@ -150,6 +150,9 @@ impl ZigbeeHost {
         }
     }
 
+    // VENDOR-QUIRK(ha12-konke-centralite-smartthings-heiman): Consume `pending_rejoin_sleepy`
+    // on a direct-hop NWK-secured `Device_annce` so HA 1.2 SEDs that perform unsecured TC Rejoin
+    // without sending `End_Device_Timeout_Req` (`0x0B`) still restore child/sleepy state.
     /// Consume `pending_rejoin_sleepy` on a direct-hop NWK-secured `Device_annce` so ZHA 1.2
     /// SEDs that perform unsecured TC Rejoin without sending `End_Device_Timeout_Req` (`0x0B`)
     /// still restore `end_device_children` + `sleepy_neighbors`.
@@ -433,6 +436,8 @@ impl ZigbeeHost {
                 let mut child_state_changed = false;
                 let had_pending_sleepy = self.pending_rejoin_sleepy.remove(&ieee).is_some();
                 if !already && (!had_neighbor || had_pending_sleepy) {
+                    // VENDOR-QUIRK(sengled): Preserve tracked awake EndDevice status (e.g.
+                    // mains-powered Sengled bulbs) instead of flipping them to sleepy on 0x0B.
                     // Re-admitting an untracked or sleepy direct SED on 0x0B: mark sleepy so
                     // End_Device_Timeout_Rsp and future downlinks go via indirect_tx_queue
                     // (05-3474-23 R23.1 §3.6.10.2, pp. 400-401), without flipping a tracked

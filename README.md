@@ -123,7 +123,9 @@ let radio_frames = ncp.drain_spinel_tx(); // packets for the radio chip
 
 ### 2. Cargo Profiles, Feature Flags & CLI Commands
 
-Preset profiles on `crates/zigbee-ncp/Cargo.toml` combine systematic composable features (`tables-128` / `tables-256`, `radio-direct` / `radio-spinel`, `aes-hw-ffi` / `aes-hw-esp32s3`, `crc-small-table`, `nv-ram-cache` / `nv-ffi-fallback`, `multipan-shaper`):
+Preset profiles on `crates/zigbee-ncp/Cargo.toml` combine systematic composable features (`tables-128` / `tables-256`, `radio-direct` / `radio-spinel`, `aes-hw-ffi` / `aes-hw-esp32s3`, `crc-small-table`, `nv-ram-cache` / `nv-ffi-fallback`, `multipan-shaper`, `vendor-quirks`):
+
+Every vendor-specific device workaround is labeled `// VENDOR-QUIRK(...)` in source and gated behind `vendor-quirks`, so it can be audited or omitted cleanly via `--no-default-features` (see [Vendor Quirks & Spec-Only Builds](docs/VENDOR_QUIRKS.md)).
 
 ```bash
 # Run full workspace tests & lints
@@ -150,6 +152,7 @@ See [Device Profiles & Feature Guide](docs/DEVICE_PROFILES.md) for the complete 
 
 - **[Changelog (`v1.0.0`)](CHANGELOG.md)** - Release notes, protocol milestones, and upgrade history
 - **[Device Profiles & Feature Guide](docs/DEVICE_PROFILES.md)** - Cargo profiles, composable feature flags, and ZBT-1 / ZBT-2 memory budgets
+- **[Vendor Quirks & Spec-Only Builds](docs/VENDOR_QUIRKS.md)** - Uniform `// VENDOR-QUIRK(...)` convention, 9 quirk families (`Q1`-`Q9`), and `--no-default-features` spec-only builds
 - **[Embedding & Runbooks](docs/EMBEDDING_AND_RUNBOOKS.md)** - Running `zigbee-ncp-host` on Linux/macOS, flashing ZBT-2 ESP32-S3 firmware, and C FFI integration
 - **[Example Configs](examples/README.md)** - Copy-paste configs for Home Assistant ZHA, Zigbee2MQTT, and `systemd`
 - **[Architecture Guide](ARCHITECTURE.md)** - Deep dive into protocols, radio sharing, memory footprint, and C API details

@@ -754,7 +754,12 @@ impl ZigbeeHost {
     }
 
     fn restore_snapshot_scalars(&mut self, snap: &SnapshotScalars, ts_us: u64) {
-        self.host_start_or_restore_us = ts_us;
+        #[cfg(feature = "vendor-quirks")]
+        {
+            self.host_start_or_restore_us = ts_us;
+        }
+        #[cfg(not(feature = "vendor-quirks"))]
+        let _ = ts_us;
         let same_network = self.config.pan_id == snap.pan_id
             && self.config.extended_pan_id == snap.extended_pan_id
             && self.config.ext_addr == snap.ext_addr;
@@ -813,12 +818,16 @@ impl ZigbeeHost {
             self.end_device_timeouts.clear();
             self.aged_out_children.clear();
             self.aged_out_leave_last_us.clear();
+            #[cfg(feature = "vendor-quirks")]
             self.recently_left_ieees.clear();
             self.install_code_keys.clear();
-            self.battery_swap_fc_streak.clear();
-            self.battery_swap_leave_last_us.clear();
-            self.ed_last_valid_nwk_rx_us.clear();
-            self.route_status_failover_last_us.clear();
+            #[cfg(feature = "vendor-quirks")]
+            {
+                self.battery_swap_fc_streak.clear();
+                self.battery_swap_leave_last_us.clear();
+                self.ed_last_valid_nwk_rx_us.clear();
+                self.route_status_failover_last_us.clear();
+            }
             self.addr_conflict_last_us.clear();
             self.unsecured_rejoin_last_us.clear();
             self.router_tc_rejoin_last_us.clear();
@@ -890,6 +899,7 @@ impl ZigbeeHost {
         if dev.is_end_device && has_valid_short {
             self.add_end_device_child(dev.ieee_addr);
             self.child_keepalive_received.remove(&dev.ieee_addr);
+            #[cfg(feature = "vendor-quirks")]
             self.ed_last_valid_nwk_rx_us.remove(&dev.ieee_addr);
             self.source_routes.remove(dev.short_addr);
             self.set_neighbor_rx_on_when_idle(dev.short_addr, dev.rx_on_when_idle);

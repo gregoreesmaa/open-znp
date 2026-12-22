@@ -16,7 +16,7 @@ categories = ["embedded", "no-std", "network-programming"]
 crate-type = ["rlib"]
 
 [features]
-default = ["ffi", "nv-ffi-fallback", "nv-ram-cache", "multipan-shaper", "green-power", "touchlink", "radio-spinel", "tables-256"]
+default = ["ffi", "nv-ffi-fallback", "nv-ram-cache", "multipan-shaper", "green-power", "touchlink", "radio-spinel", "tables-256", "vendor-quirks"]
 ffi = []
 nv-ffi-fallback = ["ffi"]
 nv-ram-cache = []
@@ -31,12 +31,13 @@ tables-128 = ["zigbee-host/tables-128", "zigbee-znp/nv-compact"]
 tables-256 = ["zigbee-host/tables-256", "zigbee-znp/nv-full"]
 aes-hw-ffi = ["ieee802154-core/aes-hw-ffi", "zigbee-host/aes-hw-ffi"]
 aes-hw-esp32s3 = ["ieee802154-core/aes-hw-esp32s3"]
+vendor-quirks = ["zigbee-host/vendor-quirks"]
 
 # Preset hardware / deployment profiles
-profile-zbt1-mg21 = ["ffi", "crc-small-table", "radio-direct", "tables-128", "green-power", "touchlink", "aes-hw-ffi"]
-profile-zbt2-mg24 = ["ffi", "crc-small-table", "radio-direct", "tables-256", "green-power", "touchlink", "nv-ram-cache", "aes-hw-ffi"]
-profile-zbt2-esp32s3 = ["ffi", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256", "nv-ram-cache", "aes-hw-esp32s3"]
-profile-host = ["std", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256"]
+profile-zbt1-mg21 = ["ffi", "crc-small-table", "radio-direct", "tables-128", "green-power", "touchlink", "aes-hw-ffi", "vendor-quirks"]
+profile-zbt2-mg24 = ["ffi", "crc-small-table", "radio-direct", "tables-256", "green-power", "touchlink", "nv-ram-cache", "aes-hw-ffi", "vendor-quirks"]
+profile-zbt2-esp32s3 = ["ffi", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256", "nv-ram-cache", "aes-hw-esp32s3", "vendor-quirks"]
+profile-host = ["std", "radio-spinel", "multipan-shaper", "green-power", "touchlink", "tables-256", "vendor-quirks"]
 
 [[bin]]
 name = "zigbee-ncp-host"

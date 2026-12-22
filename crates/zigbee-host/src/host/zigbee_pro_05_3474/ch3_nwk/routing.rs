@@ -1267,52 +1267,60 @@ impl ZigbeeHost {
             | NWK_STATUS_SOURCE_ROUTE_FAILURE
             | NWK_STATUS_MANY_TO_ONE_ROUTE_FAILURE => {
                 if let Some(target_addr) = status.target_addr {
-                    let affects_primary = match self.source_routes.get_relays(target_addr) {
-                        Some(relays) => {
-                            nwk_src == target_addr
-                                || relays.contains(&nwk_src)
-                                || mac_hop.is_some_and(|h| relays.contains(&h))
+                    // VENDOR-QUIRK(osram-ledvance): Ignore off-route NWK Network Status reports
+                    // that do not touch the current primary source route and enforce a 2 s
+                    // per-target failover cooldown against route-failure storms.
+                    #[cfg(feature = "vendor-quirks")]
+                    {
+                        let affects_primary = match self.source_routes.get_relays(target_addr) {
+                            Some(relays) => {
+                                nwk_src == target_addr
+                                    || relays.contains(&nwk_src)
+                                    || mac_hop.is_some_and(|h| relays.contains(&h))
+                            }
+                            None => true,
+                        };
+                        if !affects_primary {
+                            return Ok(());
                         }
-                        None => true,
-                    };
-                    if !affects_primary {
-                        return Ok(());
-                    }
-                    if self
-                        .route_status_failover_last_us
-                        .get(&target_addr)
-                        .is_some_and(|&prev| {
-                            now_us.saturating_sub(prev)
-                                < crate::host::ROUTE_STATUS_FAILOVER_COOLDOWN_US
-                        })
-                    {
-                        return Ok(());
-                    }
-                    if !self
-                        .route_status_failover_last_us
-                        .contains_key(&target_addr)
-                        && self.route_status_failover_last_us.len()
-                            >= crate::host::MAX_ROUTE_STATUS_FAILOVER_TRACKED
-                    {
-                        self.route_status_failover_last_us.retain(|_, &mut ts| {
-                            now_us.saturating_sub(ts)
-                                < crate::host::ROUTE_STATUS_FAILOVER_COOLDOWN_US
-                        });
-                        if self.route_status_failover_last_us.len()
-                            >= crate::host::MAX_ROUTE_STATUS_FAILOVER_TRACKED
+                        if self
+                            .route_status_failover_last_us
+                            .get(&target_addr)
+                            .is_some_and(|&prev| {
+                                now_us.saturating_sub(prev)
+                                    < crate::host::ROUTE_STATUS_FAILOVER_COOLDOWN_US
+                            })
                         {
-                            if let Some(oldest) = self
-                                .route_status_failover_last_us
-                                .iter()
-                                .min_by_key(|(_, &ts)| ts)
-                                .map(|(&k, _)| k)
+                            return Ok(());
+                        }
+                        if !self
+                            .route_status_failover_last_us
+                            .contains_key(&target_addr)
+                            && self.route_status_failover_last_us.len()
+                                >= crate::host::MAX_ROUTE_STATUS_FAILOVER_TRACKED
+                        {
+                            self.route_status_failover_last_us.retain(|_, &mut ts| {
+                                now_us.saturating_sub(ts)
+                                    < crate::host::ROUTE_STATUS_FAILOVER_COOLDOWN_US
+                            });
+                            if self.route_status_failover_last_us.len()
+                                >= crate::host::MAX_ROUTE_STATUS_FAILOVER_TRACKED
                             {
-                                self.route_status_failover_last_us.remove(&oldest);
+                                if let Some(oldest) = self
+                                    .route_status_failover_last_us
+                                    .iter()
+                                    .min_by_key(|(_, &ts)| ts)
+                                    .map(|(&k, _)| k)
+                                {
+                                    self.route_status_failover_last_us.remove(&oldest);
+                                }
                             }
                         }
+                        self.route_status_failover_last_us
+                            .insert(target_addr, now_us);
                     }
-                    self.route_status_failover_last_us
-                        .insert(target_addr, now_us);
+                    #[cfg(not(feature = "vendor-quirks"))]
+                    let _ = (nwk_src, mac_hop);
                     self.prune_asymmetric_backups_for(target_addr);
                     let is_sym_neighbor = self
                         .neighbors

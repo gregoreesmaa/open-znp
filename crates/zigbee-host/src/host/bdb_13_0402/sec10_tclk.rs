@@ -822,6 +822,8 @@ impl ZigbeeHost {
                 }
             }
         }
+        // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on verified TCLK.
+        #[cfg(feature = "vendor-quirks")]
         if verified {
             self.recently_left_ieees.remove(&cmd.src_ieee);
         }

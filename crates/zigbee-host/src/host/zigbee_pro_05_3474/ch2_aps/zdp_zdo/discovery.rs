@@ -275,23 +275,33 @@ impl ZigbeeHost {
             // directly from the announcing device (not relayed by a router).
             if is_direct_hop {
                 let effective_max = self.effective_max_end_device_children();
-                let is_confirmed_router =
-                    !self.passively_seeded_neighbors.contains(&annce.nwk_addr)
-                        && self
-                            .neighbors
-                            .get(annce.nwk_addr)
-                            .is_some_and(|n| n.device_type == DeviceType::Router);
-                let has_active_source_route = self
-                    .source_routes
-                    .get_relays(annce.nwk_addr)
-                    .is_some_and(|r| !r.is_empty());
-                let can_admit_awake_direct_ed = was_known_device
-                    && annce.rx_on_when_idle()
-                    && tc_rejoin_parent.is_none()
-                    && effective_max > 0
-                    && self.end_device_children.len() < usize::from(effective_max)
-                    && !is_confirmed_router
-                    && !has_active_source_route;
+                // VENDOR-QUIRK(sengled): Re-admit known direct awake EndDevices (e.g.
+                // mains-powered non-routing Sengled bulbs) on direct-hop Device_annce.
+                #[cfg(feature = "vendor-quirks")]
+                let can_admit_awake_direct_ed = {
+                    let is_confirmed_router =
+                        !self.passively_seeded_neighbors.contains(&annce.nwk_addr)
+                            && self
+                                .neighbors
+                                .get(annce.nwk_addr)
+                                .is_some_and(|n| n.device_type == DeviceType::Router);
+                    let has_active_source_route = self
+                        .source_routes
+                        .get_relays(annce.nwk_addr)
+                        .is_some_and(|r| !r.is_empty());
+                    was_known_device
+                        && annce.rx_on_when_idle()
+                        && tc_rejoin_parent.is_none()
+                        && effective_max > 0
+                        && self.end_device_children.len() < usize::from(effective_max)
+                        && !is_confirmed_router
+                        && !has_active_source_route
+                };
+                #[cfg(not(feature = "vendor-quirks"))]
+                let can_admit_awake_direct_ed = {
+                    let _ = was_known_device;
+                    false
+                };
                 if dev_type == DeviceType::EndDevice
                     && !self.end_device_children.contains(&annce.ieee_addr)
                     && (self.restore_pending_rejoin_sleepy_on_device_annce(annce.ieee_addr, now_us)

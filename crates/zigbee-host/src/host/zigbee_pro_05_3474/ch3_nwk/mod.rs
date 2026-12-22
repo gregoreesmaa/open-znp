@@ -19,16 +19,21 @@ use crate::aps_zcl::{
     ApsFrameType, ApsHeader, DeviceAnnce, PROFILE_ZDO, ZDO_DEVICE_ANNCE, ZDO_NODE_DESC_REQ,
 };
 use crate::host::{
-    HostError, HostEvent, RxApsMeta, ZigbeeHost, BATTERY_SWAP_FC_THRESHOLD,
-    BATTERY_SWAP_FC_WINDOW_US, BATTERY_SWAP_LEAVE_COOLDOWN_US, BATTERY_SWAP_LOW_FC_MAX,
-    BATTERY_SWAP_SILENCE_US, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC, DEV_FLAG_SENT_EXT_NONCE,
-    MAC_BROADCAST_ADDR, MAX_BATTERY_SWAP_FC_STREAK, MAX_DEVICES, PENDING_REJOIN_SLEEPY_TTL_US,
+    HostError, HostEvent, RxApsMeta, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC,
+    DEV_FLAG_SENT_EXT_NONCE, MAC_BROADCAST_ADDR, MAX_DEVICES, PENDING_REJOIN_SLEEPY_TTL_US,
     PENDING_TC_REJOIN_FC_RESET_TTL_US,
 };
+#[cfg(feature = "vendor-quirks")]
+use crate::host::{
+    BATTERY_SWAP_FC_THRESHOLD, BATTERY_SWAP_FC_WINDOW_US, BATTERY_SWAP_LEAVE_COOLDOWN_US,
+    BATTERY_SWAP_LOW_FC_MAX, BATTERY_SWAP_SILENCE_US, MAX_BATTERY_SWAP_FC_STREAK,
+};
+#[cfg(feature = "vendor-quirks")]
+use crate::nwk::{build_leave_cmd, LeaveCmd};
 use crate::nwk::{
-    build_leave_cmd, decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into,
-    parse_network_report_cmd, DeviceType, LeaveCmd, NwkAuxSecHeader, NwkDiscoverRoute, NwkError,
-    NwkFrameType, NwkHeader, ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ,
+    decrypt_nwk_frame_into, encrypt_nwk_frame_with_relays_into, parse_network_report_cmd,
+    DeviceType, NwkAuxSecHeader, NwkDiscoverRoute, NwkError, NwkFrameType, NwkHeader,
+    ZigbeeKeyType, MAX_SOURCE_ROUTE_HOPS, NWK_CMD_END_DEVICE_TIMEOUT_REQ,
     NWK_CMD_END_DEVICE_TIMEOUT_RSP, NWK_CMD_LEAVE, NWK_CMD_LINK_STATUS, NWK_CMD_NETWORK_REPORT,
     NWK_CMD_NETWORK_STATUS, NWK_CMD_NETWORK_UPDATE, NWK_CMD_REJOIN_REQUEST,
     NWK_CMD_REJOIN_RESPONSE, NWK_CMD_ROUTE_RECORD, NWK_CMD_ROUTE_REPLY, NWK_CMD_ROUTE_REQUEST,
@@ -53,6 +58,8 @@ impl ZigbeeHost {
         if mac.prefix.dst_pan_id != Some(self.config.pan_id) {
             return Ok((HostEvent::IgnoredMacFrame(FrameType::Data), None));
         }
+        // VENDOR-QUIRK(ikea-rodret-styrbar): Accept MAC-broadcast (`0xFFFF`) frames addressed
+        // to the coordinator (`NWK 0x0000`) emitted by IKEA RODRET / STYRBAR remotes.
         if !matches!(
             mac.prefix.dst_addr,
             Addr::Short(COORDINATOR_SHORT_ADDR) | Addr::Short(MAC_BROADCAST_ADDR)
@@ -220,6 +227,7 @@ impl ZigbeeHost {
             }
             self.prev_nwk_incoming_fc
                 .insert(auth_src_ieee, aux.frame_counter);
+            #[cfg(feature = "vendor-quirks")]
             if self.end_device_children.contains(&auth_src_ieee) {
                 self.record_ed_valid_nwk_rx(auth_src_ieee, now_us);
             }
@@ -292,11 +300,14 @@ impl ZigbeeHost {
                 is_read_only_ed_timeout_req = ro_ed;
                 had_pending_tc_rejoin = reanchored_tc_rejoin;
             } else {
-                if !self.battery_swap_fc_streak.is_empty() {
-                    self.battery_swap_fc_streak.remove(&auth_src_ieee);
-                }
-                if self.end_device_children.contains(&auth_src_ieee) {
-                    self.record_ed_valid_nwk_rx(auth_src_ieee, now_us);
+                #[cfg(feature = "vendor-quirks")]
+                {
+                    if !self.battery_swap_fc_streak.is_empty() {
+                        self.battery_swap_fc_streak.remove(&auth_src_ieee);
+                    }
+                    if self.end_device_children.contains(&auth_src_ieee) {
+                        self.record_ed_valid_nwk_rx(auth_src_ieee, now_us);
+                    }
                 }
                 if let Some(entry) = pending_reset_entry {
                     had_pending_tc_rejoin = self.handle_pending_tc_rejoin_cleanup(
@@ -322,17 +333,27 @@ impl ZigbeeHost {
         let allow_nwk_side_effects = deferred_nwk_fc.is_none()
             && !is_read_only_node_desc_req
             && !is_read_only_ed_timeout_req;
+        // VENDOR-QUIRK(innr-orvibo-moes): Suppress passive re-binding and app traffic from
+        // recently-left devices (rejoin=0) while Permit-Join is closed and re-send Leave(rejoin=0).
+        #[cfg(feature = "vendor-quirks")]
         let originator_ieee = if is_direct_from_auth_src {
             Some(auth_src_ieee)
         } else {
             nwk_header.src_ieee.or(bound_nwk_src_ieee)
         };
+        #[cfg(feature = "vendor-quirks")]
         let is_recently_left_closed = !permit_join_open
             && originator_ieee.is_some_and(|ieee| self.is_recently_left(ieee, now_us));
+        #[cfg(not(feature = "vendor-quirks"))]
+        let is_recently_left_closed = false;
+        #[cfg(feature = "vendor-quirks")]
         let relay_is_recently_left_closed = !permit_join_open
             && !is_direct_from_auth_src
             && self.is_recently_left(auth_src_ieee, now_us);
+        #[cfg(not(feature = "vendor-quirks"))]
+        let relay_is_recently_left_closed = false;
 
+        #[cfg(feature = "vendor-quirks")]
         if allow_nwk_side_effects
             && relay_is_recently_left_closed
             && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
@@ -355,6 +376,7 @@ impl ZigbeeHost {
             }
         }
 
+        #[cfg(feature = "vendor-quirks")]
         if allow_nwk_side_effects
             && is_recently_left_closed
             && nwk_header.frame_ctrl.frame_type == NwkFrameType::Data
@@ -474,6 +496,8 @@ impl ZigbeeHost {
         // NOT in `end_device_children` SHALL be dropped and trigger a direct-TX
         // `NWK Leave (request=1, rejoin=1, remove_children=0, radius=1)` so the orphaned End
         // Device immediately rejoins a valid parent.
+        // VENDOR-QUIRK(ikea-rodret-styrbar): Exclude MAC-broadcast (`0xFFFF`) frames from
+        // orphan end_device_initiator rejection so MAC-0xFFFF/NWK-0x0000 remote frames pass.
         if allow_nwk_side_effects
             && nwk_header.frame_ctrl.end_device_initiator
             && mac.prefix.dst_addr != Addr::Short(MAC_BROADCAST_ADDR)
@@ -531,6 +555,8 @@ impl ZigbeeHost {
                 && !is_recently_left_closed
                 && !relay_is_recently_left_closed
                 && !self.end_device_children.contains(&auth_src_ieee)
+                // VENDOR-QUIRK(sengled): Do not passively promote an aged-out direct child
+                // (e.g. non-routing mains-powered Sengled bulb) into a router neighbor.
                 && !self.is_aged_out_child(auth_src_ieee)
                 && !self.sleepy_neighbors.contains(&src_addr)
                 && !self.pending_join_timeouts.contains_key(&auth_src_ieee)
@@ -980,6 +1006,9 @@ impl ZigbeeHost {
             aps.frame_type == ApsFrameType::Command
                 && (aps.security || self.has_active_pending_tclk(auth_src_ieee, now_us))
         });
+        // VENDOR-QUIRK(ha12-konke-centralite-smartthings-heiman): Allow read-only ZDO
+        // Node_Desc_req during active join / TC Rejoin windows before TCLK re-anchors NWK FC.
+        #[cfg(feature = "vendor-quirks")]
         let is_read_only_node_desc_req =
             (permit_join_open || is_pending_join_short || is_direct_tc_rejoin)
                 && parsed_aps_to_coord.is_some_and(|aps| {
@@ -988,6 +1017,8 @@ impl ZigbeeHost {
                         && aps.profile_id == Some(PROFILE_ZDO)
                         && aps.cluster_id == Some(ZDO_NODE_DESC_REQ)
                 });
+        #[cfg(not(feature = "vendor-quirks"))]
+        let is_read_only_node_desc_req = false;
         let is_ed_timeout_req_to_coord = pending_reset_allows_fc
             && is_direct_from_auth_src
             && nwk_header.frame_ctrl.frame_type == NwkFrameType::Command
@@ -1028,6 +1059,9 @@ impl ZigbeeHost {
             .devices
             .get(&auth_src_ieee)
             .is_some_and(|rec| rec.link_key.is_some());
+        // VENDOR-QUIRK(ha12-konke-centralite-smartthings-heiman): Allow non-TCLK HA 1.2 devices
+        // to re-anchor `incoming_nwk_fc` once on their first post-reboot `Device_annce` or
+        // `End_Device_Timeout_Req` (FC <= 16) after legitimate `Transport-Key(NWK)` issuance.
         let allow_ha12_direct_reanchor = !has_verified_tclk
             && aux.frame_counter <= 16
             && (self.config.allow_rejoins_with_well_known_key || permit_join_open);
@@ -1110,6 +1144,9 @@ impl ZigbeeHost {
                 false,
             ))
         } else {
+            // VENDOR-QUIRK(xiaomi-aqara-ha12): Track consecutive low-FC frames after >=60 s
+            // silence on non-TCLK direct end devices and issue rate-limited Leave(rejoin=1).
+            #[cfg(feature = "vendor-quirks")]
             if is_direct_from_auth_src && self.end_device_children.contains(&auth_src_ieee) {
                 self.record_battery_swap_low_fc(
                     auth_src_ieee,
@@ -1124,6 +1161,8 @@ impl ZigbeeHost {
         }
     }
 
+    // VENDOR-QUIRK(xiaomi-aqara-ha12): Helpers for post-battery-swap low-FC streak recovery.
+    #[cfg(feature = "vendor-quirks")]
     fn record_ed_valid_nwk_rx(&mut self, device_ieee: u64, now_us: u64) {
         if !self.ed_last_valid_nwk_rx_us.contains_key(&device_ieee)
             && self.ed_last_valid_nwk_rx_us.len() >= MAX_DEVICES
@@ -1140,6 +1179,7 @@ impl ZigbeeHost {
         self.ed_last_valid_nwk_rx_us.insert(device_ieee, now_us);
     }
 
+    #[cfg(feature = "vendor-quirks")]
     fn can_send_battery_swap_leave(&mut self, device_ieee: u64, now_us: u64) -> bool {
         if self
             .battery_swap_leave_last_us
@@ -1155,6 +1195,7 @@ impl ZigbeeHost {
         self.aged_out_leave_window_count < crate::host::AGED_OUT_LEAVE_MAX_PER_SEC
     }
 
+    #[cfg(feature = "vendor-quirks")]
     fn record_battery_swap_leave_sent(&mut self, device_ieee: u64, now_us: u64) {
         if !self.battery_swap_leave_last_us.contains_key(&device_ieee)
             && self.battery_swap_leave_last_us.len() >= MAX_BATTERY_SWAP_FC_STREAK
@@ -1176,6 +1217,7 @@ impl ZigbeeHost {
         self.aged_out_leave_window_count = self.aged_out_leave_window_count.saturating_add(1);
     }
 
+    #[cfg(feature = "vendor-quirks")]
     #[cold]
     #[inline(never)]
     fn record_battery_swap_low_fc(

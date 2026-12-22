@@ -409,6 +409,9 @@ impl TxPacer {
         }
     }
 
+    // VENDOR-QUIRK(tuya): Cap per-destination in-flight ACK-tracked unicasts so a single
+    // non-ACKing peer cannot saturate the global in-flight table.
+    #[cfg(feature = "vendor-quirks")]
     fn in_flight_count_for_dest(&self, dst_addr: u16) -> usize {
         self.in_flight
             .keys()
@@ -419,10 +422,12 @@ impl TxPacer {
     fn next_eligible_unicast_index(&self) -> Option<usize> {
         let in_flight_full = self.in_flight.len() >= TX_PACER_MAX_IN_FLIGHT;
         for (idx, u) in self.unicast_queue.iter().enumerate() {
-            if u.ack_request
-                && (in_flight_full
-                    || self.in_flight_count_for_dest(u.dst_addr) >= super::MAX_IN_FLIGHT_PER_DEST)
-            {
+            #[cfg(feature = "vendor-quirks")]
+            let per_dest_full =
+                self.in_flight_count_for_dest(u.dst_addr) >= super::MAX_IN_FLIGHT_PER_DEST;
+            #[cfg(not(feature = "vendor-quirks"))]
+            let per_dest_full = false;
+            if u.ack_request && (in_flight_full || per_dest_full) {
                 continue;
             }
             if self

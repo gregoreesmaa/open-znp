@@ -96,6 +96,9 @@ impl ZigbeeHost {
                 self.addr_table_dirty = true;
             }
         }
+        // VENDOR-QUIRK(innr-orvibo-moes): Track devices that left with rejoin=0 so stubborn
+        // chatter while Permit-Join is closed is suppressed and answered with Leave(rejoin=0).
+        #[cfg(feature = "vendor-quirks")]
         if !leave.rejoin {
             self.mark_recently_left(device_ieee, now_us);
         }

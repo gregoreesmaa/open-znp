@@ -933,8 +933,17 @@ impl ZigbeeHost {
                                         meta,
                                     ));
                                 }
-                                Err(_) => {
-                                    #[cfg(feature = "multipan-shaper")]
+                                Err(_err) => {
+                                    // VENDOR-QUIRK(xiaomi-aqara-tuya): Fall through to raw
+                                    // HostEvent::ZclFrame on malformed/proprietary ReportAttributes
+                                    // bodies (e.g. Aqara 0xFF01/0xFF02, Tuya 0xEF00) instead of
+                                    // returning HostError::ApsZcl.
+                                    #[cfg(not(feature = "vendor-quirks"))]
+                                    return Err(HostError::ApsZcl(_err));
+                                    #[cfg(all(
+                                        feature = "vendor-quirks",
+                                        feature = "multipan-shaper"
+                                    ))]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1
@@ -987,8 +996,17 @@ impl ZigbeeHost {
                                         meta,
                                     ));
                                 }
-                                Err(_) => {
-                                    #[cfg(feature = "multipan-shaper")]
+                                Err(_err) => {
+                                    // VENDOR-QUIRK(xiaomi-aqara-tuya): Fall through to raw
+                                    // HostEvent::ZclFrame on malformed/proprietary
+                                    // ReadAttributesResponse bodies instead of failing with
+                                    // HostError::ApsZcl.
+                                    #[cfg(not(feature = "vendor-quirks"))]
+                                    return Err(HostError::ApsZcl(_err));
+                                    #[cfg(all(
+                                        feature = "vendor-quirks",
+                                        feature = "multipan-shaper"
+                                    ))]
                                     if zcl_hdr.manufacturer_code.is_none()
                                         && cluster_id == CLUSTER_ON_OFF
                                         && src_ep == 1

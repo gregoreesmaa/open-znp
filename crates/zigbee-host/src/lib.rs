@@ -14659,6 +14659,7 @@ mod tests {
             NwkFrameType::Data,
             &aps_unsup,
         );
+        #[cfg(feature = "vendor-quirks")]
         match host.handle_spinel_rx(&rx_unsup, 10_000).unwrap() {
             HostEvent::ZclFrame {
                 src_addr,
@@ -14670,6 +14671,11 @@ mod tests {
             }
             other => panic!("expected ZclFrame fallback on UnsupportedDataType, got {other:?}"),
         }
+        #[cfg(not(feature = "vendor-quirks"))]
+        assert!(matches!(
+            host.handle_spinel_rx(&rx_unsup, 10_000),
+            Err(HostError::ApsZcl(ApsZclError::UnsupportedDataType(0x48)))
+        ));
 
         // 2. ZCL Boolean 0xFF (invalid/unknown sentinel) in ReportAttributes must NOT confirm light state true!
         host.set_state_ttl_us(60_000_000);
@@ -14694,7 +14700,13 @@ mod tests {
             NwkFrameType::Data,
             &aps_ff,
         );
+        #[cfg(feature = "vendor-quirks")]
         host.handle_spinel_rx(&rx_ff, 20_000).unwrap();
+        #[cfg(not(feature = "vendor-quirks"))]
+        assert!(matches!(
+            host.handle_spinel_rx(&rx_ff, 20_000),
+            Err(HostError::ApsZcl(ApsZclError::InvalidStatus(0xFF)))
+        ));
         // If 0xFF had been treated as `true`, command_light_on_off(dev_short2, true, ...) would be deduplicated!
         assert!(
             host.command_light_on_off(dev_short2, true, 25_000),

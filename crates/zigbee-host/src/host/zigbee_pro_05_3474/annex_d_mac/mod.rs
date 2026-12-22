@@ -407,6 +407,8 @@ impl ZigbeeHost {
                     }
                 };
                 let is_denied = status != MAC_ASSOC_STATUS_SUCCESS;
+                // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on accepted association.
+                #[cfg(feature = "vendor-quirks")]
                 if !is_denied {
                     self.recently_left_ieees.remove(&device_ieee);
                 }

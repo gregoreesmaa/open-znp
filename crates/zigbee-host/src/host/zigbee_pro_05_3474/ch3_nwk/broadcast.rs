@@ -36,6 +36,8 @@ pub(in crate::host) const MAX_INCOMING_BTT_ENTRIES: usize = 64;
 /// one noisy or spoofed untrusted sender from exhausting BTT slots.
 pub(in crate::host) const MAX_INCOMING_BTT_PER_SRC: usize = 6;
 
+// VENDOR-QUIRK(ikea-rodret-styrbar): Expand per-trusted-sender BTT window to 16 entries with
+// oldest-entry ring eviction so rapid remote presses (>6 in 9 s) are never silently dropped.
 /// Maximum concurrent incoming BTT entries retained per trusted `src_addr` (`16`).
 ///
 /// Rapidly-pressed trusted remotes (e.g., IKEA RODRET / Symfonisk dimmers sending >6 APS
@@ -44,6 +46,7 @@ pub(in crate::host) const MAX_INCOMING_BTT_PER_SRC: usize = 6;
 /// across rapid bursts while bounding any single sender to at most 16/64 BTT slots; beyond 16
 /// in 9 s, the oldest entry for that same `src_addr` is evicted so new unique presses are
 /// always accepted without starving other senders.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const MAX_INCOMING_BTT_TRUSTED_PER_SRC: usize = 16;
 
 /// Maximum concurrent incoming BTT entries held by untrusted (unknown & unbound) senders while
@@ -90,6 +93,7 @@ impl IncomingBtt {
         let mut src_count = 0usize;
         let mut untrusted_count = 0usize;
         let mut oldest_untrusted_src: Option<(usize, u64)> = None;
+        #[cfg(feature = "vendor-quirks")]
         let mut oldest_src: Option<(usize, u64)> = None;
         let mut oldest_untrusted_any: Option<(usize, u64)> = None;
 
@@ -111,6 +115,7 @@ impl IncomingBtt {
                     duplicate = true;
                 }
                 src_count += 1;
+                #[cfg(feature = "vendor-quirks")]
                 if oldest_src.is_none_or(|(_, ts)| e.inserted_at_us < ts) {
                     oldest_src = Some((idx, e.inserted_at_us));
                 }
@@ -137,14 +142,25 @@ impl IncomingBtt {
                 return false;
             }
         } else {
-            // Reclaim any untrusted slot on this `src_addr` once above `MAX_INCOMING_BTT_PER_SRC`,
-            // and evict the oldest entry for this same `src_addr` once at `MAX_INCOMING_BTT_TRUSTED_PER_SRC`
-            // so rapid trusted remote presses (>6 in 9 s) are never silently dropped while keeping
-            // each sender's BTT footprint strictly bounded.
+            // VENDOR-QUIRK(ikea-rodret-styrbar): Reclaim any untrusted slot on this `src_addr`
+            // once above `MAX_INCOMING_BTT_PER_SRC`, and evict the oldest entry for this same
+            // `src_addr` once at `MAX_INCOMING_BTT_TRUSTED_PER_SRC` so rapid trusted remote
+            // presses (>6 in 9 s) are never silently dropped while keeping each sender's BTT
+            // footprint strictly bounded.
+            #[cfg(feature = "vendor-quirks")]
             let evict_idx = if src_count >= MAX_INCOMING_BTT_TRUSTED_PER_SRC {
                 oldest_untrusted_src.or(oldest_src).map(|(idx, _)| idx)
             } else if src_count >= MAX_INCOMING_BTT_PER_SRC {
                 oldest_untrusted_src.map(|(idx, _)| idx)
+            } else {
+                None
+            };
+            #[cfg(not(feature = "vendor-quirks"))]
+            let evict_idx = if src_count >= MAX_INCOMING_BTT_PER_SRC {
+                let Some((idx, _)) = oldest_untrusted_src else {
+                    return false;
+                };
+                Some(idx)
             } else {
                 None
             };
@@ -538,6 +554,7 @@ impl ZigbeeHost {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "vendor-quirks")]
     #[test]
     fn zh3_trusted_sender_rapid_presses_beyond_6_accepted_with_dedup_and_bounded_footprint() {
         let mut btt = IncomingBtt::new();

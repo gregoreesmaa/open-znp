@@ -12,9 +12,11 @@ use crate::aps_zcl::{
     UpdateDeviceCommand, UpdateDeviceStatus,
 };
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_ASSOC_JOIN, DIAG_DEV_LEAVE};
+#[cfg(feature = "vendor-quirks")]
+use crate::host::DEV_FLAG_HAS_APS_FC;
 use crate::host::{
-    HostError, HostEvent, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_APS_FC,
-    DEV_FLAG_HAS_NWK_FC, DEV_FLAG_SENT_EXT_NONCE, SHORT_ADDR_UNKNOWN,
+    HostError, HostEvent, ZigbeeHost, COORDINATOR_SHORT_ADDR, DEV_FLAG_HAS_NWK_FC,
+    DEV_FLAG_SENT_EXT_NONCE, SHORT_ADDR_UNKNOWN,
 };
 
 impl ZigbeeHost {
@@ -165,6 +167,8 @@ impl ZigbeeHost {
                         return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                     }
                 }
+                // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on join.
+                #[cfg(feature = "vendor-quirks")]
                 self.recently_left_ieees.remove(&upd.device_ieee);
                 const UPDATE_DEVICE_JOIN_PER_IEEE_COOLDOWN_US: u64 = 1_000_000;
                 const MAX_UPDATE_DEVICE_JOIN_TRACKED: usize = 32;
@@ -389,6 +393,8 @@ impl ZigbeeHost {
                 if !self.bind_short_to_ieee_with_eviction(upd.device_short, upd.device_ieee, true) {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
+                // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on secured rejoin.
+                #[cfg(feature = "vendor-quirks")]
                 self.recently_left_ieees.remove(&upd.device_ieee);
                 self.seed_fallback_source_route_from_parent(parent_short, upd.device_short, now_us);
                 Ok(HostEvent::UpdateDevice {
@@ -526,6 +532,10 @@ impl ZigbeeHost {
                         // is not locked out by replay checks.
                         rec.incoming_nwk_fc = 0;
                         rec.flags &= !(DEV_FLAG_HAS_NWK_FC | DEV_FLAG_SENT_EXT_NONCE);
+                        // VENDOR-QUIRK(ha12-konke-centralite-smartthings-heiman): Reset
+                        // incoming APS FC for non-TCLK devices on router-mediated TC Rejoin
+                        // so HA 1.2 devices that zero their APS FC on reboot are not locked out.
+                        #[cfg(feature = "vendor-quirks")]
                         if rec.link_key.is_none() {
                             rec.incoming_aps_fc = 0;
                             rec.flags &= !DEV_FLAG_HAS_APS_FC;
@@ -537,6 +547,8 @@ impl ZigbeeHost {
                     self.shaper
                         .purge_device_queues_keep_groups(upd.device_short);
                 }
+                // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on TC rejoin.
+                #[cfg(feature = "vendor-quirks")]
                 self.recently_left_ieees.remove(&upd.device_ieee);
                 if !has_unique_key && !is_known_well_known {
                     self.record_pending_join_timeout(

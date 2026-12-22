@@ -716,25 +716,41 @@ pub(in crate::host) const SECURED_REJOIN_REPLY_MAX_PER_SEC: u8 = 16;
 pub(in crate::host) const UNASSOC_REQ_KEY_MAX_PER_SEC: u8 = 8;
 /// Global per-second rate limit for `Update-Device(StandardUnsecuredJoin)` processing.
 pub(in crate::host) const UPDATE_DEVICE_JOIN_MAX_PER_SEC: u8 = 16;
+// VENDOR-QUIRK(xiaomi-aqara-ha12): Battery-swap low-FC streak detection & rate-limited
+// Leave(rejoin=1) recovery constants for HA 1.2 SEDs that reset NWK FC to 0 on battery swap.
 /// Maximum tracked direct end-device children with consecutive low-FC battery-swap streaks.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const MAX_BATTERY_SWAP_FC_STREAK: usize = 16;
 /// Window (60 s) for detecting strictly increasing post-battery-swap low NWK frame counters.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const BATTERY_SWAP_FC_WINDOW_US: u64 = 60_000_000;
 /// Maximum NWK frame counter eligible for post-battery-swap streak detection (`< 1024`).
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const BATTERY_SWAP_LOW_FC_MAX: u32 = 1024;
 /// Minimum silence (60 s) since last accepted valid NWK frame before incrementing battery-swap streak.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const BATTERY_SWAP_SILENCE_US: u64 = 60_000_000;
 /// Dedicated per-IEEE cooldown (300 s) for battery-swap `Leave(rejoin=true)`.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const BATTERY_SWAP_LEAVE_COOLDOWN_US: u64 = 300_000_000;
 /// Strictly increasing low-FC count required to trigger a rate-limited `Leave(rejoin=1)`.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const BATTERY_SWAP_FC_THRESHOLD: u8 = 3;
+// VENDOR-QUIRK(innr-orvibo-moes): Suppress passive re-binding & app traffic from stubborn
+// recently-left devices (rejoin=0) while Permit-Join is closed and re-send Leave(rejoin=0).
 /// Maximum tracked recently-left IEEE addresses suppressed from passive re-binding.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const MAX_RECENTLY_LEFT_IEEES: usize = 16;
 /// TTL (120 s) for suppressing passive re-binding and app traffic from recently-left devices.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const RECENTLY_LEFT_TTL_US: u64 = 120_000_000;
+// VENDOR-QUIRK(osram-ledvance): Per-target 2 s failover cooldown for NWK Network Status
+// route-failure storms from chatty routers.
 /// Per-target failover cooldown (2 s) for NWK Network Status route-failure bursts.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const ROUTE_STATUS_FAILOVER_COOLDOWN_US: u64 = 2_000_000;
 /// Maximum tracked targets in `route_status_failover_last_us`.
+#[cfg(feature = "vendor-quirks")]
 pub(in crate::host) const MAX_ROUTE_STATUS_FAILOVER_TRACKED: usize = 32;
 
 /// Per-packet RX authentication/source-consistency context passed explicitly
@@ -1420,11 +1436,20 @@ pub struct ZigbeeHost {
     link_status_warmup_router_count: u16,
     last_coord_bcast_us: Option<u64>,
     no_ack_streak: SmallSortedMap<u16, (u8, u64)>,
+    // VENDOR-QUIRK(osram-ledvance): Per-target 2 s failover cooldown table for NWK Network Status.
+    #[cfg(feature = "vendor-quirks")]
     route_status_failover_last_us: SmallSortedMap<u16, u64>,
+    // VENDOR-QUIRK(xiaomi-aqara-ha12): Battery-swap low-FC streak & Leave(rejoin=1) cooldown state.
+    #[cfg(feature = "vendor-quirks")]
     battery_swap_fc_streak: SmallSortedMap<u64, (u32, u8, u64)>,
+    #[cfg(feature = "vendor-quirks")]
     battery_swap_leave_last_us: SmallSortedMap<u64, u64>,
+    #[cfg(feature = "vendor-quirks")]
     ed_last_valid_nwk_rx_us: SmallSortedMap<u64, u64>,
+    #[cfg(feature = "vendor-quirks")]
     host_start_or_restore_us: u64,
+    // VENDOR-QUIRK(innr-orvibo-moes): Recently-left IEEE suppression map.
+    #[cfg(feature = "vendor-quirks")]
     recently_left_ieees: SmallSortedMap<u64, u64>,
     passively_seeded_neighbors: SmallSortedSet<u16>,
     last_beacon_tx_us: Option<u64>,
@@ -1615,11 +1640,17 @@ impl ZigbeeHost {
             link_status_warmup_router_count: 0,
             last_coord_bcast_us: None,
             no_ack_streak: SmallSortedMap::new(),
+            #[cfg(feature = "vendor-quirks")]
             route_status_failover_last_us: SmallSortedMap::new(),
+            #[cfg(feature = "vendor-quirks")]
             battery_swap_fc_streak: SmallSortedMap::new(),
+            #[cfg(feature = "vendor-quirks")]
             battery_swap_leave_last_us: SmallSortedMap::new(),
+            #[cfg(feature = "vendor-quirks")]
             ed_last_valid_nwk_rx_us: SmallSortedMap::new(),
+            #[cfg(feature = "vendor-quirks")]
             host_start_or_restore_us: 0,
+            #[cfg(feature = "vendor-quirks")]
             recently_left_ieees: SmallSortedMap::new(),
             passively_seeded_neighbors: SmallSortedSet::new(),
             last_beacon_tx_us: None,
@@ -1870,6 +1901,7 @@ impl ZigbeeHost {
             0 => None,
             secs => Some(now_us.saturating_add(u64::from(secs) * 1_000_000)),
         };
+        #[cfg(feature = "vendor-quirks")]
         if clamped > 0 {
             self.recently_left_ieees.clear();
         }
@@ -1879,9 +1911,12 @@ impl ZigbeeHost {
         }
     }
 
+    // VENDOR-QUIRK(innr-orvibo-moes): Track recently-left devices (rejoin=0) to suppress
+    // passive re-binding and app traffic while Permit-Join is closed and re-send Leave(rejoin=0).
     /// Record `ieee` as having recently left the network (`rejoin = false`) so that while
     /// Permit-Join is closed, passive re-binding and app traffic are suppressed and a
     /// rate-limited `NWK Leave(request=1, rejoin=0)` is re-sent.
+    #[cfg(feature = "vendor-quirks")]
     pub fn mark_recently_left(&mut self, ieee: u64, now_us: u64) {
         if ieee == 0 || ieee == u64::MAX || ieee == self.config.ext_addr {
             return;
@@ -1905,11 +1940,23 @@ impl ZigbeeHost {
         self.recently_left_ieees.insert(ieee, now_us);
     }
 
+    /// No-op stub when `vendor-quirks` is disabled.
+    #[cfg(not(feature = "vendor-quirks"))]
+    pub fn mark_recently_left(&mut self, _ieee: u64, _now_us: u64) {}
+
+    #[cfg(feature = "vendor-quirks")]
     #[inline]
     pub(in crate::host) fn is_recently_left(&self, ieee: u64, now_us: u64) -> bool {
         self.recently_left_ieees
             .get(&ieee)
             .is_some_and(|&ts| now_us.saturating_sub(ts) < RECENTLY_LEFT_TTL_US)
+    }
+
+    #[cfg(not(feature = "vendor-quirks"))]
+    #[allow(dead_code)]
+    #[inline]
+    pub(in crate::host) fn is_recently_left(&self, _ieee: u64, _now_us: u64) -> bool {
+        false
     }
 
     /// Open or close Zigbee Permit-Join AND build an NWK-broadcast (`0xFFFC`) Spinel frame
@@ -3610,9 +3657,12 @@ impl ZigbeeHost {
         self.clear_pending_direct_followup(device_ieee);
         self.clear_aged_out_child(device_ieee);
         self.aged_out_leave_last_us.remove(&device_ieee);
-        self.battery_swap_fc_streak.remove(&device_ieee);
-        self.battery_swap_leave_last_us.remove(&device_ieee);
-        self.ed_last_valid_nwk_rx_us.remove(&device_ieee);
+        #[cfg(feature = "vendor-quirks")]
+        {
+            self.battery_swap_fc_streak.remove(&device_ieee);
+            self.battery_swap_leave_last_us.remove(&device_ieee);
+            self.ed_last_valid_nwk_rx_us.remove(&device_ieee);
+        }
         let removed_rec = self.devices.remove(&device_ieee);
         if removed_rec.is_some() {
             self.addr_table_dirty = true;
@@ -3624,6 +3674,7 @@ impl ZigbeeHost {
             self.short_to_ieee.remove(&s);
             self.source_routes.invalidate_addr(s);
             self.no_ack_streak.remove(&s);
+            #[cfg(feature = "vendor-quirks")]
             self.route_status_failover_last_us.remove(&s);
             self.neighbors.remove(s);
             self.neighbor_link_costs.remove(&s);
@@ -3649,6 +3700,7 @@ impl ZigbeeHost {
             }
             self.source_routes.invalidate_addr(short_addr);
             self.no_ack_streak.remove(&short_addr);
+            #[cfg(feature = "vendor-quirks")]
             self.route_status_failover_last_us.remove(&short_addr);
             self.neighbors.remove(short_addr);
             self.neighbor_link_costs.remove(&short_addr);

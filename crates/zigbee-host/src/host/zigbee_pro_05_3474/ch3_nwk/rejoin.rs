@@ -442,6 +442,8 @@ impl ZigbeeHost {
             self.push_src_match_remove_immediate(device_ieee);
         }
         if status == MAC_ASSOC_STATUS_SUCCESS {
+            // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on accepted rejoin.
+            #[cfg(feature = "vendor-quirks")]
             self.recently_left_ieees.remove(&device_ieee);
             let aps_fc = self.alloc_aps_frame_counter()?;
             let cmd = TransportKeyCommand {
@@ -656,6 +658,8 @@ impl ZigbeeHost {
         };
         let mut removed_indirect = false;
         if status == MAC_ASSOC_STATUS_SUCCESS {
+            // VENDOR-QUIRK(innr-orvibo-moes): Clear recently-left suppression on accepted rejoin.
+            #[cfg(feature = "vendor-quirks")]
             self.recently_left_ieees.remove(&device_ieee);
             self.mark_sent_ext_nonce_ieee(device_ieee);
             removed_indirect = self.remove_indirect_tx_entry(device_ieee);

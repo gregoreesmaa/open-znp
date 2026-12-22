@@ -564,9 +564,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         && self.gp_keys.iter().any(
                             |k| matches!(k.id(), GpKeyId::Ieee { ieee, .. } if ieee == dev_id),
                         ));
-                if (has_key_entry || has_replay_entry)
-                    && !(commissioning_active && matches!(gp.command_id, 0xE0 | 0xE3))
-                {
+                // VENDOR-QUIRK(enocean-zgp-foh): Allow unsecured GP Commissioning (0xE0) and
+                // Channel Request (0xE3) frames while commissioning is active even if a prior
+                // key/replay entry exists for the GPD (EnOcean / Friends of Hue re-commissioning).
+                #[cfg(feature = "vendor-quirks")]
+                let allow_unsec_recommission =
+                    commissioning_active && matches!(gp.command_id, 0xE0 | 0xE3);
+                #[cfg(not(feature = "vendor-quirks"))]
+                let allow_unsec_recommission = false;
+                if (has_key_entry || has_replay_entry) && !allow_unsec_recommission {
                     return;
                 }
                 (gp.command_id, gp.command_payload, false, None)
