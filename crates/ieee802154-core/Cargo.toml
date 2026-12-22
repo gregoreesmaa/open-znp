@@ -27,6 +27,6 @@ aes-hw-esp32s3 = []
 aes-hw-ffi = []
 
 [dependencies]
-aes = { version = "0.8", default-features = false, features = ["zeroize"] }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1.9", default-features = false }
