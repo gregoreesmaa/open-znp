@@ -7,7 +7,7 @@
 //! automatic key/plaintext zeroization (`zeroize`).
 
 #[cfg(any(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")), test))]
-use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 #[cfg(any(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")), test))]
 use aes::Aes128Enc;
 use subtle::ConstantTimeEq;
@@ -269,7 +269,7 @@ impl OneshotAes128Enc {
     pub(crate) fn new(key: &[u8; 16]) -> Self {
         #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
-            Self(Aes128Enc::new(GenericArray::from_slice(key)))
+            Self(Aes128Enc::new(key.into()))
         }
         #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
@@ -290,7 +290,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
     fn encrypt_block(&self, block: &mut [u8; 16]) {
         #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
-            self.0.encrypt_block(GenericArray::from_mut_slice(block));
+            self.0.encrypt_block(block.into());
         }
         #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
         {
@@ -307,7 +307,7 @@ impl Aes128BlockCipher for OneshotAes128Enc {
     fn encrypt_two_blocks(&self, b0: &mut [u8; 16], b1: &mut [u8; 16]) {
         #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
         {
-            let mut blocks = [GenericArray::from(*b0), GenericArray::from(*b1)];
+            let mut blocks = [Array(*b0), Array(*b1)];
             self.0.encrypt_blocks(&mut blocks);
             *b0 = blocks[0].into();
             *b1 = blocks[1].into();
@@ -626,8 +626,8 @@ impl Aes128BlockCipher for Aes128 {
 pub fn encrypt_block_oneshot(key: &[u8; 16], block: &mut [u8; 16]) {
     #[cfg(not(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi")))]
     {
-        let cipher = Aes128Enc::new(GenericArray::from_slice(key));
-        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        let cipher = Aes128Enc::new(key.into());
+        cipher.encrypt_block(block.into());
     }
     #[cfg(any(feature = "aes-hw-esp32s3", feature = "aes-hw-ffi"))]
     {
@@ -2445,7 +2445,7 @@ mod tests {
 
         impl Aes128BlockCipher for SwAes128 {
             fn encrypt_block(&self, block: &mut [u8; 16]) {
-                self.0.encrypt_block(GenericArray::from_mut_slice(block));
+                self.0.encrypt_block(block.into());
             }
         }
 
@@ -2507,7 +2507,7 @@ mod tests {
                     panic!("unexpected mic_len in mock hw_aes128_ccm_star_crypt: {other}")
                 }
             };
-            let sw = SwAes128(Aes128Enc::new(GenericArray::from_slice(key_slice)));
+            let sw = SwAes128(Aes128Enc::new_from_slice(key_slice).unwrap());
             if encrypt {
                 ccm_star_encrypt_with_backend(
                     &sw, &nonce_arr, aad_slice, buf_slice, sec_level, mic_slice,
@@ -2604,9 +2604,9 @@ mod tests {
                     core::slice::from_raw_parts_mut(output, 16),
                 )
             };
-            let cipher = Aes128Enc::new(GenericArray::from_slice(key_slice));
-            let mut block = GenericArray::clone_from_slice(in_slice);
-            cipher.encrypt_block(&mut block);
+            let cipher = Aes128Enc::new_from_slice(key_slice).unwrap();
+            let mut block: [u8; 16] = in_slice.try_into().unwrap();
+            cipher.encrypt_block((&mut block).into());
             out_slice.copy_from_slice(&block);
         }
 
@@ -2635,14 +2635,14 @@ mod tests {
                     core::slice::from_raw_parts_mut(out_blocks, total_bytes),
                 )
             };
-            let cipher = Aes128Enc::new(GenericArray::from_slice(key_slice));
+            let cipher = Aes128Enc::new_from_slice(key_slice).unwrap();
             for (src, dst) in in_slice
                 .as_chunks::<16>()
                 .0
                 .iter()
                 .zip(out_slice.as_chunks_mut::<16>().0.iter_mut())
             {
-                let mut block = GenericArray::from(*src);
+                let mut block = Array(*src);
                 cipher.encrypt_block(&mut block);
                 dst.copy_from_slice(&block);
             }
