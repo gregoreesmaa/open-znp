@@ -18,14 +18,12 @@ use crate::aps_zcl::{
     ApsHeader, ApsZclError, OnOffCmd, ZclHeader, APS_CMD_VERIFY_KEY, CLUSTER_ON_OFF, PROFILE_HA,
     PROFILE_ZDO, ZDO_DEVICE_ANNCE,
 };
-#[cfg(any(feature = "storm-shaper", feature = "zcl-attr-parse"))]
-use crate::aps_zcl::{ZclFrameType, ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES};
+#[cfg(feature = "zcl-attr-parse")]
+use crate::aps_zcl::{parse_zcl_read_attributes_response_body, parse_zcl_report_attributes_body};
 #[cfg(feature = "storm-shaper")]
 use crate::aps_zcl::{scan_zcl_read_attr_rsp_on_off_body, scan_zcl_report_on_off_body};
-#[cfg(feature = "zcl-attr-parse")]
-use crate::aps_zcl::{
-    parse_zcl_read_attributes_response_body, parse_zcl_report_attributes_body,
-};
+#[cfg(any(feature = "storm-shaper", feature = "zcl-attr-parse"))]
+use crate::aps_zcl::{ZclFrameType, ZCL_CMD_READ_ATTRIBUTES_RESPONSE, ZCL_CMD_REPORT_ATTRIBUTES};
 #[cfg(all(feature = "zcl-attr-parse", feature = "storm-shaper"))]
 use crate::aps_zcl::{ZclValue, ZCL_ATTR_ON_OFF};
 use crate::host::bdb_13_0402::sec10_tclk::{DIAG_APS_CMD_ERR, DIAG_CONFIRM_KEY_ACK};
@@ -501,7 +499,7 @@ impl ZigbeeHost {
     }
 
     /// Enqueue an APS unicast frame with explicit `ack_request`, `skip_routing`
- /// (`AF_SKIP_ROUTING = 0x80`), and NWK `radius` options.
+    /// (`AF_SKIP_ROUTING = 0x80`), and NWK `radius` options.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_unicast_with_skip_routing(
         &mut self,
@@ -721,7 +719,7 @@ impl ZigbeeHost {
             true,
             now_us,
         );
- // For APS-secured frames authenticated under a unique link key with strictly
+        // For APS-secured frames authenticated under a unique link key with strictly
         // increasing `aps_fc > prev_incoming_aps_fc`, do NOT suppress via `aps_dup_table`
         // (APS retries preserve identical `aps_fc` per 05-3474-23 §2.2.8.4.2).
         if !strictly_increased_aps_fc && is_aps_dup {

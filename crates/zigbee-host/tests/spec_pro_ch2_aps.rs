@@ -15,8 +15,14 @@
 //!     §5.2.2.3.4 `Move to Hue` (`0x00`, PDF pp. 386–387),
 //!     §5.2.2.3.7 `Move to Saturation` (`0x03`, PDF p. 390)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

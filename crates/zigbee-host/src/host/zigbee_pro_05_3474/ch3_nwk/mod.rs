@@ -349,7 +349,7 @@ impl ZigbeeHost {
             }
         }
 
- // Once a directly associated FFD emits its first authenticated NWK frame, cancel
+        // Once a directly associated FFD emits its first authenticated NWK frame, cancel
         // any pending `Transport-Key(NWK)` direct-followup retries for it.
         self.clear_pending_direct_followup(auth_src_ieee);
 
@@ -367,7 +367,7 @@ impl ZigbeeHost {
             }
         }
 
- // If an authenticated multi-hop NWK-secured frame (strict FC check passed) arrives
+        // If an authenticated multi-hop NWK-secured frame (strict FC check passed) arrives
         // addressed to the coordinator, clear any stale `pending_rejoin_sleepy` marker so an
         // active multi-hop device self-heals immediately.
         if deferred_nwk_fc.is_none()
@@ -535,7 +535,7 @@ impl ZigbeeHost {
             }
         }
         if allow_nwk_side_effects {
- // (`05-3474-23` §3.6.4.4.2 / §4.3.1.2): Allow passive `short_to_ieee` binding
+            // (`05-3474-23` §3.6.4.4.2 / §4.3.1.2): Allow passive `short_to_ieee` binding
             // from NWK-authenticated 1-hop `aux.source_ieee` or `nwk_header.src_ieee` when the
             // short address is unbound (never overwriting an existing binding or verified-TCLK
             // entry), even while Permit-Join is closed.
@@ -863,7 +863,7 @@ impl ZigbeeHost {
         let is_direct_tc_rejoin = pending_reset_entry
             .is_some_and(|e| e.allow_fc_reset && e.is_direct_rejoin)
             && is_direct_from_auth_src;
- // Never re-anchor `incoming_nwk_fc` on arbitrary NWK-only Data/ZCL
+        // Never re-anchor `incoming_nwk_fc` on arbitrary NWK-only Data/ZCL
         // frames or multi-hop frames. Only defer re-anchoring for 1-hop APS Command frames
         // originated by `auth_src_ieee` and addressed to the coordinator so key possession
         // can be proven via APS security (with strictly increasing APS FC) or a verified
@@ -940,7 +940,7 @@ impl ZigbeeHost {
                 false,
             ))
         } else if is_direct_tc_rejoin_device_annce || is_direct_tc_rejoin_ed_timeout_req {
- // Align direct TC Rejoin with router-mediated `Update-Device(TrustCenterRejoin)`:
+            // Align direct TC Rejoin with router-mediated `Update-Device(TrustCenterRejoin)`:
             // once `Transport-Key(NWK)` was legitimately issued for a known device, allow its first
             // post-rejoin NWK-authenticated `Device_annce` or `End_Device_Timeout_Req` to re-anchor
             // `incoming_nwk_fc` once, then immediately close `allow_fc_reset` so strict monotonic

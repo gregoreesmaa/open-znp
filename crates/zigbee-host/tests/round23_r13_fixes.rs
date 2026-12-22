@@ -3,8 +3,14 @@
 //! Targeted regression tests for Round 13 consolidated audit fixes
 //! (`M4-1`, `M4-2`, `M5-1`, `M8-1`, `M8-2`, `S11-1`, `S12-1`, `S12-3`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

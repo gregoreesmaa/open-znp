@@ -2980,7 +2980,10 @@ fn util_get_device_info_and_simple_desc_clamp_to_max_payload() {
     let max_assoc = zigbee_znp::server::MAX_ASSOC_DEVICES;
     let rsp = &out.responses[0];
     assert_eq!(rsp.payload.len(), 14 + max_assoc * 2);
-    assert_eq!(rsp.payload[13], max_assoc as u8, "assoc count must clamp to MAX_ASSOC_DEVICES");
+    assert_eq!(
+        rsp.payload[13], max_assoc as u8,
+        "assoc count must clamp to MAX_ASSOC_DEVICES"
+    );
     let wire = rsp.try_encode().expect("clamped frame must fit MT wire");
     let mut dec = MtFrameDecoder::new();
     assert_eq!(dec.feed(&wire), vec![rsp.clone()]);

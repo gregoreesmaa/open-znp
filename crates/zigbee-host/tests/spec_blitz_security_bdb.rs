@@ -24,8 +24,14 @@
 //!    re-pairing (§10.3.3), TC Rejoin with new short address, static `Verify-Key` replay
 //!    resistance, non-zero/non-identical generated TCLK (§10.3.2), and snapshot persistence.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{

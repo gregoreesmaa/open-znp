@@ -2,7 +2,14 @@
 
 //! Round 14 (Audit Round 4 + Aqara W500 Multi-Hop & Confirm-Key) regression tests for `zigbee-host`.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, Aes128, SecurityLevel};
 use ieee802154_core::frame::{

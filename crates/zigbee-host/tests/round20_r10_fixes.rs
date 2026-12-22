@@ -3,8 +3,14 @@
 //! Targeted regression tests for Round 10 consolidated audit fixes
 //! (`J4-1`, `J4-2`, `J4-3`, `J5-1`, `J7-1`, `J7-2`, `J8-1`, `S11-1`, `S11-3`, `S12-1`, `S12-3`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

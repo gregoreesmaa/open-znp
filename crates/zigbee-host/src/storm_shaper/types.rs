@@ -719,7 +719,7 @@ pub(super) struct QueuedBroadcast {
     /// computed once at enqueue time so barrier checks never re-parse `ApsHeader`.
     pub(super) non_coalesceable_group_id: Option<u16>,
     /// Cached APS counter for non-NWK-command broadcasts/groupcasts, parsed once at enqueue time
- /// so superseded/canceled broadcasts resolve `pending_non_ack_af_confirms` immediately.
+    /// so superseded/canceled broadcasts resolve `pending_non_ack_af_confirms` immediately.
     pub(super) aps_counter: Option<u8>,
     pub(super) enqueued_at_us: Option<u64>,
     pub(super) throttled_counted: bool,

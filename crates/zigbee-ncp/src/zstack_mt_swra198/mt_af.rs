@@ -18,28 +18,21 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use ieee802154_core::frame::MAX_PSDU_LEN;
-#[cfg(feature = "green-power")]
-use zigbee_host::{GpReplayTable, CLUSTER_GREEN_POWER, ENDPOINT_GREEN_POWER, PROFILE_GP};
 #[cfg(feature = "storm-shaper")]
 use zigbee_host::CLUSTER_ON_OFF;
-#[cfg(feature = "touchlink")]
-use zigbee_host::{CLUSTER_TOUCHLINK, PROFILE_ZLL};
 use zigbee_host::{
     ApsDeliveryMode, ApsFrameType, ApsHeader, RxApsMeta, ZigbeeHost, CLUSTER_GROUPS, PROFILE_HA,
     PROFILE_ZDO,
 };
+#[cfg(feature = "green-power")]
+use zigbee_host::{GpReplayTable, CLUSTER_GREEN_POWER, ENDPOINT_GREEN_POWER, PROFILE_GP};
+#[cfg(feature = "touchlink")]
+use zigbee_host::{CLUSTER_TOUCHLINK, PROFILE_ZLL};
 use zigbee_znp::{
     af_cmd, AfIncomingMsgExtRef, AfIncomingMsgRef, AfSendRequestRef, MtCmdType, MtFrameRef,
     MtSubsys, NvStore, ZnpServer, ZnpStatus, MAX_PAYLOAD_LEN,
 };
 
-#[cfg(feature = "storm-shaper")]
-use crate::ncp::{parse_coalesced_light_zcl, parse_zcl_on_off_state};
-#[cfg(feature = "touchlink")]
-use crate::ncp::{
-    occupied_tid_mask, push_spinel_tx_with_channel_into, record_pending_spinel_tx_into,
-    MAC_BROADCAST_ADDR,
-};
 use crate::ncp::{
     flush_host_spinel_into, is_zcl_remove_all_groups, parse_zcl_add_group_id,
     parse_zcl_remove_group_id, push_pending_non_ack_af_confirm, push_znp_frame_with_into,
@@ -47,6 +40,13 @@ use crate::ncp::{
     PendingNonAckAfConfirm, PendingSpinelTxConfirm, SmallMap, ZigbeeNcp, COORD_SHORT_ADDR,
     NWK_BROADCAST_RX_ON_IDLE,
 };
+#[cfg(feature = "touchlink")]
+use crate::ncp::{
+    occupied_tid_mask, push_spinel_tx_with_channel_into, record_pending_spinel_tx_into,
+    MAC_BROADCAST_ADDR,
+};
+#[cfg(feature = "storm-shaper")]
+use crate::ncp::{parse_coalesced_light_zcl, parse_zcl_on_off_state};
 #[cfg(feature = "green-power")]
 use crate::zstack_mt_swra198::mt_gp::{
     sniff_zcl_gp_commissioning_mode, sniff_zcl_gp_pairing, GpKeyEntry,
@@ -390,14 +390,14 @@ pub(crate) fn handle_send_af_data(
                 // self-unicast OTA TX while still running the GP pairing/commissioning sniffer.
                 true
             } else {
- // Fail closed on APS security if destination is coordinator or lacks verified TCLK.
+                // Fail closed on APS security if destination is coordinator or lacks verified TCLK.
                 if aps_security
                     && (dst_short == COORD_SHORT_ADDR
                         || !host.has_verified_link_key_short(dst_short))
                 {
                     return (ZnpStatus::ApsSecurityFail.as_u8(), false, None, false);
                 }
- // Fast-fail with `0xCD NWK_NO_ROUTE` when `SUPPRESS_ROUTE_DISC_NETWORK`
+                // Fast-fail with `0xCD NWK_NO_ROUTE` when `SUPPRESS_ROUTE_DISC_NETWORK`
                 // (`options & 0x20`) is set on non-SRC_RTG unicast and no cached source route,
                 // direct neighbor, or direct end-device child exists for `dst_short`.
                 if req.relay_list.is_none()
@@ -781,9 +781,7 @@ pub(crate) fn emit_af_incoming_into<N: NvStore>(
                     0xFF
                 });
             }
-        } else if server.endpoints().contains_key(&dst_endpoint)
-            || dst_endpoint == 242
-        {
+        } else if server.endpoints().contains_key(&dst_endpoint) || dst_endpoint == 242 {
             emit_for_ep(dst_endpoint);
         }
         return;
@@ -887,7 +885,7 @@ fn handle_send_af_interpan(
             );
             let deferred = if track_tx_status {
                 if let Some(tid) = tid {
- // `unicast_dst = None` for Inter-PAN TX so foreign-PAN
+                    // `unicast_dst = None` for Inter-PAN TX so foreign-PAN
                     // Touchlink NO_ACK never touches own-PAN routing.
                     let _ = record_pending_spinel_tx_into(
                         pending_spinel_tx,

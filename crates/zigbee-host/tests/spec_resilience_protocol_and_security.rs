@@ -21,8 +21,14 @@
 //!    - Checked `relays.len()` boundary in source-routed APS & Leave/Remove-Device TX
 //!    - `cancel_in_flight_unicast` indirect queue purge & `import_backup_device_with_rx_fc` monotonicity
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

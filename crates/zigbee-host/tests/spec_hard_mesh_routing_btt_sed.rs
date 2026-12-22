@@ -14,8 +14,14 @@
 //! 5. **Concurrent Unsecured Rejoin DoS vs Router `Update-Device(TrustCenterRejoin)` Isolation
 //!    & Multi-Layer Wraparound / Clock Regression** (`05-3474-23` §4.3.1.1, §4.7.3)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};

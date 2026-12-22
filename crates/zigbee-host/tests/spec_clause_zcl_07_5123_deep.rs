@@ -11,8 +11,14 @@
 //!   Level Control (`0x0008`), Color Control (`0x0300`) (`07-5123-08` §3.6–§3.10, §5.2)
 //! - Section 5: `StormShaper` Two-Gear 9 s BTT Window, Priority/Settle, & Unicast-Behind-Groupcast Barriers
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use zigbee_host::aps_zcl::{

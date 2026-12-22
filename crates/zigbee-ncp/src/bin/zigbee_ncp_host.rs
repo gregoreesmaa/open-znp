@@ -887,9 +887,25 @@ fn configure_serial_port(path: &Path, baud: u32, flow_control: FlowControl) -> i
             .arg(path)
             .arg(baud.to_string())
             .args([
-                "raw", "-echo", "-echoe", "-echok", "-echoctl", "-echoke", "-ixon", "-ixoff",
-                rtscts_flag, "min", "1", "time", "0", "cs8", "-cstopb", "-parenb", "clocal",
-                "cread", "-hupcl",
+                "raw",
+                "-echo",
+                "-echoe",
+                "-echok",
+                "-echoctl",
+                "-echoke",
+                "-ixon",
+                "-ixoff",
+                rtscts_flag,
+                "min",
+                "1",
+                "time",
+                "0",
+                "cs8",
+                "-cstopb",
+                "-parenb",
+                "clocal",
+                "cread",
+                "-hupcl",
             ])
             .status();
         let ok = matches!(status, Ok(ref s) if s.success());
@@ -900,8 +916,21 @@ fn configure_serial_port(path: &Path, baud: u32, flow_control: FlowControl) -> i
                 .arg(path)
                 .arg(baud.to_string())
                 .args([
-                    "raw", "-echo", "-ixon", "-ixoff", rtscts_flag, "min", "1", "time", "0",
-                    "cs8", "-cstopb", "-parenb", "clocal", "cread", "-hupcl",
+                    "raw",
+                    "-echo",
+                    "-ixon",
+                    "-ixoff",
+                    rtscts_flag,
+                    "min",
+                    "1",
+                    "time",
+                    "0",
+                    "cs8",
+                    "-cstopb",
+                    "-parenb",
+                    "clocal",
+                    "cread",
+                    "-hupcl",
                 ])
                 .status();
             match fallback {
@@ -1003,7 +1032,10 @@ fn open_spinel_transport(
                                             sp.cmd, sp.prop, sp.payload.len()
                                         );
                                     }
-                                    if reader_event_tx.send(DaemonEvent::SpinelFrame(owned)).is_err() {
+                                    if reader_event_tx
+                                        .send(DaemonEvent::SpinelFrame(owned))
+                                        .is_err()
+                                    {
                                         return;
                                     }
                                 }
@@ -1424,10 +1456,7 @@ impl OtRcpWirePacer {
         }
         // Drop stale/unmatched non-reset LAST_STATUS with non-zero TID so it cannot
         // alias a newly allocated TID or abort an active ED scan.
-        if sp.header.tid != 0 {
-            return false;
-        }
-        true
+        sp.header.tid == 0
     }
 
     fn next_retry_at(&self) -> Option<Instant> {
@@ -1824,7 +1853,10 @@ fn main() {
                 wake_at = ncp_wake;
             }
         }
-        if let Some(pacer_wake) = ot_rcp_pacer.as_ref().and_then(OtRcpWirePacer::next_retry_at) {
+        if let Some(pacer_wake) = ot_rcp_pacer
+            .as_ref()
+            .and_then(OtRcpWirePacer::next_retry_at)
+        {
             if pacer_wake < wake_at {
                 wake_at = pacer_wake;
             }
@@ -2041,7 +2073,8 @@ fn main() {
             ncp.drain_spinel_tx_with(|frame| pacer.enqueue_ncp_frame(frame));
             let res = pacer.drain_ready_hdlc(Instant::now(), &mut spinel_hdlc_batch);
             if let Some(ref synth) = res.synth_rx {
-                let synth_now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
+                let synth_now_us =
+                    Instant::now().saturating_duration_since(boot).as_micros() as u64;
                 let _ = ncp.feed_spinel_frame(synth, synth_now_us);
                 ncp.drain_spinel_tx_with(|frame| pacer.enqueue_ncp_frame(frame));
             }
@@ -2059,7 +2092,8 @@ fn main() {
                         );
                     }
                     Err(TrySendError::Disconnected(_)) => {
-                        let now_us = Instant::now().saturating_duration_since(boot).as_micros() as u64;
+                        let now_us =
+                            Instant::now().saturating_duration_since(boot).as_micros() as u64;
                         eprintln!(
                             "zigbee-ncp-host: Spinel TX writer exited; flushing NV state and exiting"
                         );
@@ -2415,7 +2449,11 @@ mod tests {
                 decoded.push(frame.to_vec());
             }
         }
-        assert_eq!(decoded.len(), 1, "MaxChildren must be suppressed on wire_iid == 0");
+        assert_eq!(
+            decoded.len(),
+            1,
+            "MaxChildren must be suppressed on wire_iid == 0"
+        );
         let sp = decode_spinel_frame(&decoded[0]).unwrap();
         assert_eq!(sp.header.iid, Iid::Thread);
         assert_eq!(sp.header.tid, 3);
@@ -2525,8 +2563,7 @@ mod tests {
             "--spinel",
             "/dev/ttyUSB0",
         ])
-        .expect("preset overrides")
-        else {
+        .expect("preset overrides") else {
             panic!("expected Run");
         };
         assert_eq!(override_cfg.baud, 115_200);
@@ -2666,10 +2703,7 @@ mod tests {
         }
 
         fn complete_tx(&mut self, payload: &[u8]) -> Vec<u8> {
-            let tid = self
-                .in_flight_tx
-                .take()
-                .expect("no StreamRaw TX in flight");
+            let tid = self.in_flight_tx.take().expect("no StreamRaw TX in flight");
             Self::build_rx_last_status(tid, payload)
         }
 
@@ -2703,9 +2737,7 @@ mod tests {
             psdu_len_le[1],
         ]);
         frame.extend_from_slice(&psdu);
-        frame.extend_from_slice(&[
-            ch, 4, retries, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ch,
-        ]);
+        frame.extend_from_slice(&[ch, 4, retries, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ch]);
         frame
     }
 
@@ -2788,14 +2820,14 @@ mod tests {
         // StreamRaw frames (unicast + broadcast).
         // Two-tier priority drains all tracked (`orig_tid != 0`) before untracked (`orig_tid == 0`).
         let burst: &[(u8, bool, &[u8])] = &[
-            (1, true, &[0, 0, 0]),    // tracked unicast -> 3-byte OK
-            (0, true, &[0, 0, 0]),    // untracked APS ACK -> suppressed by pacer
-            (0, false, &[0]),         // untracked MTORR broadcast -> suppressed by pacer
-            (15, true, &[17]),        // tracked TID=15 -> NO_ACK (17)
-            (4, false, &[0]),         // tracked broadcast -> 1-byte OK padded to 2 bytes
-            (2, true, &[0, 0]),       // tracked unicast/no-ACK -> 2-byte OK forwarded untouched
-            (0, false, &[0, 0, 0]),   // untracked broadcast -> suppressed by pacer
-            (7, true, &[0, 0, 0]),    // tracked unicast -> OK
+            (1, true, &[0, 0, 0]),  // tracked unicast -> 3-byte OK
+            (0, true, &[0, 0, 0]),  // untracked APS ACK -> suppressed by pacer
+            (0, false, &[0]),       // untracked MTORR broadcast -> suppressed by pacer
+            (15, true, &[17]),      // tracked TID=15 -> NO_ACK (17)
+            (4, false, &[0]),       // tracked broadcast -> 1-byte OK padded to 2 bytes
+            (2, true, &[0, 0]),     // tracked unicast/no-ACK -> 2-byte OK forwarded untouched
+            (0, false, &[0, 0, 0]), // untracked broadcast -> suppressed by pacer
+            (7, true, &[0, 0, 0]),  // tracked unicast -> OK
         ];
         for (idx, &(orig_tid, ack_req, _)) in burst.iter().enumerate() {
             let f = make_ncp_stream_raw_frame(orig_tid, 15, ack_req, idx as u8);
@@ -2834,7 +2866,10 @@ mod tests {
             // Calling drain again while TX is in flight MUST emit 0 bytes.
             wire.clear();
             pacer.drain_ready_hdlc(step_t, &mut wire);
-            assert!(wire.is_empty(), "must not pipeline 2nd StreamRaw while 1st is in flight");
+            assert!(
+                wire.is_empty(),
+                "must not pipeline 2nd StreamRaw while 1st is in flight"
+            );
 
             let mut rx_status = sim.complete_tx(status_payload);
             let forwarded = pacer.on_rx_frame(&mut rx_status, step_t);
@@ -2937,14 +2972,18 @@ mod tests {
         assert_ne!(second_wire_tid, stale_wire_tid);
 
         // Late stale LastStatus for frame #1 must be dropped and NOT release frame #2.
-        let mut stale_status = StrictStockOtRcpSim::build_rx_last_status(stale_wire_tid, &[0, 0, 0]);
+        let mut stale_status =
+            StrictStockOtRcpSim::build_rx_last_status(stale_wire_tid, &[0, 0, 0]);
         assert!(
             !pacer.on_rx_frame(&mut stale_status, t2 + Duration::from_millis(5)),
             "stale unmatched LastStatus must be suppressed"
         );
         wire.clear();
         pacer.drain_ready_hdlc(t2 + Duration::from_millis(10), &mut wire);
-        assert!(wire.is_empty(), "stale wire_tid must not clear active StreamRaw");
+        assert!(
+            wire.is_empty(),
+            "stale wire_tid must not clear active StreamRaw"
+        );
 
         // 3. Unsolicited LAST_STATUS(RESET_WATCHDOG = 120) clears in-flight TX and drops stale
         // queued StreamRaw (#3), allowing fresh recovery control frames through.
@@ -2959,7 +2998,10 @@ mod tests {
         wire.clear();
         pacer.drain_ready_hdlc(t2 + Duration::from_millis(20), &mut wire);
         sim.feed_wire_hdlc(&wire);
-        assert_eq!(sim.tx_count, 2, "stale queued StreamRaw #3 must be dropped on RCP reset");
+        assert_eq!(
+            sim.tx_count, 2,
+            "stale queued StreamRaw #3 must be dropped on RCP reset"
+        );
         assert_eq!(sim.control_props.last(), Some(&SpinelProp::PhyChan));
 
         // 4. Graceful shutdown emits MacRawStreamEnabled(0) then PhyEnabled(0) on IID 0, TID 0.
@@ -3070,7 +3112,11 @@ mod tests {
         // Burst 3 AF requests (2 unicasts + 1 broadcast) in a single turn.
         for i in 0..3u8 {
             let mut dst = [0u8; 8];
-            let addr: u16 = if i == 2 { 0xFFFD } else { 0x1234 + u16::from(i) };
+            let addr: u16 = if i == 2 {
+                0xFFFD
+            } else {
+                0x1234 + u16::from(i)
+            };
             dst[0..2].copy_from_slice(&addr.to_le_bytes());
             let req = AfDataRequestExt {
                 dst_addr_mode: if i == 2 { 0x0F } else { 0x02 },
@@ -3117,7 +3163,8 @@ mod tests {
     }
 
     #[test]
-    fn ot_rcp_pacer_auto_retries_busy_dropped_cca_up_to_3_attempts_and_suppresses_premature_status() {
+    fn ot_rcp_pacer_auto_retries_busy_dropped_cca_up_to_3_attempts_and_suppresses_premature_status()
+    {
         let mut pacer = OtRcpWirePacer::new();
         let mut sim = StrictStockOtRcpSim::new();
         let mut wire = Vec::new();
@@ -3189,7 +3236,10 @@ mod tests {
             if attempt < 3 {
                 assert!(!forwarded, "attempt {attempt} DROPPED must be suppressed");
             } else {
-                assert!(forwarded, "attempt 3 DROPPED must be forwarded to ZigbeeNcp");
+                assert!(
+                    forwarded,
+                    "attempt 3 DROPPED must be forwarded to ZigbeeNcp"
+                );
                 let sp = decode_spinel_frame(&dropped).unwrap();
                 assert_eq!(sp.header.tid, 6);
                 assert_eq!(sp.payload, &[SPINEL_STATUS_DROPPED as u8]);
@@ -3362,7 +3412,10 @@ mod tests {
             .last_async_failed
             .store(true, Ordering::SeqCst);
         store.flush_and_drain();
-        assert!(!store.dirty, "flush_and_drain must recover failed async write");
+        assert!(
+            !store.dirty,
+            "flush_and_drain must recover failed async write"
+        );
 
         let reloaded = FileNvStore::open(path).unwrap();
         assert_eq!(

@@ -4,8 +4,14 @@
 //! (`BB1-1`, `BB1-2`, `BB2-1`, `BB2-2`, `BB3-1`, `BB3-2`, `BB4-1`/`BB11-2`,
 //!  `BB6-1`, `BB6-2`, `BB6-3`, `BB11-1`, `BB11-3`, `BB12-2`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

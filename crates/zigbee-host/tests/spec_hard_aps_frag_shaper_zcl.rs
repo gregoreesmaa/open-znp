@@ -8,8 +8,14 @@
 //! 3. ZCL Foundation Differential Fuzzer
 //!    (`07-5123-08` §2.4–§2.6 Table 2-11)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};

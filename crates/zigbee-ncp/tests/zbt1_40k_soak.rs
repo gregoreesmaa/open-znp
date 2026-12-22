@@ -91,12 +91,8 @@ fn update_peak(now: usize) {
 fn update_largest(size: usize) {
     let mut prev = LARGEST_ALLOC.load(Ordering::Relaxed);
     while size > prev {
-        match LARGEST_ALLOC.compare_exchange_weak(
-            prev,
-            size,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match LARGEST_ALLOC.compare_exchange_weak(prev, size, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => break,
             Err(actual) => prev = actual,
         }
@@ -278,24 +274,14 @@ unsafe extern "C" fn capped_nv_set(
     })
 }
 
-unsafe extern "C" fn capped_nv_del(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-) -> i32 {
+unsafe extern "C" fn capped_nv_del(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
     pause_tracking(|| {
         let nv = unsafe { &mut *(ctx as *mut CappedNvCtx) };
         i32::from(nv.items.remove(&(sys_id, item_id, sub_id)).is_some())
     })
 }
 
-unsafe extern "C" fn capped_nv_len(
-    ctx: *mut c_void,
-    sys_id: u8,
-    item_id: u16,
-    sub_id: u16,
-) -> i32 {
+unsafe extern "C" fn capped_nv_len(ctx: *mut c_void, sys_id: u8, item_id: u16, sub_id: u16) -> i32 {
     pause_tracking(|| {
         let nv = unsafe { &*(ctx as *const CappedNvCtx) };
         match nv.items.get(&(sys_id, item_id, sub_id)) {
@@ -1067,7 +1053,11 @@ fn zbt1_40k_arena_128_device_32_sed_soak() {
         let _ = complete_all_pending_tx(handle, &mut radio_ctx, now_us);
         let _ = znp_cap.decode_and_clear();
     }
-    assert_eq!(sed_shorts.len(), 32, "all 32 direct SEDs must be associated");
+    assert_eq!(
+        sed_shorts.len(),
+        32,
+        "all 32 direct SEDs must be associated"
+    );
 
     // Queue 16 simultaneous indirect AF unicast TX frames (fills compact-tables MAX_INDIRECT_TX_DEVICES = 16)
     // spaced by 25 ms (> 20 ms unicast pacer, total 400 ms << 7.68 s persistence timeout)

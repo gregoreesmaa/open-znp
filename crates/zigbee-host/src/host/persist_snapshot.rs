@@ -17,11 +17,10 @@ use super::{
 use crate::aps_zcl::ZIGBEE_ALLIANCE_09_KEY;
 use crate::nwk::{DeviceType, NeighborEntry, SourceRouteEntry};
 use crate::persist::{
-    device_tlv_len, gp_key_tlv_len, gp_replay_tlv_len, is_valid_source_route,
-    source_route_tlv_len, stream_snapshot_tlvs, validate_snapshot_bytes, CoordinatorSnapshot,
-    DeviceSnapshotEntry, GpKeySnapshotEntry, GpReplaySnapshotEntry, NvError, SnapshotScalars,
-    SnapshotStreamWriter, SnapshotTlv, SourceRouteSnapshotEntry, MAX_SNAPSHOT_SOURCE_ROUTES,
-    SNAPSHOT_FIXED_OVERHEAD_LEN,
+    device_tlv_len, gp_key_tlv_len, gp_replay_tlv_len, is_valid_source_route, source_route_tlv_len,
+    stream_snapshot_tlvs, validate_snapshot_bytes, CoordinatorSnapshot, DeviceSnapshotEntry,
+    GpKeySnapshotEntry, GpReplaySnapshotEntry, NvError, SnapshotScalars, SnapshotStreamWriter,
+    SnapshotTlv, SourceRouteSnapshotEntry, MAX_SNAPSHOT_SOURCE_ROUTES, SNAPSHOT_FIXED_OVERHEAD_LEN,
 };
 
 impl ZigbeeHost {
@@ -1432,10 +1431,16 @@ mod tests {
             legacy_dst.export_snapshot(),
             "import_snapshot_bytes_with_gp must produce identical coordinator state to decode+restore"
         );
-        assert_eq!(direct_dst.nwk_frame_counter, 5_000 + SNAPSHOT_FC_SAFETY_JUMP);
+        assert_eq!(
+            direct_dst.nwk_frame_counter,
+            5_000 + SNAPSHOT_FC_SAFETY_JUMP
+        );
         assert_eq!(direct_dst.aps_frame_counter, 900 + SNAPSHOT_FC_SAFETY_JUMP);
         assert!(direct_dst.is_direct_end_device_child(0x0015_8D00_0000_2222));
-        assert_eq!(direct_dst.source_routes().get_relays(0x3CF5), Some(&[0x1680][..]));
+        assert_eq!(
+            direct_dst.source_routes().get_relays(0x3CF5),
+            Some(&[0x1680][..])
+        );
         assert!(direct_dst.source_routes().get(0x1059).is_some());
 
         // Plain import_snapshot_bytes also works and rebases routes on later tick.

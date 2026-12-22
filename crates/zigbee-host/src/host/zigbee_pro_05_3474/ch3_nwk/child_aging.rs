@@ -67,7 +67,7 @@ impl ZigbeeHost {
     }
 
     pub(in crate::host) fn can_send_orphan_leave(&mut self, device_ieee: u64, now_us: u64) -> bool {
- // Per-IEEE 30 s cooldown prevents NVS flash-wear and Leave TX amplification.
+        // Per-IEEE 30 s cooldown prevents NVS flash-wear and Leave TX amplification.
         if self
             .aged_out_leave_last_us
             .get(&device_ieee)
@@ -75,7 +75,7 @@ impl ZigbeeHost {
         {
             return false;
         }
- // Global 2/s rate limit.
+        // Global 2/s rate limit.
         if now_us.saturating_sub(self.aged_out_leave_window_start_us) >= 1_000_000 {
             self.aged_out_leave_window_start_us = now_us;
             self.aged_out_leave_window_count = 0;
@@ -119,7 +119,7 @@ impl ZigbeeHost {
         if !self.can_send_orphan_leave(device_ieee, now_us) {
             return;
         }
- // Cap concurrent aged-out-leave indirect entries so they cannot exhaust
+        // Cap concurrent aged-out-leave indirect entries so they cannot exhaust
         // `MAX_INDIRECT_TX_DEVICES` (shares `is_denied = true` bounded evictable cap).
         let denied_count = self
             .indirect_tx_queue

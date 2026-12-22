@@ -2537,6 +2537,51 @@ mod tests {
             }
         }
 
+        #[cfg(all(feature = "hw-aes-ffi", not(feature = "esp32s3-hw-aes")))]
+        #[export_name = "zigbee_hw_aes128_ccm_star_decrypt_verify"]
+        pub unsafe extern "C" fn mock_hw_aes128_ccm_star_decrypt_verify(
+            key: *const u8,
+            nonce: *const u8,
+            aad: *const u8,
+            aad_len: usize,
+            buf: *mut u8,
+            buf_len: usize,
+            expected_mic: *const u8,
+            mic_len: u8,
+        ) -> bool {
+            let mut computed_mic = [0u8; 16];
+            let mic_n = usize::from(mic_len);
+            // SAFETY: Caller passes valid buffers matching the C ABI contract.
+            unsafe {
+                mock_hw_aes128_ccm_star_crypt(
+                    key,
+                    nonce,
+                    aad,
+                    aad_len,
+                    buf,
+                    buf_len,
+                    mic_len,
+                    false,
+                    if mic_n > 0 {
+                        computed_mic.as_mut_ptr()
+                    } else {
+                        core::ptr::null_mut()
+                    },
+                );
+            }
+            if mic_n == 0 {
+                return true;
+            }
+            // SAFETY: `expected_mic` is valid for `mic_n` bytes when `mic_n > 0`.
+            let exp = unsafe { core::slice::from_raw_parts(expected_mic, mic_n) };
+            let ok = bool::from(computed_mic[..mic_n].ct_eq(exp));
+            if !ok && buf_len > 0 {
+                // SAFETY: `buf` is valid for `buf_len` bytes when `buf_len > 0`.
+                unsafe { core::slice::from_raw_parts_mut(buf, buf_len) }.zeroize();
+            }
+            ok
+        }
+
         #[cfg_attr(
             feature = "esp32s3-hw-aes",
             export_name = "esp32s3_hw_aes128_ecb_encrypt"

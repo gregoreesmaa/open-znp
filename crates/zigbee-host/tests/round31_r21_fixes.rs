@@ -4,8 +4,14 @@
 //! (`Z1-1`, `Z1-2`, `Z1-3`, `Z3-1`, `Z3-2`, `Z4-1`, `Z4-2`, `Z6-1`,
 //!  `Z9-1`..`Z9-4`, `Z11-1`..`Z11-5`, `Z12-1`..`Z12-4`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

@@ -18,8 +18,14 @@
 //!   channels 11..=26 vs 0..=10 & 27..=255, PAN IDs `0x0000`/`0xFFFE`/`0xFFFF`,
 //!   indirect TX persistence boundary, Spinel metadata & IID isolation).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{

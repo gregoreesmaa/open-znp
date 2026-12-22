@@ -6,10 +6,10 @@ use core::num::NonZeroU64;
 
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
-#[cfg(feature = "green-power")]
-use zigbee_host::{GpAppId, GpKeySnapshotEntry, GpReplaySnapshotEntry};
 use zigbee_host::persist::decode_snapshot_scalars;
 use zigbee_host::SNAPSHOT_FC_SAFETY_JUMP;
+#[cfg(feature = "green-power")]
+use zigbee_host::{GpAppId, GpKeySnapshotEntry, GpReplaySnapshotEntry};
 use zigbee_znp::nv::{
     EX_NWK_SEC_MATERIAL_TABLE, NV_NWKKEY, NV_OSAL_SUB_ID, NV_SYS_ID_OSAL, NV_SYS_ID_ZSTACK,
 };
@@ -200,8 +200,7 @@ pub(super) fn load_snapshot_bytes<N: NvStore>(nv: &N) -> Result<Option<ZeroizedB
         if head.0.len() != SNAPSHOT_CHUNK_MANIFEST_V2_LEN {
             return Err(());
         }
-        let total_len =
-            u32::from_le_bytes([head.0[4], head.0[5], head.0[6], head.0[7]]) as usize;
+        let total_len = u32::from_le_bytes([head.0[4], head.0[5], head.0[6], head.0[7]]) as usize;
         let chunk_count = u16::from_le_bytes([head.0[8], head.0[9]]) as usize;
         let base_sub_id = u16::from_le_bytes([head.0[10], head.0[11]]);
         if base_sub_id != SNAPSHOT_BANK_A_BASE && base_sub_id != SNAPSHOT_BANK_B_BASE {
@@ -212,8 +211,7 @@ pub(super) fn load_snapshot_bytes<N: NvStore>(nv: &N) -> Result<Option<ZeroizedB
         if head.0.len() != SNAPSHOT_CHUNK_MANIFEST_LEN {
             return Err(());
         }
-        let total_len =
-            u32::from_le_bytes([head.0[4], head.0[5], head.0[6], head.0[7]]) as usize;
+        let total_len = u32::from_le_bytes([head.0[4], head.0[5], head.0[6], head.0[7]]) as usize;
         let chunk_count = u16::from_le_bytes([head.0[8], head.0[9]]) as usize;
         (total_len, chunk_count, SNAPSHOT_BANK_A_BASE)
     } else {
@@ -363,8 +361,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                     .map(|replay| {
                         replay
                             .iter_entries_with_ep()
-                            .map(
-                                |(gp_app_id, device_id, endpoint, last_fc)| GpReplaySnapshotEntry {
+                            .map(|(gp_app_id, device_id, endpoint, last_fc)| {
+                                GpReplaySnapshotEntry {
                                     app_id: match gp_app_id {
                                         GpAppId::SrcId => 0x00,
                                         GpAppId::Ieee => 0x02,
@@ -372,8 +370,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                     device_id,
                                     endpoint,
                                     last_fc,
-                                },
-                            )
+                                }
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -658,9 +656,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         &mut sec_buf,
                     ) == Some(12)
                     {
-                        let prev = u32::from_le_bytes([
-                            sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3],
-                        ]);
+                        let prev =
+                            u32::from_le_bytes([sec_buf[0], sec_buf[1], sec_buf[2], sec_buf[3]]);
                         if effective_key_rotated || nwk_fc > prev {
                             sec_buf[0..4].copy_from_slice(&nwk_fc.to_le_bytes());
                             if !self.server.nv_mut().try_set(
@@ -1244,9 +1241,14 @@ mod security_hardening_tests {
             zigbee_host::host::DEFAULT_MAX_END_DEVICE_CHILDREN
         );
 
-        // Populate 160 paired devices with unique per-device APS link keys so the encoded
-        // CoordinatorSnapshot exceeds 4096 bytes (well past NVM3's 2048 B object limit).
-        const DEVICE_COUNT: u16 = 160;
+        // Populate paired devices with unique per-device APS link keys so the encoded
+        // CoordinatorSnapshot exceeds 4096 bytes (well past NVM3's 2048 B object limit),
+        // respecting `zigbee_host::MAX_DEVICES` under `compact-tables` (128).
+        const DEVICE_COUNT: u16 = if zigbee_host::MAX_DEVICES < 160 {
+            zigbee_host::MAX_DEVICES as u16
+        } else {
+            160
+        };
         {
             let host = ncp.host_mut().unwrap();
             for i in 0..DEVICE_COUNT {
@@ -1337,7 +1339,10 @@ mod security_hardening_tests {
         // Shrink back to a small (<= SNAPSHOT_CHUNK_BYTES) single-blob snapshot:
         // sub_id = 0 must hold the raw blob directly and all stale chunks 1..=N must be deleted.
         let small_blob = alloc::vec![0x5Au8; 256];
-        assert!(write_snapshot_bytes(ncp2.server_mut().nv_mut(), &small_blob));
+        assert!(write_snapshot_bytes(
+            ncp2.server_mut().nv_mut(),
+            &small_blob
+        ));
         assert_eq!(
             ncp2.server()
                 .nv()
@@ -1439,7 +1444,11 @@ mod security_hardening_tests {
         nv.fail_sub_id = None;
         assert!(write_snapshot_bytes(&mut nv, &snap_b));
         assert_eq!(
-            nv.len(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, SNAPSHOT_BANK_A_BASE),
+            nv.len(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                SNAPSHOT_BANK_A_BASE
+            ),
             None,
             "old bank A chunks must be deleted after bank B commits"
         );
@@ -1645,7 +1654,11 @@ mod security_hardening_tests {
         delete_snapshot_bytes(&mut nv);
         assert!(matches!(load_snapshot_bytes(&nv), Ok(None)));
         assert_eq!(
-            nv.len(NV_SYS_ID_INTERNAL, NV_ITEM_HOST_SNAPSHOT, NV_SUB_HOST_SNAPSHOT),
+            nv.len(
+                NV_SYS_ID_INTERNAL,
+                NV_ITEM_HOST_SNAPSHOT,
+                NV_SUB_HOST_SNAPSHOT
+            ),
             None
         );
         for offset in 0..4u16 {

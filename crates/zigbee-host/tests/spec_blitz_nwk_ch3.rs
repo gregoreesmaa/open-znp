@@ -22,8 +22,14 @@
 //!    Timeout (§3.4.11–§3.4.12, Tables 3-58..3-62, every timeout enum 0..=14 and invalid
 //!    15..=255, child aging & orphan Leave).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

@@ -6,8 +6,14 @@
 //! 3. Cross-Layer Security Downgrade & Spoofing Mutator with Zero-Side-Effect Oracle (`05-3474-23` Table 4-7 & §4.3–§4.5)
 //! 4. Install-Code Join-Storm Simulator (`13-0402-13` §10.1) & 4-Quadrant GP Security / Wildcard EP Lifecycle (`14-0563-19` §A.1.5.4 / §A.3.6–A.3.7)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, Aes128, CcmError, SecurityLevel};

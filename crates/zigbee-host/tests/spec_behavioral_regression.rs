@@ -12,8 +12,14 @@
 //! 5. Rapid Trusted Remote Broadcast Burst + Untrusted Flood Isolation
 //! 6. `StormShaper` User Retry (>1 s) & Payload Boundary (0 B / 128 B / 129 B)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

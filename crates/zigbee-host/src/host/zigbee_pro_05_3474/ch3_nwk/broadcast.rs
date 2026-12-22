@@ -94,7 +94,7 @@ impl IncomingBtt {
         let mut oldest_untrusted_any: Option<(usize, u64)> = None;
 
         // Single-pass expiry compaction + duplicate detection + per-src/untrusted accounting
- // ( `05-3474-23` §3.6.6 Table 3-81: cap per-originator `src_addr`, not 1-hop relayer).
+        // ( `05-3474-23` §3.6.6 Table 3-81: cap per-originator `src_addr`, not 1-hop relayer).
         for read in 0..self.entries.len() {
             let e = self.entries[read];
             if now_us.saturating_sub(e.inserted_at_us) >= BTT_WINDOW_US {

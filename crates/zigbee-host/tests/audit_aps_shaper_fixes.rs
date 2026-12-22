@@ -13,8 +13,14 @@
 //! - `ZH-12`: Coalescer fallback must retain unflushed `pending_on_off`/`pending_zcl` targets
 //!   for a subsequent tick when `unicast_queue` is full instead of silently dropping them.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

@@ -3,8 +3,14 @@
 //! Targeted regression tests for Round 2 NWK, MAC, Security, Persistence, and W500 Diagnostic
 //! blind-audit fixes (S11 #1/#3/#4/#5/#6/#7, B4 #1–#4, B5 #1–#8, B6 #1–#2, B7 #1–#4, B10 #1/#2/#4).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{Aes128, CcmError};

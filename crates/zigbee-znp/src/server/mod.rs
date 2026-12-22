@@ -16,9 +16,9 @@ use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
 use crate::commands::*;
-use crate::frame::{MtCmdType, MtFrame, MtFrameRef, MtSubsys};
 #[cfg(not(feature = "compact-nv"))]
 use crate::frame::MAX_PAYLOAD_LEN;
+use crate::frame::{MtCmdType, MtFrame, MtFrameRef, MtSubsys};
 use crate::nv::*;
 
 /// Default IEEE 802.15.4 channel (channel 15 = `1 << 15`).
@@ -562,7 +562,7 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     /// Re-attempt reading `NV_PANID`, `NV_EXTENDED_PAN_ID`, `NV_CHANLIST`, and `NV_NIB` when
- /// boot-time initialization failed closed on a transient NV I/O error.
+    /// boot-time initialization failed closed on a transient NV I/O error.
     /// Returns `true` when all four items are reconciled with NV (or no reconcile was needed),
     /// and `false` if any item is still returning an I/O error.
     #[must_use]
@@ -1332,7 +1332,7 @@ impl<N: NvStore> ZnpServer<N> {
     }
 
     /// Update the cached radio TX power in dBm (e.g., from MG24 `SpinelProp::PhyTxPower`
- /// `PropValueIs` after hardware clamping).
+    /// `PropValueIs` after hardware clamping).
     pub fn set_tx_power(&mut self, dbm: i8) {
         self.tx_power = dbm;
     }
@@ -1722,7 +1722,10 @@ mod tests {
         {
             assert_ne!(mt_cap::DEFAULT & mt_cap::GP, 0);
             assert_eq!(out.responses[0].subsys, MtSubsys::Gp);
-            assert_eq!(out.responses[0].payload, vec![ZnpStatus::BufferFull.as_u8()]);
+            assert_eq!(
+                out.responses[0].payload,
+                vec![ZnpStatus::BufferFull.as_u8()]
+            );
         }
         #[cfg(not(feature = "green-power"))]
         {
@@ -1730,7 +1733,11 @@ mod tests {
             assert_eq!(out.responses[0].subsys, MtSubsys::RpcError);
             assert_eq!(
                 out.responses[0].payload,
-                vec![rpc_err::SUBSYSTEM_NOT_SUPPORTED, gp_req.cmd0(), gp_cmd::DATA_REQ]
+                vec![
+                    rpc_err::SUBSYSTEM_NOT_SUPPORTED,
+                    gp_req.cmd0(),
+                    gp_cmd::DATA_REQ
+                ]
             );
         }
     }

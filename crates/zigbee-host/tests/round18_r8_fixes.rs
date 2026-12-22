@@ -18,7 +18,14 @@
 //! - S12-2: Factory-reset TCLK device rejoining with a new short address completes `Request-Key`/`Verify-Key`
 //! - S12-3: Sleepy direct child TCLK retries defer while unexpired in `indirect_tx_queue`
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt_with_cipher, Aes128, SecurityLevel};
 use ieee802154_core::frame::{

@@ -45,9 +45,9 @@ pub(crate) use host_events::{
     register_group_member_ep_in, remove_from_all_groups_ep_in, remove_from_group_ep_in,
 };
 pub(crate) use network_form::first_channel_from_mask;
+pub use spinel_af_bridge::rssi_to_zigbee_lqi;
 #[cfg(feature = "direct-radio")]
 pub use spinel_af_bridge::DirectRadioConfig;
-pub use spinel_af_bridge::rssi_to_zigbee_lqi;
 pub(crate) use spinel_af_bridge::{
     flush_host_spinel_into, push_pending_non_ack_af_confirm, PendingNonAckAfConfirm,
     PendingSpinelTxConfirm,
@@ -192,8 +192,8 @@ impl FrameQueue {
             0,       // is_a_retransmit
             1,       // is_security_processed
             0, 0, 0, 0, // tx_delay (u32 LE)
-            0, 0, 0, 0, // tx_delay_base_time (u32 LE)
-            ch,      // rx_channel_after_tx_done
+            0, 0, 0, 0,  // tx_delay_base_time (u32 LE)
+            ch, // rx_channel_after_tx_done
         ];
         self.buf.reserve(total_len);
         self.buf
@@ -1248,6 +1248,9 @@ mod frame_queue_tests {
         assert_eq!(out_a[0].len(), 2);
         assert_eq!(out_b.len(), 1);
         assert_eq!(out_b[0].len(), 2);
-        assert_ne!(out_a[0], out_b[0], "distinct seeds should yield distinct PRF outputs");
+        assert_ne!(
+            out_a[0], out_b[0],
+            "distinct seeds should yield distinct PRF outputs"
+        );
     }
 }

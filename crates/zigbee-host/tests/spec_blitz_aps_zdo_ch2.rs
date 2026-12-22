@@ -9,8 +9,14 @@
 //! 4. ZDO Discovery & Descriptors (§2.4.3.1 & §2.4.4.2, pp. 126–137, 173–185)
 //! 5. ZDO Management (§2.4.3.3 & §2.4.4.3, pp. 143–151, 196–198)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

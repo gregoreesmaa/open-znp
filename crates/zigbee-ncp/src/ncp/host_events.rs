@@ -188,7 +188,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         ZnpStatus::Success.as_u8(),
                     );
                 } else {
- // Intermediate APS fragment block ACKs emit `matched_in_flight = false`
+                    // Intermediate APS fragment block ACKs emit `matched_in_flight = false`
                     // while the multi-block transfer is still progressing; refresh `enqueued_at_us`
                     // so healthy multi-block transfers do not hit the 15 s wall-clock timeout.
                     self.refresh_pending_af_confirms(*src_addr, *aps_counter, now_us);

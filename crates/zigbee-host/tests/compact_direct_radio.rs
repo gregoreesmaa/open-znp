@@ -3,6 +3,8 @@
 //! Tests for `compact-tables`, lean `TxPacer` (`not(feature = "storm-shaper")`),
 //! `direct-radio` raw MAC TX draining, and disabled `green-power`/`touchlink` feature gates.
 
+#[cfg(feature = "direct-radio")]
+use ieee802154_core::frame::parse_frame;
 #[cfg(any(
     feature = "direct-radio",
     all(not(feature = "green-power"), not(feature = "touchlink"))
@@ -16,10 +18,8 @@ use ieee802154_core::frame::{
     build_frame, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion, MAX_PSDU_LEN,
 };
 #[cfg(feature = "direct-radio")]
-use ieee802154_core::frame::parse_frame;
-use zigbee_host::aps_zcl::APS_DUP_CAP;
-#[cfg(feature = "direct-radio")]
 use zigbee_host::aps_zcl::ApsHeader;
+use zigbee_host::aps_zcl::APS_DUP_CAP;
 #[cfg(any(feature = "direct-radio", not(feature = "storm-shaper")))]
 use zigbee_host::aps_zcl::{CLUSTER_ON_OFF, PROFILE_HA};
 #[cfg(any(
@@ -27,11 +27,6 @@ use zigbee_host::aps_zcl::{CLUSTER_ON_OFF, PROFILE_HA};
     all(not(feature = "green-power"), not(feature = "touchlink"))
 ))]
 use zigbee_host::host::HostEvent;
-#[cfg(all(feature = "direct-radio", not(feature = "storm-shaper")))]
-use zigbee_host::host::{
-    MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS, MAC_CMD_ASSOCIATION_REQUEST,
-    MAC_CMD_BEACON_REQUEST, MAC_CMD_DATA_REQUEST,
-};
 #[cfg(any(
     feature = "direct-radio",
     not(feature = "storm-shaper"),
@@ -41,6 +36,11 @@ use zigbee_host::host::{ZigbeeHost, ZigbeeHostConfig};
 use zigbee_host::host::{
     DEFAULT_MAX_END_DEVICE_CHILDREN, MAX_DEVICES, MAX_IMMEDIATE_TX, MAX_INDIRECT_TX_DEVICES,
     MAX_INDIRECT_TX_PER_DEVICE, MAX_PENDING_TCLK,
+};
+#[cfg(all(feature = "direct-radio", not(feature = "storm-shaper")))]
+use zigbee_host::host::{
+    MAC_ASSOC_STATUS_PAN_AT_CAPACITY, MAC_ASSOC_STATUS_SUCCESS, MAC_CMD_ASSOCIATION_REQUEST,
+    MAC_CMD_BEACON_REQUEST, MAC_CMD_DATA_REQUEST,
 };
 #[cfg(feature = "direct-radio")]
 use zigbee_host::nwk::decrypt_nwk_frame;
@@ -141,7 +141,14 @@ fn lean_tx_pacer_caps_unicast_queue_at_16_and_retries_up_to_3_times() {
         );
     }
     assert!(
-        !pacer.enqueue_unicast(0x2099, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, vec![0x11, 0x99, 0x01]),
+        !pacer.enqueue_unicast(
+            0x2099,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            vec![0x11, 0x99, 0x01]
+        ),
         "17th unicast must backpressure"
     );
     assert_eq!(pacer.queued_unicast_count(), 16);
@@ -159,7 +166,16 @@ fn lean_tx_pacer_caps_unicast_queue_at_16_and_retries_up_to_3_times() {
     let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_KEY, 15);
     let mut host = ZigbeeHost::new(cfg);
     let cnt = host
-        .enqueue_unicast_with_options(0x3001, 1, 1, CLUSTER_ON_OFF, PROFILE_HA, true, 30, vec![0x11, 1, 0x01])
+        .enqueue_unicast_with_options(
+            0x3001,
+            1,
+            1,
+            CLUSTER_ON_OFF,
+            PROFILE_HA,
+            true,
+            30,
+            vec![0x11, 1, 0x01],
+        )
         .expect("unicast enqueued");
     // Initial TX at t = 0.
     let frames0 = host.tick(0);
@@ -210,7 +226,8 @@ fn direct_radio_drain_raw_mac_tx_strips_spinel_and_sets_channel_and_ack_req() {
     let mut saw_broadcast = false;
     for tx in &raw_frames {
         assert_eq!(tx.channel, 20);
-        let mac = parse_frame(&tx.psdu).expect("raw PSDU must parse directly without Spinel header");
+        let mac =
+            parse_frame(&tx.psdu).expect("raw PSDU must parse directly without Spinel header");
         let nwk = decrypt_nwk_frame(mac.payload, &TEST_KEY, None).expect("NWK decrypt");
         let (aps, _) = ApsHeader::parse(&nwk.payload).expect("APS header");
         if mac.prefix.dst_addr == Addr::Short(0x4001) {
@@ -257,7 +274,9 @@ fn disabled_green_power_and_touchlink_ignore_frames_cleanly() {
     };
     let mut psdu = [0u8; MAX_PSDU_LEN];
     let len = build_frame(&builder, &mut psdu).unwrap();
-    let (ev, _) = host.handle_mac_psdu_rx_raw(&psdu[..len], Some(200), 1_000).unwrap();
+    let (ev, _) = host
+        .handle_mac_psdu_rx_raw(&psdu[..len], Some(200), 1_000)
+        .unwrap();
     assert_eq!(ev, HostEvent::IgnoredMacFrame(FrameType::Data));
 
     // Build a raw IEEE 802.15.4 Green Power frame (NWK FCF = 0x0C: protocol version 3, Data).
@@ -267,7 +286,9 @@ fn disabled_green_power_and_touchlink_ignore_frames_cleanly() {
         ..builder
     };
     let gp_len = build_frame(&gp_builder, &mut psdu).unwrap();
-    let (gp_ev, _) = host.handle_mac_psdu_rx_raw(&psdu[..gp_len], Some(200), 2_000).unwrap();
+    let (gp_ev, _) = host
+        .handle_mac_psdu_rx_raw(&psdu[..gp_len], Some(200), 2_000)
+        .unwrap();
     assert_eq!(gp_ev, HostEvent::IgnoredMacFrame(FrameType::Data));
 }
 
@@ -402,7 +423,11 @@ fn standalone_direct_radio_advertises_end_device_capacity_and_accepts_32_sleepy_
         now_us += 200_000;
         let sed_ieee = 0x0015_8D00_CAFE_0001 + i;
         match host
-            .handle_mac_psdu_rx_raw(&build_assoc_req(sed_ieee, (10 + i) as u8), Some(200), now_us)
+            .handle_mac_psdu_rx_raw(
+                &build_assoc_req(sed_ieee, (10 + i) as u8),
+                Some(200),
+                now_us,
+            )
             .unwrap()
             .0
         {
@@ -473,6 +498,8 @@ fn standalone_direct_radio_advertises_end_device_capacity_and_accepts_32_sleepy_
             assert_eq!(device_ieee, sed_33);
             assert_eq!(status, MAC_ASSOC_STATUS_PAN_AT_CAPACITY);
         }
-        other => panic!("expected AssociationResponded(PAN_AT_CAPACITY) for 33rd SED, got {other:?}"),
+        other => {
+            panic!("expected AssociationResponded(PAN_AT_CAPACITY) for 33rd SED, got {other:?}")
+        }
     }
 }

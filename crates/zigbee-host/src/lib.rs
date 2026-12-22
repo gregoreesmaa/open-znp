@@ -129,10 +129,10 @@ pub mod aps {
 /// (Zigbee PRO `05-3474-23` Chapter 4 & BDB `13-0402` §10).
 pub mod security {
     pub use crate::aps_zcl::{
-        aes_mmo_hash, aes_mmo_hash_slices, build_remove_device_aps, build_switch_key_aps, build_transport_link_key_aps,
-        decrypt_aps_command_payload_into, derive_domain_key, derive_install_code_link_key,
-        derive_key_load_key, derive_key_verify_hash, parse_remove_device_aps,
-        parse_transport_link_key_aps, zigbee_alliance_09_key_load_key,
+        aes_mmo_hash, aes_mmo_hash_slices, build_remove_device_aps, build_switch_key_aps,
+        build_transport_link_key_aps, decrypt_aps_command_payload_into, derive_domain_key,
+        derive_install_code_link_key, derive_key_load_key, derive_key_verify_hash,
+        parse_remove_device_aps, parse_transport_link_key_aps, zigbee_alliance_09_key_load_key,
         zigbee_alliance_09_key_transport_key, zigbee_install_code_crc16, ConfirmKeyCommand,
         RemoveDeviceCommand, RequestKeyCommand, SwitchKeyCommand, TransportKeyCommand,
         TransportLinkKeyCommand, UpdateDeviceCommand, UpdateDeviceStatus, VerifyKeyCommand,
@@ -171,15 +171,15 @@ pub mod zdo {
 }
 
 pub use aps_zcl::{
-    aes_mmo_hash, aes_mmo_hash_slices, build_aps_ack_into, build_aps_tunnel_data, build_confirm_key_aps,
-    build_mgmt_lqi_req, build_mgmt_rtg_req, build_node_desc_req, build_power_desc_req,
-    build_transport_link_key_aps, build_zcl_read_attributes, build_zcl_read_attributes_response,
-    build_zdo_mgmt_permit_joining_req, decrypt_aps_command_payload,
-    decrypt_aps_command_payload_into, derive_domain_key, derive_install_code_link_key,
-    derive_key_load_key, derive_key_verify_hash, parse_aps_tunnel_data,
-    parse_match_desc_req_header, parse_mgmt_lqi_req, parse_mgmt_rtg_req, parse_node_desc_req,
-    parse_parent_annce_header, parse_power_desc_req, parse_transport_link_key_aps,
-    parse_zcl_read_attributes, parse_zcl_read_attributes_response,
+    aes_mmo_hash, aes_mmo_hash_slices, build_aps_ack_into, build_aps_tunnel_data,
+    build_confirm_key_aps, build_mgmt_lqi_req, build_mgmt_rtg_req, build_node_desc_req,
+    build_power_desc_req, build_transport_link_key_aps, build_zcl_read_attributes,
+    build_zcl_read_attributes_response, build_zdo_mgmt_permit_joining_req,
+    decrypt_aps_command_payload, decrypt_aps_command_payload_into, derive_domain_key,
+    derive_install_code_link_key, derive_key_load_key, derive_key_verify_hash,
+    parse_aps_tunnel_data, parse_match_desc_req_header, parse_mgmt_lqi_req, parse_mgmt_rtg_req,
+    parse_node_desc_req, parse_parent_annce_header, parse_power_desc_req,
+    parse_transport_link_key_aps, parse_zcl_read_attributes, parse_zcl_read_attributes_response,
     parse_zdo_mgmt_permit_joining_req, scan_zcl_read_attr_rsp_on_off, scan_zcl_report_on_off,
     zigbee_alliance_09_key_load_key, zigbee_alliance_09_key_transport_key,
     zigbee_install_code_crc16, ActiveEpRsp, AddrRsp, ApsDeliveryMode, ApsDupTable, ApsFrameType,
@@ -267,8 +267,6 @@ pub use persist::{
 };
 #[cfg(feature = "storm-shaper")]
 pub use storm_shaper::StormShaper;
-#[cfg(not(feature = "storm-shaper"))]
-pub use storm_shaper::{TxPacer, TX_PACER_MAX_APS_RETRIES, TX_PACER_MAX_UNICAST_QUEUE};
 pub use storm_shaper::{
     BroadcastTx, CanceledTxConfirm, CoalescedZclCmd, ScheduledTx, StormShaperConfig,
     StormShaperStats, UnicastTx, BTT_MAX_ACTIVE, BTT_WINDOW_US, DEFAULT_STATE_TTL_US,
@@ -277,6 +275,8 @@ pub use storm_shaper::{
     INTERACTIVE_GEAR1_SPACING_US, INTERACTIVE_GEAR2_SPACING_US, INTERACTIVE_SETTLE_IDLE_US,
     LINK_STATUS_SPACING_US, MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_SPACING_US,
 };
+#[cfg(not(feature = "storm-shaper"))]
+pub use storm_shaper::{TxPacer, TX_PACER_MAX_APS_RETRIES, TX_PACER_MAX_UNICAST_QUEUE};
 
 #[cfg(all(
     test,
@@ -1292,7 +1292,7 @@ mod tests {
         let cfg = ZigbeeHostConfig::new(0x1A62, COORD_IEEE, TEST_NWK_KEY, 15);
         let mut host = ZigbeeHost::new(cfg);
 
- // 1. Init Spinel IID 1 frames (`includes MacSrcMatchShort/Ext table clears)
+        // 1. Init Spinel IID 1 frames (`includes MacSrcMatchShort/Ext table clears)
         let init = host.init_spinel_frames();
         assert_eq!(init.len(), 8);
         let props: Vec<Option<SpinelProp>> = init
@@ -6037,7 +6037,7 @@ mod tests {
             NwkFrameType::Data,
             &plain_left_aps,
         );
- // 1. (`05-3474-23` Table 4-7): NWK-only Update-Device(DeviceLeft) from a Global
+        // 1. (`05-3474-23` Table 4-7): NWK-only Update-Device(DeviceLeft) from a Global
         //    Link Key (HA 1.2) router is dispatched to `update_device.rs`, which protects the
         //    victim (returns IgnoredMacFrame) and preserves its TCLK and incoming frame counters!
         assert_eq!(
@@ -7277,7 +7277,7 @@ mod tests {
             NwkFrameType::Data,
             &plain_left_aps,
         );
- // 1. (`05-3474-23` Table 4-7): Global Link Key (HA 1.2) router's NWK-only
+        // 1. (`05-3474-23` Table 4-7): Global Link Key (HA 1.2) router's NWK-only
         //    Update-Device(DeviceLeft) is accepted while preserving victim's TCLK and FCs.
         assert_eq!(
             host.handle_spinel_rx(&left_rx, 1_000).unwrap(),
@@ -7292,7 +7292,7 @@ mod tests {
             .export_incoming_frame_counters()
             .contains(&(victim_ieee, 42)));
 
- // 2. Global Link Key (HA 1.2) router's NWK-only Update-Device(TrustCenterRejoin)
+        // 2. Global Link Key (HA 1.2) router's NWK-only Update-Device(TrustCenterRejoin)
         //    for a Z3.0 child is accepted per Table 4-7 while preserving victim's TCLK and FCs
         //    (deferring FC reset until the child proves TCLK possession).
         let fake_tcr = UpdateDeviceCommand {
@@ -9049,7 +9049,7 @@ mod tests {
         );
         let event = host.handle_spinel_rx(&rx, 1_000).unwrap();
         assert_eq!(event, HostEvent::IgnoredMacFrame(FrameType::Data));
- // (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM*
+        // (`05-3474-23` §4.4.1.2 Steps 4 & 9): Under a custom/unique link key, once CCM*
         // succeeds, `incoming_aps_fc` MUST remain advanced even when dispatch returns IgnoredMacFrame.
         assert!(host
             .export_incoming_aps_frame_counters()
@@ -9925,7 +9925,7 @@ mod tests {
         let _ = host.tick(100);
         assert_eq!(host.neighbors().len(), 30);
 
- // Enable periodic 15s Link Status and tick at t = 1_000 -> multi-frame FFD routers ascending!
+        // Enable periodic 15s Link Status and tick at t = 1_000 -> multi-frame FFD routers ascending!
         host.set_periodic_link_status(true);
         let frames = host.tick(1_000);
         assert_eq!(frames.len(), 1);
@@ -11225,7 +11225,7 @@ mod tests {
         assert_eq!(host.tick(750_000).len(), 1); // retry #1 -> fails over to backup 0x2001!
         assert_eq!(host.source_routes().get_relays(0x5100), Some(&[0x2001][..]));
 
- // 3. Bounded 64-entry ApsDupTable caps memory on overflow (with per-src cap = 8)
+        // 3. Bounded 64-entry ApsDupTable caps memory on overflow (with per-src cap = 8)
         let mut dup = ApsDupTable::new(APS_DUP_TTL_US);
         for i in 0..80u8 {
             let src = 0x6000 + u16::from(i / 8);
@@ -13453,7 +13453,7 @@ mod tests {
             }
         );
 
- // Preserve source_routes, verified TCLK, and incoming NWK/APS FCs
+        // Preserve source_routes, verified TCLK, and incoming NWK/APS FCs
         // against unauthenticated MAC Association Request spoofing during permit_join.
         assert!(host.source_routes().get_relays(dev_short).is_some());
         assert!(!host.export_incoming_frame_counters().is_empty());
@@ -14196,7 +14196,7 @@ mod tests {
         assert_eq!(host.indirect_tx_len(ffd_ieee), 2);
 
         // Single Data Request from FFD router pops Association Response (FPB=0) immediately and
- // schedules Transport-Key (Data) follow-up after the 60 ms delay (`05-3474-23`
+        // schedules Transport-Key (Data) follow-up after the 60 ms delay (`05-3474-23`
         // §4.6.3.1), clearing src-match immediately so routers do not stall waiting for a 2nd poll.
         let poll = build_mac_cmd(
             0x1A62,
@@ -14224,7 +14224,7 @@ mod tests {
         assert!(!mac1.prefix.fcf.frame_pending);
         assert_eq!(mac1.payload[0], MAC_CMD_ASSOCIATION_RESPONSE);
 
- // After 60 ms direct follow-up delay, Transport-Key (Data) is emitted directly.
+        // After 60 ms direct follow-up delay, Transport-Key (Data) is emitted directly.
         let tx2 = host.tick(2_300 + 60_000);
         let raw_frames2: Vec<&[u8]> = tx2
             .iter()

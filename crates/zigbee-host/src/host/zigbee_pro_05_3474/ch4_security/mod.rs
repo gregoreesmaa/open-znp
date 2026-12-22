@@ -329,7 +329,7 @@ impl ZigbeeHost {
                             .is_some();
                         (fc, len, ApsKeySource::PendingTclk, has_custom)
                     } else {
- // Allow a factory-reset Zigbee 3.0 device whose verified TCLK is
+                        // Allow a factory-reset Zigbee 3.0 device whose verified TCLK is
                         // preserved in `self.devices` to re-pair ONLY on explicit unsecured join
                         // paths (`pending_join_timeouts`, armed by MAC Association and
                         // `UpdateDeviceStatus::StandardUnsecuredJoin`, NOT Trust Center Rejoin)
@@ -481,7 +481,7 @@ impl ZigbeeHost {
             // Per Zigbee PRO `05-3474-23` §2.2.8.4.2 (PDF pp. 101-102), reject duplicate
             // APS commands unconditionally (including `ack_request == false`), except TCLK
             // `Request-Key`/`Verify-Key` retries which must re-dispatch and unique-key frames
- // with strictly increasing `aps_fc`.
+            // with strictly increasing `aps_fc`.
             if !is_tclk_cmd
                 && !unique_key_strictly_fresh
                 && self.aps_dup_table.contains_with_security(
@@ -603,7 +603,7 @@ impl ZigbeeHost {
                     return Err(err);
                 }
             };
- // Re-anchor deferred NWK FC only after proving key possession via an
+            // Re-anchor deferred NWK FC only after proving key possession via an
             // APS-secured command with strictly increasing incoming_aps_fc (`aps_fc_rollback.is_some()`).
             if aps_fc_rollback.is_some() {
                 if let Some((fc_ieee, nwk_fc)) =

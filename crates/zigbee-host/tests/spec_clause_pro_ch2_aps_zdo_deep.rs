@@ -10,8 +10,14 @@
 //! - Section 5: ZDO Management, Deprecated, Unknown & Response Clusters (`0x0010..=0x0038`, `0x8000..=0x8038`) (§2.4.3.2–§2.4.4.3)
 //! - Section 6: Deep ZDO Codec Roundtrip, `BufferTooSmall`, & Truncation Boundaries (§2.4.3–§2.4.4)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

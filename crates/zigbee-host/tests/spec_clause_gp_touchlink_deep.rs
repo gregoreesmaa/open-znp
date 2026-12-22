@@ -10,7 +10,14 @@
 //! GP security/nonces/replay/duplicate tables, GP host RX/persistence, and Touchlink /
 //! Inter-PAN framing, command wire formats, and cross-PAN isolation.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use std::error::Error as _;
 

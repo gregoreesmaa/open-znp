@@ -58,7 +58,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pending_af_confirms.clear();
         self.pending_spinel_tx.clear();
         self.pending_non_ack_af_confirms.clear();
- // Always clear prior Green Power state before forming/restoring a network.
+        // Always clear prior Green Power state before forming/restoring a network.
         #[cfg(feature = "green-power")]
         {
             self.gp_replay = None;
@@ -77,7 +77,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.rx_fc_snapshot_dirty = false;
         self.snapshot_had_routes = false;
         let nwk_cfg_io_err = !self.server.reconcile_nwk_cfg();
- // Refresh local pan_id / extended_pan_id / channel_mask after `reconcile_nwk_cfg`.
+        // Refresh local pan_id / extended_pan_id / channel_mask after `reconcile_nwk_cfg`.
         let channel_mask = if !nwk_cfg_io_err {
             self.server.primary_channel_mask()
         } else {
@@ -139,7 +139,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.fc_mirror_key_rotated = false;
         self.aps_backup_fc_needs_reconcile = false;
 
- // Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
+        // Probe NV_PRECFGKEY and NV_NWK_ACTIVE_KEY_INFO fail-closed BEFORE key selection,
         // `snapshot_write_blocked`, and `save_snapshot_now`.
         let (probed_precfg_key, precfg_io_err) =
             match self
@@ -197,7 +197,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.pre_start_snapshot_host = None;
         // Load active network key sequence number from NV_NWK_ACTIVE_KEY_INFO[0]
         // (falling back to NV_NWKKEY[0]) and nwkUpdateId from NV_NIB[109], probing
- // fail-closed with `try_len` before `get_into`.
+        // fail-closed with `try_len` before `get_into`.
         let (network_key_seq_num, nwk_key_seq_io_err) = if let Some(seq) = probed_active_key_seq {
             (seq, false)
         } else {
@@ -323,11 +323,13 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if let Some(raw_snap) = persisted_snap_raw {
             if !raw_snap.0.is_empty() {
                 #[cfg(feature = "green-power")]
-                let mut staged_gp_keys: alloc::vec::Vec<zigbee_host::GpKeySnapshotEntry> =
-                    alloc::vec::Vec::new();
+                let mut staged_gp_keys: alloc::vec::Vec<
+                    zigbee_host::GpKeySnapshotEntry,
+                > = alloc::vec::Vec::new();
                 #[cfg(feature = "green-power")]
-                let mut staged_gp_replay: alloc::vec::Vec<zigbee_host::GpReplaySnapshotEntry> =
-                    alloc::vec::Vec::new();
+                let mut staged_gp_replay: alloc::vec::Vec<
+                    zigbee_host::GpReplaySnapshotEntry,
+                > = alloc::vec::Vec::new();
                 let import_res = {
                     #[cfg(feature = "green-power")]
                     {
@@ -455,15 +457,15 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                     };
                                     if let Some(key_id) = key_id {
                                         if entry.key != [0u8; 16] {
-                                            let restored_key_type =
-                                                if (entry.sec_key_type & 0x07) != 0 {
-                                                    entry.sec_key_type & 0x07
-                                                } else if bool::from(entry.key.ct_eq(&snap_key[..]))
-                                                {
-                                                    1
-                                                } else {
-                                                    4
-                                                };
+                                            let restored_key_type = if (entry.sec_key_type & 0x07)
+                                                != 0
+                                            {
+                                                entry.sec_key_type & 0x07
+                                            } else if bool::from(entry.key.ct_eq(&snap_key[..])) {
+                                                1
+                                            } else {
+                                                4
+                                            };
                                             if let Some(existing) =
                                                 self.gp_keys.iter_mut().find(|e| e.id() == key_id)
                                             {
@@ -513,9 +515,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                             let key_is_individual =
                                                 matches!(k.sec_key_type & 0x07, 4 | 7)
                                                     || (k.sec_key_type == 0
-                                                        && !bool::from(
-                                                            k.key.ct_eq(&snap_key[..]),
-                                                        ));
+                                                        && !bool::from(k.key.ct_eq(&snap_key[..])));
                                             key_is_individual
                                                 && match (k.id(), gp_app_id) {
                                                     (GpKeyId::SrcId(src_id), GpAppId::SrcId) => {
@@ -552,7 +552,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             // Snapshot belongs to a different PAN/EPID/key: rebuild clean host.
                             host = ZigbeeHost::new_boxed(build_host_cfg(&fallback_key));
                             init_host_runtime(&mut host);
- // Even when PAN/EPID/NWK-key changed and full snapshot device
+                            // Even when PAN/EPID/NWK-key changed and full snapshot device
                             // restore is skipped, preserve monotonic APS FC (keyed by coord_ieee)
                             // and NWK FC (when the network key matches) so CCM* nonces are never
                             // reused across re-form/restore.

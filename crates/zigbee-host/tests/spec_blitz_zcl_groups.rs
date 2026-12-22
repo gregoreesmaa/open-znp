@@ -7,7 +7,14 @@
 //! - Zigbee Cluster Library Specification `07-5123` Rev 8 (§2.4, §2.5, §2.6.2, §3.6, §3.7, §3.8, §3.10, §5.2)
 //! - Zigbee PRO Specification `05-3474-23` Rev 23.1 (§3.6.5 Broadcast Communication / BTT)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use std::collections::{BTreeMap, BTreeSet};
 

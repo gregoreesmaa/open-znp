@@ -1146,10 +1146,10 @@ pub(in crate::host) struct PendingTcRejoinEntry {
     pub(in crate::host) is_direct_rejoin: bool,
     /// `true` iff a direct sleepy (`!is_ffd && !rx_on_when_idle`) TC rejoin was accepted, so the
     /// first authenticated direct NWK frame from this device can promote `pending_rejoin_sleepy`
- /// even when Permit-Join was closed or a stale `source_routes` entry existed.
+    /// even when Permit-Join was closed or a stale `source_routes` entry existed.
     pub(in crate::host) is_sleepy_direct_rejoin: bool,
     /// `true` iff armed by an authenticated router (`originator_has_unique_key`) sending
- /// `Update-Device(TrustCenterRejoin)` for a verified-TCLK child.
+    /// `Update-Device(TrustCenterRejoin)` for a verified-TCLK child.
     pub(in crate::host) authenticated_router_tc_rejoin: bool,
 }
 
@@ -1984,7 +1984,7 @@ impl ZigbeeHost {
     }
 
     /// Schedule a delayed (~60 ms) direct FFD follow-up frame (`Transport-Key(NWK)`) with bounded
- /// 2× retry.
+    /// 2× retry.
     pub(in crate::host) fn enqueue_pending_direct_followup(
         &mut self,
         device_ieee: u64,
@@ -2012,7 +2012,7 @@ impl ZigbeeHost {
         }
     }
 
- /// Track an APS-ACK-requested APS-encrypted unicast for bounded retries.
+    /// Track an APS-ACK-requested APS-encrypted unicast for bounded retries.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn record_pending_aps_enc_ack(
         &mut self,
@@ -2051,7 +2051,7 @@ impl ZigbeeHost {
         });
     }
 
- /// Match an incoming APS ACK against pending APS-encrypted unicasts.
+    /// Match an incoming APS ACK against pending APS-encrypted unicasts.
     ///
     /// Returns `true` and clears the matching pending retry entry (and any buffered indirect copy)
     /// when found.
@@ -2118,7 +2118,7 @@ impl ZigbeeHost {
         }
     }
 
- /// Return the number of currently tracked pending APS-encrypted unicast ACKs.
+    /// Return the number of currently tracked pending APS-encrypted unicast ACKs.
     pub fn pending_aps_enc_ack_count(&self) -> usize {
         self.pending_aps_enc_acks.len()
     }
@@ -2418,9 +2418,9 @@ impl ZigbeeHost {
         self.shaper.in_flight_count()
     }
 
- /// Cancel an in-flight APS-ACK-requested unicast (e.g., on direct 1-hop `MAC_NO_ACK`,,
+    /// Cancel an in-flight APS-ACK-requested unicast (e.g., on direct 1-hop `MAC_NO_ACK`,,
     /// or NCP 15 s `PendingAfConfirm` timeout) and purge any matching buffered indirect TX entry
- /// (syncing RCP `MacSrcMatch` when emptied) so no phantom command is delivered after
+    /// (syncing RCP `MacSrcMatch` when emptied) so no phantom command is delivered after
     /// `ApsNoAck`.
     pub fn cancel_in_flight_unicast(&mut self, dst_addr: u16, aps_counter: u8) {
         self.shaper.abort_in_flight(dst_addr, aps_counter);
@@ -2504,7 +2504,7 @@ impl ZigbeeHost {
         earliest.map(|ts| ts.max(now_us))
     }
 
- /// Return the last recorded incoming NWK frame counter for `short_addr` (0 if unknown).
+    /// Return the last recorded incoming NWK frame counter for `short_addr` (0 if unknown).
     pub fn device_incoming_nwk_fc(&self, short_addr: u16) -> u32 {
         self.short_to_ieee
             .get(&short_addr)
@@ -2540,7 +2540,7 @@ impl ZigbeeHost {
     }
 
     /// Variant of [`Self::tick_with`] that caps the number of `immediate_tx` frames drained in
- /// one flush burst (e.g., 12 frames for MG24's 16-slot `zigbee_normal` arbiter queue).
+    /// one flush burst (e.g., 12 frames for MG24's 16-slot `zigbee_normal` arbiter queue).
     pub fn tick_with_burst_cap(
         &mut self,
         now_us: u64,
@@ -2551,7 +2551,7 @@ impl ZigbeeHost {
     }
 
     /// Variant of [`Self::tick_with_burst_cap`] that provides exact [`SpinelTxMeta`] per emitted
- /// frame for Spinel TID correlation.
+    /// frame for Spinel TID correlation.
     pub fn tick_with_burst_cap_meta(
         &mut self,
         now_us: u64,
@@ -2563,7 +2563,7 @@ impl ZigbeeHost {
 
     /// Variant of [`Self::tick_with_burst_cap_meta`] that optionally pauses `StormShaper` emission
     /// (`allow_shaper = false`) when all 15 Spinel TX TIDs are in flight, while still draining
- /// fire-and-forget `immediate_tx` (`TID = 0`) frames.
+    /// fire-and-forget `immediate_tx` (`TID = 0`) frames.
     #[inline]
     pub fn tick_with_burst_cap_and_shaper_meta(
         &mut self,
@@ -2934,7 +2934,9 @@ impl ZigbeeHost {
         }
         if self.periodic_link_status_enabled
             && (self.next_link_status_due_us.is_none_or(|due| now_us >= due)
-                || self.link_status_warmup_due_us.is_some_and(|due| now_us >= due))
+                || self
+                    .link_status_warmup_due_us
+                    .is_some_and(|due| now_us >= due))
         {
             self.tick_link_status(now_us);
         }
@@ -3257,14 +3259,18 @@ impl ZigbeeHost {
         max_immediate: usize,
         out: &mut Vec<RawMacTx>,
     ) {
-        self.tick_raw_mac_tx_with_burst_cap(now_us, max_immediate, |psdu, channel, ack_req, meta| {
-            out.push(RawMacTx {
-                psdu: psdu.to_vec(),
-                channel,
-                ack_req,
-                meta,
-            });
-        });
+        self.tick_raw_mac_tx_with_burst_cap(
+            now_us,
+            max_immediate,
+            |psdu, channel, ack_req, meta| {
+                out.push(RawMacTx {
+                    psdu: psdu.to_vec(),
+                    channel,
+                    ack_req,
+                    meta,
+                });
+            },
+        );
     }
 
     /// Advance timers and return all ready raw IEEE 802.15.4 MAC PSDU frames (plus channel and
@@ -3317,7 +3323,7 @@ impl ZigbeeHost {
 
     /// Re-emit `MAC_SRC_MATCH_SHORT_ENTRIES` and `MAC_SRC_MATCH_EXT_ENTRIES` insert frames for
     /// all active `indirect_tx_queue` targets and `rejoin_poll_aliases` after an unsolicited RCP
- /// reset.
+    /// reset.
     #[cfg(feature = "spinel-rcp")]
     pub fn recovery_src_match_frames(&mut self) -> Vec<Vec<u8>> {
         let (short_entries, ext_entries) = self.indirect_tx_src_match_addrs();
@@ -5157,7 +5163,17 @@ mod auto_bootstrap_tests {
         host.pending_tunnel_retries.clear();
 
         // 5. pending_aps_enc_acks
-        host.record_pending_aps_enc_ack(0x1234, 9, 0x0006, 1, 1, false, 30, alloc::vec![0x01], 10_000);
+        host.record_pending_aps_enc_ack(
+            0x1234,
+            9,
+            0x0006,
+            1,
+            1,
+            false,
+            30,
+            alloc::vec![0x01],
+            10_000,
+        );
         assert_eq!(
             host.next_wakeup_us(1_000),
             Some(10_000 + APS_ENC_ACK_RETRY_INTERVAL_US)
@@ -5414,7 +5430,10 @@ mod auto_bootstrap_tests {
             .unwrap();
         let mut sched = Vec::new();
         host.shaper.tick_host_into(1_000, &mut sched);
-        assert!(host.shaper.get_in_flight(child_short, aps_counter).is_some());
+        assert!(host
+            .shaper
+            .get_in_flight(child_short, aps_counter)
+            .is_some());
 
         assert!(host.enqueue_indirect_tx_inner(
             child_ieee,
@@ -5439,7 +5458,9 @@ mod auto_bootstrap_tests {
             "shaper must not emit a duplicate APS TX failure after indirect TX expiry"
         );
         assert!(
-            host.shaper.get_in_flight(child_short, aps_counter).is_none(),
+            host.shaper
+                .get_in_flight(child_short, aps_counter)
+                .is_none(),
             "in-flight entry must be removed"
         );
     }
@@ -5473,7 +5494,10 @@ mod auto_bootstrap_tests {
             .unwrap();
         let mut sched = Vec::new();
         host.shaper.tick_host_into(1_000, &mut sched);
-        assert!(host.shaper.get_in_flight(sleepy_short, aps_counter).is_some());
+        assert!(host
+            .shaper
+            .get_in_flight(sleepy_short, aps_counter)
+            .is_some());
 
         let _ = host.tick(5_000_000);
 

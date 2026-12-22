@@ -14,7 +14,14 @@
 //! 5. Touchlink / Inter-PAN Stub NWK, Stub APS, `ZigbeeHost` RX/TX, malformed/truncated frames,
 //!    and own-PAN vs foreign-PAN isolation (`13-0402-13` §8.7–8.8)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use ieee802154_core::aes_ccm::CcmError;
 use ieee802154_core::frame::{

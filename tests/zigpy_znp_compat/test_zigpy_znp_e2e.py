@@ -1361,10 +1361,30 @@ async def test_t9_d1_d2_dual_client_zdo_and_three_hop_source_routing(tmp_path: P
             )
             assert ((f_mto_nrc["nwk"]["payload"][1] >> 3) & 0x03) == 2
 
+            # Known fresh 0-hop direct route for `target` (learned in 1b) short-circuits with
+            # ZDO.SrcRtgInd([]) instead of flooding an OTA RREQ; an unrouted target still emits a
+            # unicast RREQ (0x01).
+            h.rcp.tx_frames.clear()
+            cached_rtg_fut = app._znp.wait_for_response(
+                c.ZDO.SrcRtgInd.Callback(partial=True, DstAddr=target.short_addr)
+            )
+            disc_cached = await app._znp.request(
+                c.ZDO.ExtRouteDisc.Req(
+                    Dst=target.short_addr,
+                    Options=c.zdo.RouteDiscoveryOptions.UNICAST,
+                    Radius=6,
+                )
+            )
+            assert disc_cached.Status == t.Status.SUCCESS
+            cached_rtg = await asyncio.wait_for(cached_rtg_fut, timeout=3.0)
+            assert cached_rtg.DstAddr == target.short_addr
+            assert list(cached_rtg.Relays) == []
+
+            unknown_dst = 0x3099
             h.rcp.tx_frames.clear()
             disc_uni = await app._znp.request(
                 c.ZDO.ExtRouteDisc.Req(
-                    Dst=target.short_addr,
+                    Dst=unknown_dst,
                     Options=c.zdo.RouteDiscoveryOptions.UNICAST,
                     Radius=6,
                 )
@@ -1377,7 +1397,7 @@ async def test_t9_d1_d2_dual_client_zdo_and_three_hop_source_routing(tmp_path: P
                 and (f.get("nwk") or {}).get("radius") == 6,
                 timeout=10.0,
             )
-            assert struct.unpack_from("<H", f_uni["nwk"]["payload"], 3)[0] == target.short_addr
+            assert struct.unpack_from("<H", f_uni["nwk"]["payload"], 3)[0] == unknown_dst
 
             # 1d. 0-hop Route Record -> ZDO.SrcRtgInd([]) + ExtRouteChk == SUCCESS
             src_rtg_ind_fut = app._znp.wait_for_response(

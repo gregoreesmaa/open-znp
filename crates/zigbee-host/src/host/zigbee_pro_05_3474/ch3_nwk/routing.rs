@@ -129,7 +129,7 @@ impl RouteDiscoveryTable {
     }
 
     /// Record a coordinator-originated unicast Route Request (`05-3474-23` §3.6.4.5.1 /
- /// §3.4.1.3.1.2) with `best_residual_cost = u16::MAX` and 10 s TTL.
+    /// §3.4.1.3.1.2) with `best_residual_cost = u16::MAX` and 10 s TTL.
     pub(in crate::host) fn record_originated(
         &mut self,
         route_req_id: u8,
@@ -190,7 +190,7 @@ impl RouteDiscoveryTable {
     }
 
     /// Check whether a non-expired coordinator-originated discovery entry exists for
- /// `(route_req_id, responder_addr)` without lowering `best_path_cost`.
+    /// `(route_req_id, responder_addr)` without lowering `best_path_cost`.
     pub(in crate::host) fn has_active_originated(
         &mut self,
         route_req_id: u8,
@@ -215,7 +215,7 @@ impl RouteDiscoveryTable {
     }
 
     /// Match an incoming Route Reply against a non-expired coordinator-originated discovery
- /// entry and accept only strictly lower `total_return_cost` (`05-3474-23` §3.6.4.5.2).
+    /// entry and accept only strictly lower `total_return_cost` (`05-3474-23` §3.6.4.5.2).
     pub(in crate::host) fn accept_reply(
         &mut self,
         route_req_id: u8,
@@ -453,13 +453,13 @@ impl ZigbeeHost {
     }
 
     /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
- /// §3.4.1, `ZDO_EXT_ROUTE_DISC`) stamped with `last_tick_us`.
+    /// §3.4.1, `ZDO_EXT_ROUTE_DISC`) stamped with `last_tick_us`.
     pub fn enqueue_route_request(&mut self, dst_addr: u16, options: u8, radius: u8) -> bool {
         self.enqueue_route_request_at(dst_addr, options, radius, self.last_tick_us)
     }
 
     /// Originate a unicast NWK `Route Request` (`0x01`) broadcast for `dst_addr` (`05-3474-23`
- /// §3.4.1, `ZDO_EXT_ROUTE_DISC`) stamped with `now_us`.
+    /// §3.4.1, `ZDO_EXT_ROUTE_DISC`) stamped with `now_us`.
     pub fn enqueue_route_request_at(
         &mut self,
         dst_addr: u16,
@@ -548,7 +548,7 @@ impl ZigbeeHost {
     }
 
     /// Immediately trigger source-route failover when the RCP reports `SPINEL_STATUS_NO_ACK`
- /// for a unicast frame to `dst_addr`.
+    /// for a unicast frame to `dst_addr`.
     ///
     /// To prevent transient collisions (especially within 250 ms of a coordinator broadcast) from
     /// dropping a healthy sole route or triggering a network-wide `MTORR` storm, a sole route
@@ -608,7 +608,8 @@ impl ZigbeeHost {
             let has_backup = if is_sym_neighbor {
                 self.source_routes.failover(dst_addr)
             } else {
-                self.source_routes.failover_or_drop_dead_sole(dst_addr, true)
+                self.source_routes
+                    .failover_or_drop_dead_sole(dst_addr, true)
             };
             if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
                 self.maybe_enqueue_failover_mtorr(now_us);
@@ -631,7 +632,8 @@ impl ZigbeeHost {
         let has_backup = if is_sym_neighbor {
             self.source_routes.failover(dst_addr)
         } else {
-            self.source_routes.failover_or_drop_dead_sole(dst_addr, true)
+            self.source_routes
+                .failover_or_drop_dead_sole(dst_addr, true)
         };
         if !has_backup && !self.is_sleepy_direct_neighbor(dst_addr) {
             self.maybe_enqueue_failover_mtorr(now_us);
@@ -668,7 +670,7 @@ impl ZigbeeHost {
     }
 
     /// Enqueue one or more Zigbee PRO `Link Status` (`0x08`) broadcasts covering all active FFD
- /// router neighbors sorted ascending by short address (`05-3474-23` §3.4.8).
+    /// router neighbors sorted ascending by short address (`05-3474-23` §3.4.8).
     ///
     /// When more than [`LINK_STATUS_MAX_ENTRIES`] (20) routers are present, the sorted table is
     /// split across multiple frames with `first_frame = (chunk_idx == 0)` and
@@ -710,7 +712,7 @@ impl ZigbeeHost {
         if enqueued {
             // Stage remaining chunks (>20 routers) so StormShaper's single-slot Link Status
             // coalescer does not overwrite chunk 0 before it transmits; each subsequent chunk is
- // fed into the broadcast governor as soon as the prior chunk drains.
+            // fed into the broadcast governor as soon as the prior chunk drains.
             for (chunk_idx, chunk) in chunks {
                 let last_frame = chunk_idx + 1 == num_chunks;
                 self.pending_link_status_chunks
@@ -831,7 +833,7 @@ impl ZigbeeHost {
                 .all(|&r| r != COORDINATOR_SHORT_ADDR && r < 0xFFF8 && r != src_addr)
             && (0..count).all(|i| !relays[i + 1..count].contains(&relays[i]))
         {
- // Do not let a Route Record arriving via an asymmetric/dying 1-hop router
+            // Do not let a Route Record arriving via an asymmetric/dying 1-hop router
             // (`outgoing_cost == 0`) overwrite a working primary source route.
             let first_hop_asymmetric = self
                 .neighbors
@@ -879,7 +881,7 @@ impl ZigbeeHost {
             return Ok(());
         }
         let req = parse_route_request_cmd(nwk_payload)?;
- // Reject Many-to-One (bits 3..4 = 0x18) AND Multicast (bit 6 = 0x40) Route Requests.
+        // Reject Many-to-One (bits 3..4 = 0x18) AND Multicast (bit 6 = 0x40) Route Requests.
         if (req.options & 0x58) != 0 {
             return Ok(());
         }
@@ -985,7 +987,7 @@ impl ZigbeeHost {
                 let originator_ieee = nwk_header
                     .src_ieee
                     .or_else(|| self.short_to_ieee.get(&src_addr).copied());
- // (`05-3474-23` §3.6.4.5.1.5): Enter the link cost of the hop back to the
+                // (`05-3474-23` §3.6.4.5.1.5): Enter the link cost of the hop back to the
                 // RREQ sender in `RouteReplyCmd.path_cost`.
                 let reply = RouteReplyCmd {
                     options: 0,
@@ -1043,7 +1045,7 @@ impl ZigbeeHost {
             && reply.responder_addr != COORDINATOR_SHORT_ADDR
             && reply.responder_addr < 0xFFF8
         {
- // (`05-3474-23` §3.6.4.5.2): Validate source-route hops and asymmetry
+            // (`05-3474-23` §3.6.4.5.2): Validate source-route hops and asymmetry
             // BEFORE mutating `route_discovery.best_path_cost`, so a malformed or asymmetric
             // Route Reply cannot poison discovery cost and block a subsequent valid reply.
             let first_hop_asymmetric = self
@@ -1091,7 +1093,7 @@ impl ZigbeeHost {
                 relays[0] = mac_hop;
                 count = 1;
             } else if mac_hop == reply.responder_addr && !first_hop_asymmetric {
- // Direct 0-hop Route Reply from responder promotes `&[]` direct route.
+                // Direct 0-hop Route Reply from responder promotes `&[]` direct route.
                 direct_zero_hop = true;
             } else {
                 return Ok(());
@@ -1111,7 +1113,7 @@ impl ZigbeeHost {
                     now_us,
                 );
             } else {
- // / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
+                // / OO4-2 (`05-3474-23` §3.6.4.5.2): Require a non-expired matching
                 // coordinator-originated Route Discovery entry and strictly lower cumulative
                 // return path cost (`reply.path_cost` already includes the final hop cost).
                 if !self.route_discovery.accept_reply(

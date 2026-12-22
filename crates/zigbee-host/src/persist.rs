@@ -1986,6 +1986,9 @@ mod tests {
         assert_eq!(scalars.outgoing_aps_fc, v2_no_routes.outgoing_aps_fc);
         let mut bad = v2_blob;
         *bad.last_mut().unwrap() ^= 0xFF;
-        assert_eq!(decode_snapshot_scalars(&bad).unwrap_err(), NvError::BackendError);
+        assert_eq!(
+            decode_snapshot_scalars(&bad).unwrap_err(),
+            NvError::BackendError
+        );
     }
 }

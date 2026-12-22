@@ -246,11 +246,7 @@ unsafe extern "C" fn radio_stop_ed_scan(ctx: *mut c_void) {
     r.ed_scan_stops += 1;
 }
 
-fn send_znp_frame(
-    handle: *mut zigbee_ncp::ffi::ZigbeeNcpHandle,
-    frame: &MtFrame,
-    now_us: u64,
-) {
+fn send_znp_frame(handle: *mut zigbee_ncp::ffi::ZigbeeNcpHandle, frame: &MtFrame, now_us: u64) {
     let wire = frame.encode();
     unsafe { zigbee_ncp_feed_znp_bytes(handle, wire.as_ptr(), wire.len(), now_us) };
 }
@@ -354,11 +350,7 @@ fn direct_radio_ffi_form_network_rx_tx_and_confirm_e2e() {
         .to_frame(),
         20_000,
     );
-    send_znp_frame(
-        handle,
-        &SysSetTxPowerReq { tx_power: 8 }.to_frame(),
-        30_000,
-    );
+    send_znp_frame(handle, &SysSetTxPowerReq { tx_power: 8 }.to_frame(), 30_000);
     send_znp_frame(
         handle,
         &AppCnfBdbStartCommissioningReq {
@@ -398,7 +390,14 @@ fn direct_radio_ffi_form_network_rx_tx_and_confirm_e2e() {
     radio_ctx.tx_frames.clear();
     let beacon_req = build_beacon_request_psdu();
     unsafe {
-        zigbee_ncp_feed_raw_frame(handle, beacon_req.as_ptr(), beacon_req.len(), -55, 220, 80_000);
+        zigbee_ncp_feed_raw_frame(
+            handle,
+            beacon_req.as_ptr(),
+            beacon_req.len(),
+            -55,
+            220,
+            80_000,
+        );
     }
     assert!(
         !radio_ctx.tx_frames.is_empty(),
@@ -666,7 +665,8 @@ fn direct_radio_ffi_single_in_flight_tx_pacing_zero_drops() {
     let mut nv_ctx = MapNvCtx::default();
     let mut znp_cap = ZnpCapture::default();
     let mut radio_ctx = MockRadioCtx::default();
-    let (handle, _pan_id) = create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
+    let (handle, _pan_id) =
+        create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
 
     // Open permit-join (50 ms beacon cooldown) and tick through all passive-ACK retries of
     // the commissioning broadcast before switching the mock radio into strict single-in-flight
@@ -765,7 +765,8 @@ fn direct_radio_ffi_src_match_frame_pending_lifecycle() {
     let mut nv_ctx = MapNvCtx::default();
     let mut znp_cap = ZnpCapture::default();
     let mut radio_ctx = MockRadioCtx::default();
-    let (handle, pan_id) = create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
+    let (handle, pan_id) =
+        create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
 
     // Forming the network must enable hardware Frame-Pending source matching once.
     assert_eq!(
@@ -791,7 +792,14 @@ fn direct_radio_ffi_src_match_frame_pending_lifecycle() {
     const SED_IEEE: u64 = 0x0015_8D00_0102_0304;
     let assoc_req = build_assoc_request_psdu(pan_id, SED_IEEE, 1, 0x80);
     unsafe {
-        zigbee_ncp_feed_raw_frame(handle, assoc_req.as_ptr(), assoc_req.len(), -50, 220, 80_000);
+        zigbee_ncp_feed_raw_frame(
+            handle,
+            assoc_req.as_ptr(),
+            assoc_req.len(),
+            -50,
+            220,
+            80_000,
+        );
     }
 
     // Association Response is queued in `indirect_tx_queue`, so both short and ext source-match
@@ -1171,7 +1179,12 @@ fn direct_radio_ffi_in_flight_token_ignores_stale_wrong_token_and_syncs_clamped_
     );
 
     // SYS_RESET_REQ disables the radio and invokes `vtable.reset`.
-    let reset_req = MtFrame::new(MtCmdType::Areq, MtSubsys::Sys, sys_cmd::RESET_REQ, vec![0x01]);
+    let reset_req = MtFrame::new(
+        MtCmdType::Areq,
+        MtSubsys::Sys,
+        sys_cmd::RESET_REQ,
+        vec![0x01],
+    );
     send_znp_frame(handle, &reset_req, 200_000);
     assert_eq!(
         radio_ctx.reset_calls, 1,
@@ -1193,11 +1206,26 @@ fn direct_radio_ffi_in_flight_token_ignores_stale_wrong_token_and_syncs_clamped_
         .to_frame(),
         300_000,
     );
-    assert!(!radio_ctx.ext_addr_calls.is_empty(), "set_ext_addr must re-fire after reset");
-    assert!(!radio_ctx.short_addr_calls.is_empty(), "set_short_addr must re-fire after reset");
-    assert!(!radio_ctx.pan_id_calls.is_empty(), "set_pan_id must re-fire after reset");
-    assert!(!radio_ctx.channel_calls.is_empty(), "set_channel must re-fire after reset");
-    assert!(!radio_ctx.tx_power_calls.is_empty(), "set_tx_power must re-fire after reset");
+    assert!(
+        !radio_ctx.ext_addr_calls.is_empty(),
+        "set_ext_addr must re-fire after reset"
+    );
+    assert!(
+        !radio_ctx.short_addr_calls.is_empty(),
+        "set_short_addr must re-fire after reset"
+    );
+    assert!(
+        !radio_ctx.pan_id_calls.is_empty(),
+        "set_pan_id must re-fire after reset"
+    );
+    assert!(
+        !radio_ctx.channel_calls.is_empty(),
+        "set_channel must re-fire after reset"
+    );
+    assert!(
+        !radio_ctx.tx_power_calls.is_empty(),
+        "set_tx_power must re-fire after reset"
+    );
 
     unsafe { zigbee_ncp_destroy(handle) };
 }
@@ -1207,7 +1235,8 @@ fn direct_radio_ffi_300_frame_non_empty_churn_and_queue_overflow_drop_notificati
     let mut nv_ctx = MapNvCtx::default();
     let mut znp_cap = ZnpCapture::default();
     let mut radio_ctx = MockRadioCtx::default();
-    let (handle, _pan_id) = create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
+    let (handle, _pan_id) =
+        create_formed_direct_radio_ncp(&mut nv_ctx, &mut znp_cap, &mut radio_ctx);
 
     // Register AF endpoint 1 for tracked unicast overflow testing later.
     send_znp_frame(
@@ -1553,7 +1582,11 @@ fn tr_r2_direct_radio_ed_scan_forwards_period_ms_and_wakeup_folds_radio_timers()
     payload.push(4); // scanDuration = 4
     payload.push(1); // scanCount = 1
     payload.extend_from_slice(&0x0000u16.to_le_bytes()); // nwkManagerAddr
-    let req = MtFrame::sreq(MtSubsys::Zdo, zigbee_znp::zdo_cmd::MGMT_NWK_UPDATE_REQ, payload);
+    let req = MtFrame::sreq(
+        MtSubsys::Zdo,
+        zigbee_znp::zdo_cmd::MGMT_NWK_UPDATE_REQ,
+        payload,
+    );
     send_znp_frame(handle, &req, 5_000_000);
 
     assert_eq!(radio_ctx.ed_scan_starts.len(), 1);

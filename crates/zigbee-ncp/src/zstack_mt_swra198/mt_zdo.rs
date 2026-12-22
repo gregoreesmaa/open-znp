@@ -1052,7 +1052,7 @@ pub(crate) enum SendZdoOutcome {
     /// Answered locally with a short (<= 12-byte) typed MT `ZDO_*_RSP` AREQ without heap alloc.
     LocalShortRsp(u8, u8, [u8; 12]),
     /// Local coordinator `ZDO_MGMT_LEAVE_REQ(dst_addr == 0x0000, !rejoin)` purged device state
- /// and enqueued an OTA `NWK Leave(request=1, rejoin=0)` frame.
+    /// and enqueued an OTA `NWK Leave(request=1, rejoin=0)` frame.
     LocalLeavePurged { short_addr: u16, device_ieee: u64 },
     /// Enqueued an OTA ZDO frame over RF (with optional newly-bumped `nwkUpdateId` and
     /// optional deferred 9 s channel switch target from `ZDO_MGMT_NWK_UPDATE_REQ` `0xFE`).
@@ -1241,7 +1241,7 @@ pub(crate) fn handle_send_zdo(
                                 ) {
                                     Ok(frame) => {
                                         if !rejoin {
- // (`05-3474-23` §3.6.1.10.2): Purge coordinator
+                                            // (`05-3474-23` §3.6.1.10.2): Purge coordinator
                                             // state for local `Mgmt_Leave_req(!rejoin)` and keep
                                             // the indirect `NWK Leave` pollable via alias if sleepy.
                                             host.purge_device_state(child_short, device_ieee);

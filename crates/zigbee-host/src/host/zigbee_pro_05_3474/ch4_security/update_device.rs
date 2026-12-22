@@ -67,7 +67,7 @@ impl ZigbeeHost {
                     .devices
                     .get(&upd.device_ieee)
                     .is_some_and(|r| r.link_key.is_some());
- // Validate `wrong_short || wrong_parent` for both verified-TCLK and
+                // Validate `wrong_short || wrong_parent` for both verified-TCLK and
                 // non-TCLK (HA 1.2) devices so a stale `Update-Device(DeviceLeft)` from an
                 // old parent after roaming cannot evict an actively working sensor.
                 let wrong_short = known_short.is_some_and(|ks| ks != upd.device_short);
@@ -362,7 +362,7 @@ impl ZigbeeHost {
                 {
                     return Ok(HostEvent::IgnoredMacFrame(FrameType::Data));
                 }
- // (`05-3474-23` §4.7.3.2 & `SWRA198` §3.12.2.30): Allow
+                // (`05-3474-23` §4.7.3.2 & `SWRA198` §3.12.2.30): Allow
                 // StandardSecuredRejoin (including for routers still in `self.neighbors`) to
                 // update `short_to_ieee` and seed fallback source routes while preserving
                 // verified `link_key`/FCs and never displacing another verified-TCLK device.
@@ -592,7 +592,7 @@ impl ZigbeeHost {
         }
     }
 
- /// Promote a deferred multi-hop TC-rejoin short address (`tc_rejoin_new_short`)
+    /// Promote a deferred multi-hop TC-rejoin short address (`tc_rejoin_new_short`)
     /// once the device proves TCLK possession from `src_addr` (after CCM* or Verify-Key succeeds).
     #[cold]
     #[inline(never)]
@@ -708,7 +708,7 @@ mod tests {
         );
 
         // Minutes later, Router A ages out the stale child and sends Update-Device(DeviceLeft).
- // Must be ignored (`wrong_parent`), leaving sensor state intact.
+        // Must be ignored (`wrong_parent`), leaving sensor state intact.
         let stale_parent_ev = host
             .handle_update_device(
                 router_a_short,

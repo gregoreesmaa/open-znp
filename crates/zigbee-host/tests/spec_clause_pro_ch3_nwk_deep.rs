@@ -19,8 +19,14 @@
 //! - Section 7 (§3.4.4, §3.4.6–§3.4.7, §3.4.9–§3.4.10, §3.6.1.6): Rejoin Req/Rsp capability
 //!   matrix, Leave flag matrix, Network Report (`0x09`) & Network Update (`0x0A`) PAN ID conflict.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

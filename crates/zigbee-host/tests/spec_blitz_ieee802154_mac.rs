@@ -14,8 +14,14 @@
 //! 5. MAC Orphan Notification (`0x06`), Coordinator Realignment (`0x08` v0), Disassociation (`0x03`)
 //! 6. Edge-of-Edge-Cases: Seq Wrap, Reserved Commands, Special Short Addrs, Wrong PAN, Malformed Lengths
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::SecurityLevel;

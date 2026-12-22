@@ -3,8 +3,14 @@
 //! Targeted regression tests for Round 26 consolidated audit fixes in `zigbee-host`
 //! (`EE5-1`, `EE5-2`, `EE11-1`, `EE11-2`, `EE11-3`, `EE11-4`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{

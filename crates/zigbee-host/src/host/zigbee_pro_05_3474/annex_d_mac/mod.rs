@@ -194,7 +194,7 @@ impl ZigbeeHost {
                                 !e.is_expired(now_us)
                             });
                             if let Some(q) = self.indirect_tx_queue.get(&device_ieee) {
- // Stale `is_denied` entries are evicted on accepted retry,
+                                // Stale `is_denied` entries are evicted on accepted retry,
                                 // so only non-denied entries count against queue capacity.
                                 let non_denied_count = q.iter().filter(|e| !e.is_denied).count();
                                 if non_denied_count >= MAX_INDIRECT_TX_PER_DEVICE {
@@ -305,7 +305,7 @@ impl ZigbeeHost {
                             let mut preserve_awake = false;
                             let mut is_known_router_existing = false;
                             if preserve_verified_existing {
- // Do not let an unauthenticated MAC Association Request
+                                // Do not let an unauthenticated MAC Association Request
                                 // wipe routing/dedup/child/indirect state of an already-bound
                                 // verified-TCLK device; only arm pending FC reset & join timeout
                                 // so a legitimate factory-reset device can still complete TCLK
@@ -319,10 +319,9 @@ impl ZigbeeHost {
                                         .get(short_addr)
                                         .is_some_and(|n| n.device_type == DeviceType::Router);
                                 let is_awake_direct_neighbor = is_confirmed_neighbor
-                                    && self
-                                        .neighbors
-                                        .get(short_addr)
-                                        .is_some_and(|_| !self.sleepy_neighbors.contains(&short_addr));
+                                    && self.neighbors.get(short_addr).is_some_and(|_| {
+                                        !self.sleepy_neighbors.contains(&short_addr)
+                                    });
                                 is_known_router_existing = is_known_router;
                                 preserve_awake = is_known_router || is_awake_direct_neighbor;
                                 if !is_ffd
@@ -440,7 +439,7 @@ impl ZigbeeHost {
                         removed_indirect = self.remove_indirect_tx_entry(device_ieee);
                         self.push_remove_rejoin_poll_aliases_immediate(device_ieee);
                     } else if !is_denied && preserve_verified_existing {
- // Evict stale `is_denied` entries on accepted retry while
+                        // Evict stale `is_denied` entries on accepted retry while
                         // preserving all `!is_denied` entries so retries don't fail or reorder.
                         removed_indirect =
                             self.retain_indirect_tx_for_ieee(device_ieee, false, |e| !e.is_denied);
@@ -612,7 +611,7 @@ impl ZigbeeHost {
                         self.push_immediate_tx_slice(&spinel_buf[..len]);
                     }
                     if !direct_followup.is_empty() {
- // Delay staged FFD follow-ups (e.g. `Transport-Key(NWK)`) by ~60 ms
+                        // Delay staged FFD follow-ups (e.g. `Transport-Key(NWK)`) by ~60 ms
                         // behind `Association Response` and attach bounded 2× retries (cleared on
                         // first authenticated NWK frame from `device_ieee`) so the newly associated
                         // router has time to program its MAC/NWK before receiving the key.
@@ -681,7 +680,7 @@ impl ZigbeeHost {
                         let is_direct_child = self.end_device_children.contains(&device_ieee)
                             || self.neighbors.get(short_addr).is_some();
                         if is_direct_child {
- // Rate-limit unauthenticated Orphan Notification -> Coordinator
+                            // Rate-limit unauthenticated Orphan Notification -> Coordinator
                             // Realignment TX (100 ms global, 1 s per-IEEE) and never touch neighbor
                             // activity/LQI from an unauthenticated MAC command.
                             const ORPHAN_REALIGN_GLOBAL_COOLDOWN_US: u64 = 100_000;
@@ -1261,7 +1260,7 @@ impl ZigbeeHost {
 
     /// Variant of [`Self::enqueue_reply_spinel_slice`] for third-party forwarded unicast frames:
     /// caps sleepy child indirect entries at [`MAX_INDIRECT_FORWARDED_PER_DEVICE`] without
- /// evicting coordinator-originated frames.
+    /// evicting coordinator-originated frames.
     pub(in crate::host) fn enqueue_forwarded_spinel_slice(
         &mut self,
         dst_short: u16,

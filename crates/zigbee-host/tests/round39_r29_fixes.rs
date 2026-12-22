@@ -3,8 +3,14 @@
 //! Targeted regression tests for Round 29 consolidated audit fixes in `zigbee-host`
 //! (`HH1-1`, `HH1-2`, `HH2-1`, `HH2-2`, `HH2-3`, `HH5-1`, `HH7-2`, `HH11-1`, `HH11-2`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, SecurityLevel};

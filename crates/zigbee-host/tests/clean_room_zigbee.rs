@@ -18,8 +18,14 @@
 //! - CR49: IEEE 802.15.4 `macTransactionPersistenceTime` exact boundary (`-1`, `0`, `+1`) and
 //!   Spinel `PropValueRemove` FPB clearing.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::Aes128;

@@ -7,8 +7,14 @@
 //! - Zigbee Base Device Behavior (`13-0402-13` v1.0) §6–§10
 //!   (§6 General/Link Keys/Persistent Data, §8 Commissioning/Permit-Join, §10 Install Codes & TCLK).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![allow(clippy::too_many_arguments)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, Aes128, CcmError, SecurityLevel};

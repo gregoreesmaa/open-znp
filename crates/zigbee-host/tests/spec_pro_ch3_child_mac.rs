@@ -22,8 +22,14 @@
 //!    (`0x08`, Frame Version 0) with PAN ID, coordinator short `0x0000`, channel, and child short
 //!    address; `Disassociation Notification` (`0x03`) removes the direct child.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 #![allow(clippy::doc_lazy_continuation)]
 

@@ -746,11 +746,11 @@ pub const ZIGBEE_NCP_TX_ABORTED: ZigbeeNcpTxStatus = 3;
 #[inline]
 fn map_tx_status_to_spinel(status: ZigbeeNcpTxStatus) -> u8 {
     match status {
-        ZIGBEE_NCP_TX_OK => 0,                  // SPINEL_STATUS_OK
-        ZIGBEE_NCP_TX_NO_ACK => 17,             // SPINEL_STATUS_NO_ACK
-        ZIGBEE_NCP_TX_CCA_FAIL => 18,           // SPINEL_STATUS_CCA_FAILURE
-        ZIGBEE_NCP_TX_ABORTED => 14,            // SPINEL_STATUS_DROPPED
-        _ => 1,                                 // generic failure
+        ZIGBEE_NCP_TX_OK => 0,        // SPINEL_STATUS_OK
+        ZIGBEE_NCP_TX_NO_ACK => 17,   // SPINEL_STATUS_NO_ACK
+        ZIGBEE_NCP_TX_CCA_FAIL => 18, // SPINEL_STATUS_CCA_FAILURE
+        ZIGBEE_NCP_TX_ABORTED => 14,  // SPINEL_STATUS_DROPPED
+        _ => 1,                       // generic failure
     }
 }
 
@@ -777,8 +777,7 @@ pub struct ZigbeeNcpRadioVtable {
     pub set_short_addr: Option<unsafe extern "C" fn(ctx: *mut c_void, short_addr: u16)>,
     pub set_ext_addr: Option<unsafe extern "C" fn(ctx: *mut c_void, ext_addr: u64)>,
     pub src_match_enable: Option<unsafe extern "C" fn(ctx: *mut c_void, enabled: bool)>,
-    pub src_match_short:
-        Option<unsafe extern "C" fn(ctx: *mut c_void, short_addr: u16, add: bool)>,
+    pub src_match_short: Option<unsafe extern "C" fn(ctx: *mut c_void, short_addr: u16, add: bool)>,
     pub src_match_ext: Option<unsafe extern "C" fn(ctx: *mut c_void, ext_addr: u64, add: bool)>,
     pub src_match_clear: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
     pub start_energy_scan:
@@ -1104,7 +1103,11 @@ impl ZigbeeNcpHandle {
                             }
                         }
                         for &new in &radio_state.scratch_src_match_short {
-                            if radio_state.last_src_match_short.binary_search(&new).is_err() {
+                            if radio_state
+                                .last_src_match_short
+                                .binary_search(&new)
+                                .is_err()
+                            {
                                 // SAFETY: Caller guarantees `radio.src_match_short` and `ctx` are valid.
                                 unsafe { f(ctx, new, true) };
                             }
@@ -1915,7 +1918,7 @@ mod tests {
         };
         assert_eq!(store_get.try_len(0x00, 0x0090, 0), Err(()));
 
- // Both `len` and `get` absent (with non-fallback vtable) must fail closed with `Err()`, not `Ok(None)`.
+        // Both `len` and `get` absent (with non-fallback vtable) must fail closed with `Err()`, not `Ok(None)`.
         unsafe extern "C" fn noop_set(
             _ctx: *mut c_void,
             _sys_id: u8,

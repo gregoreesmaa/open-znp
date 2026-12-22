@@ -224,7 +224,10 @@ impl TxPacer {
         radius: u8,
         payload: impl Into<InlinePayload>,
     ) -> Option<u8> {
-        let cap = self.config.max_unicast_queue.min(TX_PACER_MAX_UNICAST_QUEUE);
+        let cap = self
+            .config
+            .max_unicast_queue
+            .min(TX_PACER_MAX_UNICAST_QUEUE);
         if self.unicast_queue.len() >= cap {
             return None;
         }
@@ -392,9 +395,7 @@ impl TxPacer {
 
     #[inline]
     fn is_link_status_1hop(tx: &BroadcastTx) -> bool {
-        tx.is_nwk_command
-            && tx.radius == 1
-            && tx.payload.first() == Some(&NWK_CMD_LINK_STATUS)
+        tx.is_nwk_command && tx.radius == 1 && tx.payload.first() == Some(&NWK_CMD_LINK_STATUS)
     }
 
     #[inline]
@@ -637,10 +638,7 @@ mod tests {
                 );
             }
 
-            if remaining == 0
-                && pacer.queued_unicast_count() == 0
-                && pacer.in_flight_count() == 0
-            {
+            if remaining == 0 && pacer.queued_unicast_count() == 0 && pacer.in_flight_count() == 0 {
                 break;
             }
 
@@ -679,7 +677,9 @@ mod tests {
             dst_addr: crate::nwk::NWK_BROADCAST_ALL,
             is_nwk_command: false,
             radius: 30,
-            payload: alloc::vec![0x0C, 0x01, 0x00, 0x06, 0x00, 0x04, 0x01, 0x01, 0x01, 0x11, 0x01, 0x01],
+            payload: alloc::vec![
+                0x0C, 0x01, 0x00, 0x06, 0x00, 0x04, 0x01, 0x01, 0x01, 0x11, 0x01, 0x01
+            ],
         }));
         // Must NOT be stalled by 550 ms GENERAL_BCAST_SPACING_US from the 1-hop Link Status!
         assert_eq!(pacer.next_wakeup_us(t0 + 5_000), Some(t0 + 5_000));
@@ -697,7 +697,16 @@ mod tests {
         let mut pacer = TxPacer::new(StormShaperConfig::default());
         let t0 = 500_000u64;
         let c1 = pacer
-            .enqueue_unicast_with_options(0x2201, 1, 1, 0x0006, 0x0104, true, 30, [0x11, 0x01, 0x01])
+            .enqueue_unicast_with_options(
+                0x2201,
+                1,
+                1,
+                0x0006,
+                0x0104,
+                true,
+                30,
+                [0x11, 0x01, 0x01],
+            )
             .unwrap();
         let mut out = Vec::new();
         pacer.tick_host_into(t0, &mut out);
@@ -721,7 +730,9 @@ mod tests {
         assert!(pacer.accelerate_in_flight_retry(0x2201, c1, 40_000, false, t0 + 12_000));
         out.clear();
         pacer.tick_host_into(t0 + 52_000, &mut out);
-        assert!(out.iter().any(|x| matches!(x, HostScheduledTx::RouteFailover(0x2201))));
+        assert!(out
+            .iter()
+            .any(|x| matches!(x, HostScheduledTx::RouteFailover(0x2201))));
         assert_eq!(pacer.get_in_flight(0x2201, c1).unwrap().retries, 1);
 
         // ACK completes c1 -> in_flight is empty -> next unicast emits with 0 ms pacing delay.
@@ -737,7 +748,16 @@ mod tests {
         let mut pacer = TxPacer::new(StormShaperConfig::default());
         let t0 = 1_000_000u64;
         let _c1 = pacer
-            .enqueue_unicast_with_options(0x2210, 1, 1, 0x0006, 0x0104, true, 30, [0x11, 0x01, 0x01])
+            .enqueue_unicast_with_options(
+                0x2210,
+                1,
+                1,
+                0x0006,
+                0x0104,
+                true,
+                30,
+                [0x11, 0x01, 0x01],
+            )
             .unwrap();
         let mut out = Vec::new();
         pacer.tick_host_into(t0, &mut out);

@@ -162,7 +162,7 @@ impl ZigbeeHost {
             let mut consume_entry = is_direct_hop;
             if let Some(entry) = self.pending_tc_rejoin_fc_reset.get_mut(&annce.ieee_addr) {
                 entry.tc_rejoin_new_short = None;
- // Multi-hop TC Rejoin of a verified-TCLK device via an authenticated router
+                // Multi-hop TC Rejoin of a verified-TCLK device via an authenticated router
                 // `Update-Device(TrustCenterRejoin)` followed by a valid relayed `Device_annce`:
                 // the device's own NWK FC was not seen at the 1-hop NWK layer (which authenticated
                 // the relaying router), so perform a one-shot reset of `incoming_nwk_fc` /
@@ -213,7 +213,7 @@ impl ZigbeeHost {
                 .ieee_to_short(annce.ieee_addr)
                 .filter(|&s| s != annce.nwk_addr)
             {
- // (`05-3474-23` §2.4.3.1.11.2, §3.6.1.10.5): Allow NWK-authenticated
+                // (`05-3474-23` §2.4.3.1.11.2, §3.6.1.10.5): Allow NWK-authenticated
                 // `Device_annce` to update `nwkAddressMap` and clean up `old_short` regardless
                 // of `annce_has_tclk` or `permit_join_open` (while preserving `link_key`/FCs);
                 // verified-TCLK non-displacement was already enforced by `validate_device_annce_update`.

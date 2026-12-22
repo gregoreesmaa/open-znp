@@ -449,7 +449,7 @@ impl<N: NvStore> ZnpServer<N> {
                     } else {
                         req.value
                     };
- // For op 0x01 (RxOnWhenIdle), Coordinator always has
+                    // For op 0x01 (RxOnWhenIdle), Coordinator always has
                     // RxOnWhenIdle = true (1) regardless of requested value.
                     let rsp_val = if req.operation == 0x01 {
                         1u8
@@ -832,19 +832,25 @@ mod tests {
         );
 
         // On default channel 15, +20 dBm is allowed.
-        let out = server.handle_frame(&SysStackTuneReq {
-            operation: 0x00,
-            value: 20,
-        }.to_frame());
+        let out = server.handle_frame(
+            &SysStackTuneReq {
+                operation: 0x00,
+                value: 20,
+            }
+            .to_frame(),
+        );
         assert_eq!(out.responses[0].payload, vec![20u8]);
         assert_eq!(server.tx_power(), 20);
 
         // On channel 26, SYS_STACK_TUNE(0x00, +20) clamps SRSP, stored power, and action to 0 dBm.
         server.set_channel(26);
-        let out = server.handle_frame(&SysStackTuneReq {
-            operation: 0x00,
-            value: 20,
-        }.to_frame());
+        let out = server.handle_frame(
+            &SysStackTuneReq {
+                operation: 0x00,
+                value: 20,
+            }
+            .to_frame(),
+        );
         assert_eq!(out.responses[0].payload, vec![0u8]);
         assert_eq!(server.tx_power(), 0);
         assert!(matches!(
@@ -862,10 +868,13 @@ mod tests {
         ));
 
         // Negative power (-5 dBm) on channel 26 is preserved without raising to 0.
-        let out = server.handle_frame(&SysStackTuneReq {
-            operation: 0x00,
-            value: -5,
-        }.to_frame());
+        let out = server.handle_frame(
+            &SysStackTuneReq {
+                operation: 0x00,
+                value: -5,
+            }
+            .to_frame(),
+        );
         assert_eq!(out.responses[0].payload, vec![(-5i8) as u8]);
         assert_eq!(server.tx_power(), -5);
         assert!(matches!(
@@ -882,10 +891,13 @@ mod tests {
         }
         .to_frame();
         let _ = server.handle_frame(&ip_set);
-        let out = server.handle_frame(&SysStackTuneReq {
-            operation: 0x00,
-            value: 12,
-        }.to_frame());
+        let out = server.handle_frame(
+            &SysStackTuneReq {
+                operation: 0x00,
+                value: 12,
+            }
+            .to_frame(),
+        );
         assert_eq!(out.responses[0].payload, vec![0u8]);
         assert_eq!(server.tx_power(), 0);
     }

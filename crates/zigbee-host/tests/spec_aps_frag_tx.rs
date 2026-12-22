@@ -3,8 +3,14 @@
 //! Black-box specification tests for Outbound APS Fragmentation (TX) per Zigbee PRO
 //! `05-3474-23` §2.2.8.4.5 (`apscWindowSize = 1`, stop-and-wait).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::frame::{
@@ -969,7 +975,16 @@ fn frag_tx_cancel_frees_slot_and_intermediate_ack_preserves_retry_stats() {
     //    then ACK block 0: reset_in_flight_block_timer must preserve stats.aps_retries_sent.
     let payload: Vec<u8> = (0..120u8).map(|i| i.wrapping_add(0x11)).collect();
     let aps_cnt = host
-        .enqueue_unicast_with_options(dst, 1, 1, CLUSTER_OTA, PROFILE_HA, true, 30, payload.clone())
+        .enqueue_unicast_with_options(
+            dst,
+            1,
+            1,
+            CLUSTER_OTA,
+            PROFILE_HA,
+            true,
+            30,
+            payload.clone(),
+        )
         .expect("enqueue 120 B");
     let tx0 = host.tick(t0);
     assert_eq!(tx0.len(), 1);
@@ -985,7 +1000,16 @@ fn frag_tx_cancel_frees_slot_and_intermediate_ack_preserves_retry_stats() {
 
     // ACK block 0 -> advances to block 1 without decrementing stats.aps_retries_sent.
     let mut nwk_fc = 20u32;
-    let _ = send_frag_ack(&mut host, dst, dst_ieee, &mut nwk_fc, &aps0, 0, 0x01, t_retry + 50_000);
+    let _ = send_frag_ack(
+        &mut host,
+        dst,
+        dst_ieee,
+        &mut nwk_fc,
+        &aps0,
+        0,
+        0x01,
+        t_retry + 50_000,
+    );
     assert_eq!(
         host.shaper_stats().aps_retries_sent,
         retries_before_ack,
@@ -1003,7 +1027,16 @@ fn frag_tx_cancel_frees_slot_and_intermediate_ack_preserves_retry_stats() {
     for i in 0..4u16 {
         let d = 0x6210 + i;
         let cnt = host
-            .enqueue_unicast_with_options(d, 1, 1, CLUSTER_OTA, PROFILE_HA, true, 30, payload.clone())
+            .enqueue_unicast_with_options(
+                d,
+                1,
+                1,
+                CLUSTER_OTA,
+                PROFILE_HA,
+                true,
+                30,
+                payload.clone(),
+            )
             .expect("enqueue fragmented TX");
         let frames = host.tick(t);
         let emitted_frag = frames.iter().any(|f| {

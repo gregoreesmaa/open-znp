@@ -12,13 +12,17 @@ use ieee802154_core::frame::{FrameError, MAX_PSDU_LEN};
 use ieee802154_core::spinel::SpinelProp;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+use zigbee_host::{
+    ApsDeliveryMode, ApsHeader, HostError, LocalEndpointDesc, ZigbeeHost, PROFILE_ZDO,
+};
 #[cfg(feature = "storm-shaper")]
 use zigbee_host::{
     CoalescedZclCmd, CLUSTER_COLOR_CONTROL, CLUSTER_LEVEL_CONTROL, ZCL_CMD_COLOR_MOVE_TO_COLOR,
     ZCL_CMD_COLOR_MOVE_TO_COLOR_TEMPERATURE, ZCL_CMD_COLOR_MOVE_TO_HUE_AND_SATURATION,
     ZCL_CMD_LEVEL_MOVE_TO_LEVEL, ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF,
 };
-use zigbee_host::{ApsDeliveryMode, ApsHeader, HostError, LocalEndpointDesc, ZigbeeHost, PROFILE_ZDO};
+#[cfg(feature = "green-power")]
+use zigbee_znp::gp_cmd;
 use zigbee_znp::nv::{
     EX_ADDRMGR, EX_APS_KEY_DATA_TABLE, EX_DEVICE_LIST, EX_LEGACY_ZNP, EX_NWK_SEC_MATERIAL_TABLE,
     EX_TCLK_IC_TABLE, EX_TCLK_TABLE, NV_APS_LINK_KEY_TABLE, NV_NIB, NV_NWKKEY,
@@ -31,8 +35,6 @@ use zigbee_znp::{
     SysOsalNvLengthReq, SysOsalNvReadExtReq, SysOsalNvReadReq, UtilAssocFindDeviceRsp,
     ZnpActionRef, ZnpStatus, MAX_PAYLOAD_LEN,
 };
-#[cfg(feature = "green-power")]
-use zigbee_znp::gp_cmd;
 
 use super::persistence::delete_snapshot_bytes;
 use super::{
@@ -262,7 +264,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 return;
             }
 
- // Fail closed synchronously at SRSP with `ApsSecurityFail (0xAD)` when
+            // Fail closed synchronously at SRSP with `ApsSecurityFail (0xAD)` when
             // `AF_OPT_EN_SECURITY (0x40)` targets a unicast destination without a verified TCLK.
             // Non-unicast / Inter-PAN / coordinator-self / malformed frames fall through to `ZnpServer`.
             if frame.cmd_type == MtCmdType::Sreq
@@ -369,7 +371,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         zdo_cmd::EXT_ROUTE_DISC | zdo_cmd::EXT_ROUTE_CHECK
                     )
                 {
-                    let mut short_circuit_src_rtg: Option<(u16, [u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS], usize)> = None;
+                    let mut short_circuit_src_rtg: Option<(
+                        u16,
+                        [u16; zigbee_host::MAX_SOURCE_ROUTE_HOPS],
+                        usize,
+                    )> = None;
                     let status = if frame.payload.len() < 2 {
                         ZnpStatus::InvalidParam.as_u8()
                     } else if frame.cmd1 == zdo_cmd::EXT_ROUTE_DISC {
@@ -379,7 +385,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             let dst_addr = u16::from_le_bytes([frame.payload[0], frame.payload[1]]);
                             let options = frame.payload.get(2).copied().unwrap_or(0);
                             let radius = frame.payload.get(3).copied().unwrap_or(30);
- // Honor `(options & 0x01) != 0` (MTORR) with
+                            // Honor `(options & 0x01) != 0` (MTORR) with
                             // `with_route_record_table = (options & 0x02) == 0` and non-zero `radius`;
                             // originate unicast NWK Route Request (0x01) for unicast targets, unless
                             // a fresh source route or symmetric 1-hop neighbor is already known.
@@ -389,8 +395,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 && dst_addr < 0xFFF8
                             {
                                 let known_sr = h.source_routes().get(dst_addr).filter(|sr| {
-                                    let first_hop =
-                                        sr.relays.last().copied().unwrap_or(dst_addr);
+                                    let first_hop = sr.relays.last().copied().unwrap_or(dst_addr);
                                     !h.neighbors()
                                         .get(first_hop)
                                         .is_some_and(|n| n.outgoing_cost == 0)
@@ -439,10 +444,9 @@ impl<N: NvStore> ZigbeeNcp<N> {
                                 } else {
                                     ZnpStatus::BufferFull.as_u8()
                                 }
-                            } else if h.enqueue_mtorr_with_radius(
-                                (options & 0x02) == 0,
-                                effective_radius,
-                            ) {
+                            } else if h
+                                .enqueue_mtorr_with_radius((options & 0x02) == 0, effective_radius)
+                            {
                                 if !interpan_off_channel {
                                     flush_host_spinel_into(
                                         Some(h),
@@ -1665,10 +1669,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         {
             if let Ok(Some(raw)) = super::persistence::load_snapshot_bytes(self.server.nv()) {
                 let mut h = ZigbeeHost::new_boxed(zigbee_host::ZigbeeHostConfig::new(
-                    0x1A62,
-                    0,
-                    [0u8; 16],
-                    15,
+                    0x1A62, 0, [0u8; 16], 15,
                 ));
                 let ok = h.import_snapshot_bytes(&raw.0, 0).is_ok();
                 drop(raw);
@@ -3533,9 +3534,12 @@ mod tests {
         let raw = super::super::persistence::load_snapshot_bytes(ncp.server.nv())
             .expect("load_snapshot_bytes must succeed")
             .expect("snapshot must be persisted on non-clearing SoftReset");
-        let snap = zigbee_host::persist::decode_snapshot(&raw.0)
-            .expect("persisted snapshot must decode");
-        assert_eq!(snap.channel, 20, "new channel must persist across SoftReset");
+        let snap =
+            zigbee_host::persist::decode_snapshot(&raw.0).expect("persisted snapshot must decode");
+        assert_eq!(
+            snap.channel, 20,
+            "new channel must persist across SoftReset"
+        );
         assert_eq!(
             snap.pan_id, 0x4321,
             "new PAN ID must persist across SoftReset"

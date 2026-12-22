@@ -1499,7 +1499,7 @@ impl NeighborTable {
     }
 
     /// Collect all active router neighbors as [`LinkStatusEntry`] values, sorted ascending by
- /// short address per Zigbee PRO `05-3474-23` §3.4.8 ( multi-frame Link Status).
+    /// short address per Zigbee PRO `05-3474-23` §3.4.8 ( multi-frame Link Status).
     pub fn all_router_link_status_entries(&self) -> Vec<LinkStatusEntry> {
         self.entries
             .iter()
@@ -2030,7 +2030,7 @@ impl SourceRouteCache {
     /// Insert `relays` for `dst_addr` as a backup route without displacing an existing working
     /// primary route. If `dst_addr` has no cached primary route, the asymmetric route is dropped
     /// so we never install a 1-way (`outgoing_cost == 0`) link as the sole/primary route
- /// (`05-3474-23` §3.6.4.4).
+    /// (`05-3474-23` §3.6.4.4).
     pub fn insert_slice_backup_only(&mut self, dst_addr: u16, relays: &[u16], now_us: u64) {
         if relays.is_empty() || relays.len() > MAX_SOURCE_ROUTE_HOPS {
             return;
@@ -2188,7 +2188,7 @@ impl SourceRouteCache {
         let list = &mut entries[idx].1;
         if list.len() > 1 {
             list.remove(0);
- // Strip empty (`relays.is_empty`) backup entries when failing over for a
+            // Strip empty (`relays.is_empty`) backup entries when failing over for a
             // non-symmetric-neighbor destination so `has_backup` is `false` and failover MTORR fires.
             list.retain(|e| !e.relays.is_empty());
             if !list.is_empty() {

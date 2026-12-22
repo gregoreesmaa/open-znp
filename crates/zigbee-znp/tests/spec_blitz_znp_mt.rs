@@ -3442,7 +3442,10 @@ fn util_get_device_info_max_assoc_capacity_118() {
     );
     let info = UtilGetDeviceInfoRsp::decode(&out.responses[0].payload).unwrap();
     assert_eq!(info.status, ZnpStatus::Success.as_u8());
-    assert_eq!(info.assoc_devices.len(), zigbee_znp::server::MAX_ASSOC_DEVICES);
+    assert_eq!(
+        info.assoc_devices.len(),
+        zigbee_znp::server::MAX_ASSOC_DEVICES
+    );
 }
 
 #[test]

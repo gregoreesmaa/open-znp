@@ -10,7 +10,14 @@
 //! - `W5-10`: `Simple_Desc_rsp` truncates cluster lists to fit `max_unicast_payload_len(src).min(88)`
 //! - `W6-01`: `send_aps_encrypted_unicast` ACK tracking, bounded 2× retry, `on_aps_enc_ack`, and `aps_tx_failures`
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use ieee802154_core::frame::{
     build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,

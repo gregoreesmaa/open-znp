@@ -30,6 +30,7 @@ use crate::aps_zcl::{
 #[cfg(feature = "storm-shaper")]
 use crate::host::SmallSortedMap;
 
+pub(crate) use types::HostScheduledTx;
 #[cfg(feature = "storm-shaper")]
 use types::{
     record_canceled_tx_confirm, remove_in_flight_for_addr, BroadcastClass,
@@ -46,7 +47,6 @@ pub use types::{
     MAX_KNOWN_LIGHT_STATES, PRIORITY_BCAST_FAST_SPACING_US, PRIORITY_BCAST_SPACING_US,
     STORM_SHAPER_MAX_IN_FLIGHT,
 };
-pub(crate) use types::HostScheduledTx;
 #[cfg(feature = "storm-shaper")]
 pub(crate) use types::{PendingOnOffMap, SmallGroupList};
 
@@ -1079,7 +1079,9 @@ mod tests {
         let cca1 = shaper.tick(t0 + 8_000);
         assert_eq!(cca1.len(), 1);
         match &cca1[0] {
-            ScheduledTx::Unicast(u) => assert_eq!(u.retries, 0, "CCA backoff must not burn APS retries"),
+            ScheduledTx::Unicast(u) => {
+                assert_eq!(u.retries, 0, "CCA backoff must not burn APS retries")
+            }
             other => panic!("expected Unicast retry, got {other:?}"),
         }
 
@@ -1089,7 +1091,9 @@ mod tests {
         let cca2 = shaper.tick(t1 + 12_000);
         assert_eq!(cca2.len(), 1);
         match &cca2[0] {
-            ScheduledTx::Unicast(u) => assert_eq!(u.retries, 0, "2nd CCA backoff must not burn APS retries"),
+            ScheduledTx::Unicast(u) => {
+                assert_eq!(u.retries, 0, "2nd CCA backoff must not burn APS retries")
+            }
             other => panic!("expected Unicast retry, got {other:?}"),
         }
 
@@ -1106,7 +1110,9 @@ mod tests {
         let no_ack_retry = shaper.tick(t2 + 40_000);
         assert_eq!(no_ack_retry.len(), 1);
         match &no_ack_retry[0] {
-            ScheduledTx::Unicast(u) => assert_eq!(u.retries, 1, "NO_ACK retry must increment APS retries"),
+            ScheduledTx::Unicast(u) => {
+                assert_eq!(u.retries, 1, "NO_ACK retry must increment APS retries")
+            }
             other => panic!("expected Unicast retry, got {other:?}"),
         }
     }
@@ -1247,7 +1253,9 @@ mod tests {
         // and next_wakeup_us MUST jump to the earliest in-flight timeout (no busy-spin at now_us).
         now_us += 5_000;
         assert!(shaper.tick(now_us).is_empty());
-        let wake = shaper.next_wakeup_us(now_us).expect("in-flight timeout wakeup");
+        let wake = shaper
+            .next_wakeup_us(now_us)
+            .expect("in-flight timeout wakeup");
         assert!(
             wake > now_us,
             "next_wakeup_us must wait for in_flight timeout when full (now={now_us}, wake={wake})"

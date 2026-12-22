@@ -19,8 +19,14 @@
 //!    (p. 467; R22 §4.4.9.5) `Switch-Key` (`0x09`), and §4.7.3.12.5–4.7.3.12.6 (p. 523) network
 //!    key rotation with previous-key NWK decryption fallback.
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, CcmError, SecurityLevel};

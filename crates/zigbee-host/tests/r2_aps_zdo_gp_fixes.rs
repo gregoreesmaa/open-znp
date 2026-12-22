@@ -3,8 +3,14 @@
 //! Round 2 blind-audit regression tests for APS/ZCL, APS Fragmentation, StormShaper, ZDP/ZDO,
 //! and Green Power (`zigbee-host`).
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
-
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 #![forbid(unsafe_code)]
 
 use ieee802154_core::aes_ccm::{ccm_star_encrypt, CcmError, SecurityLevel};

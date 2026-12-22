@@ -25,7 +25,9 @@ use zigbee_znp::commands::{
     AppCnfBdbStartCommissioningReq,
 };
 use zigbee_znp::nv::{NV_OSAL_SUB_ID, NV_PRECFGKEY, NV_SYS_ID_OSAL};
-use zigbee_znp::{InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, NvStore, ZnpStatus};
+use zigbee_znp::{
+    InMemoryNvStore, MtCmdType, MtFrame, MtFrameDecoder, MtSubsys, NvStore, ZnpStatus,
+};
 
 const COORD_IEEE: u64 = 0x0012_4B00_24A0_5555;
 const TEST_NWK_KEY: [u8; 16] = [
@@ -81,11 +83,7 @@ fn formed_ncp(ot_meta: bool) -> ZigbeeNcp<InMemoryNvStore> {
 
 fn encode_last_status(tid: u8, status: u8) -> Vec<u8> {
     let mut buf = [0u8; 16];
-    let payload: &[u8] = if status == 0 {
-        &[0, 0, 0]
-    } else {
-        &[status]
-    };
+    let payload: &[u8] = if status == 0 { &[0, 0, 0] } else { &[status] };
     let sp = SpinelFrame {
         header: SpinelHeader::new(Iid::Zigbee, tid),
         cmd: SpinelCmd::PropValueIs,
@@ -191,7 +189,10 @@ fn spinel_tx_status_accelerates_cca_and_no_ack_retries_and_exposes_next_wakeup()
         .iter()
         .filter_map(|raw| decode_spinel_frame(raw).ok())
         .any(|sp| sp.prop == Some(SpinelProp::StreamRaw) && sp.header.tid != 0);
-    assert!(saw_no_ack_retry, "accelerated NO_ACK retry must emit at +40 ms");
+    assert!(
+        saw_no_ack_retry,
+        "accelerated NO_ACK retry must emit at +40 ms"
+    );
 }
 
 #[test]
@@ -375,5 +376,8 @@ fn zdo_ext_route_disc_short_circuits_for_symmetric_neighbor_and_fresh_source_rou
         nwk.header.frame_ctrl.frame_type == NwkFrameType::Command
             && nwk.payload.first() == Some(&0x01)
     });
-    assert!(saw_rreq, "unknown target must still flood OTA Route Request");
+    assert!(
+        saw_rreq,
+        "unknown target must still flood OTA Route Request"
+    );
 }

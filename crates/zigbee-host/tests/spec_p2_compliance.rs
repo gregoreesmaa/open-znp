@@ -5,7 +5,14 @@
 //! 2. NWK Broadcast Passive-ACK Retries (§3.6.6 pp. 392–395)
 //! 3. PAN ID Conflict `Network Report` (`0x09`) & `Network Update` (`0x0A`) (§3.4.9–§3.4.10 pp. 309–312)
 
-#![cfg(all(feature = "spinel-rcp", feature = "storm-shaper", feature = "green-power", feature = "touchlink", feature = "zcl-attr-parse", feature = "full-tables"))]
+#![cfg(all(
+    feature = "spinel-rcp",
+    feature = "storm-shaper",
+    feature = "green-power",
+    feature = "touchlink",
+    feature = "zcl-attr-parse",
+    feature = "full-tables"
+))]
 
 use ieee802154_core::frame::{
     build_frame, parse_frame, Addr, AddrMode, FrameBuilder, FrameControl, FrameType, FrameVersion,
