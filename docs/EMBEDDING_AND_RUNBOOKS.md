@@ -203,6 +203,9 @@ Enter ESP32-S3 ROM USB Download Bootloader by opening ZBT-2 `if00` sequentially 
     rtscts: false
   ```
 
+> [!TIP]
+> **Channel-agnostic shared-channel alignment (`11..=26`):** Open-MultiPAN supports any IEEE 802.15.4 channel from `11` through `26` (it is not locked to Ch 15 or Ch 25) as long as Thread and Zigbee share the same channel; Channel `26` enforces a `<= 0 dBm` FCC TX power cap. See the companion [Open-MultiPAN Channel Alignment Guide](https://github.com/gregoreesmaa/open-multipan/blob/main/docs/CHANNEL_ALIGNMENT.md) and [Live Zigbee Channel Migration](#live-zigbee-channel-migration-mgmt_nwk_update_req) below before moving an active network.
+
 ---
 
 ## Path 3: Embed the C Library
@@ -301,3 +304,41 @@ To build `libzigbee_ncp.a` for other microcontrollers without external AES symbo
 No external AES linker symbols are required, and `ieee802154-core` compiles under `#![forbid(unsafe_code)]`.
 
 </details>
+
+---
+
+## Live Zigbee Channel Migration (`Mgmt_NWK_Update_req`)
+
+You can move an active `open-znp` coordinator and its mesh to another IEEE 802.15.4 channel (`11..=26`) without re-pairing devices.
+
+### How `open-znp` executes the switch
+
+When a host sends **`ZDO_MGMT_NWK_UPDATE_REQ`** (MT `0x2537` → OTA ZDO cluster `0x0038`, Zigbee R23.1 §2.4.3.3.9) with `scanDuration = 0xFE`:
+
+1. **Validation:** `open-znp` checks that `channelMask` has exactly one bit set inside the 2.4 GHz mask `0x07FF_F800` (channels `11..=26`). Invalid masks are dropped (or return ZDO status `0x80` for local unicast requests).
+2. **Broadcast on the old channel:** `open-znp` increments `nwkUpdateId` (`wrapping_add(1)`), persists the updated NWK update fields, and transmits a **radius-30** APS broadcast (`NWK_BROADCAST_RX_ON_IDLE` `0xFFFD` when `dst_addr_mode == 0xFF` and `raw_dst < 0xFFF8`, or `dst >= 0xFFF8`) carrying the new channel and `nwkUpdateId + 1` on the old channel. *(Local coordinator unicast requests with `dst == 0x0000` and `dst_addr_mode != 0xFF` are handled locally without an RF broadcast and set `nwk_update_id` from the caller-supplied payload byte rather than auto-incrementing via `wrapping_add(1)`.)*
+3. **9-second grace window (`NWK_CHANNEL_SWITCH_DELAY_US = 9_000_000` µs):** `open-znp` holds the old channel for **9 s** so the broadcast propagates across the router mesh before the coordinator moves.
+4. **Coordinator cutover & NV commit:** When the 9 s timer expires (`apply_pending_channel_switch`), the coordinator switches its active channel, flushes its NV/NVS snapshot immediately (`save_snapshot_now`), resets any `PhyChan` mismatch retry state, emits Spinel `PhyChan` (with Ch 26 TX power ordering when entering/leaving Ch 26), and notifies the host via `ZDO_STATE_CHANGE_IND` (`0x09`).
+
+### Expected device behavior
+
+- **Mains-powered routers** (bulbs, smart plugs, wired switches/thermostats) hear the radius-30 broadcast on the old channel and hop automatically, typically reappearing within **1–2 minutes**.
+- **Sleepy end devices (SEDs):** Because MultiPAN defaults to `MAX_END_DEVICE_CHILDREN = 0` (`DEFAULT_MAX_END_DEVICE_CHILDREN = 0`), SEDs are parented to mains routers rather than the coordinator and may sleep right through the **9 s** broadcast window. Expect sticky battery sensors (for example, older Aqara/Xiaomi sensors, IKEA RODRET/buttons, or Tuya sensors) to need a short **button wake**, a brief **battery pull**, or an **in-place re-pair under Permit Join without deleting the device/entity** (preserving existing Home Assistant entity IDs, dashboards, and automations).
+
+### Host integration steps (ZHA vs. Zigbee2MQTT)
+
+- **Home Assistant ZHA:** Open **Settings → Devices & Services → ZHA → Configure → Change Zigbee channel** *(on newer HA: **Network information → pencil icon next to Channel**)* and select the exact target channel (avoid **Smart** on MultiPAN so Zigbee stays aligned with Thread). If you pinned `channel:` or `channels:` under `zha.zigpy_config.network` in `/config/configuration.yaml`, update those values to match.
+- **Zigbee2MQTT:** Set `advanced.channel:` in `configuration.yaml` (or **Settings → Advanced → Zigbee channel**) and restart Zigbee2MQTT to trigger the live channel change.
+
+> [!CAUTION]
+> **Zigbee2MQTT `advanced.channel:` backup/restore trap:** Never change `advanced.channel:` on the same boot that restores `coordinator_backup.json` onto a new stick — Zigbee2MQTT treats the channel mismatch as a conflict and wipes `database.db`. Restore on the **old** channel first, confirm devices are back, then change `advanced.channel:` on a subsequent restart. (Do **not** delete `coordinator_backup.json` on Zigbee2MQTT 2.x.)
+
+### Multi-PAN coordination (ZBT-2 / Open-MultiPAN)
+
+When running alongside Thread on a single shared 2.4 GHz radio (see [`open-multipan` `CHANNEL_ALIGNMENT.md`](https://github.com/gregoreesmaa/open-multipan/blob/main/docs/CHANNEL_ALIGNMENT.md)):
+
+- **`PhyChan` mismatch detection & retry sync:** Whenever MG24 reports `PropValueIs(PhyChan)` with a channel that differs from `zigbee-ncp`'s desired channel (for example, while MG24 holds the old home channel awaiting two-party Thread consensus), `zigbee-ncp` starts a bounded retry loop re-asserting `PhyChan` every **`2 s`** for up to **`30` attempts (`60 s` total)** (`PHY_CHANNEL_SYNC_RETRY_INTERVAL_US = 2_000_000`, `PHY_CHANNEL_SYNC_MAX_ATTEMPTS = 30`). As soon as MG24 reports the matching channel, the retry timer and counter reset.
+- **Channel 26 FCC TX power ordering (`<= 0 dBm`):**
+  - **Entering Ch 26:** `zigbee-ncp` emits `PhyTxPower(<= 0)` **before** `PhyChan(26)` during a direct switch. *(During `PhyChan` mismatch retries targeting Ch 26 while MG24 is still observed on another channel, it emits only `PhyChan(26)` so sibling Thread is not throttled to `0 dBm` every 2 s; MG24 clamps TX power inside `apply_home_channel_switch(26)`.)*
+  - **Leaving Ch 26:** `zigbee-ncp` emits `PhyChan(target_ch)` **before** restoring `PhyTxPower(requested)`.
+- **Recommended Thread-first timing (`T = delay - 10 s`):** Start the Thread pending-dataset channel change first (e.g., `delay = 60 s` via `ot-ctl dataset delay 60000`, or the `5 min` HA UI countdown), then trigger the Zigbee `Mgmt_NWK_Update_req` at **`T = delay - 10 s`**. Aligning Zigbee's **9 s** grace window with the final seconds of Thread's countdown prevents Zigbee routers from hopping early onto the new channel while MG24 is still waiting for Thread consensus, and keeps the coordinated cutover well inside `zigbee-ncp`'s 60 s retry window.
