@@ -581,9 +581,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                             } else if self.phy_channel_sync_retry_at_us.is_none()
                                 && self.phy_channel_sync_attempts < PHY_CHANNEL_SYNC_MAX_ATTEMPTS
                             {
-                                self.phy_channel_sync_retry_at_us = Some(
-                                    now_us.saturating_add(PHY_CHANNEL_SYNC_RETRY_INTERVAL_US),
-                                );
+                                self.phy_channel_sync_retry_at_us =
+                                    Some(now_us.saturating_add(PHY_CHANNEL_SYNC_RETRY_INTERVAL_US));
                             }
                         }
                     }
@@ -2115,7 +2114,9 @@ mod ed_scan_tests {
         assert_eq!(ncp.observed_phy_channel(), Some(15));
         assert_eq!(ncp.phy_channel_sync_attempts, 0);
         assert_eq!(ncp.phy_channel_sync_retry_at_us, Some(3_000_000));
-        assert!(ncp.next_wakeup_us(1_000_000).is_some_and(|t| t <= 3_000_000));
+        assert!(ncp
+            .next_wakeup_us(1_000_000)
+            .is_some_and(|t| t <= 3_000_000));
 
         // Repeated mismatch before 2 s must NOT postpone the scheduled retry.
         ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[15]), 2_500_000)
@@ -2185,9 +2186,8 @@ mod ed_scan_tests {
                 .drain_spinel_tx()
                 .into_iter()
                 .filter(|r| {
-                    decode_spinel_frame(r).is_ok_and(|f| {
-                        f.prop == Some(SpinelProp::PhyChan) && f.payload == [25u8]
-                    })
+                    decode_spinel_frame(r)
+                        .is_ok_and(|f| f.prop == Some(SpinelProp::PhyChan) && f.payload == [25u8])
                 })
                 .count();
         }
@@ -2296,8 +2296,7 @@ mod ed_scan_tests {
             .into_iter()
             .filter_map(|r| {
                 let f = decode_spinel_frame(&r).ok()?;
-                (f.prop == Some(SpinelProp::PhyChan) && f.payload.len() == 1)
-                    .then(|| f.payload[0])
+                (f.prop == Some(SpinelProp::PhyChan) && f.payload.len() == 1).then(|| f.payload[0])
             })
             .collect();
         assert_eq!(bdb_phy_chans, vec![25u8]);
@@ -2325,8 +2324,7 @@ mod ed_scan_tests {
             .into_iter()
             .filter_map(|r| {
                 let f = decode_spinel_frame(&r).ok()?;
-                (f.prop == Some(SpinelProp::PhyChan) && f.payload.len() == 1)
-                    .then(|| f.payload[0])
+                (f.prop == Some(SpinelProp::PhyChan) && f.payload.len() == 1).then(|| f.payload[0])
             })
             .collect();
         assert_eq!(nv_phy_chans, vec![25u8]);
