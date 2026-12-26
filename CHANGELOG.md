@@ -22,7 +22,7 @@ Patch release upgrading `aes` to `0.9.4` (`cipher 0.5`), adding an optional `ven
 
 ## [1.0.0] - 2026-12-22
 
-First stable release of `open-znp`: a 100% clean-room `#![no_std]` Rust Zigbee 3.0 coordinator and Z-Stack 3.x.0 ZNP Network Co-Processor spanning four hardware deployment modes, verified end-to-end on real Home Assistant Connect ZBT-1 and ZBT-2 hardware.
+First stable release of `open-znp`: a 100% clean-room `#![no_std]` Rust Zigbee 3.0 coordinator and Z-Stack 3.x.0 ZNP Network Co-Processor spanning four hardware deployment modes, verified end-to-end on real Home Assistant Connect ZBT-2 hardware (with ZBT-1 build and simulator support; physical ZBT-1 hardware test pending).
 
 ### Added
 - **Four Deployment Modes:**

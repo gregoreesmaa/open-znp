@@ -159,12 +159,16 @@ impl<N: NvStore> ZigbeeNcp<N> {
             zigbee_znp::InterPanCtlAction::Set { channel } => {
                 if self.host.is_some() {
                     self.interpan_set_at_us = Some(now_us);
+                    #[cfg(feature = "radio-spinel")]
+                    self.reset_phy_channel_sync();
                     self.emit_channel_switch_with_ch26_power(Some(prev_channel), channel);
                 }
             }
             zigbee_znp::InterPanCtlAction::Clr => {
                 self.interpan_set_at_us = None;
                 if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
+                    #[cfg(feature = "radio-spinel")]
+                    self.reset_phy_channel_sync();
                     self.emit_channel_switch_with_ch26_power(Some(prev_channel), ch);
                     self.flush_host_spinel(now_us);
                 }

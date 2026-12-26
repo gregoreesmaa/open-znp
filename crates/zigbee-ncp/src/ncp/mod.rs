@@ -453,6 +453,12 @@ pub struct ZigbeeNcp<N: NvStore> {
     boot_mtorr_due_us: Option<NonZeroU64>,
     pub(crate) pending_channel_switch: Option<(NonZeroU8, u64)>,
     pub(crate) pending_pan_id_switch: Option<(NonZeroU16, u64)>,
+    #[cfg(feature = "radio-spinel")]
+    pub(crate) observed_phy_channel: Option<u8>,
+    #[cfg(feature = "radio-spinel")]
+    pub(crate) phy_channel_sync_retry_at_us: Option<u64>,
+    #[cfg(feature = "radio-spinel")]
+    pub(crate) phy_channel_sync_attempts: u8,
     pub(crate) last_pan_id_conflict_us: Option<u64>,
     persisted_nwk_fc: u32,
     persisted_aps_fc: u32,
@@ -596,6 +602,12 @@ impl<N: NvStore> ZigbeeNcp<N> {
             boot_mtorr_due_us: None,
             pending_channel_switch: None,
             pending_pan_id_switch: None,
+            #[cfg(feature = "radio-spinel")]
+            observed_phy_channel: None,
+            #[cfg(feature = "radio-spinel")]
+            phy_channel_sync_retry_at_us: None,
+            #[cfg(feature = "radio-spinel")]
+            phy_channel_sync_attempts: 0,
             last_pan_id_conflict_us: None,
             persisted_nwk_fc: 0,
             persisted_aps_fc: 0,
@@ -671,6 +683,21 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.rcp_supports_energy_scan
     }
 
+    /// Return the last valid IEEE 802.15.4 channel (`11..=26`) reported by the Spinel RCP
+    /// via `PropValueIs(PhyChan, ...)`, if any.
+    #[cfg(feature = "radio-spinel")]
+    pub fn observed_phy_channel(&self) -> Option<u8> {
+        self.observed_phy_channel
+    }
+
+    /// Clear any pending `PhyChan` mismatch retry timer and attempt counter.
+    #[cfg(feature = "radio-spinel")]
+    #[inline]
+    pub(super) fn reset_phy_channel_sync(&mut self) {
+        self.phy_channel_sync_retry_at_us = None;
+        self.phy_channel_sync_attempts = 0;
+    }
+
     /// Borrow the inner [`ZnpServer`].
     pub fn server(&self) -> &ZnpServer<N> {
         &self.server
@@ -713,6 +740,10 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         if let Some((_, due)) = self.pending_channel_switch {
             consider(due);
+        }
+        #[cfg(feature = "radio-spinel")]
+        if let Some(retry_at) = self.phy_channel_sync_retry_at_us {
+            consider(retry_at);
         }
         if let Some((_, due)) = self.pending_pan_id_switch {
             consider(due);
@@ -832,6 +863,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.save_snapshot_now(now_us);
         }
         if self.server.interpan_channel().is_none() {
+            #[cfg(feature = "radio-spinel")]
+            self.reset_phy_channel_sync();
             self.emit_channel_switch_with_ch26_power(Some(old_ch), new_ch);
         }
         self.push_znp_frame_ref(MtFrameRef::areq(
@@ -898,6 +931,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
                 self.interpan_set_at_us = None;
                 self.server.clear_interpan_channel();
                 if let Some(home_ch) = self.host.as_ref().map(|h| h.config().channel) {
+                    #[cfg(feature = "radio-spinel")]
+                    self.reset_phy_channel_sync();
                     self.emit_channel_switch_with_ch26_power(prev_interpan, home_ch);
                 }
             }
@@ -906,6 +941,45 @@ impl<N: NvStore> ZigbeeNcp<N> {
         if let Some((new_ch, due_us)) = self.pending_channel_switch {
             if now_us >= due_us {
                 self.apply_pending_channel_switch(new_ch.get(), now_us);
+            }
+        }
+
+        #[cfg(feature = "radio-spinel")]
+        if let Some(retry_at_us) = self.phy_channel_sync_retry_at_us {
+            if now_us >= retry_at_us {
+                self.phy_channel_sync_retry_at_us = None;
+                let desired_ch = self
+                    .server
+                    .interpan_channel()
+                    .or_else(|| self.host.as_ref().map(|h| h.config().channel));
+                if let Some(desired) = desired_ch {
+                    if self.observed_phy_channel != Some(desired)
+                        && self.phy_channel_sync_attempts
+                            < spinel_af_bridge::PHY_CHANNEL_SYNC_MAX_ATTEMPTS
+                    {
+                        self.phy_channel_sync_attempts += 1;
+                        // When retrying Ch 26 while MG24 is still observed on another channel,
+                        // emit only PhyChan(26) so sibling Thread isn't throttled to 0 dBm every
+                        // 2 s; MG24 clamps TX power inside apply_home_channel_switch(26).
+                        if desired == 26 && self.observed_phy_channel != Some(26) {
+                            self.push_spinel_set(SpinelProp::PhyChan, &[desired]);
+                        } else {
+                            self.emit_channel_switch_with_ch26_power(
+                                self.observed_phy_channel,
+                                desired,
+                            );
+                        }
+                        if self.phy_channel_sync_attempts
+                            < spinel_af_bridge::PHY_CHANNEL_SYNC_MAX_ATTEMPTS
+                        {
+                            self.phy_channel_sync_retry_at_us = Some(now_us.saturating_add(
+                                spinel_af_bridge::PHY_CHANNEL_SYNC_RETRY_INTERVAL_US,
+                            ));
+                        }
+                    } else if self.observed_phy_channel == Some(desired) {
+                        self.phy_channel_sync_attempts = 0;
+                    }
+                }
             }
         }
 
@@ -978,6 +1052,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
             self.server.clear_interpan_channel();
             self.interpan_set_at_us = None;
             if let Some(ch) = self.host.as_ref().map(|h| h.config().channel) {
+                #[cfg(feature = "radio-spinel")]
+                self.reset_phy_channel_sync();
                 self.emit_channel_switch_with_ch26_power(Some(prev_interpan), ch);
             }
         }
@@ -1218,6 +1294,13 @@ mod frame_queue_tests {
         // Pending PAN ID switch
         ncp.pending_pan_id_switch = Some((NonZeroU16::new(0x1234).unwrap(), 7_000_000));
         assert_eq!(ncp.next_wakeup_us(1_000_000), Some(7_000_000));
+
+        // PhyChan mismatch retry deadline earlier than pending PAN ID switch
+        #[cfg(feature = "radio-spinel")]
+        {
+            ncp.phy_channel_sync_retry_at_us = Some(3_000_000);
+            assert_eq!(ncp.next_wakeup_us(1_000_000), Some(3_000_000));
+        }
     }
 
     #[test]

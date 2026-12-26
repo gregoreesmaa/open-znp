@@ -124,6 +124,14 @@ All protocol behavior is implemented directly from public specifications (see [`
 - **State-aware deduplication & paced APS unicast queue** – skips redundant `On`/`Off` commands within a **30 s** dedup TTL, enforces **20 ms** inter-frame unicast spacing, tracks APS ACKs, and bounds retries to **max 3 retries** with a **1,500 ms** timeout.
 - **MultiPAN-native defaults** – `MAX_END_DEVICE_CHILDREN = 0` (`end_device_capacity = false` in beacons) steers new sleepy children onto mains routers while restored direct SEDs (`EX_DEVICE_LIST`) still receive indirect TX (capped at `MAX_INDIRECT_TX_PER_DEVICE = 16` per dead sleepy child); cold-boot (`+2 s`) and rate-limited failover `MTORR` rebuild source routes automatically, and ZCL `disable_default_response = true` cuts routine airtime by ~40%.
 
+### MultiPAN Channel Consensus & `PhyChan` Sync (`radio-spinel`)
+
+Under `#[cfg(feature = "radio-spinel")]`, `ZigbeeNcp` tracks the radio's actual operating channel and reconciles mismatches with `open-multipan`'s two-party Thread+Zigbee channel consensus without fighting transient overrides:
+
+- **Mismatch detection (`PropValueIs(PhyChan)`):** When the RCP reports a valid IEEE 802.15.4 channel (`11..=26`), `spinel_af_bridge` updates `observed_phy_channel` (exposed via `ZigbeeNcp::observed_phy_channel()`). The desired channel resolves to `server.interpan_channel()` first, falling back to `host.config().channel`—so active Inter-PAN / Touchlink overrides take precedence over the home network channel.
+- **Periodic re-assertion (`tick` & `next_wakeup_us`):** If `observed_phy_channel` differs from desired (e.g., while Thread consensus is still completing), `ZigbeeNcp` arms a retry timer at `PHY_CHANNEL_SYNC_RETRY_INTERVAL_US = 2_000_000` (2 s). On each due `tick()`, it re-asserts the desired channel up to `PHY_CHANNEL_SYNC_MAX_ATTEMPTS = 30` times (60 s total window), resetting the timer and counter via `reset_phy_channel_sync()` as soon as `PropValueIs(PhyChan)` confirms a match (or on Inter-PAN Set/Clr/TTL expiry, pending channel switch application, network formation, or RCP reset).
+- **FCC Ch 26 TX power ordering:** Both direct switches and mismatch retries route through `emit_channel_switch_with_ch26_power(prev_ch, target_ch)`, which emits `PhyTxPower(effective <= 0 dBm)` *before* `PhyChan(26)` when entering Channel 26, and emits `PhyChan(target_ch)` *before* restoring the requested `PhyTxPower` (falling back to `DEFAULT_TX_POWER_DBM`) when leaving Channel 26.
+
 ---
 
 ## Clean-Room C FFI Contract (`zigbee_ncp_ffi.h`)

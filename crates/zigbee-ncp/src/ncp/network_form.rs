@@ -55,6 +55,11 @@ impl<N: NvStore> ZigbeeNcp<N> {
         self.interpan_set_at_us = None;
         self.server.clear_interpan_channel();
         self.pending_channel_switch = None;
+        #[cfg(feature = "radio-spinel")]
+        {
+            self.observed_phy_channel = None;
+            self.reset_phy_channel_sync();
+        }
         self.pending_pan_id_switch = None;
         self.last_pan_id_conflict_us = None;
         self.pending_af_confirms.clear();

@@ -101,6 +101,15 @@ pub fn rssi_to_zigbee_lqi(rssi: i8, raw_lqi: u8) -> u8 {
 /// never stalls Zigbee2MQTT.
 pub(super) const SPINEL_TX_CONFIRM_TIMEOUT_US: u64 = 2_000_000;
 
+/// Retry interval for re-asserting desired `PhyChan` after MG24 reports a mismatched
+/// active channel (e.g. awaiting Thread two-party consensus during a Multi-PAN switch) (2 s).
+#[cfg(feature = "radio-spinel")]
+pub(super) const PHY_CHANNEL_SYNC_RETRY_INTERVAL_US: u64 = 2_000_000;
+
+/// Maximum number of `PhyChan` re-assertion attempts per mismatch window (30 x 2 s = 60 s).
+#[cfg(feature = "radio-spinel")]
+pub(super) const PHY_CHANNEL_SYNC_MAX_ATTEMPTS: u8 = 30;
+
 /// Maximum `immediate_tx` frames drained per flush burst in real RCP mode so bursts never
 /// overflow MG24's 16-slot `zigbee_normal` arbiter queue.
 const MAX_SPINEL_TX_BURST: usize = 12;
@@ -273,11 +282,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         let len = usize::from(*self.spinel_tx.lens.first()?).min(self.spinel_tx.buf.len());
         let frame = &self.spinel_tx.buf[..len];
-        let channel = self
-            .server
-            .interpan_channel()
-            .or_else(|| self.host.as_ref().map(|h| h.config().channel))
-            .unwrap_or(15);
+        let channel = self.active_channel();
         let psdu = &frame[3..];
         let ack_req = psdu.first().is_some_and(|&b| (b & 0x20) != 0);
         let tx_token = frame[0] & 0x0F;
@@ -333,11 +338,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     /// Strips the internal 3-byte `[hdr, 0x03, 113]` StreamRaw tag without heap allocation.
     #[cfg(feature = "radio-direct")]
     pub fn drain_raw_mac_tx_with(&mut self, mut f: impl FnMut(&[u8], u8, bool, u8)) {
-        let channel = self
-            .server
-            .interpan_channel()
-            .or_else(|| self.host.as_ref().map(|h| h.config().channel))
-            .unwrap_or(15);
+        let channel = self.active_channel();
         self.spinel_tx.drain_with(|frame| {
             if frame.len() > 3 && frame[1] == 0x03 && frame[2] == 113 {
                 let psdu = &frame[3..];
@@ -566,20 +567,46 @@ impl<N: NvStore> ZigbeeNcp<N> {
                         self.finish_pending_ed_scan(0x84);
                     }
                 }
+            } else if sp.prop == Some(SpinelProp::PhyChan) {
+                if let [actual_ch] = *sp.payload {
+                    if (11..=26).contains(&actual_ch) {
+                        self.observed_phy_channel = Some(actual_ch);
+                        let desired_ch = self
+                            .server
+                            .interpan_channel()
+                            .or_else(|| self.host.as_ref().map(|h| h.config().channel));
+                        if let Some(desired) = desired_ch {
+                            if actual_ch == desired {
+                                self.reset_phy_channel_sync();
+                            } else if self.phy_channel_sync_retry_at_us.is_none()
+                                && self.phy_channel_sync_attempts < PHY_CHANNEL_SYNC_MAX_ATTEMPTS
+                            {
+                                self.phy_channel_sync_retry_at_us = Some(
+                                    now_us.saturating_add(PHY_CHANNEL_SYNC_RETRY_INTERVAL_US),
+                                );
+                            }
+                        }
+                    }
+                }
             } else if sp.prop == Some(SpinelProp::PhyTxPower) {
                 // Update ZnpServer's cached TX power when MG24 reports its clamped dBm value.
-                // Preserve any higher user-requested power in `self.tx_power_dbm` while on Ch 26
-                // so leaving Ch 26 restores the user's requested TX power.
+                // Preserve any higher user-requested power in `self.tx_power_dbm` (and avoid
+                // overwriting ZnpServer during a pending Ch 26 -> non-26 switch) whenever the
+                // active or last-observed PHY channel is Ch 26 so leaving Ch 26 restores power.
                 if let Some(&raw_dbm) = sp.payload.first() {
                     let dbm = raw_dbm as i8;
-                    if self.active_channel() != 26
+                    let off_ch26 =
+                        self.active_channel() != 26 && self.observed_phy_channel != Some(26);
+                    if off_ch26
                         || self
                             .tx_power_dbm
                             .is_none_or(|req| req <= CH26_MAX_TX_POWER_DBM)
                     {
                         self.tx_power_dbm = Some(dbm);
                     }
-                    self.server.set_tx_power(dbm);
+                    if off_ch26 || self.active_channel() == 26 {
+                        self.server.set_tx_power(dbm);
+                    }
                 }
             } else if sp.prop == Some(SpinelProp::RadioCaps) {
                 if let Ok((caps, _)) = decode_uint21(sp.payload) {
@@ -687,6 +714,8 @@ impl<N: NvStore> ZigbeeNcp<N> {
         }
         self.server.clear_interpan_channel();
         self.interpan_set_at_us = None;
+        self.observed_phy_channel = None;
+        self.reset_phy_channel_sync();
         if self.pending_ed_scan.is_some() {
             self.finish_pending_ed_scan(0x84);
         }
@@ -694,7 +723,7 @@ impl<N: NvStore> ZigbeeNcp<N> {
     }
 
     pub(super) fn push_spinel_tx(&mut self, frame: &[u8]) {
-        let ch = self.host.as_ref().map_or(15, |h| h.config().channel);
+        let ch = self.active_channel();
         push_spinel_tx_with_channel_into(
             &mut self.spinel_tx,
             self.use_ot_stream_raw_meta,
@@ -1119,10 +1148,11 @@ pub(crate) fn push_spinel_tx_with_channel_into(
                 // Emit full 16-byte OpenThread StreamRaw TX metadata with a valid channel
                 // (11..=26) and explicit Zigbee retry count (3 for unicast, 0 for broadcast)
                 // so Stock OT RCP 2.7.2.0 never defaults to Thread 1.2's 15 MAC retries.
+                // Guard fallback is strictly unreachable for valid configured/restored channels.
                 let ch = if (11..=26).contains(&channel) {
                     channel
                 } else {
-                    15
+                    zigbee_znp::server::DEFAULT_CHANNEL
                 };
                 spinel_tx.push_spinel_stream_raw(
                     SpinelHeader::new(Iid::Zigbee, tid).to_byte(),
@@ -2067,5 +2097,238 @@ mod ed_scan_tests {
             ]
         );
         assert_eq!(ncp.server().tx_power(), 8);
+    }
+
+    #[test]
+    fn phy_chan_mismatch_retries_after_2s_and_stops_when_confirmed() {
+        let mut ncp = formed_ncp_on_channel(25);
+        // Drain boot MTORR so next_wakeup_us reflects the PhyChan retry deadline directly.
+        ncp.tick(1_000_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        assert_eq!(ncp.observed_phy_channel(), None);
+
+        // MG24 reports it is still on Ch 15 (e.g., awaiting Thread consensus).
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[15]), 1_000_000)
+            .unwrap();
+        assert_eq!(ncp.observed_phy_channel(), Some(15));
+        assert_eq!(ncp.phy_channel_sync_attempts, 0);
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, Some(3_000_000));
+        assert!(ncp.next_wakeup_us(1_000_000).is_some_and(|t| t <= 3_000_000));
+
+        // Repeated mismatch before 2 s must NOT postpone the scheduled retry.
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[15]), 2_500_000)
+            .unwrap();
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, Some(3_000_000));
+
+        // Before 2 s elapses, no PhyChan retry is emitted.
+        ncp.tick(2_999_999);
+        assert!(ncp
+            .drain_spinel_tx()
+            .into_iter()
+            .all(|r| decode_spinel_frame(&r).unwrap().prop != Some(SpinelProp::PhyChan)));
+
+        // At 2 s, tick() re-asserts PhyChan(25) and schedules next attempt for +2 s.
+        ncp.tick(3_000_000);
+        let retry_frames: Vec<_> = ncp
+            .drain_spinel_tx()
+            .into_iter()
+            .filter_map(|r| {
+                let f = decode_spinel_frame(&r).unwrap();
+                (f.prop == Some(SpinelProp::PhyChan)).then(|| (f.cmd, f.payload.to_vec()))
+            })
+            .collect();
+        assert_eq!(retry_frames, vec![(SpinelCmd::PropValueSet, vec![25u8])]);
+        assert_eq!(ncp.phy_channel_sync_attempts, 1);
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, Some(5_000_000));
+
+        // MG24 confirms Ch 25 -> retries stop immediately and state resets.
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[25]), 3_200_000)
+            .unwrap();
+        assert_eq!(ncp.observed_phy_channel(), Some(25));
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, None);
+        assert_eq!(ncp.phy_channel_sync_attempts, 0);
+
+        ncp.tick(10_000_000);
+        assert!(
+            ncp.drain_spinel_tx()
+                .into_iter()
+                .all(|r| decode_spinel_frame(&r).unwrap().prop != Some(SpinelProp::PhyChan)),
+            "no further PhyChan retries may be emitted after confirmation"
+        );
+    }
+
+    #[test]
+    fn phy_chan_mismatch_retries_cap_at_30_attempts_and_ignore_invalid_payloads() {
+        let mut ncp = formed_ncp_on_channel(25);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        // Out-of-range / malformed PhyChan replies are ignored.
+        for bad in [&[][..], &[10][..], &[27][..], &[15, 0][..]] {
+            ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, bad), 1_000)
+                .unwrap();
+        }
+        assert_eq!(ncp.observed_phy_channel(), None);
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, None);
+
+        // Trigger mismatch and exhaust all 30 retry attempts (60 s window).
+        let mut now = 1_000_000u64;
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[15]), now)
+            .unwrap();
+        let mut emitted = 0usize;
+        for _ in 0..35 {
+            now += super::PHY_CHANNEL_SYNC_RETRY_INTERVAL_US;
+            ncp.tick(now);
+            emitted += ncp
+                .drain_spinel_tx()
+                .into_iter()
+                .filter(|r| {
+                    decode_spinel_frame(r).is_ok_and(|f| {
+                        f.prop == Some(SpinelProp::PhyChan) && f.payload == [25u8]
+                    })
+                })
+                .count();
+        }
+        assert_eq!(emitted, usize::from(super::PHY_CHANNEL_SYNC_MAX_ATTEMPTS));
+        assert_eq!(
+            ncp.phy_channel_sync_attempts,
+            super::PHY_CHANNEL_SYNC_MAX_ATTEMPTS
+        );
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, None);
+
+        // Additional mismatch after exhaustion does not restart an infinite loop.
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[15]), now + 100_000)
+            .unwrap();
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, None);
+    }
+
+    #[test]
+    fn phy_chan_retry_respects_ch26_tx_power_order_and_interpan_override() {
+        let mut ncp = formed_ncp_on_channel(26);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        // Set +8 dBm requested while on Ch 26 (clamped to 0 dBm immediately).
+        ncp.tx_power_dbm = Some(8);
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[15]), 1_000_000)
+            .unwrap();
+        ncp.tick(3_000_000);
+        let enter_26: Vec<_> = ncp
+            .drain_spinel_tx()
+            .into_iter()
+            .filter_map(|r| {
+                let f = decode_spinel_frame(&r).unwrap();
+                let prop = f.prop?;
+                matches!(prop, SpinelProp::PhyTxPower | SpinelProp::PhyChan)
+                    .then(|| (prop, f.payload.to_vec()))
+            })
+            .collect();
+        // Retry entering Ch 26 while MG24 is still on Ch 15 emits only PhyChan(26)
+        // (no PhyTxPower(0)) so Thread on Ch 15 is not throttled every 2 s; MG24 clamps
+        // TX power to 0 dBm inside apply_home_channel_switch(26).
+        assert_eq!(enter_26, vec![(SpinelProp::PhyChan, vec![26u8])]);
+
+        // Switch home Ch 26 -> Ch 25, then simulate MG24 still reporting Ch 26.
+        ncp.apply_pending_channel_switch(25, 3_500_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[26]), 4_000_000)
+            .unwrap();
+        // Clamped PhyTxPower(0) reported while observed_phy_channel is still Ch 26
+        // must NOT clobber the user's requested +8 dBm or server cached power.
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyTxPower, &[0u8]), 4_100_000)
+            .unwrap();
+        assert_eq!(ncp.tx_power_dbm, Some(8));
+        assert_eq!(ncp.server().tx_power(), 8);
+        ncp.tick(6_000_000);
+        let leave_26: Vec<_> = ncp
+            .drain_spinel_tx()
+            .into_iter()
+            .filter_map(|r| {
+                let f = decode_spinel_frame(&r).unwrap();
+                let prop = f.prop?;
+                matches!(prop, SpinelProp::PhyTxPower | SpinelProp::PhyChan)
+                    .then(|| (prop, f.payload.to_vec()))
+            })
+            .collect();
+        assert_eq!(
+            leave_26,
+            vec![
+                (SpinelProp::PhyChan, vec![25u8]),
+                (SpinelProp::PhyTxPower, vec![8u8]),
+            ]
+        );
+
+        // During Inter-PAN override onto Ch 11 (home Ch 25), PropValueIs(PhyChan, &[11])
+        // confirms the override and does NOT emit PhyChan(25).
+        let ip_set = zigbee_znp::AfInterPanCtlReq {
+            cmd: zigbee_znp::InterPanCtlCmd::Set as u8,
+            data: [11, 0, 0, 0],
+            data_len: 1,
+        }
+        .to_frame()
+        .encode();
+        ncp.feed_znp_bytes(&ip_set, 7_000_000);
+        let _ = ncp.drain_znp_tx();
+        let _ = ncp.drain_spinel_tx();
+
+        ncp.feed_spinel_frame(&encode_spinel(SpinelProp::PhyChan, &[11]), 7_100_000)
+            .unwrap();
+        assert_eq!(ncp.observed_phy_channel(), Some(11));
+        assert_eq!(ncp.phy_channel_sync_retry_at_us, None);
+        ncp.tick(10_000_000);
+        assert!(ncp
+            .drain_spinel_tx()
+            .into_iter()
+            .all(|r| decode_spinel_frame(&r).unwrap().prop != Some(SpinelProp::PhyChan)));
+    }
+
+    #[test]
+    fn form_network_directly_on_ch25_via_bdb_set_channel_and_nv_chanlist_has_zero_ch15_leak() {
+        // Path A: BDB_SET_CHANNEL(1 << 25)
+        let mut ncp_bdb = formed_ncp_on_channel(25);
+        assert_eq!(ncp_bdb.server().channel(), 25);
+        assert_eq!(ncp_bdb.host().unwrap().config().channel, 25);
+        let bdb_phy_chans: Vec<u8> = ncp_bdb
+            .drain_spinel_tx()
+            .into_iter()
+            .filter_map(|r| {
+                let f = decode_spinel_frame(&r).ok()?;
+                (f.prop == Some(SpinelProp::PhyChan) && f.payload.len() == 1)
+                    .then(|| f.payload[0])
+            })
+            .collect();
+        assert_eq!(bdb_phy_chans, vec![25u8]);
+
+        // Path B: Pre-populated NV_CHANLIST(1 << 25) before formation (no BDB_SET_CHANNEL command).
+        let mut nv = InMemoryNvStore::new();
+        assert!(zigbee_znp::NvStore::try_set(
+            &mut nv,
+            zigbee_znp::nv::NV_SYS_ID_OSAL,
+            zigbee_znp::nv::NV_CHANLIST,
+            zigbee_znp::nv::NV_OSAL_SUB_ID,
+            &(1u32 << 25).to_le_bytes(),
+        ));
+        let mut ncp_nv = ZigbeeNcp::new(nv, 0x0012_4B00_24A0_2525, None);
+        ncp_nv.feed_znp_bytes(
+            &AppCnfBdbStartCommissioningReq { mode: 0x04 }
+                .to_frame()
+                .encode(),
+            1_000,
+        );
+        assert_eq!(ncp_nv.server().channel(), 25);
+        assert_eq!(ncp_nv.host().unwrap().config().channel, 25);
+        let nv_phy_chans: Vec<u8> = ncp_nv
+            .drain_spinel_tx()
+            .into_iter()
+            .filter_map(|r| {
+                let f = decode_spinel_frame(&r).ok()?;
+                (f.prop == Some(SpinelProp::PhyChan) && f.payload.len() == 1)
+                    .then(|| f.payload[0])
+            })
+            .collect();
+        assert_eq!(nv_phy_chans, vec![25u8]);
     }
 }
