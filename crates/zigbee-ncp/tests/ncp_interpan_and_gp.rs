@@ -810,7 +810,7 @@ fn ep242_green_power_profile_zcl_read_roundtrip() {
 fn ep242_from_ha_src_ep1_forces_gp_profile_and_src_ep242() {
     let mut ncp = form_test_network();
 
-    // Register ONLY EP 1 with PROFILE_HA (0x0104) — EP 242 is intentionally unregistered,
+    // Register ONLY EP 1 with PROFILE_HA (0x0104) – EP 242 is intentionally unregistered,
     // matching how zigbee-herdsman / Z2M sends GP requests from src_endpoint=1 to dst_endpoint=242.
     let reg_rsps = send_znp(
         &mut ncp,

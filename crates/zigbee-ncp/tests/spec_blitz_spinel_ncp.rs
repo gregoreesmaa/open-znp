@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Spec Test Blitz — Author 8: Spinel (`openthread-spinel.h` & `draft-rquattle-spinel-unified-00.txt`)
+//! Spec Test Blitz – Author 8: Spinel (`openthread-spinel.h` & `draft-rquattle-spinel-unified-00.txt`)
 //! and `zigbee-ncp` (`SWRA198`) End-to-End Conformance & Edge-Case Suite.
 //!
 //! Coverage:
@@ -1659,7 +1659,7 @@ fn spinel_last_status_no_ack_does_not_abort_af_ack_request_on_first_attempt() {
         .expect("StreamRaw TX");
 
     // First attempt gets MAC NO_ACK (17). Because AF_ACK_REQUEST is set, NCP MUST NOT
-    // immediately abort with AF_DATA_CONFIRM(MacNoAck) — APS retry layer owns retries.
+    // immediately abort with AF_DATA_CONFIRM(MacNoAck) – APS retry layer owns retries.
     let _ = ncp
         .feed_spinel_frame(
             &encode_spinel_last_status(Iid::Zigbee, tid, SPINEL_STATUS_NO_ACK),

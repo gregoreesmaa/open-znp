@@ -3805,7 +3805,7 @@ async def test_t26_remaining_zstack_mt_commands_e2e(tmp_path: Path) -> None:
 
 async def test_t27_spinel_rx_zeroed_hw_fcs_accepted(tmp_path: Path) -> None:
     """Verify Spinel StreamRaw RX frames with zeroed trailing FCS (0x00, 0x00)
-    — matching real Silicon Labs SL-OPENTHREAD/2.7.2.0 hardware-CRC RCP firmware —
+    – matching real Silicon Labs SL-OPENTHREAD/2.7.2.0 hardware-CRC RCP firmware –
     are accepted end-to-end (Device_annce, full ZDO/ZCL interview, and ZCL report).
 
     Any future regression that re-enables software IEEE 802.15.4 FCS verification

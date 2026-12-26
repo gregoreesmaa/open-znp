@@ -331,7 +331,7 @@ When a host sends **`ZDO_MGMT_NWK_UPDATE_REQ`** (MT `0x2537` → OTA ZDO cluster
 - **Zigbee2MQTT:** Set `advanced.channel:` in `configuration.yaml` (or **Settings → Advanced → Zigbee channel**) and restart Zigbee2MQTT to trigger the live channel change.
 
 > [!CAUTION]
-> **Zigbee2MQTT `advanced.channel:` backup/restore trap:** Never change `advanced.channel:` on the same boot that restores `coordinator_backup.json` onto a new stick — Zigbee2MQTT treats the channel mismatch as a conflict and wipes `database.db`. Restore on the **old** channel first, confirm devices are back, then change `advanced.channel:` on a subsequent restart. (Do **not** delete `coordinator_backup.json` on Zigbee2MQTT 2.x.)
+> **Zigbee2MQTT `advanced.channel:` backup/restore trap:** Never change `advanced.channel:` on the same boot that restores `coordinator_backup.json` onto a new stick – Zigbee2MQTT treats the channel mismatch as a conflict and wipes `database.db`. Restore on the **old** channel first, confirm devices are back, then change `advanced.channel:` on a subsequent restart. (Do **not** delete `coordinator_backup.json` on Zigbee2MQTT 2.x.)
 
 ### Multi-PAN coordination (ZBT-2 / Open-MultiPAN)
 

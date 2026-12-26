@@ -1,4 +1,4 @@
-# Zigbee2MQTT configuration.yaml snippet — In-Firmware Mode (ZBT-2 ESP32-S3 Onboard NCP)
+# Zigbee2MQTT configuration.yaml snippet – In-Firmware Mode (ZBT-2 ESP32-S3 Onboard NCP)
 #
 # Use this when the Nabu Casa ZBT-2 ESP32-S3 is flashed with open-multipan +
 # CONFIG_MULTIPAN_ONBOARD_ZIGBEE_NCP=y (linking libzigbee_ncp.a directly in silicon).

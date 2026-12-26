@@ -257,7 +257,7 @@ fn round3_install_code_format_02_pre_and_post_form() {
     let znp_out = decode_znp(&ncp.drain_znp_tx());
     assert_eq!(znp_out[0].payload, vec![ZnpStatus::Success.as_u8()]);
 
-    // Form network — pending format-0x02 key is applied to ZigbeeHost.
+    // Form network – pending format-0x02 key is applied to ZigbeeHost.
     let _ = form_network(&mut ncp, 2_000_000);
 
     // Register pre-derived 16-byte key AFTER network formation (applied directly to ZigbeeHost).

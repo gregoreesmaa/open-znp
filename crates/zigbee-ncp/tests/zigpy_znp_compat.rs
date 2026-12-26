@@ -543,7 +543,7 @@ fn p0_6_and_p1_5_ep0_uses_profile_zdo_suppresses_confirm_and_preserves_z2m() {
         .unwrap()
         .import_backup_device(remote_short, remote_ieee, None);
 
-    // 1. Remote unicast ZDO Bind_req (cluster 0x0021 — collides with CLUSTER_GREEN_POWER!)
+    // 1. Remote unicast ZDO Bind_req (cluster 0x0021 – collides with CLUSTER_GREEN_POWER!)
     //    via AF.DataRequestExt with ep=0 -> MUST use PROFILE_ZDO and emit NO AF_DATA_CONFIRM!
     let mut dst_addr = [0u8; 8];
     dst_addr[0..2].copy_from_slice(&remote_short.to_le_bytes());

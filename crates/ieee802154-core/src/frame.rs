@@ -2699,7 +2699,7 @@ mod tests {
         frame[3..5].copy_from_slice(&0xBEEFu16.to_le_bytes()); // dst PAN
         frame[5..7].copy_from_slice(&0x1111u16.to_le_bytes()); // dst short
         frame[7..9].copy_from_slice(&0x2222u16.to_le_bytes()); // src short
-                                                               // Security Control with bits 5 (fc_suppressed) and 6 (asn_in_nonce) set — reserved in 2006!
+                                                               // Security Control with bits 5 (fc_suppressed) and 6 (asn_in_nonce) set – reserved in 2006!
         let sc = (SecurityLevel::EncMic32 as u8)
             | ((KeyIdMode::KeyIndex as u8) << 3)
             | (1 << 5)

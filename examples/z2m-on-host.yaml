@@ -1,4 +1,4 @@
-# Zigbee2MQTT configuration.yaml snippet — On-Host Mode (zigbee-ncp-host over TCP)
+# Zigbee2MQTT configuration.yaml snippet – On-Host Mode (zigbee-ncp-host over TCP)
 #
 # Use this when running `zigbee-ncp-host` on the same host (or another LAN host)
 # bridging an OpenThread/MultiPAN Spinel RCP to a Z-Stack 3.x.0 ZNP TCP socket.

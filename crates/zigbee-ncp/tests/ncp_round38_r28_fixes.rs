@@ -365,7 +365,7 @@ fn gg5_1_and_gg5_2_non_ep1_overflow_blocks_zdo_ext_add_group_and_survives_warm_r
     form_network(&mut ncp, 2_000_000);
     assert!(ncp.host_mut().unwrap().export_device_count() > 0);
 
-    // Try adding an EP1 group member after warm restart — with `non_ep1_overflowed` preserved,
+    // Try adding an EP1 group member after warm restart – with `non_ep1_overflowed` preserved,
     // StormShaper group registration remains blocked.
     let gid = 0x4099u16;
     let zcl_ep1 = vec![0x01, 50, 0x00, gid as u8, (gid >> 8) as u8, 0x00];
